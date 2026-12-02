@@ -517,6 +517,24 @@
                 <span class="slider"></span>
               </label>
             </div>
+
+            <!-- OPT-IN REFERENCE URLS & WEB / STREET-VIEW RESEARCH -->
+            <div class="field" style="margin-top:14px;">
+              <label>Reference URLs (Optional — Google Maps, Street View, Official Website, one per line)</label>
+              <textarea id="gen-ref-urls" style="min-height:54px;" oninput="onRefUrlsInput()" placeholder="https://maps.google.com/?q=800+Ocean+Dr+Miami+Beach&#10;https://newscafesouthbeach.com/"></textarea>
+            </div>
+            <div class="toggle-row" id="web-research-row" style="margin-top:8px;margin-bottom:0;">
+              <div>
+                <strong style="font-size:12.5px;display:block;">Allow Web &amp; Street-View Research (Optional)</strong>
+                <span style="font-size:11px;color:var(--muted);">
+                  Toggle ON (or paste Google Maps / site URLs above) so the AI agent can look up real dimensions, umbrellas, awnings, signage, rooftop HVAC &amp; interior photos online. Off by default.
+                </span>
+              </div>
+              <label class="switch cyan">
+                <input type="checkbox" id="gen-web-research" onchange="toggleWebResearchOption()" />
+                <span class="slider"></span>
+              </label>
+            </div>
           </div>
 
           <div class="step-card" id="handoff-box" style="display:none;margin-bottom:0;">
@@ -605,6 +623,20 @@
     function toggleHighPolyOption() {
       const on = document.getElementById('gen-high-poly').checked;
       document.getElementById('hp-toggle-row').classList.toggle('active-opt', on);
+    }
+
+    function toggleWebResearchOption() {
+      const on = document.getElementById('gen-web-research').checked;
+      document.getElementById('web-research-row').classList.toggle('active-opt', on);
+    }
+
+    function onRefUrlsInput() {
+      const hasUrl = document.getElementById('gen-ref-urls').value.trim().length > 0;
+      const chk = document.getElementById('gen-web-research');
+      if (hasUrl && !chk.checked) {
+        chk.checked = true;
+        toggleWebResearchOption();
+      }
     }
 
     function toggleIterateOptions() {
@@ -762,6 +794,11 @@
       const prompt = document.getElementById('gen-prompt').value.trim() || name;
       const ortho_blueprint_grid = document.getElementById('gen-ortho-grid').checked;
       const high_poly_uncapped = document.getElementById('gen-high-poly').checked;
+      const reference_urls = document.getElementById('gen-ref-urls').value
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      const allow_web_research = document.getElementById('gen-web-research').checked || reference_urls.length > 0;
       const iterEnabled = document.getElementById('gen-iterate').checked;
       const rate_to_ten = iterEnabled;
       const maxItersRaw = parseInt(document.getElementById('gen-max-iters').value, 10);
@@ -778,8 +815,8 @@
       const res = await fetch('/api/generate', {
         method: 'POST',
         body: JSON.stringify({
-          name, title: name, kind, profile, bake_res, high_poly_uncapped, rate_to_ten, length_m, prompt, engine,
-          ortho_blueprint_grid, review_loop, references: STAGED_REFS
+          name, title: name, kind, profile, bake_res, high_poly_uncapped, allow_web_research, reference_urls,
+          rate_to_ten, length_m, prompt, engine, ortho_blueprint_grid, review_loop, references: STAGED_REFS
         })
       });
       const data = await res.json();
@@ -878,6 +915,7 @@
               ${qa.available ? `<span class="pill ${qa.pass ? 'ok' : 'err'}">QA ${qa.pass ? 'PASS' : 'FAIL'} (${qa.errors_count}E/${qa.warnings_count}W)</span>` : ''}
               ${a.qa_profile ? `<span class="pill">${escHtml(a.qa_profile)}</span>` : ''}
               ${a.high_poly_uncapped ? `<span class="pill cyan">High-Poly Uncapped</span>` : ''}
+              ${a.allow_web_research ? `<span class="pill cyan">Web Research</span>` : ''}
               ${latestR != null ? `<span class="pill ${latestR >= 10.0 ? 'ok' : 'warn'}">${Number(latestR).toFixed(1)} / 10</span>` : (revOn ? `<span class="pill warn">Critic ON (10/10)</span>` : '')}
               ${lod0 ? `<span class="pill cyan">${lod0.toLocaleString()} tris</span>` : ''}
               ${refCount ? `<span class="pill">${refCount} Ref(s)</span>` : ''}
@@ -1000,6 +1038,11 @@
                 <input type="checkbox" ${a.high_poly_uncapped ? 'checked' : ''} style="width:auto;accent-color:var(--cyan);"
                        onchange="updateAssetReviewConfig(${idx}, { high_poly_uncapped: this.checked })" />
                 High-Poly Uncapped (No 300k Cap)
+              </label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--cyan);cursor:pointer;">
+                <input type="checkbox" ${a.allow_web_research ? 'checked' : ''} style="width:auto;accent-color:var(--cyan);"
+                       onchange="updateAssetReviewConfig(${idx}, { allow_web_research: this.checked })" />
+                Web &amp; Maps Research
               </label>
               <button class="btn" onclick="snapshotAssetIteration(${idx})">Snapshot Renders</button>
               <button class="btn btn-gold" onclick="REVIEW_FORM_OPEN=!REVIEW_FORM_OPEN; selectAsset(${idx})">+ Log Honest Review</button>

@@ -272,6 +272,30 @@ def sync_references_into_spec(asset_dir: Path, added_refs: list[dict[str, Any]])
     return spec_path
 
 
+def normalize_reference_urls(raw_urls: list[str] | str | None) -> list[str]:
+    """Clean and deduplicate optional reference URLs (Google Maps, Street View, official website, spec sheets)."""
+    if not raw_urls:
+        return []
+    items: list[str] = []
+    if isinstance(raw_urls, str):
+        items = re.split(r"[\r\n,]+", raw_urls)
+    else:
+        for entry in raw_urls:
+            if entry is not None:
+                items.extend(re.split(r"[\r\n]+", str(entry)))
+    clean: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        u = it.strip()
+        if not u:
+            continue
+        key = u.lower()
+        if key not in seen:
+            seen.add(key)
+            clean.append(u)
+    return clean
+
+
 def write_asset_spec(
     asset_dir: Path,
     *,
@@ -286,11 +310,15 @@ def write_asset_spec(
     rate_to_ten: bool | None = None,
     high_poly_uncapped: bool = False,
     references: list[dict[str, Any]] | None = None,
+    reference_urls: list[str] | str | None = None,
+    allow_web_research: bool = False,
     ortho_blueprint_grid: bool = False,
     review_loop: dict[str, Any] | None = None,
 ) -> Path:
     """Write `<asset_dir>/asset_spec.json` — the single source of truth read by Velum Forge & AI agents."""
     hp_on = bool(high_poly_uncapped)
+    clean_urls = normalize_reference_urls(reference_urls)
+    web_research_on = bool(allow_web_research or clean_urls)
     if profile == "auto":
         resolved_profile = "game" if (hp_on or kind in ("building", "arch")) else "roblox"
     else:
@@ -341,6 +369,8 @@ def write_asset_spec(
         "qa_profile": resolved_profile,
         "high_poly_uncapped": hp_on,
         "qa_max_tris": qa_max_tris,
+        "allow_web_research": web_research_on,
+        "reference_urls": clean_urls,
         "bake_res": int(bake_res),
         "variants_count": int(variants_count),
         "ortho_blueprint_grid": bool(ortho_blueprint_grid and has_ortho),

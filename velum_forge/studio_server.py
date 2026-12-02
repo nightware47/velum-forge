@@ -292,6 +292,8 @@ def discover_assets() -> list[dict[str, Any]]:
                     "qa_profile": qa_profile,
                     "high_poly_uncapped": hp_on,
                     "qa_max_tris": qa_max_tris,
+                    "allow_web_research": bool(spec_data.get("allow_web_research", False) or spec_data.get("reference_urls")),
+                    "reference_urls": list(spec_data.get("reference_urls") or []),
                     "bake_res": int(spec_data.get("bake_res") or 2048),
                     "prompt": spec_data.get("prompt") or "",
                     "ortho_blueprint_grid": bool(spec_data.get("ortho_blueprint_grid", False)),
@@ -544,6 +546,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             title = str(body.get("title") or raw_name.replace("_", " ").title()).strip()
             kind = str(body.get("kind") or "fish")
             hp_on = bool(body.get("high_poly_uncapped", False))
+            raw_ref_urls = body.get("reference_urls")
+            web_research_on = bool(body.get("allow_web_research", False) or raw_ref_urls)
             raw_profile = str(body.get("profile") or "auto")
             qa_profile = ("game" if (hp_on or kind in ("building", "arch")) else "roblox") if raw_profile == "auto" else raw_profile
             bake_res = int(body.get("bake_res") or 2048)
@@ -590,6 +594,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 prompt=prompt,
                 length_m=length_m,
                 references=staged_refs,
+                reference_urls=raw_ref_urls,
+                allow_web_research=web_research_on,
                 profile=qa_profile,
                 bake_res=bake_res,
                 ortho_blueprint_grid=ortho_grid,
@@ -695,6 +701,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 strict_ten=body.get("strict_ten"),
                 focus_notes=body.get("focus_notes"),
                 high_poly_uncapped=body.get("high_poly_uncapped"),
+                allow_web_research=body.get("allow_web_research"),
+                reference_urls=body.get("reference_urls"),
             )
             self._send_json(
                 {

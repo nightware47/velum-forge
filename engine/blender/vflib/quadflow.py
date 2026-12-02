@@ -353,6 +353,592 @@ def add_closed_tube(bm, pts, r, segs=16, mat_idx=0):
     return add_spline_tube(bm, pts, r, segs=segs, mat_idx=mat_idx, closed=True)
 
 
+def add_lofted_tube(bm, rings, cap_a, cap_b, mat_idx=0):
+    """Closed S^2 manifold lofted tube through arbitrary cross-section `rings` with apex end-caps.
+
+    Ideal for sculpted waterfall seat cushions, reclined S-curved channel-tufted bolsters,
+    padded armrests, and organic curved upholstery (zero boxy brick corners). Automatically
+    enforces positive outward signed volume on the created shell.
+    """
+    if not rings or len(rings[0]) < 3:
+        return []
+    va = bm.verts.new(Vector(cap_a))
+    vr = [[bm.verts.new(Vector(p)) for p in r] for r in rings]
+    vb = bm.verts.new(Vector(cap_b))
+    nc = len(vr[0])
+    created = []
+    for j in range(nc):
+        jn = (j + 1) % nc
+        created.append(bm.faces.new((va, vr[0][jn], vr[0][j])))
+    for i in range(len(vr) - 1):
+        for j in range(nc):
+            jn = (j + 1) % nc
+            created.append(bm.faces.new((vr[i][j], vr[i][jn], vr[i + 1][jn], vr[i + 1][j])))
+    for j in range(nc):
+        jn = (j + 1) % nc
+        created.append(bm.faces.new((vr[-1][j], vr[-1][jn], vb)))
+    if _island_signed_volume(bm.verts, created) < -1e-11:
+        bmesh.ops.reverse_faces(bm, faces=created)
+    for f in created:
+        f.material_index = mat_idx
+        f.normal_update()
+    _apply_uv_rect_to_faces(bm, created)
+    return [va, vb] + [v for rg in vr for v in rg]
+
+
+def add_channel_tufted_banquette(
+    bm,
+    center,
+    width,
+    *,
+    depth=0.78,
+    height=1.12,
+    facing_axis="+Y",
+    yaw_rad=None,
+    n_flutes=None,
+    mat_wood=0,
+    mat_leather=1,
+    mat_brass=2,
+):
+    """Sculpted realistic hospitality leather banquette / couch (ZERO boxy bricks, flush on `center.z`).
+
+    Builds in local space and transforms cleanly to `center = (cx, cy, z_floor)` facing `facing_axis`
+    (`+Y`, `-Y`, `+X`, `-X`, or explicit `yaw_rad`):
+      - Recessed wood toe-kick plinth resting FLUSH at `z_floor` (9 cm diner legroom recess)
+      - Beveled upholstered lower base apron + finished wood rear backing panel
+      - 12-ring lofted ergonomic waterfall plush seat cushion (`add_lofted_tube`) with crowned dome,
+        rounded front knee roll, soft edge pillowing, and upper/lower front stitched welt piping
+      - Reclined (10-deg) sculpted S-curved half-round vertical channel-tufted bolsters nested at
+        `+1.5%` overlap (deep creases, ZERO dark brick gaps) + continuous rolled top headrest bolster
+      - Beveled wood & brass side wing end-cheeks enclosing both ends solidly from floor to crest
+    """
+    w = max(0.60, float(width))
+    d = max(0.50, float(depth))
+    h = max(0.75, float(height))
+    hw = 0.5 * w
+    dy = d / 0.78
+    dz = h / 1.12
+    cheek_w = min(0.058, hw * 0.22)
+    inner_hw = max(0.18, hw - cheek_w)
+    y_back = -0.5 * d
+
+    flute_count = int(n_flutes) if n_flutes is not None else max(3, int(round((2.0 * inner_hw) / 0.24)))
+    flute_count = max(2, flute_count)
+
+    b2 = bmesh.new()
+
+    # 1. Recessed wood toe-kick plinth (flush at z=0.000), upholstered apron, and rear backing
+    #    Bevel insets keep flat bottom/side faces > 3 mm clear of cheek planes -> ZERO coplanar z-fighting!
+    add_box_bounds(
+        b2,
+        -inner_hw - 0.002, inner_hw + 0.002,
+        y_back + 0.032 * dy, y_back + (0.78 - 0.11) * dy,
+        0.0, 0.148 * dz,
+        mat_idx=mat_wood, bevel=0.006,
+    )
+    add_box_bounds(
+        b2,
+        -inner_hw - 0.006, inner_hw + 0.006,
+        y_back + 0.036 * dy, y_back + (0.78 - 0.04) * dy,
+        0.142 * dz, 0.346 * dz,
+        mat_idx=mat_leather, bevel=0.014,
+    )
+    add_box_bounds(
+        b2,
+        -inner_hw - 0.012, inner_hw + 0.012,
+        y_back, y_back + 0.045 * dy,
+        0.006 * dz, 1.06 * dz,
+        mat_idx=mat_wood, bevel=0.008,
+    )
+
+    # 2. 12-ring lofted ergonomic waterfall plush seat cushion + stitched front welt piping
+    seat_yz = [
+        (0.06, 0.340), (0.68, 0.340), (0.745, 0.352), (0.778, 0.382),
+        (0.786, 0.422), (0.774, 0.458), (0.735, 0.482), (0.640, 0.494),
+        (0.460, 0.498), (0.280, 0.488), (0.140, 0.474), (0.060, 0.465),
+    ]
+    n_xseg = 12
+    seat_rings = []
+    for ix in range(n_xseg + 1):
+        u = -1.0 + 2.0 * (ix / n_xseg)
+        px = u * inner_hw
+        edge_pill = -0.012 * dz * (u ** 6)
+        ring = [
+            Vector((px, y_back + ly * dy, lz * dz + (edge_pill if lz > 0.40 else 0.0)))
+            for ly, lz in seat_yz
+        ]
+        seat_rings.append(ring)
+    cap_l = Vector((-inner_hw - 0.010, y_back + 0.42 * dy, 0.42 * dz))
+    cap_r = Vector((inner_hw + 0.010, y_back + 0.42 * dy, 0.42 * dz))
+    add_lofted_tube(b2, seat_rings, cap_l, cap_r, mat_idx=mat_leather)
+
+    # Tuck welt piping & headrest cylinder ends 10 mm inside the 58 mm side cheeks (ZERO coplanar end-caps!)
+    welt_r = 0.009 * min(dy, dz)
+    add_cylinder(
+        b2,
+        (-inner_hw - 0.010, y_back + 0.748 * dy, 0.476 * dz),
+        (inner_hw + 0.010, y_back + 0.748 * dy, 0.476 * dz),
+        welt_r, welt_r, segs=12, mat_idx=mat_leather,
+    )
+    add_cylinder(
+        b2,
+        (-inner_hw - 0.010, y_back + 0.748 * dy, 0.348 * dz),
+        (inner_hw + 0.010, y_back + 0.748 * dy, 0.348 * dz),
+        welt_r, welt_r, segs=12, mat_idx=mat_leather,
+    )
+
+    # 3. Reclined (10-deg) sculpted S-curved channel-tufted vertical bolsters (zero gaps, zero coplanar overlap!)
+    flute_w = (2.0 * inner_hw) / flute_count
+    flute_rx = flute_w * 0.515  # +1.5% tight nesting -> crisp deep tufted creases, ZERO dark gaps
+    for k in range(flute_count):
+        fx = -inner_hw + (k + 0.5) * flute_w
+        back_clamp_y = 0.028 + 0.003 * (k % 2)  # Alternate hidden rear plane by 3 mm -> zero inter-flute z-fighting
+        n_v = 10
+        f_rings = []
+        for iv in range(n_v + 1):
+            t = iv / n_v
+            lz = (0.445 + 0.635 * t) * dz
+            y_base = 0.042 + 0.008 * (1.0 - t)
+            lumbar_swell = 0.036 * math.sin(math.pi * (t ** 0.75))
+            recline_shift = 0.135 * (1.0 - t)
+            depth_t = 0.088 + lumbar_swell + 0.035 * math.sin(math.pi * t)
+            y_mid = y_base + recline_shift * 0.55 + depth_t * 0.5
+            ry_t = max(0.032, depth_t * 0.62)
+            ring = []
+            for j in range(14):
+                ang = 2.0 * math.pi * j / 14
+                px = fx + flute_rx * math.cos(ang)
+                py = y_back + max(back_clamp_y, y_mid + ry_t * math.sin(ang)) * dy
+                ring.append(Vector((px, py, lz)))
+            f_rings.append(ring)
+        add_lofted_tube(
+            b2,
+            f_rings,
+            Vector((fx, y_back + 0.14 * dy, 0.435 * dz)),
+            Vector((fx, y_back + 0.095 * dy, 1.095 * dz)),
+            mat_idx=mat_leather,
+        )
+
+    # Continuous plush rolled top headrest bolster crowning all flutes cleanly (ends tucked 10 mm inside cheeks)
+    add_cylinder(
+        b2,
+        (-inner_hw - 0.010, y_back + 0.092 * dy, 1.075 * dz),
+        (inner_hw + 0.010, y_back + 0.092 * dy, 1.075 * dz),
+        0.056 * min(dy, dz), 0.056 * min(dy, dz), segs=18, mat_idx=mat_leather,
+    )
+
+    # 4. Beveled wood & brass side wing end-cheeks enclosing both ends from floor to crest
+    for sgn in (-1.0, 1.0):
+        ex0 = sgn * inner_hw - (cheek_w if sgn < 0 else 0.0)
+        ex1 = ex0 + cheek_w
+        add_box_bounds(
+            b2,
+            ex0, ex1,
+            y_back + 0.004 * dy, y_back + (0.78 + 0.01) * dy,
+            0.0, 0.54 * dz,
+            mat_idx=mat_wood, bevel=0.012,
+        )
+        add_box_bounds(
+            b2,
+            ex0 + 0.005, ex1 - 0.005,
+            y_back + 0.016 * dy, y_back + 0.30 * dy,
+            0.48 * dz, 1.12 * dz,
+            mat_idx=mat_wood, bevel=0.014,
+        )
+        ax = ex1 + 0.004 if sgn > 0 else ex0 - 0.004
+        add_cylinder(
+            b2,
+            (0.5 * (ex0 + ex1), y_back + 0.28 * dy, 0.545 * dz),
+            (0.5 * (ex0 + ex1), y_back + (0.78 - 0.01) * dy, 0.545 * dz),
+            0.016 * min(dy, dz), 0.016 * min(dy, dz), segs=14, mat_idx=mat_brass,
+        )
+        add_box_bounds(
+            b2,
+            min(ax, ax - sgn * 0.006), max(ax, ax - sgn * 0.006),
+            y_back + 0.14 * dy, y_back + 0.175 * dy,
+            0.08 * dz, 1.04 * dz,
+            mat_idx=mat_brass,
+        )
+
+    xf = Matrix.Translation(Vector(center)) @ Matrix.Rotation(_resolve_yaw(facing_axis, yaw_rad), 4, "Z")
+    return _append_transformed_bmesh(bm, b2, xf)
+
+
+def _append_transformed_bmesh(dst_bm, src_bm, xf):
+    """Orient all closed islands in `src_bm` outward, transform by `xf`, and append into `dst_bm`."""
+    src_bm.verts.index_update()
+    src_bm.faces.index_update()
+    ensure_all_islands_outward(src_bm)
+    src_uv = src_bm.loops.layers.uv.get("UVMap")
+    dst_uv = dst_bm.loops.layers.uv.get("UVMap") or dst_bm.loops.layers.uv.new("UVMap")
+    vmap = {v: dst_bm.verts.new(xf @ v.co) for v in src_bm.verts}
+    for f in src_bm.faces:
+        nf = dst_bm.faces.new([vmap[v] for v in f.verts])
+        nf.material_index = f.material_index
+        if src_uv is not None:
+            for src_lp, dst_lp in zip(f.loops, nf.loops):
+                dst_lp[dst_uv].uv = src_lp[src_uv].uv.copy()
+    created_verts = list(vmap.values())
+    src_bm.free()
+    return created_verts
+
+
+def _resolve_yaw(facing_axis="+Y", yaw_rad=None):
+    if yaw_rad is not None:
+        return float(yaw_rad)
+    return {
+        "+Y": 0.0,
+        "-Y": math.pi,
+        "+X": -0.5 * math.pi,
+        "-X": 0.5 * math.pi,
+    }.get(facing_axis, 0.0)
+
+
+def add_parisian_bistro_chair(
+    bm,
+    center,
+    *,
+    facing_axis="+Y",
+    yaw_rad=None,
+    mat_frame=0,
+    mat_weave=1,
+    mat_brass=2,
+):
+    """CAD-locked Parisian bentwood-rattan bistro chair (`Z_min == center.z`, ZERO floating leg gaps or stubs!).
+
+    Engineering guarantees:
+      - All 4 brass leg floor glide pads rest EXACTLY FLUSH at `z_floor + 0.0000 m`.
+      - All 4 curved bentwood legs satisfy `hypot(x, y) == R_SEAT` (`0.212 m`) at seat height and curve
+        cleanly INTO the underside of the circular seat hoop + tuck inward (ZERO floating air gaps,
+        ZERO flat chopped top stubs).
+      - Seamless analytical `add_torus_ring` for outer seat hoop, recessed inner under-seat support hoop,
+        and circular foot stretcher ring overlapping all 4 legs cleanly with turned quad-sphere joint collars.
+      - Domed woven rattan seat cushion nested inside the seat hoop + continuous bentwood backrest hoop,
+        inner arch, lower cross-rail, tie-dowels & 360°-locked curved woven backrest shell.
+    """
+    b2 = bmesh.new()
+    R_SEAT = 0.212
+    Z_SEAT = 0.455
+    Z_RING = 0.215
+
+    # 1. Seamless circular bentwood seat frame ring + recessed inner under-seat support hoop
+    add_torus_ring(b2, (0.0, 0.0, Z_SEAT), R_SEAT, 0.017, major_segs=36, minor_segs=14, mat_idx=mat_frame)
+    add_torus_ring(b2, (0.0, 0.0, Z_SEAT - 0.028), R_SEAT - 0.016, 0.011, major_segs=32, minor_segs=12, mat_idx=mat_frame)
+
+    # 2. Smooth domed woven rattan seat cushion nested cleanly INSIDE the seat hoop (r=0.201 embeds 6 mm into hoop!)
+    seat_prof = [(0.0, -0.016), (0.095, -0.016), (0.194, -0.016), (0.201, -0.006), (0.201, 0.004)]
+    for k in range(1, 9):
+        frac = k / 8.0
+        r_k = 0.201 * math.cos(frac * math.pi * 0.48)
+        z_k = 0.004 + 0.022 * math.sin(frac * math.pi * 0.50)
+        seat_prof.append((max(0.006, r_k), z_k))
+    seat_prof.append((0.0, 0.0265))
+    add_revolved_profile(b2, seat_prof, segs=32, center=(0.0, 0.0, Z_SEAT), mat_idx=mat_weave, cap_poles=False)
+
+    # 3. Seamless circular under-seat stretcher ring (`R_RING=0.205`, outer wall `0.216`) overlapping all 4 legs
+    add_torus_ring(b2, (0.0, 0.0, Z_RING), 0.205, 0.011, major_segs=32, minor_segs=12, mat_idx=mat_frame)
+
+    # 4. Flared curved front bentwood legs: flush brass glides at z=0.000, curving cleanly INTO seat hoop centerline!
+    #    At seat level: hypot(0.155, 0.145) = 0.2122 == R_SEAT -> ZERO air gap, ZERO flat top stub!
+    for sx in (-1.0, 1.0):
+        add_cylinder(b2, (sx * 0.175, 0.168, 0.000), (sx * 0.175, 0.168, 0.009), 0.0180, 0.0175, segs=16, mat_idx=mat_brass)
+        add_cylinder(b2, (sx * 0.174, 0.167, 0.004), (sx * 0.171, 0.163, 0.042), 0.0156, 0.0160, segs=16, mat_idx=mat_brass)
+        f_leg = [
+            (sx * 0.172, 0.164, 0.036),
+            (sx * 0.160, 0.150, Z_RING),
+            (sx * 0.157, 0.146, Z_SEAT - 0.055),
+            (sx * 0.155, 0.145, Z_SEAT - 0.004),
+            (sx * 0.140, 0.132, Z_SEAT - 0.018),
+        ]
+        add_spline_tube(b2, f_leg, [0.0135, 0.0140, 0.0142, 0.0138, 0.0115], segs=12, substeps=3, mat_idx=mat_frame)
+        add_quad_sphere(b2, (sx * 0.158, 0.148, Z_RING), radius=(0.0172, 0.0172, 0.016), segs=14, rings=8, mat_idx=mat_frame)
+
+    # 5. Continuous sweeping outer bentwood rear-legs + horseshoe backrest arch passing EXACTLY through R_SEAT!
+    outer_hoop = [
+        (-0.172, -0.164, 0.036),
+        (-0.160, -0.150, Z_RING),
+        (-0.155, -0.145, Z_SEAT),
+        (-0.184, -0.194, 0.675),
+        (-0.164, -0.224, 0.805),
+        (-0.102, -0.240, 0.880),
+        (0.000, -0.246, 0.904),
+        (0.102, -0.240, 0.880),
+        (0.164, -0.224, 0.805),
+        (0.184, -0.194, 0.675),
+        (0.155, -0.145, Z_SEAT),
+        (0.160, -0.150, Z_RING),
+        (0.172, -0.164, 0.036),
+    ]
+    add_spline_tube(b2, outer_hoop, 0.0142, segs=14, substeps=3, mat_idx=mat_frame)
+    for sx in (-1.0, 1.0):
+        add_cylinder(b2, (sx * 0.175, -0.168, 0.000), (sx * 0.175, -0.168, 0.009), 0.0180, 0.0175, segs=16, mat_idx=mat_brass)
+        add_cylinder(b2, (sx * 0.174, -0.167, 0.004), (sx * 0.171, -0.163, 0.042), 0.0156, 0.0160, segs=16, mat_idx=mat_brass)
+        add_quad_sphere(b2, (sx * 0.158, -0.148, Z_RING), radius=(0.0172, 0.0172, 0.016), segs=14, rings=8, mat_idx=mat_frame)
+
+    # 6. Parametrically locked inner bentwood arch + lower cross-rail + tie-dowels + 360°-locked woven backrest shell
+    Z_BACK_BOT = 0.540
+
+    def _back_arch_xy(u):
+        ang = math.pi * 0.5 * (1.0 - u)
+        lx = 0.148 * math.cos(ang)
+        lz = 0.635 + 0.213 * math.sin(ang)
+        t_h = max(0.0, min(1.0, (lz - Z_SEAT) / (0.848 - Z_SEAT)))
+        ly = -0.152 - 0.084 * (t_h ** 0.90) - 0.014 * (1.0 - u * u)
+        return lx, ly, lz
+
+    inner_pts = [(-0.148, -0.152, Z_SEAT), (-0.148, -0.172, Z_BACK_BOT)]
+    for k in range(13):
+        u_k = -1.0 + 2.0 * (k / 12.0)
+        inner_pts.append(_back_arch_xy(u_k))
+    inner_pts.extend([(0.148, -0.172, Z_BACK_BOT), (0.148, -0.152, Z_SEAT)])
+    add_spline_tube(b2, inner_pts, 0.0118, segs=12, substeps=2, mat_idx=mat_frame)
+
+    rail_pts = [
+        (0.148 * u, -0.172 - 0.014 * (1.0 - u * u), Z_BACK_BOT)
+        for u in (-1.0, -0.6, -0.2, 0.2, 0.6, 1.0)
+    ]
+    add_spline_tube(b2, rail_pts, 0.0110, segs=12, substeps=2, mat_idx=mat_frame)
+
+    for sx in (-1.0, 1.0):
+        add_cylinder(b2, (sx * 0.180, -0.194, 0.675), (sx * 0.146, -0.194, 0.675), 0.008, 0.008, segs=10, mat_idx=mat_frame)
+
+    nu, nv = 16, 6
+    vt_g, vb_g = [], []
+    for iu in range(nu + 1):
+        u = -1.0 + 2.0 * (iu / nu)
+        top_x, top_y, top_z = _back_arch_xy(u)
+        bot_x = 0.148 * u
+        bot_y = -0.172 - 0.014 * (1.0 - u * u)
+        bot_z = Z_BACK_BOT
+        row_t, row_b = [], []
+        for iv in range(nv + 1):
+            v = iv / nv
+            lx = bot_x * (1.0 - v) + top_x * v
+            lz = bot_z * (1.0 - v) + top_z * v
+            ly = bot_y * (1.0 - v) + top_y * v - 0.006 * math.sin(math.pi * v) * (1.0 - u * u)
+            row_t.append(b2.verts.new((lx, ly + 0.0065, lz)))
+            row_b.append(b2.verts.new((lx, ly - 0.0065, lz)))
+        vt_g.append(row_t)
+        vb_g.append(row_b)
+
+    weave_faces = []
+    for iu in range(nu):
+        for iv in range(nv):
+            for q in (
+                (vt_g[iu][iv], vt_g[iu][iv + 1], vt_g[iu + 1][iv + 1], vt_g[iu + 1][iv]),
+                (vb_g[iu][iv], vb_g[iu + 1][iv], vb_g[iu + 1][iv + 1], vb_g[iu][iv + 1]),
+            ):
+                f = b2.faces.new(q)
+                f.material_index = mat_weave
+                weave_faces.append(f)
+    for iu in range(nu):
+        for q in (
+            (vt_g[iu][0], vt_g[iu + 1][0], vb_g[iu + 1][0], vb_g[iu][0]),
+            (vb_g[iu][nv], vb_g[iu + 1][nv], vt_g[iu + 1][nv], vt_g[iu][nv]),
+        ):
+            f = b2.faces.new(q)
+            f.material_index = mat_weave
+            weave_faces.append(f)
+    for iv in range(nv):
+        for q in (
+            (vt_g[0][iv], vb_g[0][iv], vb_g[0][iv + 1], vt_g[0][iv + 1]),
+            (vb_g[nu][iv], vt_g[nu][iv], vt_g[nu][iv + 1], vb_g[nu][iv + 1]),
+        ):
+            f = b2.faces.new(q)
+            f.material_index = mat_weave
+            weave_faces.append(f)
+    for f in weave_faces:
+        f.normal_update()
+    _apply_uv_rect_to_faces(b2, weave_faces)
+
+    xf = Matrix.Translation(Vector(center)) @ Matrix.Rotation(_resolve_yaw(facing_axis, yaw_rad), 4, "Z")
+    return _append_transformed_bmesh(bm, b2, xf)
+
+
+def add_parisian_bistro_table(
+    bm,
+    center,
+    *,
+    yaw_rad=0.0,
+    top_radius=0.326,
+    height=0.742,
+    mat_iron=0,
+    mat_marble=1,
+    mat_brass=2,
+):
+    """Structured quad-flow Parisian cast-iron, Carrara marble & stepped brass bistro table (`Z_min == center.z`).
+
+    Features:
+      - Turned 32-seg Victorian baluster pedestal column + 4 sweeping curved S-scroll legs + flush floor pads
+      - 4 under-table cast-iron spider mounting arms starting cleanly inside pedestal capital
+      - Concentric quad-ring marble slab (`z_top == center.z + height`) + zero-pole all-quad stepped brass rim
+    """
+    b2 = bmesh.new()
+    dz = max(0.55, float(height)) / 0.742
+    r_top = max(0.24, float(top_radius))
+    dr = r_top / 0.326
+
+    # 1. Turned cast-iron Victorian pedestal column (top embeds 4 mm inside marble underside -> zero coplanar face!)
+    ped_prof = [
+        (0.0, 0.024 * dz), (0.012, 0.024 * dz), (0.048, 0.024 * dz), (0.088, 0.028 * dz),
+        (0.098, 0.048 * dz), (0.094, 0.082 * dz), (0.072, 0.118 * dz), (0.050, 0.145 * dz),
+        (0.056, 0.162 * dz), (0.044, 0.180 * dz), (0.036, 0.205 * dz), (0.035, 0.345 * dz),
+        (0.042, 0.365 * dz), (0.048, 0.382 * dz), (0.042, 0.398 * dz), (0.033, 0.418 * dz),
+        (0.031, 0.565 * dz), (0.038, 0.595 * dz), (0.056, 0.635 * dz), (0.082, 0.675 * dz),
+        (0.104, 0.698 * dz), (0.104, 0.720 * dz), (0.058, 0.720 * dz), (0.014, 0.720 * dz), (0.0, 0.720 * dz),
+    ]
+    add_revolved_profile(b2, ped_prof, segs=32, center=(0.0, 0.0, 0.0), mat_idx=mat_iron, cap_poles=False)
+
+    # 2. 4 sweeping curved S-scroll legs + flush floor pads at Z = 0.000 + knee finials
+    foot_prof = [
+        (0.0, 0.000), (0.012, 0.000), (0.024, 0.000), (0.032, 0.000), (0.032, 0.012),
+        (0.029, 0.024), (0.022, 0.030), (0.010, 0.031), (0.0, 0.031),
+    ]
+    for k in range(4):
+        ang = k * (math.pi * 0.5) + math.pi * 0.25
+        ca, sa = math.cos(ang), math.sin(ang)
+        leg_pts = [
+            (0.052 * ca, 0.052 * sa, 0.132 * dz),
+            (0.118 * ca, 0.118 * sa, 0.148 * dz),
+            (0.198 * ca, 0.198 * sa, 0.098 * dz),
+            (0.278 * ca, 0.278 * sa, 0.024),
+        ]
+        add_spline_tube(b2, leg_pts, [0.020, 0.0175, 0.0155, 0.014], segs=12, substeps=3, mat_idx=mat_iron)
+        add_revolved_profile(b2, foot_prof, segs=16, center=(0.285 * ca, 0.285 * sa, 0.0), mat_idx=mat_iron, cap_poles=False)
+        add_quad_sphere(b2, (0.125 * ca, 0.125 * sa, 0.168 * dz), radius=0.020, segs=16, rings=8, mat_idx=mat_iron)
+
+    # 3. 4 radial under-table spider mounting arms (embed 4 mm into marble underside -> zero coplanar back-to-back!)
+    for k in range(4):
+        ang_s = k * (math.pi * 0.5)
+        cs, ss = math.cos(ang_s), math.sin(ang_s)
+        add_quad_grid_box(
+            b2, (0.150 * dr * cs, 0.150 * dr * ss, 0.708 * dz), (0.180 * dr, 0.036, 0.016),
+            segs=(6, 2, 2), radius=0.003, mat_idx=mat_iron, rot_euler=(0.0, 0.0, ang_s),
+        )
+
+    # 4. Concentric quad-ring Carrara marble slab (`z_top == height`)
+    marble_prof = [
+        (0.0, 0.7120 * dz), (0.025 * dr, 0.7120 * dz), (0.115 * dr, 0.7120 * dz), (0.215 * dr, 0.7120 * dz),
+        (0.312 * dr, 0.7120 * dz), (r_top, 0.7150 * dz), (r_top + 0.001, 0.7385 * dz), (r_top - 0.004, height),
+        (0.260 * dr, height), (0.195 * dr, height), (0.130 * dr, height), (0.065 * dr, height),
+        (0.018 * dr, height), (0.0, height),
+    ]
+    add_revolved_profile(b2, marble_prof, segs=32, center=(0.0, 0.0, 0.0), mat_idx=mat_marble, cap_poles=False)
+
+    # 5. Zero-pole all-quad stepped brass gallery edge rim wrapping the marble perimeter
+    r_in = r_top - 0.003
+    rim_prof = [
+        (r_in, 0.7085 * dz), (r_in + 0.013, 0.7085 * dz), (r_in + 0.019, 0.7130 * dz), (r_in + 0.0205, 0.7220 * dz),
+        (r_in + 0.018, 0.7265 * dz), (r_in + 0.0205, 0.7310 * dz), (r_in + 0.0195, 0.7405 * dz), (r_in + 0.015, 0.7448 * dz),
+        (r_in + 0.008, 0.7452 * dz), (r_in + 0.002, 0.7425 * dz), (r_in + 0.001, 0.7380 * dz), (r_in + 0.001, 0.7140 * dz),
+    ]
+    segs_rim = 32
+    n_p = len(rim_prof)
+    vr = []
+    for i in range(segs_rim):
+        ang = 2.0 * math.pi * i / segs_rim
+        ca, sa = math.cos(ang), math.sin(ang)
+        vr.append([b2.verts.new((r * ca, r * sa, z)) for r, z in rim_prof])
+    rim_faces = []
+    for i in range(segs_rim):
+        inxt = (i + 1) % segs_rim
+        for p in range(n_p):
+            pn = (p + 1) % n_p
+            f = b2.faces.new((vr[i][p], vr[inxt][p], vr[inxt][pn], vr[i][pn]))
+            f.material_index = mat_brass
+            f.normal_update()
+            rim_faces.append(f)
+    _apply_uv_rect_to_faces(b2, rim_faces)
+
+    xf = Matrix.Translation(Vector(center)) @ Matrix.Rotation(float(yaw_rad), 4, "Z")
+    return _append_transformed_bmesh(bm, b2, xf)
+
+
+def add_swivel_barstool(
+    bm,
+    center,
+    *,
+    facing_axis="+Y",
+    yaw_rad=None,
+    mat_brass=0,
+    mat_leather=1,
+):
+    """Sculpted brass & leather swivel barstool (`Z_min == center.z`, faces `facing_axis`, backrest at `-Y`).
+
+    Engineering guarantees:
+      - Turned brass trumpet pedestal resting EXACTLY FLUSH at `z_floor + 0.0000 m`.
+      - Seamless 32-seg analytical torus footrest ring physically connected via 4 radial spokes anchored
+        inside a central turned brass collar hub (`r_in = 0.024 m`, zero non-manifold center welds & zero overhang).
+      - Domed plush leather seat cushion + brass perimeter collar + twin curved brass backrest arms
+        bolted flush into beveled rear mounting flanges + sculpted lofted kidney lumbar backrest.
+    """
+    b2 = bmesh.new()
+
+    # 1. Turned brass trumpet pedestal base resting flush at Z = 0.000
+    stool_base_prof = [
+        (0.0, 0.000), (0.080, 0.000), (0.160, 0.000), (0.215, 0.000), (0.215, 0.014),
+        (0.190, 0.028), (0.130, 0.056), (0.054, 0.095), (0.038, 0.125),
+        (0.033, 0.695), (0.058, 0.710), (0.095, 0.722), (0.045, 0.722), (0.0, 0.722),
+    ]
+    add_revolved_profile(b2, stool_base_prof, segs=24, center=(0.0, 0.0, 0.0), mat_idx=mat_brass, cap_poles=False)
+
+    # 2. Seamless analytical torus footrest ring + central collar hub + 4 radial spokes (r_in=0.024 -> zero center weld)
+    z_ring = 0.255
+    add_torus_ring(b2, (0.0, 0.0, z_ring), 0.175, 0.0115, major_segs=32, minor_segs=14, mat_idx=mat_brass)
+    add_cylinder(b2, (0.0, 0.0, z_ring - 0.022), (0.0, 0.0, z_ring + 0.022), 0.044, 0.044, segs=18, mat_idx=mat_brass)
+    for k in range(4):
+        ang = k * (math.pi * 0.5) + math.pi * 0.25
+        p_in = (0.024 * math.cos(ang), 0.024 * math.sin(ang), z_ring)
+        p_out = (0.174 * math.cos(ang), 0.174 * math.sin(ang), z_ring)
+        add_cylinder(b2, p_in, p_out, 0.009, 0.0085, segs=12, mat_idx=mat_brass)
+
+    # 3. Domed plush leather seat cushion + brass perimeter trim collar
+    seat_prof = [
+        (0.0, 0.000), (0.080, 0.000), (0.165, 0.000), (0.194, 0.012), (0.204, 0.036),
+        (0.202, 0.068), (0.184, 0.095), (0.145, 0.108), (0.085, 0.114), (0.015, 0.116), (0.0, 0.1165),
+    ]
+    add_revolved_profile(b2, seat_prof, segs=28, center=(0.0, 0.0, 0.715), mat_idx=mat_leather, cap_poles=False)
+    add_torus_ring(b2, (0.0, 0.0, 0.728), 0.194, 0.008, major_segs=28, minor_segs=10, mat_idx=mat_brass)
+
+    # 4. Curved upholstered backrest on -Y side (sitter faces +Y) w/ twin brass arms & beveled mounting flanges
+    for sx in (-0.115, 0.115):
+        arm = [
+            (sx * 0.72, -0.075, 0.716),
+            (sx, -0.190, 0.732),
+            (sx, -0.214, 0.840),
+            (sx, -0.204, 0.955),
+        ]
+        add_spline_tube(b2, arm, 0.0095, segs=12, substeps=3, mat_idx=mat_brass)
+        ang_b = math.asin(sx / 0.215)
+        add_box(
+            b2, (sx, -0.203, 0.955), (0.044, 0.018, 0.068), mat_idx=mat_brass,
+            rot_euler=(0.0, 0.0, ang_b), bevel=0.004,
+        )
+
+    b_rings = []
+    for k in range(13):
+        u = -1.0 + 2.0 * (k / 12.0)
+        ang = u * 0.88
+        bx = 0.215 * math.sin(ang)
+        by = -0.215 * math.cos(ang)
+        rad = Vector((math.sin(ang), -math.cos(ang), 0.0))
+        ring = []
+        for j in range(12):
+            th = 2.0 * math.pi * j / 12
+            ring.append(Vector((bx, by, 0.955)) + rad * (0.028 * math.cos(th)) + Vector((0.0, 0.0, 0.072 * math.sin(th))))
+        b_rings.append(ring)
+    add_lofted_tube(
+        b2,
+        b_rings,
+        Vector((-0.180, -0.132, 0.955)),
+        Vector((0.180, -0.132, 0.955)),
+        mat_idx=mat_leather,
+    )
+
+    xf = Matrix.Translation(Vector(center)) @ Matrix.Rotation(_resolve_yaw(facing_axis, yaw_rad), 4, "Z")
+    return _append_transformed_bmesh(bm, b2, xf)
+
+
 def add_torus_ring(bm, center, major_r, minor_r, major_segs=36, minor_segs=14,
                    axis=(0, 0, 1), mat_idx=0):
     """Zero-twist analytical torus ring aligned to `axis`."""
@@ -648,43 +1234,99 @@ def add_quad_sphere(bm, center, radius=0.5, segs=24, rings=12, scale=(1, 1, 1), 
     return [v for rg in v_rings for v in rg]
 
 
-def add_mitered_frame(bm, center, width, height, bar_w=0.055, bar_d=0.038,
-                      facing_axis="+Y", mat_idx=0):
-    """Build a single-manifold 45-deg mitered picture/mirror frame centered on `center`."""
+def _facing_basis(facing_axis="+Y"):
+    """Return a right-handed 3x3 rotation matrix mapping local (+X=right, +Y=up/+Z, +Z=outward normal)."""
+    if facing_axis == "+Z":
+        return Matrix.Identity(3)
+    if facing_axis == "-Z":
+        return Matrix.Rotation(math.pi, 3, "X")
+    normal_map = {
+        "+Y": Vector((0.0, 1.0, 0.0)),
+        "-Y": Vector((0.0, -1.0, 0.0)),
+        "+X": Vector((1.0, 0.0, 0.0)),
+        "-X": Vector((-1.0, 0.0, 0.0)),
+    }
+    n_ax = normal_map.get(facing_axis, Vector((0.0, 1.0, 0.0)))
+    v_ax = Vector((0.0, 0.0, 1.0))  # Always keep height upright along world +Z
+    u_ax = v_ax.cross(n_ax)         # Viewer-right (u x v == n, det == +1)
+    return Matrix((u_ax, v_ax, n_ax)).transposed()
+
+
+def add_mitered_frame(
+    bm,
+    center,
+    width,
+    height,
+    bar_w=0.055,
+    bar_d=0.038,
+    facing_axis="+Y",
+    mat_idx=0,
+    *,
+    front_inset=0.0,
+    step_depth=0.0,
+):
+    """Build a single-manifold 45-deg mitered picture/mirror frame centered on `center`.
+
+    Pass `front_inset > 0` and `step_depth > 0` (e.g. `front_inset=0.007, step_depth=0.009`)
+    for a stepped beveled museum molding profile; default `0.0` preserves a clean flat frame.
+    """
     hw, hh = 0.5 * width, 0.5 * height
     iw, ih = max(0.02, hw - bar_w), max(0.02, hh - bar_w)
     hd = 0.5 * bar_d
-    # Local XY frame facing +Z, rotated afterward to match facing_axis
-    outer_f = [(-hw, -hh, hd), (hw, -hh, hd), (hw, hh, hd), (-hw, hh, hd)]
-    outer_b = [(-hw, -hh, -hd), (hw, -hh, -hd), (hw, hh, -hd), (-hw, hh, -hd)]
-    inner_f = [(-iw, -ih, hd), (iw, -ih, hd), (iw, ih, hd), (-iw, ih, hd)]
-    inner_b = [(-iw, -ih, -hd), (iw, -ih, -hd), (iw, ih, -hd), (-iw, ih, -hd)]
 
-    axis_map = {
-        "+Y": Matrix.Rotation(-0.5 * math.pi, 3, "X"),
-        "-Y": Matrix.Rotation(0.5 * math.pi, 3, "X"),
-        "+X": Matrix.Rotation(0.5 * math.pi, 3, "Y"),
-        "-X": Matrix.Rotation(-0.5 * math.pi, 3, "Y"),
-        "+Z": Matrix.Identity(3),
-    }
-    rot = axis_map.get(facing_axis, Matrix.Rotation(-0.5 * math.pi, 3, "X"))
+    rot = _facing_basis(facing_axis)
     c = Vector(center)
 
-    def _mk(pts):
-        return [bm.verts.new((rot @ Vector(p)) + c) for p in pts]
+    bf = min(max(0.0, float(front_inset)), bar_w * 0.35)
+    sd = min(max(0.0, float(step_depth)), bar_d * 0.45)
 
-    vo_f, vo_b, vi_f, vi_b = _mk(outer_f), _mk(outer_b), _mk(inner_f), _mk(inner_b)
     created = []
-    for k in range(4):
-        kn = (k + 1) % 4
-        created.append(bm.faces.new([vo_f[k], vo_f[kn], vi_f[kn], vi_f[k]]))
-        created.append(bm.faces.new([vi_b[k], vi_b[kn], vo_b[kn], vo_b[k]]))
-        created.append(bm.faces.new([vo_b[k], vo_b[kn], vo_f[kn], vo_f[k]]))
-        created.append(bm.faces.new([vi_f[k], vi_f[kn], vi_b[kn], vi_b[k]]))
+    if bf > 1e-6 or sd > 1e-6:
+        signs = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        prof_specs = [
+            (hw, hh, -hd),
+            (hw, hh, hd - sd),
+            (hw - bf, hh - bf, hd),
+            (iw + bf, ih + bf, hd),
+            (iw, ih, hd - sd),
+            (iw, ih, -hd),
+        ]
+        rings = [
+            [bm.verts.new((rot @ Vector((sx * hx, sy * hy, pz))) + c) for sx, sy in signs]
+            for hx, hy, pz in prof_specs
+        ]
+        n_p = len(rings)
+        for p in range(n_p):
+            pn = (p + 1) % n_p
+            for k in range(4):
+                kn = (k + 1) % 4
+                created.append(bm.faces.new([rings[p][k], rings[p][kn], rings[pn][kn], rings[pn][k]]))
+        out_verts = [v for rg in rings for v in rg]
+    else:
+        outer_f = [(-hw, -hh, hd), (hw, -hh, hd), (hw, hh, hd), (-hw, hh, hd)]
+        outer_b = [(-hw, -hh, -hd), (hw, -hh, -hd), (hw, hh, -hd), (-hw, hh, -hd)]
+        inner_f = [(-iw, -ih, hd), (iw, -ih, hd), (iw, ih, hd), (-iw, ih, hd)]
+        inner_b = [(-iw, -ih, -hd), (iw, -ih, -hd), (iw, ih, -hd), (-iw, ih, -hd)]
+
+        def _mk(pts):
+            return [bm.verts.new((rot @ Vector(p)) + c) for p in pts]
+
+        vo_f, vo_b, vi_f, vi_b = _mk(outer_f), _mk(outer_b), _mk(inner_f), _mk(inner_b)
+        for k in range(4):
+            kn = (k + 1) % 4
+            created.append(bm.faces.new([vo_f[k], vo_f[kn], vi_f[kn], vi_f[k]]))
+            created.append(bm.faces.new([vi_b[k], vi_b[kn], vo_b[kn], vo_b[k]]))
+            created.append(bm.faces.new([vo_b[k], vo_b[kn], vo_f[kn], vo_f[k]]))
+            created.append(bm.faces.new([vi_f[k], vi_f[kn], vi_b[kn], vi_b[k]]))
+        out_verts = vo_f + vo_b + vi_f + vi_b
+
+    if _island_signed_volume(bm.verts, created) < -1e-11:
+        bmesh.ops.reverse_faces(bm, faces=created)
     for f in created:
         f.material_index = mat_idx
+        f.normal_update()
     _apply_uv_rect_to_faces(bm, created)
-    return vo_f + vo_b + vi_f + vi_b
+    return out_verts
 
 
 def add_uv_mapped_sign_plate(bm, center, width, height, thickness=0.015, facing_axis="+Y",
@@ -692,14 +1334,7 @@ def add_uv_mapped_sign_plate(bm, center, width, height, thickness=0.015, facing_
                              graphic_uv_name="GraphicUV"):
     """Build a crisp Dual-UV plate with `(u0,v0,u1,v1)` mapped cleanly onto `GraphicUV`."""
     hw, hh, hd = 0.5 * width, 0.5 * height, 0.5 * thickness
-    axis_map = {
-        "+Y": Matrix.Rotation(-0.5 * math.pi, 3, "X"),
-        "-Y": Matrix.Rotation(0.5 * math.pi, 3, "X"),
-        "+X": Matrix.Rotation(0.5 * math.pi, 3, "Y"),
-        "-X": Matrix.Rotation(-0.5 * math.pi, 3, "Y"),
-        "+Z": Matrix.Identity(3),
-    }
-    rot = axis_map.get(facing_axis, Matrix.Rotation(-0.5 * math.pi, 3, "X"))
+    rot = _facing_basis(facing_axis)
     c = Vector(center)
     f_pts = [(-hw, -hh, hd), (hw, -hh, hd), (hw, hh, hd), (-hw, hh, hd)]
     b_pts = [(-hw, -hh, -hd), (hw, -hh, -hd), (hw, hh, -hd), (-hw, hh, -hd)]

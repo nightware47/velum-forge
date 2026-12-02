@@ -130,8 +130,10 @@ def set_review_config(
     strict_ten: bool | None = None,
     focus_notes: str | None = None,
     high_poly_uncapped: bool | None = None,
+    allow_web_research: bool | None = None,
+    reference_urls: list[str] | str | None = None,
 ) -> dict[str, Any]:
-    """Update and persist `review_loop` (locked 10.0/10 target) & optional `high_poly_uncapped` in `asset_spec.json`."""
+    """Update and persist `review_loop` (locked 10.0/10 target) & opt-in asset flags in `asset_spec.json`."""
     ad = Path(asset_dir).resolve()
     ad.mkdir(parents=True, exist_ok=True)
     spec_path = ad / "asset_spec.json"
@@ -148,6 +150,8 @@ def set_review_config(
             "qa_profile": "roblox",
             "high_poly_uncapped": False,
             "qa_max_tris": 300000,
+            "allow_web_research": False,
+            "reference_urls": [],
             "ortho_blueprint_grid": False,
             "references": [],
         }
@@ -169,6 +173,26 @@ def set_review_config(
     # Always keep target locked at 10.0 / 10 regardless of caller override
     cfg["target_score"] = 10.0
     cfg["strict_ten"] = True
+
+    if reference_urls is not None:
+        import re as _re
+
+        raw_items = _re.split(r"[\r\n,]+", reference_urls) if isinstance(reference_urls, str) else [
+            line for item in reference_urls if item is not None for line in _re.split(r"[\r\n]+", str(item))
+        ]
+        clean_urls: list[str] = []
+        seen_u: set[str] = set()
+        for it in raw_items:
+            u = it.strip()
+            if u and u.lower() not in seen_u:
+                seen_u.add(u.lower())
+                clean_urls.append(u)
+        spec["reference_urls"] = clean_urls
+        if clean_urls and allow_web_research is None:
+            spec["allow_web_research"] = True
+
+    if allow_web_research is not None:
+        spec["allow_web_research"] = bool(allow_web_research)
 
     if high_poly_uncapped is not None:
         hp = bool(high_poly_uncapped)
@@ -785,6 +809,26 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
         if hp_on
         else ""
     )
+    ref_urls = list(spec.get("reference_urls") or [])
+    web_on = bool(spec.get("allow_web_research", False) or ref_urls)
+    web_note = (
+        "- **Web & Location Research (`ON`):** Verify umbrellas, awnings, signage, rooftop HVAC, and interior fixtures against "
+        + (", ".join(f"`{u}`" for u in ref_urls) if ref_urls else "official site / Google Maps Street View")
+        + " via web search and stage any newly discovered photo angles with `vforge add-ref`.\n"
+        if web_on
+        else ""
+    )
+    is_arch = str(spec.get("kind") or "") in ("building", "arch")
+    macro_gate = (
+        "- **Mandatory Macro Close-Up Craft Gate (Before Approving `10.0 / 10`):** Render and visually inspect close-up macro views of: "
+        "(1) **patio/bistro chairs, couches/banquettes & balcony seating** (use `vflib.quadflow.add_parisian_bistro_chair`, `add_parisian_bistro_table`, `add_swivel_barstool`, `add_channel_tufted_banquette` — verify `hypot(leg_x, leg_y) == R_seat` with curved legs entering the seat hoop cleanly, ZERO floating seat-to-leg air gaps, ZERO flat chopped top stubs, ZERO blocky brick couches or stick-wire frames, and NEVER merged into wall/window meshes), "
+        "(2) **window/door wall reveals** (zero see-through wall holes between jambs/sills/headers and masonry piers), "
+        "(3) **every light/lamp** (glowing bulb/lens/flame MUST be a separate mesh object tagged `sc_role=\"neon\"` for Roblox `Neon`, and canopies/downlights/sconces MUST mount flush with zero ceiling or wall clipping), "
+        "(4) **barstool, footrail & bistro chair joints** (4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges, 360°-locked woven seats/backs, downward-pitched awnings, zero negative datum sinking, zero prop-to-prop clipping), and "
+        "(5) **3D stepped framed paintings** (`add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic fine-art prints).\n"
+        if is_arch
+        else "- **Mandatory Close-Up Inspection:** Inspect macro close-ups of joints, thin walls, separate emissive bulb meshes (`sc_role=\"neon\"` on any lights), grounding (`Z=0.0000 m`), and seams before approving `10.0 / 10`.\n"
+    )
 
     if not iters:
         next_it = 1
@@ -792,10 +836,10 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
             f"Run **Iteration 1 Honest Review** on **{title}** (`{ad}`):\n\n"
             f"1. Visually inspect every rendered image in `{ad / 'renders'}` (especially `ref_comparison.png`, `qa_contact_material.png`, and `qa_contact_diagnostic.png`) directly against all reference photos in `{ad / 'references'}`.\n"
             f"2. Check `qa_report.json` for any floating parts, z-fighting, UV overlaps, inverted normals, or tri budget violations.\n"
-            f"3. Give an **honest 0.0-10.0 rating** (no grade inflation — call out primitive blobs, missing trim, clipping, signage issues, or flat materials explicitly).\n"
+            f"3. Give an **honest 0.0-10.0 rating** (no grade inflation — call out primitive blobs, boxy couches, wall holes, ceiling-clipped lights, merged furniture, disconnected joints, clipping, signage issues, or flat materials explicitly).\n"
             f"4. Log the review with:\n"
             f"   `vforge review log \"{ad}\" --score <X.X> --summary \"...\" --strength \"...\" --defect \"Category|major|Defect description|Exact fix\"`\n"
-            f"5. Fix every defect and keep iterating until **Honest Rating == 10.0 / 10** and **QA = PASS (0 Errors, 0 Warnings)**.{strict_rule}{hp_critic_note}"
+            f"5. Fix every defect and keep iterating until **Honest Rating == 10.0 / 10** and **QA = PASS (0 Errors, 0 Warnings)**.{strict_rule}{hp_critic_note}{web_note}{macro_gate}"
         )
 
     last = iters[-1]
@@ -821,12 +865,12 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
         f"- **Previous Honest Rating:** `{float(last['honest_rating']):.1f} / 10` (Iteration {last['iteration']})\n"
         f"- **Target Honest Rating:** `{target:.1f} / 10` (Strict — Do Not Proceed Below `10.0 / 10`)\n"
         f"- **Archived Previous Renders:** `{last.get('snapshot_dir', ad / 'reviews')}`\n"
-        f"{focus}{strict_rule}{hp_critic_note}\n"
+        f"{focus}{strict_rule}{hp_critic_note}{web_note}{macro_gate}\n"
         f"**Mandatory Defects to Fix in Iteration {next_it}:**\n{defect_lines}\n"
         f"{qa_lines}\n"
         f"**Verification & Logging Steps After Rebuilding:**\n"
         f"1. Re-run `vforge qa \"{ad / f'build_{slug}.py'}\" {qa_flags}`.\n"
-        f"2. Visually inspect all updated renders + `renders/ref_comparison.png` against every reference photo.\n"
+        f"2. Visually inspect all updated renders + `renders/ref_comparison.png` + close-up macro views against every reference photo.\n"
         f"3. Write an honest Iteration {next_it} Review (stating score delta vs `{float(last['honest_rating']):.1f}/10`, what improved, and any remaining defects) and log it via:\n"
         f"   `vforge review log \"{ad}\" --score <X.X> --summary \"...\" --strength \"...\" --defect \"Category|severity|Description|Fix\"`\n"
         f"4. NEVER proceed to Stage 5 baking below `10.0 / 10` — keep iterating until **Honest Rating == 10.0 / 10**, `0` unresolved defects, and **QA PASS (0 Errors, 0 Warnings)**."

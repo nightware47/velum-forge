@@ -68,6 +68,7 @@ def build_agent_handoff_prompt(
     *,
     rate_to_ten: bool | None = None,
     high_poly: bool | None = None,
+    web_research: bool | None = None,
 ) -> str:
     """Build a crystal-clear, copy-paste-ready prompt for Antigravity, Cursor, Claude Code, or Codex."""
     spec_file = asset_dir / "asset_spec.json"
@@ -79,6 +80,8 @@ def build_agent_handoff_prompt(
     length_m = spec.get("target_length_m", 1.2)
     is_arch = kind in ("building", "arch")
     hp_on = bool(spec.get("high_poly_uncapped", False)) if high_poly is None else bool(high_poly)
+    ref_urls = list(spec.get("reference_urls") or [])
+    web_on = bool(spec.get("allow_web_research", False) or ref_urls) if web_research is None else bool(web_research)
     qa_profile = "game" if hp_on else spec.get("qa_profile", "game" if is_arch else "roblox")
     bake_res = int(spec.get("bake_res", 2048))
     refs = spec.get("references", [])
@@ -109,6 +112,23 @@ def build_agent_handoff_prompt(
     ref_lines = "\n".join(_fmt_ref(r) for r in refs) or (
         "  - (No reference images attached — research real-world dimensions & proportions first)"
     )
+
+    if web_on:
+        url_lines = (
+            "\n".join(f"     - `{u}`" for u in ref_urls)
+            if ref_urls
+            else "     - *(No fixed URL supplied — search Google Maps / Street View, official website & spec photos for this subject)*"
+        )
+        web_section = (
+            "   - **[WEB & LOCATION RESEARCH: ON]** — Use web search / browser tools before modeling to inspect the real-world building, site, or product:\n"
+            f"{url_lines}\n"
+            "     - Verify exact real-world dimensions, frontage/story heights, umbrella & awning styles/colors/branding, patio & interior seating, signage typography, lighting fixtures, rooftop/aerial HVAC & parapets, and adjacent street context.\n"
+            "     - Save any additional verified photo angles into `<asset_dir>/references/` via `vforge add-ref` (so `vforge qa` checks them in `ref_comparison.png`), and when building interior wall art use `image-generator` (when available) for crisp museum-grade fine-art prints rather than flat vector cartoons."
+        )
+    else:
+        web_section = (
+            "   - *(Web & Location Research is OFF by default. Pass `--web-research` / `--ref-url \"<Google Maps or Website URL>\"` or toggle `Allow Web & Street-View Research` in Studio UI to authorize online verification of real-world dimensions, Street View, umbrellas, awnings & interiors.)*"
+        )
 
     if persp_refs and not ortho_refs:
         ref_strategy = (
@@ -156,6 +176,17 @@ def build_agent_handoff_prompt(
             "   - *(High-Poly Uncapped Mode is OFF by default. Pass `--high-poly`, toggle `High-Poly Photorealistic Mode` in Studio UI, or explicitly request High-Poly Uncapped Mode in your prompt to remove the 300k/20k tri caps and enforce News Cafe ArchViz high-poly segment floors.)*"
         )
 
+    arch_craft_rules = (
+        "\n   - **Mandatory Architectural Craft, Lighting & Separation Rules (Non-Negotiable):**\n"
+        "     - **Patio/Bistro Chairs, Tables, Barstools & Banquettes (Canonical `vflib.quadflow` Primitives — ZERO Floating Legs or Boxy Bricks):** Use `vflib.quadflow.add_parisian_bistro_chair(...)`, `add_parisian_bistro_table(...)`, `add_swivel_barstool(...)`, and `add_channel_tufted_banquette(...)` / `add_lofted_tube(...)` as your canonical hospitality furniture helpers. When building any custom chair/seating, **mathematically lock leg-to-seat-hoop contact (`hypot(leg_x, leg_y) == R_seat`)** so all 4 curved legs sweep cleanly INTO the underside of the seat hoop & tuck inward (ZERO floating air gaps between legs and seat rim, ZERO flat chopped top stubs, circular stretcher ring penetrating legs directly with turned collars), give secondary/balcony chairs smooth Catmull-Rom frames + lofted cushions (never kinked stick-wire + bricks), and NEVER build couches out of raw `add_quad_grid_box` bricks.\n"
+        "     - **Never Merge Movable Furniture Into Walls/Windows:** Keep EVERY chair, balcony lounge seat, couch, stool, table, and movable planter as its own separate linked furniture instance in a furniture collection — NEVER join seating into structural wall or window meshes.\n"
+        "     - **Zero Wall / Window-Reveal Holes:** Every window/doorway jamb, header, and sill MUST physically seal/overlap adjacent solid masonry piers and lintels (`>= 2–3 cm` overlap on all 4 sides — zero see-through air gaps).\n"
+        "     - **Separate Emissive Bulb Object (`sc_role=\"neon\"`) & Zero Ceiling/Wall Clipping on EVERY Light/Lamp:** Every pendant, chandelier, wall sconce, picture light, recessed ceiling LED, lantern, candle flame, or streetlamp MUST keep its glowing bulb/lens/flame as a **separate mesh object** (`<Fixture>_Bulb`, `sc_role = \"neon\"`) distinct from its housing so Roblox Studio can assign `Enum.Material.Neon` independently — and mount canopies/bezels/backplates flush (`+0.000 m`) against the ceiling underside or wall face (NEVER clipping upward through the ceiling slab!).\n"
+        "     - **3D Stepped Framed Art, Connected Joints & Zero Sinking/Clipping:** Build framed art with stepped `vflib.quadflow.add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic art prints (never flat stick cartoons); lock 4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges, 360°-locked woven chair backs, and downward-pitched awnings; verify `0` sinking / `0` prop clipping via `vflib.integrity.audit_grounding_and_clearances(...)`."
+        if is_arch
+        else "\n   - **Lighting & Part Separation Rule:** If the asset includes any light source, lamp, beacon, or emissive lens, keep the glowing bulb/lens as its own separate mesh object (`sc_role = \"neon\"`) flush-mounted with zero clipping."
+    )
+
     qa_flags = f"--profile {qa_profile}"
     if hp_on:
         qa_flags += " --high-poly --max-tris 0"
@@ -167,13 +198,19 @@ def build_agent_handoff_prompt(
     if review_cfg["enabled"]:
         qa_flags += " --snapshot-iteration"
 
+    macro_inspect_line = (
+        "   - **Mandatory Close-Up Macro Inspection:** Before finishing or rating `10.0 / 10`, render and visually inspect close-up macro views of: (1) barstool & footrail joints, (2) bistro/balcony chair & table joints, (3) couch/banquette + 3D framed art, (4) ceiling/wall light mount flushness + separate bulb mesh, and (5) window-to-wall reveal seams (zero wall holes)!"
+        if is_arch
+        else "   - Visually inspect `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, and `renders/ref_comparison.png` (plus macro close-ups of joints/hardware/bulbs)!"
+    )
+
     if review_cfg["enabled"]:
         focus_line = f"\n   - Critic Focus Notes: {review_cfg['focus_notes']}" if review_cfg.get("focus_notes") else ""
         qa_warn_req = " and `0` Warnings" if review_cfg["require_zero_qa_warnings"] else ""
         review_section = (
             f"5. **Optional Iterative Critic & Honest Rating Loop (`ENABLED` — Strict Target `10.0 / 10`, Never Proceed Below `10/10`):**\n"
-            f"   - After inspecting ALL rendered views (`renders/ref_comparison.png`, `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, and individual `renders/refcam_*.png`) against every reference photo + `qa_report.json`:\n"
-            f"   - Write a brutally honest **Iteration N Review — Honest Rating: X.X / 10** (NO grade inflation — explicitly list strengths AND categorized defects such as primitive foliage blobs, faceted low-segment props, buried windows, clipping umbrellas/props, blurry signage, floating parts, or UV overlaps).{focus_line}\n"
+            f"   - After inspecting ALL rendered views (`renders/ref_comparison.png`, `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, individual `renders/refcam_*.png`, and close-up macro views) against every reference photo + `qa_report.json`:\n"
+            f"   - Write a brutally honest **Iteration N Review — Honest Rating: X.X / 10** (NO grade inflation — explicitly list strengths AND categorized defects such as boxy couches, wall holes, ceiling-clipped lights, merged furniture, disconnected joints, primitive foliage blobs, faceted low-segment props, buried windows, clipping umbrellas/props, blurry signage, floating parts, or UV overlaps).{focus_line}\n"
             f"   - **Strict Always-10/10 Rule:** Rate yourself honestly from `0` to `10` until the outcome genuinely becomes a `10 out of 10`. It should look brilliant. Do not rush, do not fake or inflate the rating, and **NEVER stop, approve, or proceed to Stage 5 baking below `10.0 / 10`** (even `9.0`, `9.5`, or `9.6` must keep iterating!).\n"
             f"   - Persist every iteration review so Velum Forge tracks progression & builds `reviews/iteration_progression.png`:\n"
             f"     `vforge review log \"{asset_dir}\" --score <X.X> --summary \"...\" --strength \"...\" --defect \"Category|major|Defect|Exact fix\"`\n"
@@ -196,15 +233,17 @@ def build_agent_handoff_prompt(
         f"   - User Description: {prompt}\n"
         f"   - Extracted Reference Palette: {', '.join(pal)}\n"
         f"   - Reference Images (visually inspect EVERY image before modeling!):\n{ref_lines}\n"
-        f"{ref_strategy}\n\n"
+        f"{ref_strategy}\n"
+        f"{web_section}\n\n"
         f"2. **Read Velum Forge Skills & Guardrails (`{REPO_ROOT}`):**\n"
         f"   - Activate `velum-3d-workflow`, {extra_skill}`velum-cad-brep`, `velum-organic-species`, and `velum-pbr-bake-lods`.\n"
         f"   - Engine imports: `sys.path.insert(0, r\"{BLENDER_ENGINE_DIR}\")` -> `from vflib import core, mats, gameready, integrity, bake, lod, export, quadflow, refs`.\n\n"
         f"3. **Author Bespoke Geometry & Shaders (`build_{slug}.py` + `bake_lod_variants.py`):**\n"
-        f"   - {budget_rule}\n\n"
+        f"   - {budget_rule}{arch_craft_rules}\n\n"
         f"4. **Verify 10-View QA + Multi-Angle Side-by-Side Reference Comparison (`PASS` 0 Errors, 0 Warnings):**\n"
         f"   - Run: `vforge qa \"{asset_dir / f'build_{slug}.py'}\" {qa_flags}`\n"
-        f"   - Visually inspect `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, and `renders/ref_comparison.png`!\n\n"
+        f"   - Visually inspect `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, and `renders/ref_comparison.png`!\n"
+        f"{macro_inspect_line}\n\n"
         f"{review_section}"
     )
 
@@ -218,6 +257,8 @@ def generate_parametric_scripts(
     prompt: str,
     length_m: float,
     references: list[dict[str, Any]],
+    reference_urls: list[str] | str | None = None,
+    allow_web_research: bool = False,
     profile: str = "auto",
     bake_res: int = 2048,
     ortho_blueprint_grid: bool = False,
@@ -244,6 +285,8 @@ def generate_parametric_scripts(
         rate_to_ten=rate_to_ten,
         high_poly_uncapped=hp_on,
         references=references,
+        reference_urls=reference_urls,
+        allow_web_research=allow_web_research,
         ortho_blueprint_grid=ortho_blueprint_grid,
         review_loop=review_loop,
     )
@@ -544,6 +587,7 @@ Z_FLOOR_INT = Z_SW + 0.025
 W_EXT = {width_m:.4f}
 D_EXT = {depth_m:.4f}
 H_EXT = {height_m:.4f}
+Z_CEILING_INT = Z_SW + H_EXT * 0.62  # True ceiling underside (zero upward lamp clipping)
 
 
 def clear_scene_and_setup_units() -> None:
@@ -566,6 +610,7 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_o
     root_col = core.fresh_collection(collection_name)
     col_arch = quadflow.sub_collection("Architecture_Shell", root_col)
     col_int = quadflow.sub_collection("Interior_Bar_And_Decor", root_col)
+    col_lit = quadflow.sub_collection("Interior_Lighting", root_col)
     col_patio = quadflow.sub_collection("Patio_Furniture", root_col)
     col_bot = quadflow.sub_collection("Botanicals", root_col)
 
@@ -579,6 +624,7 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_o
             bsdf.inputs["Specular IOR Level"].default_value = 0.07
     m_wood = ov.get("Furniture") or mats.pbr("{pascal}_Wood", color="#5B3922", roughness=0.42, metallic=0.0)
     m_brass = ov.get("Brass") or mats.pbr("{pascal}_Brass", color="{c_secondary}", roughness=0.22, metallic=0.92)
+    m_bulb = ov.get("Bulb") or mats.pbr("{pascal}_WarmBulb", color="#FFF1D6", roughness=0.22, metallic=0.0, emission="#FFE4B5", emission_strength=6.0, role="neon", roblox_material="Neon")
     m_art = ov.get("Art") or mats.pbr("{pascal}_Art", color="#1E293B", roughness=0.38, metallic=0.05)
     m_leaf = ov.get("Botanical") or mats.pbr("{pascal}_Botanical", color="#2B6130", roughness=0.52, metallic=0.0)
     m_bloom = mats.pbr("{pascal}_Bloom", color="#C22564", roughness=0.55, metallic=0.0)
@@ -612,6 +658,22 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_o
     quadflow.add_uv_mapped_sign_plate(bm_art, (0.0, -0.42 * D_EXT + 0.014, Z_FLOOR_INT + 1.85), 1.26, 0.83, thickness=0.018, facing_axis="+Y", mat_front=1, mat_back=0)
     art_ob = quadflow.finalize_part(bm_art, "Interior_Mitered_Artwork", col_int, mats=[m_brass, m_art], asset_set="interior_art")
 
+    # 2B. Ceiling Pendant flush to Z_CEILING_INT (0.000 m ceiling clipping) + Separate sc_role="neon" Bulb Object
+    bm_pend = bmesh.new()
+    quadflow.add_revolved_profile(
+        bm_pend,
+        [(0.0, -0.0005), (0.058, -0.0005), (0.058, -0.022), (0.016, -0.032), (0.012, -0.52), (0.045, -0.56), (0.19, -0.66), (0.18, -0.67), (0.035, -0.57), (0.0, -0.56)],
+        segs=20, mat_idx=0,
+    )
+    pend_mesh = quadflow.finalize_mesh_data(bm_pend, "Interior_Pendant_Housing", mats=[m_brass])
+    bm_bulb = bmesh.new()
+    quadflow.add_quad_sphere(bm_bulb, (0.0, 0.0, -0.66), 0.068, segs=16, mat_idx=0)
+    bulb_mesh = quadflow.finalize_mesh_data(bm_bulb, "Interior_Pendant_Bulb", mats=[m_bulb])
+    pend_ob = quadflow.spawn_instance("Interior_Pendant_01", pend_mesh, col_lit, loc=(0.0, -0.24 * D_EXT, Z_CEILING_INT), asset_set="interior_lighting")
+    bulb_ob = quadflow.spawn_instance("Interior_Pendant_Bulb_01", bulb_mesh, col_lit, loc=(0.0, -0.24 * D_EXT, Z_CEILING_INT), asset_set="neon_bulbs")
+    bulb_ob["sc_role"] = "neon"
+    bulb_ob["vf_is_bulb"] = True
+
     # 3. Structured Quad-Flow Bistro Table & Chair Prototype Meshes (linked instances!)
     bm_tbl = bmesh.new()
     quadflow.add_revolved_profile(
@@ -638,7 +700,7 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_o
 
     # 4. Deterministic Obstacle Clearances & Front (+Y) Patio Placement
     obstacles = [(-0.42 * W_EXT, 0.05, 0.35), (0.42 * W_EXT, 0.05, 0.35)]
-    meshes = [sw_ob, sh_ob, awn_ob, bar_ob, art_ob]
+    meshes = [sw_ob, sh_ob, awn_ob, bar_ob, art_ob, pend_ob, bulb_ob]
     n_sets = max(2, min(5, int(W_EXT // 2.8)))
     for i in range(n_sets):
         tx = -0.32 * W_EXT + (i / max(1, n_sets - 1)) * (0.64 * W_EXT)
@@ -713,7 +775,8 @@ def main() -> int:
     col, meshes = builder.build_all(clear_scene=False)
     bake.enable_cycles_gpu(bpy.context.scene)
 
-    groups = bake.group_objects_by_asset_set(meshes)
+    solid_meshes = [o for o in meshes if o.get("sc_role") != "neon" and not o.get("vf_is_bulb")]
+    groups = bake.group_objects_by_asset_set(solid_meshes)
     tex_dir = os.path.join(THIS_DIR, "textures")
     os.makedirs(tex_dir, exist_ok=True)
 
@@ -760,7 +823,16 @@ def main() -> int:
         meshes, os.path.join(THIS_DIR, "lods"), "{slug}",
         collection_prefix="{pascal}", planar_sets={{"facade", "awnings", "street_curbs"}},
     )
-    specs = [dict(name=o.name, objects=[o], role="baked_solid", texture_set=o.get("vf_asset_set")) for o in meshes]
+    specs = [
+        dict(
+            name=o.name,
+            objects=[o],
+            role="neon" if (o.get("sc_role") == "neon" or o.get("vf_is_bulb")) else "baked_solid",
+            material="Neon" if (o.get("sc_role") == "neon" or o.get("vf_is_bulb")) else "SmoothPlastic",
+            texture_set=None if (o.get("sc_role") == "neon" or o.get("vf_is_bulb")) else o.get("vf_asset_set"),
+        )
+        for o in meshes
+    ]
     export.export_roblox(
         "{pascal}", os.path.join(THIS_DIR, "roblox"), specs,
         source_collection=col, prebaked_texture_sets=flagship_tex_sets,

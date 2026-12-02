@@ -286,7 +286,7 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
             hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
             island_info[gid_base + g] = {"ob": ob.name, "verts": [base_v + i for i in idx],
                                          "center": (lo + hi) / 2, "size": (hi - lo).length,
-                                         "closed": closed[g], "tris": []}
+                                         "min_z": lo.z, "closed": closed[g], "tris": []}
         gid_base += n_isl
         # transforms
         s = ob.scale
@@ -438,43 +438,102 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for z in contact:
         warnings.append(f"hidden back-to-back faces: {z['where']} ({z['tri_pairs']} pairs) - delete to save tris")
 
-    # ---- floating / detached islands ------------------------------------------------------
+    # ---- floating / detached islands & multi-island floating clusters ----------------------
     floating, enclosed = [], []
     if len(island_info) > 1:
         tri_island = [m_[1] for m_ in tri_meta]
-        biggest = max(island_info, key=lambda g: island_info[g]["size"])
+        n_isl_total = len(island_info)
+        uf_parent = list(range(n_isl_total))
+
+        def _uf_find(a):
+            while uf_parent[a] != a:
+                uf_parent[a] = uf_parent[uf_parent[a]]
+                a = uf_parent[a]
+            return a
+
+        def _uf_union(a, b):
+            ra, rb = _uf_find(a), _uf_find(b)
+            if ra != rb:
+                uf_parent[ra] = rb
+
+        # Pass 1: fast vertex-proximity contact graph between all distinct islands
         for g, info in island_info.items():
-            if g == biggest:
-                continue
-            touching = False
             vs = info["verts"]
             step = max(1, len(vs) // 400)
             for vi in vs[::step]:
                 for _, _, tj, _ in bvh.find_nearest_range(verts[vi], tol):
-                    if tj is not None and tri_island[tj] != g:
-                        touching = True
+                    if tj is not None:
+                        g2 = tri_island[tj]
+                        if g2 != g:
+                            _uf_union(g, g2)
+
+        biggest = max(island_info, key=lambda g: island_info[g]["size"])
+
+        # Pass 2: verify any disconnected component via exact triangle-triangle BVH overlap
+        # (catches crossed beams/tubes whose vertices are > tol apart without slowing connected meshes!)
+        for _ in range(3):
+            comps_map = defaultdict(list)
+            for g in island_info:
+                comps_map[_uf_find(g)].append(g)
+            anchor_root = _uf_find(biggest)
+            merged_any = False
+            for root, comp in comps_map.items():
+                if root == anchor_root:
+                    continue
+                comp_set = set(comp)
+                comp_tris = [tris[t] for g in comp for t in island_info[g]["tris"]]
+                if not comp_tris:
+                    continue
+                sub = BVHTree.FromPolygons(verts, comp_tris, epsilon=0.0)
+                for _, j in sub.overlap(bvh):
+                    g2 = tri_island[j]
+                    if g2 not in comp_set:
+                        _uf_union(root, g2)
+                        merged_any = True
                         break
-                if touching:
-                    break
-            if not touching and info["tris"]:
-                sub = BVHTree.FromPolygons(verts, [tris[t] for t in info["tris"]], epsilon=0.0)
-                touching = any(tri_island[j] != g for _, j in sub.overlap(bvh))
-            if touching:
+            if not merged_any:
+                break
+
+        comps_final = defaultdict(list)
+        for g in island_info:
+            comps_final[_uf_find(g)].append(g)
+        anchor_root = _uf_find(biggest)
+        ground_eps = max(tol, 0.004)
+
+        for root, comp in comps_final.items():
+            if root == anchor_root:
                 continue
-            # inside another closed island? (eyes in a head, internal parts) -> parity ray test
-            org, hits, d = info["center"], 0, Vector((0.137, 0.271, 0.953)).normalized()
+            comp_set = set(comp)
+            comp_min_z = min(island_info[g]["min_z"] for g in comp)
+            # Multi-island freestanding assemblies resting flush on ground plane (e.g. separate props
+            # in a no-floor scene) are not floating; hovering multi-island clusters (e.g. levitating
+            # chair seat hoop + seat disc disconnected from legs) ARE floating errors!
+            if len(comp) > 1 and min_z != math.inf and comp_min_z <= min_z + ground_eps:
+                continue
+
+            rep = max(comp, key=lambda g: len(island_info[g]["verts"]))
+            rep_info = island_info[rep]
+            total_v = sum(len(island_info[g]["verts"]) for g in comp)
+            # Inside another closed island/component? (eyes/iris inside a head, internals) -> parity ray test
+            org, hits, d = rep_info["center"], 0, Vector((0.137, 0.271, 0.953)).normalized()
             p = org.copy()
             for _ in range(64):
                 loc, _, tj, _ = bvh.ray_cast(p, d)
                 if loc is None:
                     break
-                if tri_island[tj] != g:
+                if tri_island[tj] not in comp_set:
                     hits += 1
                 p = loc + d * 1e-5
-            rec = {"object": info["ob"], "island_verts": len(vs), "center": bx.r(tuple(info["center"]), 3)}
+            rec = {
+                "object": rep_info["ob"],
+                "island_verts": total_v,
+                "islands": len(comp),
+                "center": bx.r(tuple(rep_info["center"]), 3),
+            }
             (enclosed if hits % 2 == 1 else floating).append(rec)
     for f in floating:
-        flag("fl", f"floating/detached part in {f['object']} ({f['island_verts']} verts at {f['center']})")
+        isl_note = f"{f['islands']} islands, " if f.get("islands", 1) > 1 else ""
+        flag("fl", f"floating/detached part in {f['object']} ({isl_note}{f['island_verts']} verts at {f['center']})")
     if enclosed:
         warnings.append(f"{len(enclosed)} parts fully enclosed, not touching (eyes/internals?): "
                         f"{[e['object'] for e in enclosed][:5]}")

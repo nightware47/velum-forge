@@ -256,8 +256,10 @@ class TestVelumForgeV12(unittest.TestCase):
                     html = resp.read().decode("utf-8")
                     self.assertIn("Enable Iterative Visual Critic", html)
                     self.assertIn("Metric Calibration Grid (Ortho Blueprints Only)", html)
+                    self.assertIn("gen-ref-urls", html)
+                    self.assertIn("gen-web-research", html)
 
-                # 2. POST /api/review/config (target always locked to 10.0; high_poly_uncapped toggle works!)
+                # 2. POST /api/review/config (target always locked to 10.0; high_poly & web_research toggles work!)
                 req = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/review/config",
                     data=json.dumps({
@@ -266,6 +268,8 @@ class TestVelumForgeV12(unittest.TestCase):
                         "target_score": 8.5,
                         "max_iterations": 4,
                         "high_poly_uncapped": True,
+                        "allow_web_research": True,
+                        "reference_urls": ["https://maps.google.com/?q=800+Ocean+Dr"],
                     }).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
@@ -277,17 +281,25 @@ class TestVelumForgeV12(unittest.TestCase):
                     self.assertEqual(body["config"]["target_score"], 10.0)
                     self.assertIn("[HIGH-POLY UNCAPPED MODE: ON", body["handoff_prompt"])
                     self.assertIn("--max-tris 0", body["handoff_prompt"])
+                    self.assertIn("[WEB & LOCATION RESEARCH: ON]", body["handoff_prompt"])
+                    self.assertIn("https://maps.google.com/?q=800+Ocean+Dr", body["handoff_prompt"])
 
-                # Turn high_poly_uncapped OFF again and verify default 300k guard returns
+                # Turn high_poly_uncapped & allow_web_research OFF again and verify defaults return
                 req_off = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/review/config",
-                    data=json.dumps({"asset_dir": str(ad), "high_poly_uncapped": False}).encode("utf-8"),
+                    data=json.dumps({
+                        "asset_dir": str(ad),
+                        "high_poly_uncapped": False,
+                        "allow_web_research": False,
+                        "reference_urls": [],
+                    }).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
                 with urllib.request.urlopen(req_off) as resp:
                     body_off = json.loads(resp.read().decode("utf-8"))
                     self.assertNotIn("[HIGH-POLY UNCAPPED MODE: ON", body_off["handoff_prompt"])
+                    self.assertNotIn("[WEB & LOCATION RESEARCH: ON]", body_off["handoff_prompt"])
 
                 # 3. POST /api/review/log
                 req2 = urllib.request.Request(
@@ -482,6 +494,74 @@ class TestVelumForgeMergedFeatures(unittest.TestCase):
                 "velum-pbr-bake-lods",
             ],
         )
+
+    def test_opt_in_web_research_reference_urls_and_arch_craft_guardrails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            # Default OFF: allow_web_research is False and reference_urls is empty
+            ad_off = Path(td) / "cafe_offline"
+            created_off = generator.generate_parametric_scripts(
+                ad_off,
+                slug="cafe_offline",
+                title="Cafe Offline",
+                kind="building",
+                prompt="Corner Art Deco bistro with patio and lounge",
+                length_m=18.0,
+                references=[],
+            )
+            spec_off = json.loads(Path(created_off["spec"]).read_text(encoding="utf-8"))
+            self.assertFalse(spec_off["allow_web_research"])
+            self.assertEqual(spec_off["reference_urls"], [])
+            brief_off = generator.build_agent_handoff_prompt(ad_off)
+            self.assertNotIn("[WEB & LOCATION RESEARCH: ON]", brief_off)
+            # Architectural craft & separation guardrails MUST always appear on building briefs
+            self.assertIn("add_parisian_bistro_chair", brief_off)
+            self.assertIn("add_parisian_bistro_table", brief_off)
+            self.assertIn("add_swivel_barstool", brief_off)
+            self.assertIn("add_channel_tufted_banquette", brief_off)
+            self.assertIn("hypot(leg_x, leg_y) == R_seat", brief_off)
+            self.assertIn("Never Merge Movable Furniture Into Walls/Windows", brief_off)
+            self.assertIn("Zero Wall / Window-Reveal Holes", brief_off)
+            self.assertIn('sc_role="neon"', brief_off)
+            self.assertIn("Mandatory Close-Up Macro Inspection", brief_off)
+
+            # Explicit brief override turns web research ON without modifying spec
+            brief_ovr = generator.build_agent_handoff_prompt(ad_off, web_research=True)
+            self.assertIn("[WEB & LOCATION RESEARCH: ON]", brief_ovr)
+
+            # Supplying reference_urls auto-enables allow_web_research and deduplicates cleanly
+            ad_web = Path(td) / "cafe_web"
+            created_web = generator.generate_parametric_scripts(
+                ad_web,
+                slug="cafe_web",
+                title="Cafe Web",
+                kind="building",
+                prompt="Ocean Drive restaurant with branded umbrellas",
+                length_m=18.0,
+                references=[],
+                reference_urls=[
+                    "https://maps.google.com/?q=800+Ocean+Dr+Miami+Beach",
+                    "https://newscafesouthbeach.com/",
+                    "https://newscafesouthbeach.com/",
+                ],
+            )
+            spec_web = json.loads(Path(created_web["spec"]).read_text(encoding="utf-8"))
+            self.assertTrue(spec_web["allow_web_research"])
+            self.assertEqual(
+                spec_web["reference_urls"],
+                [
+                    "https://maps.google.com/?q=800+Ocean+Dr+Miami+Beach",
+                    "https://newscafesouthbeach.com/",
+                ],
+            )
+            brief_web = generator.build_agent_handoff_prompt(ad_web)
+            self.assertIn("[WEB & LOCATION RESEARCH: ON]", brief_web)
+            self.assertIn("https://maps.google.com/?q=800+Ocean+Dr+Miami+Beach", brief_web)
+            self.assertIn("https://newscafesouthbeach.com/", brief_web)
+
+            next_prompt = review.build_next_iteration_prompt(ad_web)
+            self.assertIn("Web & Location Research (`ON`)", next_prompt)
+            self.assertIn("add_channel_tufted_banquette", next_prompt)
+            self.assertIn('sc_role="neon"', next_prompt)
 
     def test_studio_discover_assets_and_new_examples(self) -> None:
         discovered = {a["name"]: a for a in studio_server.discover_assets()}

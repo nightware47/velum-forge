@@ -228,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--profile", default="auto", choices=["auto", "roblox", "game", "render", "print"], help="QA profile ('auto' uses 'game' for building/arch, 'roblox' otherwise)")
     p_gen.add_argument("--bake-res", type=int, default=2048, help="Per-set PBR bake resolution (default: 2048)")
     p_gen.add_argument("--ref", action="append", default=[], help="Reference image path(s) — repeat --ref for multiple angles")
+    p_gen.add_argument("--ref-url", action="append", default=[], help="Reference URL(s) (Google Maps, Street View, official website) — repeatable; enables web research")
+    p_gen.add_argument("--web-research", action="store_true", help="Opt-in Web & Street-View Research (authorize online reference & dimension verification)")
     p_gen.add_argument("--ref-view", default="auto", help="Reference view tag (auto, hero, street_view, closeup, ortho_side, ortho_front, ortho_top)")
     p_gen.add_argument("--ortho-grid", action="store_true", help="Enable optional metric blueprint grid (strictly for ortho blueprints)")
     p_gen.add_argument("--iterate", action="store_true", help="Enable optional Iterative Critic & Honest Rating Review Loop (always 10.0/10 target)")
@@ -253,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     p_brf.add_argument("--next-iteration", action="store_true", help="Print the targeted Next-Iteration Defect Fix prompt instead")
     p_brf.add_argument("--rate-to-10", action=argparse.BooleanOptionalAction, default=None, help="Include or suppress strict 10/10 rating loop in printed brief")
     p_brf.add_argument("--high-poly", action=argparse.BooleanOptionalAction, default=None, help="Include or suppress High-Poly Uncapped Mode (no 300k cap) in printed brief")
+    p_brf.add_argument("--web-research", action=argparse.BooleanOptionalAction, default=None, help="Include or suppress opt-in Web & Street-View Research in printed brief")
 
     # 3. REVIEW (Optional Core Feature: Iterative Critic & Honest Rating Reviews)
     p_rev = sub.add_parser("review", help="Optional Iterative Critic & Honest Rating Review tools (config, snapshot, log, status, prompt)")
@@ -265,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     grp_en.add_argument("--disable", action="store_true", help="Disable Iterative Review mode (single-pass)")
     p_rcfg.add_argument("--rate-to-10", action="store_true", help="Enable Strict 10/10 mode (always enforced when enabled)")
     p_rcfg.add_argument("--high-poly", action=argparse.BooleanOptionalAction, default=None, help="Toggle opt-in High-Poly Uncapped Mode (--max-tris 0) on this asset")
+    p_rcfg.add_argument("--web-research", action=argparse.BooleanOptionalAction, default=None, help="Toggle opt-in Web & Street-View Research on this asset")
+    p_rcfg.add_argument("--ref-url", action="append", default=None, help="Set reference URL(s) (Google Maps, website) on this asset (repeatable)")
     p_rcfg.add_argument("--target", type=float, default=None, help="Target honest rating (locked at 10.0/10)")
     p_rcfg.add_argument("--max-iter", type=int, default=None, help="Optional iteration tracking cap (0 = unlimited; never approves below 10.0/10)")
     p_rcfg.add_argument("--allow-qa-warnings", action="store_true", help="Allow QA warnings without capping rating at 8.9")
@@ -379,6 +384,8 @@ def main(argv: list[str] | None = None) -> int:
             prompt=args.prompt or title,
             length_m=args.length,
             references=staged,
+            reference_urls=args.ref_url,
+            allow_web_research=bool(args.web_research or args.ref_url),
             profile=resolved_profile,
             bake_res=args.bake_res,
             ortho_blueprint_grid=bool(args.ortho_grid),
@@ -431,7 +438,12 @@ def main(argv: list[str] | None = None) -> int:
         print(
             build_next_iteration_prompt(ad)
             if args.next_iteration
-            else build_agent_handoff_prompt(ad, rate_to_ten=args.rate_to_10, high_poly=args.high_poly)
+            else build_agent_handoff_prompt(
+                ad,
+                rate_to_ten=args.rate_to_10,
+                high_poly=args.high_poly,
+                web_research=args.web_research,
+            )
         )
         return 0
 
@@ -452,6 +464,8 @@ def main(argv: list[str] | None = None) -> int:
                 strict_ten=True if args.rate_to_10 else None,
                 focus_notes=args.focus,
                 high_poly_uncapped=args.high_poly,
+                allow_web_research=args.web_research,
+                reference_urls=args.ref_url,
             )
             print(json.dumps(cfg, indent=2))
             return 0
