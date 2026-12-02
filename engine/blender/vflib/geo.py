@@ -399,7 +399,30 @@ def torus(name, major, minor, col, mats=None, center=(0, 0, 0), axis=(0, 0, 1), 
                  m.to_3x3() @ Vector((0, 0, 1)), True, None, parent)
 
 
-# Re-export structured quad-flow & environment primitives from vflib.quadflow
+# Re-export structured quad-flow & environment primitives from vflib.quadflow, arch, doors & detail
+from . import arch, detail, doors  # noqa: E402, F401
+from .arch import (  # noqa: E402, F401
+    Footprint2D,
+    OpeningRecord,
+    WallShellBuilder,
+    add_breeze_block_screen,
+    apply_clean_boolean,
+    build_streetlight_fixture,
+    finalize_hard_surface,
+    sweep_profile_along_path,
+)
+from .detail import (  # noqa: E402, F401
+    DETAIL_TIERS,
+    DetailTierSpec,
+    load_asset_detail_tier,
+    resolve_detail_tier,
+)
+from .doors import (  # noqa: E402, F401
+    SectionalTrackPath,
+    build_hinged_door_assembly,
+    build_sectional_bay_door,
+    pose_sectional_bay_door,
+)
 from .quadflow import (  # noqa: E402, F401
     add_bougainvillea_cluster,
     add_box,
@@ -414,6 +437,7 @@ from .quadflow import (  # noqa: E402, F401
     add_mitered_frame,
     add_parisian_bistro_chair,
     add_parisian_bistro_table,
+    add_pipe_socket_collar,
     add_quad_grid_box,
     add_quad_sphere,
     add_revolved_profile,
@@ -424,6 +448,7 @@ from .quadflow import (  # noqa: E402, F401
     add_uv_mapped_sign_plate,
     build_pendant_with_neon_bulb_meshes,
     build_recessed_downlight_with_neon_bulb_meshes,
+    compute_rmf_frames,
     deconflict_botanical_islands,
     ensure_all_islands_outward,
     finalize_mesh_data,

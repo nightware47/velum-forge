@@ -12,6 +12,7 @@ Conventions:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
@@ -27,6 +28,41 @@ from build123d import Compound, Shape, Unit, export_step, import_step
 STUDS_PER_METER_SCLIB = 3.0
 ROBLOX_METERS_PER_STUD = 0.28
 ROBLOX_MAX_TRIS_PER_PART = 20000
+
+
+def _load_vflib_detail_module():
+    """Load pure-Python `engine/blender/vflib/detail.py` directly without importing `bpy`."""
+    detail_path = Path(__file__).resolve().parents[1] / "blender" / "vflib" / "detail.py"
+    spec = importlib.util.spec_from_file_location("_velum_vflib_detail", str(detail_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not locate vflib/detail.py at {detail_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_DETAIL_MOD = _load_vflib_detail_module()
+DETAIL_TIERS = _DETAIL_MOD.DETAIL_TIERS
+resolve_detail_tier = _DETAIL_MOD.resolve_detail_tier
+
+
+def _resolve_cad_params(
+    detail_tier: str | dict[str, Any] | None = "standard",
+    linear_deflection: float | None = None,
+    angular_deflection: float | None = None,
+    max_tris: int | None = None,
+) -> tuple[str, float, float, int]:
+    """Resolve effective `(tier_name, linear_deflection, angular_deflection, max_tris_cap)`."""
+    tier = resolve_detail_tier(detail_tier)
+    lin = float(linear_deflection) if linear_deflection is not None else float(tier.cad_linear_deflection)
+    ang = float(angular_deflection) if angular_deflection is not None else float(tier.cad_angular_deflection)
+    if max_tris is not None:
+        cap = int(max_tris)
+    elif not tier.enabled:
+        cap = 0
+    else:
+        cap = int(tier.cad_max_tris_per_prop)
+    return str(tier.name), lin, ang, max(0, cap)
 
 # Blender/CAD (+X right, +Y forward, +Z up) -> glTF (+X right, +Y up, -Z forward)
 R_ZUP_TO_GLTF = np.array(
@@ -63,11 +99,36 @@ def _parse_rgba(color: Any) -> list[int]:
     return [195, 200, 208, 255]
 
 
+def _decimate_trimesh_qem(mesh: trimesh.Trimesh, target_tris: int) -> trimesh.Trimesh:
+    """In-memory PyMeshLab Quadric Edge Collapse keeping sharp planes and watertight winding."""
+    if target_tris <= 0 or len(mesh.faces) <= target_tris:
+        return mesh
+    ms = pymeshlab.MeshSet()
+    ms.add_mesh(pymeshlab.Mesh(np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int32)))
+    ms.meshing_decimation_quadric_edge_collapse(
+        targetfacenum=int(target_tris),
+        preservenormal=True,
+        preserveboundary=True,
+        preservetopology=True,
+        planarquadric=True,
+    )
+    cm = ms.current_mesh()
+    dec = trimesh.Trimesh(vertices=cm.vertex_matrix(), faces=cm.face_matrix(), process=True)
+    dec.update_faces(dec.nondegenerate_faces(height=1e-8))
+    dec.remove_unreferenced_vertices()
+    if not dec.is_winding_consistent:
+        dec.fix_normals()
+    if dec.is_watertight and dec.volume < 0:
+        dec.invert()
+    return dec
+
+
 def _shape_to_trimesh(
     shape: Shape,
     *,
-    linear_deflection: float = 0.001,
-    angular_deflection: float = 0.35,
+    linear_deflection: float = 0.0025,
+    angular_deflection: float = 0.40,
+    max_tris: int = 0,
     scale_factor: float = 1.0,
     color: Any = None,
     metallic: float = 0.2,
@@ -94,6 +155,8 @@ def _shape_to_trimesh(
         mesh.fix_normals()
     if mesh.is_watertight and mesh.volume < 0:
         mesh.invert()
+    if max_tris > 0 and len(mesh.faces) > max_tris:
+        mesh = _decimate_trimesh_qem(mesh, max_tris)
     mesh.apply_transform(R_ZUP_TO_GLTF)
 
     rgba = _parse_rgba(color if color is not None else getattr(shape, "color", None))
@@ -121,13 +184,18 @@ def export_cad_part(
     *,
     export_step_file: bool = True,
     export_glb_file: bool = True,
-    linear_deflection: float = 0.001,
-    angular_deflection: float = 0.35,
+    detail_tier: str | dict[str, Any] = "standard",
+    linear_deflection: float | None = None,
+    angular_deflection: float | None = None,
+    max_tris: int | None = None,
     color: Any = None,
     metallic: float = 0.2,
     roughness: float = 0.45,
 ) -> dict[str, Any]:
-    """Export a single build123d Shape (modeled in meters) to STEP + watertight GLB and inspect it."""
+    """Export a single build123d Shape (modeled in meters) to STEP + tier-calibrated watertight GLB."""
+    tier_name, lin_def, ang_def, cap = _resolve_cad_params(
+        detail_tier, linear_deflection, angular_deflection, max_tris
+    )
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
@@ -141,17 +209,23 @@ def export_cad_part(
     if glb_path:
         mesh = _shape_to_trimesh(
             shape,
-            linear_deflection=linear_deflection,
-            angular_deflection=angular_deflection,
+            linear_deflection=lin_def,
+            angular_deflection=ang_def,
+            max_tris=cap,
             color=color,
             metallic=metallic,
             roughness=roughness,
         )
         _write_scene_glb({name: mesh}, glb_path)
-        inspection = inspect_mesh_file(glb_path)
+        inspect_limit = max(ROBLOX_MAX_TRIS_PER_PART, cap) if cap > 0 else ROBLOX_MAX_TRIS_PER_PART
+        inspection = inspect_mesh_file(glb_path, max_tris_per_part=inspect_limit)
 
     return {
         "name": name,
+        "detail_tier": tier_name,
+        "linear_deflection": lin_def,
+        "angular_deflection": ang_def,
+        "max_tris_cap": cap,
         "step": step_path,
         "glb": glb_path,
         "inspection": inspection,
@@ -165,10 +239,15 @@ def export_cad_assembly(
     *,
     export_step_file: bool = True,
     export_glb_file: bool = True,
-    linear_deflection: float = 0.001,
-    angular_deflection: float = 0.35,
+    detail_tier: str | dict[str, Any] = "standard",
+    linear_deflection: float | None = None,
+    angular_deflection: float | None = None,
+    max_tris: int | None = None,
 ) -> dict[str, Any]:
-    """Export a named dict of build123d Shapes (modeled in meters) to STEP + multi-node GLB."""
+    """Export a named dict of build123d Shapes (modeled in meters) to STEP + tier-calibrated multi-node GLB."""
+    tier_name, lin_def, ang_def, cap = _resolve_cad_params(
+        detail_tier, linear_deflection, angular_deflection, max_tris
+    )
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
@@ -184,19 +263,22 @@ def export_cad_assembly(
             color = entry.get("color")
             metallic = entry.get("metallic", 0.2)
             roughness = entry.get("roughness", 0.45)
+            p_cap = entry.get("max_tris", cap)
         else:
             shp = entry
             color = None
             metallic = 0.2
             roughness = 0.45
+            p_cap = cap
 
         shp.label = part_name
         labeled_shapes.append(shp)
         if glb_path:
             named_meshes[part_name] = _shape_to_trimesh(
                 shp,
-                linear_deflection=linear_deflection,
-                angular_deflection=angular_deflection,
+                linear_deflection=lin_def,
+                angular_deflection=ang_def,
+                max_tris=int(p_cap or 0),
                 color=color,
                 metallic=metallic,
                 roughness=roughness,
@@ -210,10 +292,15 @@ def export_cad_assembly(
     inspection: dict[str, Any] | None = None
     if glb_path:
         _write_scene_glb(named_meshes, glb_path)
-        inspection = inspect_mesh_file(glb_path)
+        inspect_limit = max(ROBLOX_MAX_TRIS_PER_PART, cap) if cap > 0 else ROBLOX_MAX_TRIS_PER_PART
+        inspection = inspect_mesh_file(glb_path, max_tris_per_part=inspect_limit)
 
     return {
         "name": name,
+        "detail_tier": tier_name,
+        "linear_deflection": lin_def,
+        "angular_deflection": ang_def,
+        "max_tris_cap": cap,
         "step": step_path,
         "glb": glb_path,
         "part_count": len(parts),
@@ -331,10 +418,17 @@ def step_to_glb(
     in_step: str,
     out_glb: str,
     *,
-    linear_deflection: float = 0.001,
-    angular_deflection: float = 0.35,
+    detail_tier: str | dict[str, Any] = "standard",
+    linear_deflection: float | None = None,
+    angular_deflection: float | None = None,
+    max_tris: int | None = None,
 ) -> dict[str, Any]:
-    """Import a STEP file (build123d normalizes coordinates to mm) and export 1:1 meter GLB."""
+    """Import a STEP file (build123d normalizes coordinates to mm) and export tier-calibrated 1:1 meter GLB."""
+    tier_name, lin_def, ang_def, cap = _resolve_cad_params(
+        detail_tier, linear_deflection, angular_deflection, max_tris
+    )
+    # STEP import is in mm, so scale linear deflection from meters -> mm for OpenCascade tessellation
+    lin_mm = lin_def * 1000.0
     comp = import_step(in_step)
     solids = list(comp.solids())
     named_meshes: dict[str, trimesh.Trimesh] = {}
@@ -345,20 +439,28 @@ def step_to_glb(
             part_name = raw_name if raw_name and raw_name not in named_meshes else f"Solid_{idx:02d}"
             named_meshes[part_name] = _shape_to_trimesh(
                 solid,
-                linear_deflection=linear_deflection,
-                angular_deflection=angular_deflection,
+                linear_deflection=lin_mm,
+                angular_deflection=ang_def,
+                max_tris=cap,
                 scale_factor=0.001,  # STEP import is in mm -> convert to meters
             )
     else:
         named_meshes["Part"] = _shape_to_trimesh(
             comp,
-            linear_deflection=linear_deflection,
-            angular_deflection=angular_deflection,
+            linear_deflection=lin_mm,
+            angular_deflection=ang_def,
+            max_tris=cap,
             scale_factor=0.001,
         )
 
     _write_scene_glb(named_meshes, out_glb)
-    return inspect_mesh_file(out_glb)
+    inspect_limit = max(ROBLOX_MAX_TRIS_PER_PART, cap) if cap > 0 else ROBLOX_MAX_TRIS_PER_PART
+    rep = inspect_mesh_file(out_glb, max_tris_per_part=inspect_limit)
+    rep["detail_tier"] = tier_name
+    rep["linear_deflection"] = lin_def
+    rep["angular_deflection"] = ang_def
+    rep["max_tris_cap"] = cap
+    return rep
 
 
 def _save_pymeshlab_output(ms: pymeshlab.MeshSet, in_path: str, out_path: str) -> None:
@@ -432,8 +534,10 @@ def main(argv: list[str] | None = None) -> int:
     p_step = sub.add_parser("step-to-glb", help="Convert a STEP CAD assembly to 1:1 meter watertight GLB")
     p_step.add_argument("in_step")
     p_step.add_argument("out_glb")
-    p_step.add_argument("--linear-deflection", type=float, default=0.001)
-    p_step.add_argument("--angular-deflection", type=float, default=0.35)
+    p_step.add_argument("--detail-tier", choices=["low", "standard", "high", "ultra", "off"], default="standard")
+    p_step.add_argument("--linear-deflection", type=float, default=None)
+    p_step.add_argument("--angular-deflection", type=float, default=None)
+    p_step.add_argument("--max-tris", type=int, default=None)
 
     p_dec = sub.add_parser("decimate", help="Decimate mesh via Quadric Edge Collapse to target triangle budget")
     p_dec.add_argument("in_path")
@@ -474,8 +578,10 @@ def main(argv: list[str] | None = None) -> int:
         rep = step_to_glb(
             args.in_step,
             args.out_glb,
+            detail_tier=args.detail_tier,
             linear_deflection=args.linear_deflection,
             angular_deflection=args.angular_deflection,
+            max_tris=args.max_tris,
         )
         print(json.dumps(rep, indent=2))
         return 0 if rep["pass"] else 1

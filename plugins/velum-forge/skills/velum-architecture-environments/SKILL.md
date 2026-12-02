@@ -1,121 +1,123 @@
 ---
 name: velum-architecture-environments
-description: Production standard for architectural landmarks, restaurants, commercial interiors, hospitality furniture, urban streetscapes, signage, and realistic 3D botanicals in Blender 5.2+ using Velum Forge.
+description: Production standard for architectural landmarks, restaurants, commercial garages/shops, interiors, monolithic welded hard-surface walls (vflib.arch), usable hinged & animated bendable sectional bay doors (vflib.doors), hospitality furniture, signage, and opt-in streetscapes/botanicals in Blender 5.2+ using Velum Forge.
 ---
 
-# Velum Architecture & Environments
+# Velum Architecture & Environments (v1.3)
 
-Use this skill alongside `velum-3d-workflow` whenever building **buildings, restaurants, storefronts, interiors, urban streetscapes, patios, seating/tables, custom lighting/bars, signage, or exterior landscaping**. Reference implementation: `examples/news_cafe_south_beach/`.
-
----
-
-## 1. Multi-Datum Elevation Locking (Zero Negative Embedding / Zero Gaps)
-
-Architectural environments never rest on a single `Z = 0` slab. Define explicit named elevation constants in a single shared module (or top of the build script) and reference them everywhere:
-
-- `Z_ROAD = 0.000` (lowest road/street base datum)
-- `Z_SW` (top of sidewalk/terrace slab, e.g., `0.152 m` above road curb)
-- `Z_FLOOR_INT` (interior finished floor, e.g., `Z_SW + 0.025 m`)
-- Explicit landing/step/balcony/parapet datums (`Z_STEP_1`, `Z_MEZZ`, `Z_BALCONY_2`, `Z_BALCONY_3`, `Z_ROOF`)
-- **Rule:** Never place interior furniture, doors, storefront frames, planters, host stands, or street furniture with `Z < local_floor_z`. Anchor every part bottom strictly flush (`+0.000 m`) or seated into a physical curb/socket (`+0.002 m` max seat tolerance where appropriate).
-- **Zero Wall-Window Holes (Full-Depth Rabbet Overlap):** Every window and door frame MUST overlap its surrounding wall piers, sills, and headers by **`+2–3 cm` on all 4 sides** and span the **full wall thickness** (`reveal_depth >= wall_thickness`), so ZERO daylight slits or see-through holes ever appear from inside or outside.
-- **True Ceiling / Soffit Datum (`Z_CEILING_INT`):** Whenever cantilevered floor slabs include lower drip moldings or soffit drops (e.g., `z_bot - 0.060`), define an explicit `Z_CEILING_INT` constant for the TRUE underside and anchor all interior columns, crown moldings, ceiling beams, pendants, and soffit downlights strictly flush to `Z_CEILING_INT` (`max_z <= Z_CEILING_INT`, `0.000 m` upward clipping!).
+Use this skill alongside `velum-3d-workflow` whenever building **buildings, restaurants, garages/auto shops, storefronts, interiors, patios, seating/tables, custom lighting/bars, signage, or opt-in streetscapes/landscaping**. Reference implementations: `examples/news_cafe_south_beach/`, `examples/auto_bay_customs_miami/`.
 
 ---
 
-## 2. Deterministic Obstacle Clearance Registry & Zero Wall/Window Holes
+## 0. Mandatory Pre-Build Grill-Me Interview & Opt-In Site Toggles (ALL Default = OFF)
 
-Before placing patio tables, chairs, umbrellas, planters, host stands, or sidewalk fixtures, maintain a `2D` exclusion registry (`list[(x, y, radius)]`) populated by:
-
-- Structural columns, pilasters, building corners, and awning support posts
-- Umbrella center poles and weighted stone/cast bases
-- Planters, planter curbs, host podiums, trash bins, sign posts, curb ramps, bollards, hydrants, parking meters, bike racks, and tree wells
-- **Clearance Rule:** Validate every placed furniture cluster against the clearance registry (`dist >= r_item + r_obstacle + walkway_margin`) and call `vflib.integrity.audit_grounding_and_clearances(...)` so chairs, barstools (`0.45–0.55 m` clear of bar footrails), table rims, and umbrellas never sink below local datums or intersect poles, walls, planters, or tree trunks.
-- **Zero Wall-Opening / Window-Reveal Holes (STRICT):** Every window and doorway jamb, header, and sill MUST physically seal and overlap adjacent solid masonry piers, spandrels, and lintels (`>= 2–3 cm` reveal overlap on all 4 sides). Never leave see-through air slits or open wall cavities between a window frame and the surrounding facade masonry.
-
----
-
-## 3. Structural Joint Locks, Separate Light Bulbs & Micro-Detail Rules
-
-Furniture, railings, awnings, lighting fixtures, bar hardware, and architectural trim fail visual inspection when tubes miss collars, float, clip ceilings, or punch through opposite faces:
-
-- **Footrails, Barstools & Handrails:** Build closed rail rings with zero-twist `vflib.geo.add_torus_ring` and cast outer **T-collars** / sleeve ferrules that wrap the rail circumference. On barstools, physically connect the footrest ring to the central pedestal with **4 radial spokes** anchored inside a turned hub collar (`r_in >= 0.024 m` to avoid non-manifold center welds) and terminate spokes/brackets **strictly inside the collar centerline** (`r_end <= r_collar_center`), never protruding out the far side. Bolt barstool backrest arms onto beveled rear mounting flanges.
-- **Brackets & Wall Mounts:** Add flush rear mounting flanges anchored directly to wall/bar apron surfaces (`0.000 m` gap).
-- **Chairs, Patio Bistro Seating & Secondary/Balcony Parity (ZERO Floating Legs / ZERO Chopped Stubs — ALL Buildings):** Use the battle-tested CAD-locked helpers **`vflib.quadflow.add_parisian_bistro_chair(...)`**, **`add_parisian_bistro_table(...)`**, **`add_swivel_barstool(...)`**, and **`add_lounge_armchair(...)`** whenever building cafe, restaurant, hotel, balcony, lobby, patio, or bar seating. When writing custom chairs, **mathematically lock leg-to-seat-hoop radius (`hypot(leg_x, leg_y) == R_seat`)** so all 4 curved legs sweep cleanly INTO the underside of the seat hoop and tuck inward (ZERO floating air gap between legs and seat rim, ZERO flat chopped top stubs protruding outside the seat ring!), penetrate the circular foot stretcher ring directly into all 4 legs with turned collars (no tiny spindly pin spokes), fit flat floor glides/ferrules at `Z_local = 0.000 m`, and span woven/upholstered seats and backrest panels across **360 deg** into the perimeter frame groove. Give secondary/balcony/lobby lounge chairs the **same smooth Catmull-Rom bent frames (`add_spline_tube(..., substeps=3)`) and lofted cushions** (`add_lounge_armchair`) as hero seating — never kinked 4-point stick-wire arms + raw rectangular brick cushions!
-- **Separate Emissive Bulb Mesh (`sc_role="neon"`) & Zero Ceiling/Wall Clipping for EVERY Light/Lamp (STRICT — ALL Buildings):**
-  - Use **`vflib.quadflow.build_pendant_with_neon_bulb_meshes(...)`**, **`build_recessed_downlight_with_neon_bulb_meshes(...)`**, and **`spawn_fixture_with_neon_bulb(...)`** (or equivalent custom fixture + separate bulb pair) so **every** light source or lamp (pendants, chandeliers, wall sconces, brass picture lights, recessed ceiling LED downlights, table lanterns, votive candle flames, exterior streetlamps) keeps its glowing **bulb / LED lens / diffuser / flame as its OWN separate mesh object** (`<Fixture>_Bulb`, `ob["sc_role"] = "neon"`, `ob["vf_is_bulb"] = True`, automatically excluded from PBR baking by `vflib.bake.group_objects_by_asset_set(..., exclude_neon=True)`) so Roblox Studio can independently assign `Enum.Material.Neon` to every light source!
-  - Define true soffit/ceiling underside elevation (`Z_CEILING_INT`, accounting for slab drop/soffit moldings) and mount every ceiling canopy rose, downlight bezel, and wall sconce backplate strictly **flush (`+0.000 m`)** (`vflib.integrity.audit_lighting_fixtures(meshes, ceiling_z=Z_CEILING_INT)`) — **NEVER clipping upward through the ceiling slab or sinking into walls**.
-- **Storefront Awnings & Canopies:** Verify downward awning pitch (`z_front < z_wall_mount`) so rain sheds forward away from the facade, attach tension arms to the storefront transom/header, and clear operable doors/windows cleanly.
-- **Breeze Blocks & Fretwork:** Use manifold geometric blocks (`vflib.geo.add_breeze_block(..., style="quatrefoil")`) recessed inside solid perimeter frames/coping rails rather than floating paper planes.
+Before writing ANY architectural geometry code:
+1. **Grill/Interview the User Concisely on Anything Unclear:** Confirm architectural style & materials, interior rooms/layout/equipment, which openings need working hinged doors or animated sectional bay doors (and swing direction/bay count), target **Detail Tier** (`low` 16 / `standard` 24 default / `high` 32 / `ultra` 48 + optional `detail_overrides`, and whether `--high-poly` uncapped is requested), and opt-in site/pipeline features.
+2. **Reference-Photo Ask-User Policy:** Whenever reference photos are provided and the user did NOT explicitly mention them in their prompt, you **MUST** ask whether to include **Botanics** (`--botanics`), **Roads** (`--roads`), and **Variants** (`--variants`). Keep **LODs** (`--lods`) strictly OFF unless explicitly asked or toggled ON.
+3. **Strict OFF-by-Default Site Boundaries:**
+   - **`include_roads = False` (default):** Anchor exterior building walls, plinths, and finished floor slabs **flush at `Z = 0.0000 m`** with **ZERO road, curb, sidewalk, concrete apron, streetlamp, or fire hydrant**.
+   - **`include_botanics = False` (default):** Generate **ZERO** trees, palms, planters, hedges, shrubs, vines, or flowers.
+   - Only build streetscapes (`Z_ROAD`, `Z_SW`, curbs, apron, streetlamps) when `include_roads=True` (`--roads`), and only build 3D botanicals when `include_botanics=True` (`--botanics`).
 
 ---
 
-## 4. Real 3D Interior Architecture, Sculpted Banquettes & Framed Art (Never Flat Stickers or Boxy Bricks)
+## 1. Hard-Surface Welded Architecture Standard (`vflib.arch` — ZERO Box-Stacking `±4 mm` Staggers!)
 
-- **Banquettes, Couches & Upholstered Seating (NEVER Boxy Bricks):** NEVER build couches or banquettes out of raw `add_quad_grid_box` rectangular bricks! Use **`vflib.quadflow.add_channel_tufted_banquette(...)`** (or custom multi-ring `vflib.quadflow.add_lofted_tube(...)` lofts) featuring:
-  - A recessed wood toe-kick plinth resting flush at `Z_FLOOR_INT` (`9 cm` diner legroom) + beveled upholstered lower apron + rear backing panel;
-  - A **12-ring lofted ergonomic waterfall plush seat cushion** with crowned dome, generous rounded front knee roll, soft edge pillowing, and upper/lower front stitched welt piping;
-  - **Reclined (`10°`) sculpted S-curved half-round vertical channel-tufted bolsters** (`flute_rx = flute_w * 0.515` -> `+1.5%` tight nesting so deep creases have **zero dark brick gaps**) crowned by a continuous rolled headrest bolster;
-  - **Beveled wood & brass side wing end-cheeks** enclosing BOTH ends solidly from floor to crest with brass armrest cap beads & vertical inlay strips.
-- **Framed Artworks & Mirrors:** Build 3-tier nested museum frames using stepped **45 deg mitered moldings** (`vflib.quadflow.add_mitered_frame(..., front_inset=0.007, step_depth=0.009)`) + gilded brass inner fillets + 3D recessed museum mat boards + recessed canvas/glass planes + 3D brass picture lights overhead (`add_spline_tube` + shade + **separate `sc_role="neon"` bulb object**). When generating interior paintings/photos, use `image-generator` (when available) to create a crisp museum-grade fine-art print & photography sheet rather than crude geometric stick-figure cartoons, and never paste flat single-quad posters on walls.
-- **Bar & Kitchen Back-of-House:** Include stepped bottle speed-rails, brass gallery rails, under-counter refrigeration/espresso hardware, espresso portafilters, glassware racks, and warm under-shelf LED coves (with separate `sc_role="neon"` diffuser strips).
+Never stack disconnected overlapping wall boxes with `±4 mm` depth staggers, leave open parapet step-down gaps, poke rectangular slabs through curved corners, or paste fake doors onto unbroken walls. Author monolithic welded hard-surface architecture via **`vflib.arch`**:
 
----
-
-## 5. Realistic 3D Botanicals (Zero Blobs or Broomsticks)
-
-Never represent trees or shrubs with displaced icospheres, metaballs, or rigid straight cone spokes:
-
-- **Coconut / Royal Palms:** Curved tapered trunks built via `vflib.geo.add_spline_tube` with alternating **sawtooth leaf-scar rings**, woody crownshafts, and gracefully drooping **curved pinnate fronds** fitted with angled individual leaflets (`vflib.geo.add_curved_leaf`) and coconut clusters.
-- **Coastal / Deciduous Trees (Sea Grape / Tropical Canopy):** Gnarled forked boughs (`add_spline_tube` branching hierarchies), fluted/fissured bark profiles, and layered leaf clusters with natural pitch/roll variation.
-- **Bougainvillea & Planters:** Terracotta/stone planters with soil mounds sitting **below** the rim (never exposed planter base boxes poking through sidewalks!), climbing woody vines, dark ovate leaves, and **3-bract papery blossoms** (`vflib.geo.add_bougainvillea_cluster`).
-- **Botanical De-Confliction:** Run `vflib.geo.deconflict_botanical_islands` (bounded non-oscillating impulse separation on overlapping foliage/petal islands) so leaves and bracts never Z-fight or slice cleanly through each other while staying anchored to their stems.
-
----
-
-## 6. Structured Quad-Flow Topology for Architectural Hero Props
-
-Tables, chairs, barstools, cups, saucers, glasses, planters, and architectural moldings must convert cleanly between tris and quads (`Alt+J` / `UNSUBDIV` / Subdivision Surface):
-
-- Author with explicit quad-grid / revolved / swept `bmesh` helpers (`vflib.geo.add_torus_ring`, `add_revolved_profile`, `add_revolved_ring`, `add_quad_sphere`, `add_quad_grid_box`, `add_spline_tube`) using continuous edge loops and polar/grid pole rings.
-- Triangulate exported meshes exclusively via `bmesh.ops.triangulate(..., quad_method="FIXED")` (`vflib.geo.finalize_mesh_data` / `finalize_part`) so diagonal pairing recovers **>= 80%** clean quads on `bpy.ops.mesh.tris_convert_to_quads()` (`Alt+J`).
-- Verify hero props with `vflib.integrity.verify_quad_flow(...)` and visual `WIREFRAME` modifier proof sheets (never rely on Cycles `ShaderNodeWireframe`, which auto-triangulates quads).
+1. **`Footprint2D` — Tangent-Filleted 2D Footprint & Clipped Single Slabs:**
+   - `fp = arch.Footprint2D.from_corners([(x, y, fillet_r), ...], closed=True, arc_segs=tier.arch_fillet_segs)` replaces sharp corners (`fillet_r > 0`) with exact $G^1$ tangent circular arcs sharing welded vertices with straight walls (zero stepped Streamline Moderne corner ledges!).
+   - `fp_inner = fp.offset(-wall_t, miter_limit=4.0)` computes exact mitered inner/outer offsets with concentric arc stations.
+   - `fp_inner.extrude_slab(bm, z0, z1, inset=0.0, mat_top=..., mat_bot=..., mat_side=...)` builds **ONE** watertight floor slab, ceiling soffit, or roof deck strictly matching the curved inner footprint — permanently eliminating rectangular slab corner poke-throughs and multi-slab roof seam pinholes!
+2. **`WallShellBuilder` — Monolithic Welded Walls, Stepped Parapets & Mandatory `OpeningRecord` Cutouts:**
+   - Builds continuous all-quad manifold walls supporting variable/stepped parapet heights `z_top` with **welded vertical step-risers & closed roof bulkheads** (zero open parapet step-down cavities!).
+   - **`opening = shell.add_opening(wall_id, s0, s1, z0, z1, kind="door"|"window"|"bay"|"vent", name=...) -> OpeningRecord`:** Cuts BOTH outer and inner wall faces and stitches **welded full-depth jamb/sill/header reveal quads** across straight runs AND curved corners.
+   - **ZERO "Backdoors That Go Nowhere":** Every exterior/interior door, window, garage bay, and through-wall louver MUST bind to a real pierced `OpeningRecord` — never paste door slabs onto an unbroken solid wall (`audit_door_openings` hard-errors!).
+   - **Arched/Circular/Angled Cutouts (`arch.apply_clean_boolean`):** When non-rectangular cutouts are needed, overshoot cutters past both wall faces by `±0.05 m` and use Blender 5.x `solver="MANIFOLD"` (auto-falling back to `"EXACT"` — NEVER removed `solver="FAST"`!).
+3. **`arch.sweep_profile_along_path` — Continuous Mitered Trim, Eyebrows & Copings:**
+   - Sweep closed 2D profiles (`[(d_out, dz), ...]`) with `up_lock="+Z"` along any open/closed `Footprint2D` for plinths, belt courses, Art Deco speedlines, curved eyebrows, parapet copings, and curbs — producing **1 welded mitered manifold** with zero stepped corner seams and zero downspout-through-molding clips.
+4. **`arch.add_breeze_block_screen` — Single Flush Welded Pierced Masonry Screen:**
+   - Generates an `M × N` pierced masonry grid (`style="quatrefoil"`, etc.) as **one flush welded manifold mesh** sharing boundary vertices (omitting internal hidden cell divider faces) — **ZERO checkerboard depth staggering!**
+5. **Upgraded RMF `quadflow.add_spline_tube` + `arch.build_streetlight_fixture`:**
+   - `quadflow.add_spline_tube` uses **Centripetal Catmull-Rom (`alpha=0.5`)** + **Wang (2008) Double-Reflection RMF** + fixed outward winding + optional constant-radius `fillet_radius` elbows + continuous cylindrical UVs (`preserve_uvs=True` so `smart_project` never shatters curved tubes into seams). Use `quadflow.add_pipe_socket_collar` at mechanical/pipe terminations.
+   - When `--roads` is ON, use **`arch.build_streetlight_fixture(...)`**: wraps the curved arm base in a revolved cast mast-clamping collar at the outer pole wall (never piercing pole centerline/back face!) and enters the luminaire via a rear horizontal slip-fitter tenon strictly behind/above the separate `sc_role="neon"` LED diffuser (`audit_pipe_and_lamp_joints` enforces zero lens clipping!).
+6. **`arch.finalize_hard_surface(ob, bevel_width=0.004, bevel_segs=tier.bevel_segs, sharp_angle_deg=35.0)`:**
+   - Verified Blender 5.2+/5.3 shading stack: `BEVEL` (`limit_method='ANGLE'`, `miter_outer='MITER_ARC'`, `use_clamp_overlap=True`) -> `use_smooth=True` -> `me.set_sharp_from_angle(...)` -> `WEIGHTED_NORMAL` (`mode='FACE_AREA_WITH_ANGLE'`, `keep_sharp=True`) -> bake split normals -> `FIXED` triangulate. *(Never use deprecated `mesh.use_auto_smooth` or invalid `type="SMOOTH_BY_ANGLE"`!)*
 
 ---
 
-## 7. Modular Outliner Hierarchy, Linked Instancing & `vf_asset_set`
+## 2. Usable Hinged Doors & Animated Bendable Sectional Bay Doors (`vflib.doors`)
 
-Large scenes **must never** be joined into 1–2 monolithic meshes that crush all chairs, interior decor, facades, and trees onto a single cramped UV atlas:
+Never merge swinging doors into static glazing or fake half-open garage doors with broken static rectangles!
 
-- Split the scene into semantic Outliner sub-collections using `vflib.geo.sub_collection(...)` (e.g., `Architecture/Shell`, `Architecture/Windows`, `Architecture/Balconies`, `Interior/Bar`, `Interior/Banquettes`, `Interior/Lighting`, `Patio/Tables`, `Patio/Chairs`, `Patio/Umbrellas`, `Botanicals/Palms`, `Streetscape/Curbs_And_Props`).
-- **NEVER Merge Movable Furniture Into Structural Wall/Window Meshes (STRICT):** Keep EVERY movable chair, balcony lounge seat, couch/banquette, barstool, table, umbrella, and freestanding planter as its own separate linked furniture instance in a furniture collection — NEVER join seating or props into building walls, windows, or balcony masonry!
-- Stamp repeating assets (bistro chairs, balcony lounge chairs, barstools, marble tables, espresso cups, banquettes, palms, awnings, breeze blocks) with **linked `Mesh` datablocks** (`vflib.geo.spawn_instance(...)`, local pivot centered at `X=0, Y=0, Z=0`), tagging each part with `ob["vf_asset_set"] = "<set_key>"` and `ob["vf_instanced"] = True`.
-- **Split-Before-Decimate (`> 20k` Tris Rule):** If any object exceeds `20,000` tris because multiple repeated or separable items are joined together (e.g., 2+ barstools, dining chairs, tables + tableware, lighting fixtures, or architectural props), **split them into individual linked instances or logical sub-objects FIRST** rather than lowering poly detail or decimating. Each single instance stays crisp, lightweight, and comfortably under `20k` tris while multiplying UV texel density.
-- Group texture baking by `vf_asset_set` and bake **each set onto its own dedicated `2048x2048` (2K) 6-map PBR atlas** (delivering 15x–45x higher texel density than monolithic atlases).
-- Save clean `.blend` scenes with **zero `_src` Outliner suffixes**.
-
----
-
-## 8. Dual-UV Signage, 2D Artwork & Lighting/Material Hygiene
-
-- **Programmatic 2D Graphics (`textures_src/`):** Generate crisp typography, awnings logos, street signs (`ONE WAY`, `STOP`, Miami street markers), menus, and gallery artwork via Pillow (`PIL`) into `textures_src/`.
-- **Dual-UV Baking:** Keep raw artwork readable on a dedicated `GraphicUV` UV layer mapped cleanly onto sign faces (`vflib.geo.add_uv_mapped_sign_plate`), while baking the full scene PBR atlas onto `UVMap` (`vflib.bake.prepare_sign_fixture_uvs` / `prepare_continuous_graphic_atlas_uvs`). Remove `GraphicUV` only after baking (`vflib.bake.assign_baked_and_strip_graphic_uv`).
-- **Sky-Glare & Interior Fill Light Hygiene:**
-  - Keep matte awning and umbrella canvases at low `Specular IOR Level` (`0.06–0.08`) so Nishita daylight never washes fabric stripes white.
-  - Set `ob.visible_glossy = False` on any invisible helper interior fill/bounce area lights so circular white discs never reflect in storefront glass, picture glass, or chrome.
+1. **Usable Hinged Doors (`vflib.doors.build_hinged_door_assembly`):**
+   - **Mandatory `OpeningRecord` binding:** Cannot be placed without a real pierced wall opening.
+   - **Strict Part Separation & Hinge Pivot:** Stationary frame/transom stays in `Architecture/DoorFrames`; each swinging leaf (`Door_<Name>_L`, `Door_<Name>_R`) exports as its **own separate object** with **Object Origin at the exact vertical hinge pin `(x_hinge, y_hinge, z_floor)`** (`vf_door_leaf=True`, `vf_opening_name=opening.name`, `vf_hinge_axis="+Z"`, `vf_movable=True`).
+   - **Precision Clearances & Hardware:** `3 mm` jamb/head reveal, `6 mm` floor undercut, **`3–4 mm` double-door meeting gap + `12 mm` overlapping T-astragal/weatherstrip** on passive leaf (ZERO 40 mm gaps!), plus interior & exterior hardware (push/pull handles or crash bar).
+   - **Animation & Roblox Export:** Authors Blender 5.2+/5.3 **Slotted Action** (`Action.slots.new` + `channelbag` — NOT deprecated `action.fcurves`!) and emits `SOCKET_Hinge_*` + `hinges` metadata for Roblox `HingeConstraint`/`Motor6D`.
+2. **Animated Bendable Sectional Overhead Bay Doors (`vflib.doors.SectionalTrackPath` + `build_sectional_bay_door`):**
+   - **Analytical Rigid-Chord Track Kinematics:** Solves `||Track(s_top) - Track(s_bot)|| == H_p` (with `H_p = (opening.height + 0.02) / panel_count`) via exact bisection along the 3-segment Vertical -> Quarter-Circle Elbow (`r_elbow`) -> Horizontal Overhead track. Panels stay 100% rigid, bend smoothly around the track elbow with zero hinge gap, and seal flush shut at floor & header at `open_fraction = 0.0` (never Curve Deform warping glass!).
+   - **Dual-Target Rig & Export:** Outputs stationary `*_TrackAndOpener` mesh + Armature `*_Armature` (`Root` + `Bone_Panel_01..0N`, distinct from mesh names!) + separate skinned `*_Frame` and `*_Glass` (`sc_role="glass"`) meshes with 100% rigid 1-bone weights per panel + Blender 5.x Slotted Actions (`*_Open`, `*_Close`, frames `1..60`) pushed to NLA strips (`export_animations=True`, `export_animation_mode='NLA_TRACKS'`, `export_skins=True`) + `vf_bay_door_meta` / `bay_doors` manifest metadata for Roblox `.studio_setup.luau`!
+   - Verified automatically by `integrity.audit_sectional_doors` at `open_fraction = 0.0 / 0.5 / 1.0`.
 
 ---
 
-## 9. Mandatory Architectural QA Cameras, Opt-In High-Poly Toggle & Always-10/10 Review
+## 3. Datum Grounding, Obstacle Clearances & Window/Ceiling Integrity
 
-- **Standard vs Opt-In High-Poly Uncapped Mode:** By default, run `vforge qa` with `--profile game --max-tris 300000` (or `--profile roblox` for strict `<20k`/part). When **High-Poly Uncapped Mode** is explicitly toggled (`--high-poly`, `high_poly_uncapped: true`, Studio UI toggle, or explicit prompt request such as *"photorealistic high-poly"* / *"no 300k cap"*), pass **`--profile game --high-poly --max-tris 0`** and adhere strictly to Photorealistic ArchViz fidelity floors (for ALL architectural buildings & environments):
-  - **Never slash radial segments or botanicals to chase a tri cap** (`--max-tris 0` = unlimited BVH; still use linked instances for 2K texel density).
-  - Hero furniture/tabletops/rings/globes: `24–36` radial segs; curved bentwood/legs: `12–16` segs + Catmull-Rom `substeps=3` (`add_spline_tube(..., substeps=3)`); tableware/bottles: `16–24` segs; micro-beveled architectural trim (`add_box(..., bevel=0.004..0.020)`) & `20–24`-seg curved curbs/breeze blocks (`add_breeze_block(..., style="quatrefoil")`); coconut palms (`20–24`-seg curved trunks, `14–18` fronds × `16–22` pairs of `3`-seg curved V-folded leaflets) + dense branched shade trees & hedges (`40k–250k+` botanical tris).
-- **Opt-In Web & Street-View Research (`--ref-url`, `--web-research`):** When `allow_web_research` is enabled or Google Maps / official site `reference_urls` are provided in `asset_spec.json` or the prompt, run targeted web searches before modeling to verify exact real-world dimensions, frontage/story heights, awning & umbrella branding/colors/hardware, rooftop aerial HVAC & parapets, neighboring context, and interior furnishings — staging additional verified angles via `vforge add-ref`.
-- In addition to standard turntable + contact sheets, render and visually inspect **5 mandatory close-up macro views** BEFORE declaring geometry complete or rating `10.0 / 10` (wide contact sheets hide interior & seam defects!):
-  1. **Street-level pedestrian hero angles** matched to reference photography/Street View.
-  2. **Barstool & footrail joint macro** (`baked_bar_joints.png`) proving 4-spoke offset torus footrest rings, zero rail overhang past T-collars, bolted backrest flanges, and barstool clearance.
-  3. **Bistro & balcony chair/table joint macro** (`baked_chair_joints.png` / `baked_macro_bistro.png`) proving smooth curved frames, 360°-locked woven seats/backs, flush `Z` glides, separate furniture objects (never merged with walls), and crisp 2K tableware/signage.
-  4. **Banquette/couch & 3D framed art macro** (`baked_banquette_art.png`) proving lofted waterfall seat cushions, gap-free reclined channel bolsters, wood/brass wing cheeks, and stepped 3D museum frames.
-  5. **Light fixture mount + separate bulb mesh & window-reveal seam macros** proving every light/lamp has a separate `sc_role="neon"` bulb object with zero ceiling/wall clipping, and every window/door frame seals solidly into adjacent walls with zero see-through holes.
-- **Strict Always-`10.0 / 10` Self-Rating Standard:** Whenever Iterative Critic / Honest Rating is active, the target is **ALWAYS `10.0 / 10`** with `0` QA errors, `0` QA warnings, and `0` unresolved defects — never rush, never fake scores, and never stop or proceed to baking below **`10 / 10`**. Blocky brick couches, see-through wall/window holes, furniture merged into walls/windows, lights lacking a separate bulb mesh or clipping the ceiling, or (in High-Poly Uncapped Mode) faceted `<= 10`-seg hero props are `[MAJOR]`/`[CRITICAL]` defects blocking `10.0 / 10`.
+- **Datum Strategy:**
+  - When `include_roads=False`: `Z_FLOOR_EXT = 0.000` (walls/plinths rest strictly flush at `Z = 0.0000 m`), `Z_FLOOR_INT` (e.g. `0.000` or raised interior threshold), and explicit `Z_CEILING_INT` / `Z_ROOF` / `Z_PARAPET` datums.
+  - When `include_roads=True`: define explicit `Z_ROAD = 0.000`, `Z_SW` (e.g. `0.152 m`), `Z_FLOOR_INT`, and `Z_CEILING_INT`.
+- **Flush Contact (`qa_check.py` Refinement):** Distinct `vf_movable`/`vf_instanced` objects may rest flush at `0.000 m` directly on floor slabs without triggering back-to-back face warnings — never use `-2.5 mm` sinking hacks!
+- **True Ceiling / Soffit Datum (`Z_CEILING_INT`):** Anchor all interior columns, crown moldings, pendants, and soffit downlights strictly flush to `Z_CEILING_INT` (`max_z <= Z_CEILING_INT`, `0.000 m` upward clipping!).
+- **2D Obstacle Clearance Registry:** Track columns, awning posts, umbrella bases, bollards, and (when enabled) planters/trees in `list[(x, y, radius)]` and verify via `vflib.integrity.audit_grounding_and_clearances(...)`.
+- **Zero Window/Wall Holes:** Seat every window/door frame cleanly inside its `OpeningRecord` spanning full `wall_t` with `>= 2–3 cm` rabbet overlap — zero daylight slits or air cavities.
+
+---
+
+## 4. Structural Joint Locks, Separate Light Bulbs & Sculpted Furniture
+
+- **Footrails, Barstools & Handrails:** Use zero-twist `vflib.geo.add_torus_ring` + cast outer T-collars; connect barstool footrests with **4 radial spokes** anchored inside a turned hub collar (`r_in >= 0.024 m`, `r_end <= r_collar_center`) and bolt backrest arms onto beveled rear flanges.
+- **Canonical Seating & Tables (NEVER Boxy Bricks or Floating-Leg Patio Chairs):** Use **`vflib.quadflow.add_parisian_bistro_chair`**, **`add_parisian_bistro_table`**, **`add_swivel_barstool`**, **`add_lounge_armchair`**, and **`add_channel_tufted_banquette`** (recessed wood toe-kick, 12-ring lofted waterfall seat, reclined gap-free S-curved vertical bolsters, beveled wood/brass wing cheeks). Give VIP/balcony/lobby lounge seating the same smooth RMF frames and lofted cushions (`add_lounge_armchair`) — never reuse patio chairs in VIP lounges or build brick couches!
+- **Separate Emissive Bulb Mesh (`sc_role="neon"`) & Zero Ceiling/Wall Clipping on EVERY Light/Lamp:** Use `build_pendant_with_neon_bulb_meshes`, `build_recessed_downlight_with_neon_bulb_meshes`, `spawn_fixture_with_neon_bulb`, or `arch.build_streetlight_fixture` so EVERY glowing bulb/LED lens/flame is its own separate mesh object (`<Fixture>_Bulb`, `sc_role = "neon"`, `vf_is_bulb = True`, auto-excluded from PBR baking), with canopies/backplates flush (`+0.000 m`) against `Z_CEILING_INT` or wall face (`audit_lighting_fixtures`).
+- **Framed Artworks & Mirrors:** Build 3-tier nested museum frames via stepped `vflib.quadflow.add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + recessed canvas/glass + overhead brass picture lights with separate `sc_role="neon"` bulbs.
+- **Storefront Awnings:** Enforce downward pitch (`z_front < z_wall_mount`), anchor tension arms to headers, and clear operable doors/windows cleanly.
+
+---
+
+## 5. Opt-In Realistic 3D Botanicals (ONLY When `include_botanics=True` / `--botanics`)
+
+Never add botanicals when `include_botanics=False`. When `--botanics` is ON, never use displaced icospheres or straight cone spokes:
+- **Palms:** Curved tapered trunks (`add_spline_tube`) with sawtooth leaf-scar rings, woody crownshafts, curved pinnate fronds, and individual angled leaflets (`vflib.geo.add_curved_leaf`, `t_half >= 0.80 mm`).
+- **Shade Trees & Bougainvillea/Planters:** Forked RMF boughs, layered leaf clusters, soil mounds below planter rims, and 3-bract blossoms (`add_bougainvillea_cluster`).
+- **De-Confliction:** Run `vflib.geo.deconflict_botanical_islands` so overlapping leaves/bracts never Z-fight.
+
+---
+
+## 6. Detail Tiers, Hero Equipment Parity & Hard QA Consistency (`vflib.detail`)
+
+Match architectural hero props, shop equipment (lifts, tool chests, compressors, workbenches), furniture, and CAD utility hardware cleanly to the active Detail Tier (`vflib.detail.load_asset_detail_tier(THIS_DIR)`):
+- Tag every object with `ob["vf_detail_class"]` (`arch_shell`, `site_ground`, `glazing`, `neon_bulbs`, `botanicals`, `hero_prop`, `furniture`, `cad_hardware`, `secondary_prop`).
+- **NEVER pair 14k–30k-tri CAD utility props with blocky unbeveled cube/cylinder workshop equipment!** Pass `detail_tier` into `cad_bridge.py` AND build hero equipment with beveled chassis, hydraulic rams, hose/cable splines, recessed drawer pulls, casters, and gauge bezels meeting the tier's `hero_rho_min` / `max_razor_ratio` / `min_n_eff` floors (`qa_check.py` fails with **HARD ERRORS** on boxiness, razor-edges, CAD bloat, `P90/P10` spread `> 10–12×`, or intra-mesh CAD+crude mixing `> 15×`!).
+- Author quad-flow hero furniture/tableware with `quad_method="FIXED"` (`>= 80%` `Alt+J` via `verify_quad_flow`).
+
+---
+
+## 7. Modular Outliner Hierarchy, Linked Instancing & Dual-UV Signage
+
+- Organize into semantic sub-collections (`vflib.geo.sub_collection`): `Architecture/Shell`, `Architecture/DoorFrames`, `Architecture/Doors`, `Architecture/BayDoors`, `Architecture/Windows`, `Interior/...`, `Lighting/...`, and (only if opted in) `Botanicals/...`, `Streetscape/...`.
+- **NEVER merge movable furniture or swinging door leaves into structural walls/windows.** Stamp repeating assets as linked `Mesh` instances (`spawn_instance`, `vf_asset_set`, `vf_instanced = True`), split `> 20k`-tri merged objects into separate instances BEFORE lowering detail, and bake each `vf_asset_set` onto its own dedicated `2048x2048` 6-map atlas.
+- **Dual-UV Signage & Lighting Hygiene:** Generate crisp 2D graphics (`textures_src/`) on `GraphicUV` (`add_uv_mapped_sign_plate`), keep matte canvas `Specular IOR Level` at `0.06–0.08`, and set `visible_glossy = False` on helper interior fill lights.
+
+---
+
+## 8. Mandatory Architectural QA, Macro Close-Ups & Strict Always-10/10 Review
+
+- Run `vforge qa <build_script.py> --profile game --detail-tier <tier> --forward-axis +Y` (`--max-tris 300000`, or `--high-poly --max-tris 0` when High-Poly Uncapped is toggled ON, or `--profile roblox`).
+- Visually inspect **6 mandatory macro close-up areas** alongside the 10-view contact sheets & multi-angle `ref_comparison.png` BEFORE declaring geometry complete or rating `10.0 / 10`:
+  1. **Street-level / exterior hero angles** matched to reference photos (plus verifying `Z = 0.0000 m` clean base with zero apron/botanicals when those toggles are OFF).
+  2. **Parapet step-downs, curved corners, roof-slab inner edge & molding miters** (zero open parapet holes, zero corner ledges, zero slab poke-throughs).
+  3. **Hinged door leaves, rear service doors & sectional bay door elbow articulation** (real through-wall openings, `3–4 mm` double gap + T-astragal, flush closed bay seal & smooth curved-elbow articulation).
+  4. **Furniture / barstool / workshop equipment detail macro** (cohesive tier bevels & silhouettes, locked joints, separate furniture instances).
+  5. **Light fixture mounts + separate `sc_role="neon"` bulbs & (when `--roads` ON) streetlight pole collar + LED diffuser clearance** (zero ceiling or lens clipping!).
+  6. **Window-to-wall reveal seams & breeze-block screens** (full-depth flush masonry, zero daylight slits, zero checkerboard stagger).
+- Whenever Iterative Critic / Honest Rating is active, **NEVER stop or proceed to baking below `10.0 / 10`** (`0` QA errors, `0` QA warnings, `0` unresolved defects), and strictly respect active opt-in toggles!

@@ -76,15 +76,24 @@ def build_safe_cycles_env(
     device: str = "auto",
     cooldown: float = 1.0,
     tile_size: int = 512,
+    generate_lods: bool | None = None,
+    generate_variants: bool | None = None,
+    detail_tier: str | None = None,
     base_env: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Return environment dictionary carrying safe Cycles GPU/CPU guardrails into Blender."""
+    """Return environment dictionary carrying safe Cycles GPU/CPU guardrails & opt-in bake flags into Blender."""
     env = dict(base_env if base_env is not None else os.environ)
     t_count = max(1, int(threads if threads is not None else default_safe_threads()))
     env["VELUM_BLENDER_THREADS"] = str(t_count)
     env["VELUM_CYCLES_DEVICE"] = str(device or "auto").strip().lower()
     env["VELUM_BAKE_COOLDOWN"] = str(max(0.0, float(cooldown)))
     env["VELUM_CYCLES_TILE_SIZE"] = str(max(64, int(tile_size)))
+    if generate_lods is not None:
+        env["VELUM_GENERATE_LODS"] = "1" if generate_lods else "0"
+    if generate_variants is not None:
+        env["VELUM_GENERATE_VARIANTS"] = "1" if generate_variants else "0"
+    if detail_tier is not None and str(detail_tier).strip():
+        env["VELUM_DETAIL_TIER"] = str(detail_tier).strip().lower()
     # Cap OpenMP/TBB/BLAS worker pools used by OpenImageDenoise, mesh ops & NumPy
     env["OMP_NUM_THREADS"] = str(t_count)
     env["TBB_NUM_THREADS"] = str(t_count)

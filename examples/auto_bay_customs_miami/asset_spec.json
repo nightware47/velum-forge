@@ -1,0 +1,52 @@
+{
+  "schema": "velum-forge/asset-spec/v2",
+  "slug": "auto_bay_customs_miami",
+  "title": "Auto Bay Customs \u2014 Miami Exotic Performance & Wrap Facility",
+  "kind": "building",
+  "prompt": "Photorealistic high-poly Miami Art Deco / MiMo meets contemporary luxury industrial exotic auto customization shop ('Auto Bay Customs \u2014 Miami') featuring 3 animated bendable full-view glass-and-aluminum sectional roll-up service bays (two open, one half-open around track elbow) with hydraulic 2-post and scissor auto lifts, mechanics tool chests, forged wheel and brake rotor display wall, colorful metallic vinyl wrap rack, hexagonal detailing LED light grid, rounded Streamline Moderne glass corner showroom and VIP lounge with usable double entry doors, through-wall rear service doors, sculpted channel-tufted leather banquette, luxury lounge armchairs, brass swivel barstools, 3D mitered framed Miami supercar photography, flush welded white quatrefoil breeze-block terrace with Parisian patio seating, 3D coconut palms and bougainvillea, freestanding Deco monument sign, zero-clipping RMF streetlight, and Miami boulevard streetscape.",
+  "target_length_m": 36.0,
+  "detail_tier": "high",
+  "detail_overrides": {},
+  "qa_profile": "game",
+  "qa_max_tris": 0,
+  "high_poly_uncapped": true,
+  "include_botanics": true,
+  "include_roads": true,
+  "generate_lods": false,
+  "generate_variants": false,
+  "bake_res": 2048,
+  "variants_count": 1,
+  "review_loop": {
+    "enabled": true,
+    "target_score": 10.0,
+    "max_iterations": 6,
+    "require_zero_qa_errors": true,
+    "require_zero_qa_warnings": true,
+    "strict_ten": true,
+    "focus_notes": "",
+    "rubric_weights": {
+      "silhouette_proportions": 0.2,
+      "reference_fidelity": 0.25,
+      "detail_craft": 0.2,
+      "materials_lighting": 0.15,
+      "geometric_qa": 0.1,
+      "scene_continuity": 0.1
+    }
+  },
+  "extracted_palette": [
+    "#F3EEE4",
+    "#242930",
+    "#00B8C8",
+    "#FF6B5B",
+    "#C8A45D",
+    "#1C2127"
+  ],
+  "references": [],
+  "workflow_commands": {
+    "qa": "vforge qa \"examples/auto_bay_customs_miami/build_auto_bay_customs_miami.py\" --profile game --detail-tier high --high-poly --max-tris 0 --forward-axis +Y --snapshot-iteration",
+    "bake": "vforge bake \"examples/auto_bay_customs_miami/bake_lod_variants.py\" --cooldown 0.6"
+  },
+  "ortho_blueprint_grid": false,
+  "allow_web_research": true,
+  "rate_to_ten": true
+}

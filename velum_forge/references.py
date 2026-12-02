@@ -14,6 +14,145 @@ from PIL import Image
 
 from .review import normalize_review_config
 
+VALID_DETAIL_TIERS: tuple[str, ...] = ("low", "standard", "high", "ultra")
+DEFAULT_DETAIL_TIER: str = "standard"
+
+# Shared summary metadata mirroring engine/blender/vflib/detail.py presets
+DETAIL_TIER_PRESETS: dict[str, dict[str, Any]] = {
+    "low": {
+        "label": "Low · 16 segs",
+        "hero_segs": 16,
+        "tube_segs": 8,
+        "arch_fillet_segs": 12,
+        "bevel_segs": 1,
+        "substeps": 2,
+        "cad_linear_deflection": 0.0040,
+        "cad_angular_deflection": 0.55,
+        "cad_max_tris_per_prop": 3500,
+        "hero_rho_min": 350.0,
+        "hero_rho_max": 2500.0,
+        "cad_rho_max": 3500.0,
+        "min_n_eff": 12,
+        "max_razor_ratio": 0.55,
+        "max_spread_ratio": 12.0,
+        "max_intra_mesh_spread": 15.0,
+        "max_boxiness_ortho": 0.85,
+    },
+    "standard": {
+        "label": "Standard · 24 segs",
+        "hero_segs": 24,
+        "tube_segs": 12,
+        "arch_fillet_segs": 18,
+        "bevel_segs": 2,
+        "substeps": 3,
+        "cad_linear_deflection": 0.0025,
+        "cad_angular_deflection": 0.40,
+        "cad_max_tris_per_prop": 8000,
+        "hero_rho_min": 700.0,
+        "hero_rho_max": 5000.0,
+        "cad_rho_max": 7000.0,
+        "min_n_eff": 16,
+        "max_razor_ratio": 0.40,
+        "max_spread_ratio": 11.0,
+        "max_intra_mesh_spread": 15.0,
+        "max_boxiness_ortho": 0.85,
+    },
+    "high": {
+        "label": "High · 32 segs",
+        "hero_segs": 32,
+        "tube_segs": 16,
+        "arch_fillet_segs": 24,
+        "bevel_segs": 3,
+        "substeps": 4,
+        "cad_linear_deflection": 0.0012,
+        "cad_angular_deflection": 0.28,
+        "cad_max_tris_per_prop": 16000,
+        "hero_rho_min": 1200.0,
+        "hero_rho_max": 10000.0,
+        "cad_rho_max": 12000.0,
+        "min_n_eff": 24,
+        "max_razor_ratio": 0.25,
+        "max_spread_ratio": 10.5,
+        "max_intra_mesh_spread": 15.0,
+        "max_boxiness_ortho": 0.85,
+    },
+    "ultra": {
+        "label": "Ultra · 48 segs",
+        "hero_segs": 48,
+        "tube_segs": 24,
+        "arch_fillet_segs": 36,
+        "bevel_segs": 4,
+        "substeps": 4,
+        "cad_linear_deflection": 0.0006,
+        "cad_angular_deflection": 0.18,
+        "cad_max_tris_per_prop": 30000,
+        "hero_rho_min": 2000.0,
+        "hero_rho_max": 18000.0,
+        "cad_rho_max": 20000.0,
+        "min_n_eff": 32,
+        "max_razor_ratio": 0.18,
+        "max_spread_ratio": 10.0,
+        "max_intra_mesh_spread": 15.0,
+        "max_boxiness_ortho": 0.85,
+    },
+}
+
+
+def normalize_detail_tier(detail_tier: str | None = None, *, high_poly: bool = False) -> str:
+    """Resolve a validated detail tier (`low`, `standard`, `high`, `ultra`).
+
+    When `detail_tier` is omitted (`None` or empty), defaults to `"high"` if `high_poly` is True,
+    otherwise `"standard"`. Explicit tier selections are always preserved so Detail Tier and
+    High-Poly Uncapped coexist cleanly.
+    """
+    raw = str(detail_tier or "").strip().lower()
+    if raw in DETAIL_TIER_PRESETS:
+        return raw
+    return "high" if high_poly else DEFAULT_DETAIL_TIER
+
+
+def normalize_detail_overrides(raw: dict[str, Any] | list[str] | str | None) -> dict[str, int]:
+    """Parse optional per-category segment overrides from dict, JSON string, or `'k=v'` list/string."""
+    if not raw:
+        return {}
+    parsed: dict[str, Any] = {}
+    if isinstance(raw, dict):
+        parsed = dict(raw)
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return {}
+        if s.startswith("{"):
+            try:
+                obj = json.loads(s)
+                if isinstance(obj, dict):
+                    parsed = obj
+            except Exception:
+                parsed = {}
+        if not parsed:
+            for token in re.split(r"[\r\n,;]+", s):
+                if "=" in token:
+                    k, v = token.split("=", 1)
+                    parsed[k.strip()] = v.strip()
+    elif isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, str) and "=" in item:
+                k, v = item.split("=", 1)
+                parsed[k.strip()] = v.strip()
+
+    clean: dict[str, int] = {}
+    for k, v in parsed.items():
+        key = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(k).strip().lower()).strip("_")
+        if not key:
+            continue
+        try:
+            segs = int(round(float(v)))
+        except (TypeError, ValueError):
+            continue
+        if segs > 0:
+            clean[key] = max(4, min(128, segs))
+    return clean
+
 ORTHO_VIEWS = {"ortho_side", "ortho_front", "ortho_back", "ortho_top", "side", "front", "back", "top"}
 PERSPECTIVE_VIEWS = {"hero", "street_view", "quarter_left", "quarter_right", "closeup", "aerial", "interior", "photo"}
 
@@ -306,9 +445,15 @@ def write_asset_spec(
     length_m: float = 1.20,
     profile: str = "auto",
     bake_res: int = 2048,
-    variants_count: int = 4,
+    variants_count: int | None = None,
     rate_to_ten: bool | None = None,
     high_poly_uncapped: bool = False,
+    include_botanics: bool = False,
+    include_roads: bool = False,
+    generate_lods: bool = False,
+    generate_variants: bool = False,
+    detail_tier: str | None = None,
+    detail_overrides: dict[str, Any] | list[str] | str | None = None,
     references: list[dict[str, Any]] | None = None,
     reference_urls: list[str] | str | None = None,
     allow_web_research: bool = False,
@@ -317,6 +462,14 @@ def write_asset_spec(
 ) -> Path:
     """Write `<asset_dir>/asset_spec.json` — the single source of truth read by Velum Forge & AI agents."""
     hp_on = bool(high_poly_uncapped)
+    bot_on = bool(include_botanics)
+    roads_on = bool(include_roads)
+    lods_on = bool(generate_lods)
+    variants_on = bool(generate_variants)
+    resolved_tier = normalize_detail_tier(detail_tier, high_poly=hp_on)
+    clean_overrides = normalize_detail_overrides(detail_overrides)
+    resolved_variants_count = int(variants_count) if variants_count is not None else (4 if variants_on else 1)
+
     clean_urls = normalize_reference_urls(reference_urls)
     web_research_on = bool(allow_web_research or clean_urls)
     if profile == "auto":
@@ -353,11 +506,17 @@ def write_asset_spec(
         qa_cmd += " --high-poly --max-tris 0"
     elif resolved_profile == "game":
         qa_cmd += " --max-tris 300000"
-    qa_cmd += " --forward-axis +Y"
+    qa_cmd += f" --forward-axis +Y --detail-tier {resolved_tier}"
     if ortho_blueprint_grid and has_ortho:
         qa_cmd += " --ortho-grid"
     if review_cfg["enabled"]:
         qa_cmd += " --snapshot-iteration"
+
+    bake_cmd = f'vforge bake "{asset_dir / "bake_lod_variants.py"}"'
+    if lods_on:
+        bake_cmd += " --lods"
+    if variants_on:
+        bake_cmd += " --variants"
 
     spec = {
         "schema": "velum-forge/asset-spec/v2",
@@ -369,10 +528,17 @@ def write_asset_spec(
         "qa_profile": resolved_profile,
         "high_poly_uncapped": hp_on,
         "qa_max_tris": qa_max_tris,
+        "include_botanics": bot_on,
+        "include_roads": roads_on,
+        "generate_lods": lods_on,
+        "generate_variants": variants_on,
+        "detail_tier": resolved_tier,
+        "detail_overrides": clean_overrides,
+        "detail_tier_preset": dict(DETAIL_TIER_PRESETS[resolved_tier]),
         "allow_web_research": web_research_on,
         "reference_urls": clean_urls,
         "bake_res": int(bake_res),
-        "variants_count": int(variants_count),
+        "variants_count": resolved_variants_count,
         "ortho_blueprint_grid": bool(ortho_blueprint_grid and has_ortho),
         "rate_to_ten": bool(review_cfg["enabled"] or (rate_to_ten is True)),
         "review_loop": review_cfg,
@@ -380,7 +546,7 @@ def write_asset_spec(
         "references": refs,
         "workflow_commands": {
             "qa": qa_cmd,
-            "bake": f'vforge bake "{asset_dir / "bake_lod_variants.py"}"',
+            "bake": bake_cmd,
             "review_status": f'vforge review status "{asset_dir}"',
             "review_prompt": f'vforge review prompt "{asset_dir}"',
         },

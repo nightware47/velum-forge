@@ -1,43 +1,52 @@
 ---
 name: velum-pbr-bake-lods
-description: Cycles GPU (OPTIX/CUDA) 2048x2048 dedicated per-set PBR texture baking, Blender 5.2+/5.3 shader & color-space guardrails, Dual-UV graphic baking, UV clamp-before-nudge packing, single-pack multi-variant reuse, and instance-aware 4-tier LOD0-LOD3 chains. Activate whenever baking textures, creating variants, or generating LODs.
+description: Cycles GPU (OPTIX/CUDA) 2048x2048 dedicated per-set PBR texture baking (1 primary finish + LOD0 by default), Blender 5.2+/5.3 shader & color-space guardrails, Dual-UV graphic & cylindrical RMF UV preservation, UV clamp-before-nudge packing, animated bay-door/hinged-door export, and opt-in --variants / --lods chains. Activate whenever baking textures, exporting, or generating opt-in variants or LODs.
 ---
 
-# Velum Forge — Dedicated 2K Cycles PBR Baking, Variants & Instance-Aware LODs
+# Velum Forge — Dedicated 2K Cycles PBR Baking, Clean Export & Opt-In Variants / LODs (v1.3)
 
-Procedural Blender nodes (`TexNoise`, `TexVoronoi`, `TexWave`, `Bump`, `Mix`) render in Cycles but **export blank** to glTF, Roblox `SurfaceAppearance`, Unity, and Unreal. Partition large scenes by `ob["vf_asset_set"]` (`vflib.bake.group_objects_by_asset_set`), bake each set onto its own dedicated **`2048x2048` (2K)** non-overlapping UV atlas, and build **instance-aware `LOD1`–`LOD3`** from the baked `LOD0` parts.
+Procedural Blender nodes (`TexNoise`, `TexVoronoi`, `TexWave`, `Bump`, `Mix`) render in Cycles but **export blank** to glTF, Roblox `SurfaceAppearance`, Unity, and Unreal. Partition large scenes by `ob["vf_asset_set"]` (`vflib.bake.group_objects_by_asset_set`), bake each set onto its own dedicated **`2048x2048` (2K)** non-overlapping UV atlas, and export clean **`LOD0`** (plus animated door rigs & manifest metadata).
+
+> **Default vs. Opt-In Compute-Heavy Outputs (BOTH Default = OFF!):**
+> - **`generate_variants` (`--variants` / `VELUM_GENERATE_VARIANTS`) = `False` by default:** Bake **1 primary finish only** (`variants_count: 1`, single `.blend`/`.glb` + 2K PBR set), skipping the 3 alternate palettes and `variants_lineup.png`.
+> - **`generate_lods` (`--lods` / `VELUM_GENERATE_LODS`) = `False` by default:** Skip `LOD1`–`LOD3` decimation, `lods/*.glb`, and `lod_comparison_sheet.png`; export crisp `LOD0` only.
+> - Only generate alternate palettes or `LOD1`–`LOD3` when explicitly opted in via `asset_spec.json`, CLI (`vforge bake <script.py> --variants --lods`), Studio UI toggles, or explicit user request!
+
+---
 
 ## Seven Hard-Won Blender 5.2+/5.3 Rules (Never Violate These!)
 
 1. **`ShaderNodeMix(data_type="RGBA")` Socket Indices:**
-   - In Blender 5.2+, `ShaderNodeMix` contains multiple sockets identically named `"A"`, `"B"`, and `"Result"` (`Float`, `Vector`, `RGBA`). Looking up `"A"` or `"Result"` by name binds the **scalar `Float` socket (`outputs[0]`)**, turning colored procedural wood/scales grayscale or white!
-   - **Always use `vflib.bake.mix_rgba(nt, fac, col_a, col_b)`** (binds `inputs[0]` Factor, `inputs[6]` RGBA A, `inputs[7]` RGBA B, `outputs[2]` RGBA Result).
+   - In Blender 5.2+, `ShaderNodeMix` exposes identically named `"A"`, `"B"`, and `"Result"` sockets across `Float`, `Vector`, and `RGBA`. Looking up by name binds `Float` (`outputs[0]`), turning colored shaders grayscale/white!
+   - **Always use `vflib.bake.mix_rgba(nt, fac, col_a, col_b)`** (`inputs[0]` Factor, `inputs[6]` RGBA A, `inputs[7]` RGBA B, `outputs[2]` RGBA Result).
 2. **`Image.pixels.foreach_set` on 8-bit `sRGB` Images (`float_buffer=False`):**
    - `foreach_set` writes `[0..1]` directly into raw 8-bit PNG bytes without linear-to-sRGB gamma encoding.
    - Always bake Base Color & AO into `float_buffer=True` `"Non-Color"` images, composite AO in linear space (`bc_lin * (0.72 + 0.28 * ao)`), then convert via **`vflib.bake.lin_arr_to_srgb()`** before calling `save_png_8bit(..., "sRGB")`.
-3. **Zero-Staircase Stripes & UV Clamp-Before-Nudge Ordering:**
-   - `bpy.ops.uv.smart_project` splits only by face angle, merging coplanar faces across painted waterline or stripe boundaries!
+3. **Zero-Staircase Stripes, Cylindrical Tube UV Preservation & Clamp-Before-Nudge Ordering:**
+   - `bpy.ops.uv.smart_project` merges coplanar faces across material boundaries and shatters smooth cylindrical RMF tubes!
    - **Fix (`vflib.bake.split_material_border_uv_islands` / `prepare_dedicated_set_uvs`):** Split `bmesh` edges where material indices differ BEFORE `smart_project` + `pack_islands` + `seams_from_islands()`, then re-weld 3D vertices (`bmesh.ops.remove_doubles(..., dist=1e-6)`).
-   - **Clamp-Before-Nudge (`vflib.bake.reweld_and_clamp_uvs`):** Always clamp every UV vertex inside `[0.001, 0.999]` **FIRST**, then detect near-zero-area degenerate UV faces (`abs(area2) < 1e-10`) and nudge by `0.00015`. Reversing that order collapses boundary-hugging triangles back onto the clamp edge!
-4. **Headless (`-b`) Edit Mode Selection & `TEX_SKY` Guard:**
-   - In background mode (`-b`), `temp_override` alone does not satisfy `bpy.ops.object.mode_set(mode="EDIT")`. Set `ob.select_set(True)` and `bpy.context.view_layer.objects.active = ob` directly on `view_layer` first.
+   - **Cylindrical RMF Tubes (`preserve_uvs=True`):** Upgraded `quadflow.add_spline_tube` authors clean continuous cylindrical UVs (`u=k/segs`, `v=arc_len/(2*pi*r)`) with a single bottom seam — preserve them (`preserve_uvs=True`) during packing instead of overwriting with `smart_project`.
+   - **Clamp-Before-Nudge (`vflib.bake.reweld_and_clamp_uvs`):** Always clamp every UV vertex inside `[0.001, 0.999]` **FIRST**, then detect near-zero-area degenerate UV faces (`abs(area2) < 1e-10`) and nudge by `0.00015`.
+4. **Headless (`-b`) Edit Mode Selection, `TEX_SKY` & Blender 5.x API Guards:**
+   - In background mode (`-b`), set `ob.select_set(True)` and `bpy.context.view_layer.objects.active = ob` directly on `view_layer` before calling `bpy.ops.object.mode_set(mode="EDIT")`.
    - Guard `ShaderNodeTexSky`: check `hasattr(sky, "aerosol_density")` (Blender 5.3+) before falling back to `sky.dust_density`.
+   - Use `vor.distance = "MANHATTAN"` (never removed `.metric`), `solver="MANIFOLD"` / `"EXACT"` on Booleans (never removed `"FAST"`), `set_sharp_from_angle` + `WEIGHTED_NORMAL` (never removed `use_auto_smooth` or invalid `SMOOTH_BY_ANGLE`), and Slotted Actions (`act.slots.new` + `channelbag`, never removed `act.fcurves`).
 5. **Cloud / OneDrive Sync File-Lock Immunity & Crash-Safe Atomic Writes:**
-   - Writing Cycles renders or PNG textures directly into a synced folder (`OneDrive`, `Dropbox`) intermittently fails with `OpenImageIO write failed`, and bare copies can corrupt on sudden power loss. Always render/save to `tempfile.gettempdir()` first and copy via `os.fsync()` + atomic `os.replace()` with retry (`vflib.bake.render_still_safe` & `vflib.bake.save_png_8bit`).
+   - Always render/save to `tempfile.gettempdir()` first and copy via `os.fsync()` + atomic `os.replace()` with retry (`vflib.bake.render_still_safe` & `vflib.bake.save_png_8bit`).
 6. **Hardware-Safe Cycles GPU-Only & GPU Denoising (Never Hybrid GPU + All-Core CPU!):**
-   - Never write `for d in prefs.devices: d.use = True` — that enables both GPU and all CPU cores simultaneously! Always call **`vflib.bake.enable_cycles_gpu(sc)`**, which enforces strictly GPU-only (`d.use = (d.type == dev_type)`), GPU denoising (`OPTIX` or `OPENIMAGEDENOISE` with `denoising_use_gpu = True`), capped CPU threads (`FIXED` <= `8`), `512 px` tiling, and `1.0 s` GC + thermal cooldown between heavy passes.
-   - `vforge bake` routes scripts through `engine/blender/safe_bake_runner.py` (intercepting every headless `bpy.ops.object.bake` and `bpy.ops.render.render` call), applies `--factory-startup`, `-t 8`, `OMP`/`TBB`/`OPENBLAS`/`MKL` thread caps, Windows `BELOW_NORMAL_PRIORITY_CLASS`, and a crash-safe sequential cross-process GPU lock so overlapping bakes never spike your GPU/PSU:
+   - Never write `for d in prefs.devices: d.use = True`. Always call **`vflib.bake.enable_cycles_gpu(sc)`** (strictly GPU-only `d.use = (d.type == dev_type)`, GPU denoiser, `FIXED` <= `8` threads, `512 px` tiling, `1.0 s` cooldown).
+   - `vforge bake` routes scripts through `engine/blender/safe_bake_runner.py` with `--factory-startup`, `-t 8`, thread caps, `BELOW_NORMAL_PRIORITY_CLASS`, crash-safe sequential GPU lock, and optional `VELUM_GENERATE_LODS` / `VELUM_GENERATE_VARIANTS` overrides:
      ```powershell
-     vforge bake <script.py> [--threads 8] [--device auto|gpu|optix|cuda|hip|oneapi|metal|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons]
+     vforge bake <script.py> [--lods] [--variants] [--threads 8] [--device auto|gpu|optix|cuda|hip|oneapi|metal|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons]
      ```
-7. **Dedicated Per-Set 2K Baking, Isolated Prototype AO & Dual-UV Signage:**
-   - Never cramp unrelated facades, patios, furniture, bars, and botanicals onto one UV atlas — group by `vf_asset_set` (`2048x2048` each, `15x–45x` texel density).
-   - Enable **`isolate_for_ao=True`** when baking instanced sets (`unique_mesh_reps`) so shadows aren't baked onto one shared prototype and tiled across all copies!
-   - Preserve Dual-UV `GraphicUV` artwork (`prepare_sign_fixture_uvs`, `prepare_continuous_graphic_atlas_uvs`), weight tiny rivets/screws down (`downweight_parts`), and strip `GraphicUV` via `assign_baked_and_strip_graphic_uv`.
-   - **Exclude Emissive Bulbs (`sc_role == "neon"` / `vf_is_bulb == True`) From PBR Baking (Automatic in `vflib.bake`):** `vflib.bake.group_objects_by_asset_set(objs, exclude_neon=True)` automatically excludes separate light bulb/lens/flame objects across ALL projects so they keep pure emissive shading and export cleanly with `role = "neon"` / `Enum.Material.Neon` in Roblox Studio (`vflib.bake.is_neon_bulb(ob)`).
-   - Reuse the single-packed `UVMap` across variants via `shared_non_color=...` (`5x` faster variant re-bakes).
+7. **Dedicated Per-Set 2K Baking, Isolated Prototype AO, Dual-UV Signage & Separate Neon Bulbs:**
+   - Partition by `vf_asset_set` (`2048x2048` each, `15x–45x` texel density), enable **`isolate_for_ao=True`** for instanced sets (`unique_mesh_reps`), preserve Dual-UV `GraphicUV` artwork (`prepare_sign_fixture_uvs` / `prepare_continuous_graphic_atlas_uvs`), and strip `GraphicUV` via `assign_baked_and_strip_graphic_uv`.
+   - **Auto-Exclude Emissive Bulbs (`sc_role == "neon"` / `vf_is_bulb == True`):** `vflib.bake.group_objects_by_asset_set(objs, exclude_neon=True)` automatically excludes separate light bulbs/LED lenses/flames so they export cleanly with `role = "neon"` / `Enum.Material.Neon` in Roblox Studio.
+
+---
 
 ## Standard 6-Map `2048x2048` Output Set
+
 | Map | Filename | Color Space | Bake Pass |
 | :--- | :--- | :---: | :--- |
 | **Albedo + Cavity AO** | `T_<Asset>_<var>_<set>_Color.png` | `sRGB` | `DIFFUSE` (`COLOR`) × linear `AO` -> `lin_arr_to_srgb` |
@@ -47,11 +56,20 @@ Procedural Blender nodes (`TexNoise`, `TexVoronoi`, `TexWave`, `Bump`, `Mix`) re
 | **Ambient Occlusion** | `T_<Asset>_<var>_<set>_AO.png` | `Non-Color` | `AO` (`isolate_for_ao=True`) |
 | **Channel-Packed ORM** | `T_<Asset>_<var>_<set>_ORM.png` | `Non-Color` | `R = AO`, `G = Roughness`, `B = Metalness` |
 
-> **Blender `ShaderNodeTexVoronoi` 5.2 API Note:** Use `vor.distance = "MANHATTAN"` (not `.metric`, which was removed in 5.x).
+---
 
-## Instance-Aware & Seam-Locked 4-Tier LOD Rules (`LOD0` -> `LOD1` -> `LOD2` -> `LOD3`)
-- Always mark UV island borders as seams (`bpy.ops.uv.seams_from_islands()`) before replacing multi-slot procedural materials with the single baked material.
-- Decimate at most once per unique `ob.data` (`mesh_cache` in `vflib.lod.build_lod_chain`) so linked instances share decimated meshes.
-- On `COLLAPSE` decimation (`LOD1 ~0.50`, `LOD2 ~0.25`, `LOD3 ~0.10`), set `dec.delimit = {"UV", "SEAM", "SHARP"}` so UV seams never tear into sawtooth triangles!
-- Use planar `DISSOLVE` (`1.8° / 2.6° / 3.4°`, `delimit = {"UV", "SEAM", "SHARP"}`) on double-walled hulls or flat architectural windows/awnings (`planar_parts` / `planar_sets`), and push thin exterior decal ribbons (`PaintPrimary`) outboard by `+3..+13 mm`.
-- Export per-set `TEXTURE_SETS` in `.studio_setup.luau`, restore all `_src` Outliner renames in `finally:`, and visually inspect `lod_comparison_sheet.png`!
+## Clean `LOD0` Export, Door/Bay-Door Animations & Opt-In Variants / `LOD1`–`LOD3`
+
+1. **Default `LOD0` & Single-Finish Export (`generate_variants=False`, `generate_lods=False`):**
+   - Bake **1 primary finish** onto dedicated 2K sets and visually inspect `baked_closeup.png` + `T_<Asset>_<var>_<set>_Color.png` / `_Normal.png`.
+   - Export via `vflib.export.export_roblox(..., prebaked_texture_sets=..., max_tris=..., export_animations=True)` so:
+     - Skinned sectional bay doors (`vflib.doors.build_sectional_bay_door`) export with `export_animations=True`, `export_animation_mode='NLA_TRACKS'`, `export_skins=True`, and `bay_doors` track metadata in `manifest.json` / `.studio_setup.luau`.
+     - Usable hinged doors (`vflib.doors.build_hinged_door_assembly`) export as separate pivot-at-hinge leaves with `SOCKET_Hinge_*` + `hinges` metadata for Roblox `HingeConstraint`/`Motor6D`.
+     - Per-set `TEXTURE_SETS` are written into `.studio_setup.luau` and **all `_src` Outliner suffixes are restored in `finally:`**.
+2. **Opt-In Multi-Variants (`--variants` / `generate_variants=True`):**
+   - Reuse the single-packed `UVMap` across all 4 finish palettes via `shared_non_color=...` (`5x` faster re-bakes), write `variants_count: 4`, and visually inspect `variants_lineup.png`.
+3. **Opt-In Instance-Aware & Seam-Locked `LOD1`–`LOD3` (`--lods` / `generate_lods=True`):**
+   - Mark UV island borders as seams (`bpy.ops.uv.seams_from_islands()`) before replacing multi-slot procedural materials with the single baked material.
+   - Decimate at most once per unique `ob.data` (`mesh_cache` in `vflib.lod.build_lod_chain`) so linked instances share decimated meshes.
+   - On `COLLAPSE` decimation (`LOD1 ~0.50`, `LOD2 ~0.25`, `LOD3 ~0.10`), set `dec.delimit = {"UV", "SEAM", "SHARP"}` so UV seams never tear.
+   - Use planar `DISSOLVE` (`1.8° / 2.6° / 3.4°`, `delimit = {"UV", "SEAM", "SHARP"}`) on double-walled hulls or flat architectural windows/awnings (`planar_parts` / `planar_sets`), push thin exterior decal ribbons (`PaintPrimary`) outboard by `+3..+13 mm`, and visually inspect `lod_comparison_sheet.png`.

@@ -1,13 +1,17 @@
 """Mesh/asset QA: z-fighting, detached parts, normals, topology, transforms, UVs, weights, materials
-(faces on empty slots, unused slots, missing texture files, data maps set to sRGB).
+(faces on empty slots, unused slots, missing texture files, data maps set to sRGB),
+detail-tier consistency (hard error), and architectural wall/door/lamp integrity audits.
 
 Pass the objects of ONE asset (they are checked together: islands far from all others = floating).
 Usage:
   blender -b f.blend -P qa_check.py -- [--objects A B] [--profile game|render|print|roblox]
-      [--eps 0.001] [--tol 0.002] [--no-modifiers] [--max-tris 300000]
-  MCP: import qa_check; print(qa_check.run(objects=["Chair"], profile="game"))
-Returns {"pass": bool, "errors": [...], "warnings": [...], "objects": {name: metrics}}.
+      [--detail-tier low|standard|high|ultra|off] [--eps 0.001] [--tol 0.002] [--no-modifiers]
+      [--max-tris 300000]
+  MCP: import qa_check; print(qa_check.run(objects=["Chair"], profile="game", detail_tier="standard"))
+Returns {"pass": bool, "errors": [...], "warnings": [...], "detail_tier": str,
+         "detail_consistency": {...}, "arch_audits": {...}, "objects": {name: metrics}}.
 """
+import json
 import math
 import os
 import sys
@@ -22,14 +26,16 @@ from mathutils.kdtree import KDTree
 
 sys.path.insert(0, os.path.dirname(__file__))
 import _bpyx as bx  # noqa: E402
+from vflib import integrity as vf_integrity  # noqa: E402
 
 # check -> severity per profile ("e" error, "w" warning, None skip)
+# Detail disparity (`det`) and architectural integrity (`arch`) are ALWAYS hard QA errors!
 PROFILES = {
-    #               zfight floating inverted inconsist nonmanif boundary degen dupes ngons scale uv  weights materials
-    "game":   dict(zf="e", fl="e", inv="e", inc="e", nm="w", bd=None, dg="e", dup="w", ng="w", sc="e", uv="e", wt="e", mt="e"),
-    "render": dict(zf="e", fl="e", inv="w", inc="w", nm=None, bd=None, dg="w", dup="w", ng=None, sc="w", uv="w", wt="w", mt="e"),
-    "print":  dict(zf="e", fl="e", inv="e", inc="e", nm="e", bd="e", dg="e", dup="e", ng=None, sc="w", uv=None, wt=None, mt=None),
-    "roblox": dict(zf="e", fl="e", inv="e", inc="e", nm="w", bd="w", dg="e", dup="w", ng="e", sc="e", uv="e", wt="e", mt="e"),
+    #               zfight floating inverted inconsist nonmanif boundary degen dupes ngons scale uv  weights materials detail arch
+    "game":   dict(zf="e", fl="e", inv="e", inc="e", nm="w", bd=None, dg="e", dup="w", ng="w", sc="e", uv="e", wt="e", mt="e", det="e", arch="e"),
+    "render": dict(zf="e", fl="e", inv="w", inc="w", nm=None, bd=None, dg="w", dup="w", ng=None, sc="w", uv="w", wt="w", mt="e", det="e", arch="e"),
+    "print":  dict(zf="e", fl="e", inv="e", inc="e", nm="e", bd="e", dg="e", dup="e", ng=None, sc="w", uv=None, wt=None, mt=None, det="e", arch="e"),
+    "roblox": dict(zf="e", fl="e", inv="e", inc="e", nm="w", bd="w", dg="e", dup="w", ng="e", sc="e", uv="e", wt="e", mt="e", det="e", arch="e"),
 }
 TRI_LIMIT = {"roblox": 20000}
 
@@ -171,13 +177,46 @@ def _uv_stats(ob, bm_local):
             "uv_coverage_pct": round(100 * used / n / n, 1)}
 
 
+def _is_flush_floor_rest_contact(obs, oi, n_i, oj, n_j):
+    """Allow exact 0.000 m flush floor-resting contact (`n=(0,0,-1)` vs `n2=(0,0,+1)`) between
+    distinct movable/instanced objects (`vf_movable` or `vf_instanced`) and floor/ground slabs,
+    while keeping back-to-back checks strict within single meshes and between structural shells."""
+    if oi == oj:
+        return False
+    if abs(n_i.z) < 0.995 or abs(n_j.z) < 0.995:
+        return False
+    if n_i.z * n_j.z >= 0.0:
+        return False
+    top_ob = obs[oi] if n_i.z < 0.0 else obs[oj]
+    bot_ob = obs[oj] if n_i.z < 0.0 else obs[oi]
+    top_movable = bool(top_ob.get("vf_movable") or top_ob.get("vf_instanced") or top_ob.get("vf_door_leaf"))
+    if not top_movable:
+        return False
+    bot_cls = str(bot_ob.get("vf_detail_class") or "").lower()
+    bot_low = bot_ob.name.lower()
+    return (
+        bot_cls in ("arch_shell", "site_ground", "furniture", "hero_prop")
+        or not bool(bot_ob.get("vf_movable"))
+        or any(
+            k in bot_low
+            for k in (
+                "floor", "slab", "ground", "sidewalk", "road", "apron", "interior",
+                "shell", "deck", "patio", "plinth", "pedestal", "table", "counter",
+                "bar", "shelf", "roof",
+            )
+        )
+    )
+
+
 def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, max_tris=300000,
-        uv=True, **_):
+        uv=True, detail_tier="standard", detail_overrides=None, **_):
     bx.object_mode()
     sev = PROFILES[profile]
     obs = [o for o in bx.objects(objects) if o.type == "MESH"]
     if not obs:
         raise ValueError("no mesh objects to check")
+    if isinstance(detail_overrides, str):
+        detail_overrides = json.loads(detail_overrides) if detail_overrides.strip() else None
     errors, warnings, per = [], [], {}
 
     def flag(key, msg):
@@ -364,9 +403,88 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
             )
         per[ob.name] = m
 
+    # ---- detail consistency & architectural integrity audits (ALWAYS run before max_tris skip!) ----
+    det_res = vf_integrity.audit_detail_consistency(
+        obs, detail_tier=detail_tier, detail_overrides=detail_overrides
+    )
+    resolved_tier = str(det_res.get("tier") or detail_tier or "standard")
+    for ob_name, d_metrics in (det_res.get("objects") or {}).items():
+        if ob_name in per:
+            for k in ("detail_class", "area_m2", "tris_per_m2", "rho_norm", "r_razor", "n_eff", "f_ortho_obb", "intra_mesh_spread"):
+                if k in d_metrics:
+                    per[ob_name][k] = d_metrics[k]
+    for msg in det_res.get("errors") or []:
+        flag("det", f"detail-consistency: {msg}")
+    for msg in det_res.get("warnings") or []:
+        warnings.append(f"detail-consistency: {msg}")
+
+    door_viols = vf_integrity.audit_door_openings(obs)
+    for msg in door_viols:
+        flag("arch", f"door-audit: {msg}")
+
+    lamp_viols = vf_integrity.audit_pipe_and_lamp_joints(obs)
+    for msg in lamp_viols:
+        flag("arch", f"lamp-joint-audit: {msg}")
+
+    arch_wall_obs = [
+        o for o in obs
+        if vf_integrity._is_wall_shell_candidate(o)
+        or any(k in o.name.lower() for k in ("glaz", "curtain", "storefront", "interior", "floor_slab", "ceiling_slab"))
+    ]
+    wall_viols = vf_integrity.audit_wall_continuity(arch_wall_obs) if arch_wall_obs else []
+    for msg in wall_viols:
+        flag("arch", f"wall-continuity: {msg}")
+
+    sect_arms = [
+        a for a in bpy.context.scene.objects
+        if a.type == "ARMATURE"
+        and (
+            bool(a.get("vf_bay_door"))
+            or a.get("vf_bay_door_meta_json") is not None
+            or a.get("vf_bay_door_meta") is not None
+            or any(k in a.name.lower() for k in ("baydoor", "bay_door", "sectional"))
+        )
+        and any(any(md.type == "ARMATURE" and md.object == a for md in mob.modifiers) for mob in obs)
+    ]
+    sect_viols = (
+        vf_integrity.audit_sectional_doors(
+            sect_arms,
+            wall_objs=[o for o in arch_wall_obs if vf_integrity._is_wall_shell_candidate(o)],
+            floor_z=0.0 if min_z == math.inf else float(min_z),
+        )
+        if sect_arms
+        else []
+    )
+    for msg in sect_viols:
+        flag("arch", f"sectional-door-audit: {msg}")
+
+    detail_summary = {
+        "enabled": bool(det_res.get("enabled", True)),
+        "tier": resolved_tier,
+        "label": det_res.get("label", resolved_tier),
+        "spread_p90_p10": det_res.get("spread_p90_p10"),
+        "max_spread_ratio": det_res.get("max_spread_ratio"),
+        "p10_rho_norm": det_res.get("p10_rho_norm"),
+        "p90_rho_norm": det_res.get("p90_rho_norm"),
+        "pool_count": det_res.get("pool_count", 0),
+        "class_counts": det_res.get("class_counts", {}),
+        "errors_count": len(det_res.get("errors") or []),
+        "warnings_count": len(det_res.get("warnings") or []),
+    }
+    arch_audits = {
+        "door_openings": door_viols,
+        "sectional_doors": sect_viols,
+        "pipe_and_lamp_joints": lamp_viols,
+        "wall_continuity": wall_viols,
+    }
+
     if max_tris and max_tris > 0 and len(tris) > max_tris:
         warnings.append(f"{len(tris)} tris > max_tris {max_tris}: z-fighting/floating checks skipped")
-        return _result(errors, warnings, per, min_z, tol, [], [], [], (), skipped_zf=True)
+        return _result(
+            errors, warnings, per, min_z, tol, [], [], [], (),
+            skipped_zf=True, detail_tier=resolved_tier,
+            detail_consistency=detail_summary, arch_audits=arch_audits,
+        )
 
     bvh = BVHTree.FromPolygons(verts, tris, epsilon=0.0)
     tri_sets = [set(t) for t in tris]
@@ -423,7 +541,12 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
                 a2, b2, c2 = (verts[i] for i in tris[tj])
                 q = p - n2 * n2.dot(p - a2)
                 if _point_in_tri(q, a2, b2, c2, n2):
-                    (zf_pairs if d > 0 else contact_pairs).add((min(ti, tj), max(ti, tj)))
+                    if d > 0:
+                        zf_pairs.add((min(ti, tj), max(ti, tj)))
+                    else:
+                        oj = tri_meta[tj][0]
+                        if not _is_flush_floor_rest_contact(obs, oi, n, oj, n2):
+                            contact_pairs.add((min(ti, tj), max(ti, tj)))
 
     def _describe(pairs):
         out = Counter()
@@ -537,15 +660,22 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     if enclosed:
         warnings.append(f"{len(enclosed)} parts fully enclosed, not touching (eyes/internals?): "
                         f"{[e['object'] for e in enclosed][:5]}")
-    return _result(errors, warnings, per, min_z, tol, zf, floating, contact, enclosed)
+    return _result(
+        errors, warnings, per, min_z, tol, zf, floating, contact, enclosed,
+        detail_tier=resolved_tier, detail_consistency=detail_summary, arch_audits=arch_audits,
+    )
 
 
-def _result(errors, warnings, per, min_z, tol, zf, floating, contact, enclosed=(), skipped_zf=False):
+def _result(errors, warnings, per, min_z, tol, zf, floating, contact, enclosed=(), skipped_zf=False,
+            detail_tier="standard", detail_consistency=None, arch_audits=None):
     ground = None if min_z == math.inf else round(min_z, 4)
     if ground is not None and abs(ground) > max(tol, 1e-3):
         warnings.append(f"asset lowest point z={ground} (not resting on ground plane z=0)")
     return {"ok": True, "pass": not errors, "errors": errors, "warnings": warnings,
-            "ground_z": ground, "zfighting": zf, "floating": floating,
+            "ground_z": ground, "detail_tier": detail_tier,
+            "detail_consistency": detail_consistency or {},
+            "arch_audits": arch_audits or {},
+            "zfighting": zf, "floating": floating,
             "zfight_floating_skipped": bool(skipped_zf),
             "back_to_back": contact, "enclosed": list(enclosed), "objects": per}
 
@@ -553,6 +683,10 @@ def _result(errors, warnings, per, min_z, tol, zf, floating, contact, enclosed=(
 if __name__ == "__main__":
     p = bx.add_common(bx.parser(__doc__), save=False)
     p.add_argument("--profile", default="game", choices=list(PROFILES))
+    p.add_argument("--detail-tier", default="standard", choices=["low", "standard", "high", "ultra", "off"],
+                   help="asset detail tier consistency gate (low|standard|high|ultra|off)")
+    p.add_argument("--detail-overrides", default=None,
+                   help="optional JSON dict of per-category/threshold detail overrides")
     p.add_argument("--eps", type=float, default=0.001, help="z-fight plane distance (m)")
     p.add_argument("--tol", type=float, default=0.002, help="contact tolerance for detached parts (m)")
     p.add_argument("--no-modifiers", action="store_true")

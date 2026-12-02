@@ -97,7 +97,13 @@ def _import_asset(path: str) -> None:
 
 def _collection_is_excluded(col: bpy.types.Collection) -> bool:
     name = col.name
-    return name in STUDIO_COLLECTIONS or name.endswith("_ref") or name.startswith("EXPORT_")
+    return (
+        name in STUDIO_COLLECTIONS
+        or name.endswith("_ref")
+        or name.startswith("EXPORT_")
+        or name.endswith(("_LOD1", "_LOD2", "_LOD3"))
+        or bool(col.hide_render)
+    )
 
 
 def _select_targets(collection_name: str | None, object_names: list[str] | None) -> list[bpy.types.Object]:
@@ -460,6 +466,8 @@ def _load_asset_spec(args: argparse.Namespace) -> dict:
         candidates.append(os.path.abspath(args.spec))
     if args.input:
         candidates.append(os.path.join(os.path.dirname(os.path.abspath(args.input)), "asset_spec.json"))
+    if bpy.data.filepath:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(bpy.data.filepath)), "asset_spec.json"))
     for c in candidates:
         if c and os.path.isfile(c):
             try:
@@ -555,13 +563,30 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         or (os.path.splitext(os.path.basename(bpy.data.filepath))[0] if bpy.data.filepath else "SceneAsset")
     )
 
-    qa = qa_check.run(objects=[o.name for o in targets], profile=resolved_profile, max_tris=resolved_max_tris)
+    raw_tier_arg = str(getattr(args, "detail_tier", "auto") or "auto").strip().lower()
+    if raw_tier_arg == "auto":
+        spec_tier = str(spec.get("detail_tier") or os.environ.get("VELUM_DETAIL_TIER") or "").strip().lower()
+        resolved_detail_tier = spec_tier if spec_tier in ("low", "standard", "high", "ultra", "off") else "standard"
+    else:
+        resolved_detail_tier = raw_tier_arg
+    raw_overrides = spec.get("detail_overrides")
+    resolved_detail_overrides = dict(raw_overrides) if isinstance(raw_overrides, dict) and raw_overrides else None
+
+    qa = qa_check.run(
+        objects=[o.name for o in targets],
+        profile=resolved_profile,
+        max_tris=resolved_max_tris,
+        detail_tier=resolved_detail_tier,
+        detail_overrides=resolved_detail_overrides,
+    )
     metrics = _compute_suncity_metrics(targets, resolved_profile, qa)
     qa.update(metrics)
     qa["asset_name"] = asset_name
     qa["profile"] = resolved_profile
     qa["max_tris"] = resolved_max_tris
     qa["high_poly_uncapped"] = is_high_poly
+    qa["detail_tier"] = qa.get("detail_tier") or resolved_detail_tier
+    qa.setdefault("detail_consistency", {})
 
     res_x = 512 if args.fast else args.res_x
     res_y = 384 if args.fast else args.res_y
@@ -793,7 +818,7 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 indent=2,
             )
 
-        print(f"@@QA_DONE@@ {json.dumps({'pass': qa['pass'], 'tris': qa['total_tris'], 'qa_json': qa_path, 'manifest': man_path, 'ref_pairs': len(ref_pairs)})}", flush=True)
+        print(f"@@QA_DONE@@ {json.dumps({'pass': qa['pass'], 'tris': qa['total_tris'], 'detail_tier': qa.get('detail_tier', 'standard'), 'qa_json': qa_path, 'manifest': man_path, 'ref_pairs': len(ref_pairs)})}", flush=True)
         return qa
 
     finally:
@@ -847,6 +872,7 @@ def main() -> int:
     parser.add_argument("--collection", default="", help="Target collection name")
     parser.add_argument("--objects", nargs="*", default=None, help="Target object names")
     parser.add_argument("--profile", default="roblox", choices=["auto", "roblox", "game", "render", "print"])
+    parser.add_argument("--detail-tier", default="auto", choices=["auto", "low", "standard", "high", "ultra", "off"], help="Detail tier consistency check (auto = read asset_spec.json, fallback standard)")
     parser.add_argument("--max-tris", type=int, default=-1, help="BVH check tri threshold (-1 = auto from spec/300000, 0 = unlimited)")
     parser.add_argument("--high-poly", action="store_true", help="Opt-in High-Poly Uncapped Mode (no 300k BVH cap / no 20k part cap)")
     parser.add_argument("--renderer", default="auto", choices=["auto", "cycles", "workbench"])

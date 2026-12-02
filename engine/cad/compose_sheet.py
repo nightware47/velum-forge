@@ -29,6 +29,7 @@ GREEN = (34, 197, 94)
 RED = (239, 68, 68)
 AMBER = (245, 158, 11)
 CYAN = (34, 211, 238)
+INDIGO = (129, 140, 248)
 DARK_INK = (11, 18, 32)
 
 
@@ -196,17 +197,38 @@ def _draw_header(
         font=font_pill,
     )
 
-    right_reserve = 18
+    right_cursor = w - 16
     if review_badge:
         f_rb = _load_font(15, bold=True)
         rbw, rbh = _text_size(draw, review_badge, f_rb)
         rw = rbw + 24
         rh = 34
-        rx0 = w - rw - 16
+        rx0 = right_cursor - rw
         ry0 = (header_h - rh) // 2
         draw.rounded_rectangle([rx0, ry0, rx0 + rw, ry0 + rh], radius=8, fill=(30, 41, 59), outline=CYAN, width=2)
         draw.text((rx0 + 12, ry0 + (rh - rbh) // 2 - 1), review_badge, fill=CYAN, font=f_rb)
-        right_reserve = rw + 30
+        right_cursor = rx0 - 10
+
+    detail_tier = str(
+        qa.get("detail_tier")
+        or (qa.get("detail_consistency") or {}).get("tier")
+        or ""
+    ).strip()
+    if detail_tier:
+        det_errs = int((qa.get("detail_consistency") or {}).get("errors_count") or 0)
+        det_color = TEXT_MUTED if detail_tier.lower() == "off" else (AMBER if det_errs > 0 else INDIGO)
+        detail_badge = f"Detail: {detail_tier}"
+        f_db = _load_font(15, bold=True)
+        dbw, dbh = _text_size(draw, detail_badge, f_db)
+        dw = dbw + 22
+        dh = 34
+        dx0 = right_cursor - dw
+        dy0 = (header_h - dh) // 2
+        draw.rounded_rectangle([dx0, dy0, dx0 + dw, dy0 + dh], radius=8, fill=(30, 41, 59), outline=det_color, width=2)
+        draw.text((dx0 + 11, dy0 + (dh - dbh) // 2 - 1), detail_badge, fill=det_color, font=f_db)
+        right_cursor = dx0 - 12
+
+    right_reserve = max(18, w - right_cursor)
 
     asset_name = str(qa.get("asset_name") or "Asset")
     profile = str(qa.get("profile") or "roblox")

@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -585,6 +587,446 @@ class TestVelumForgeMergedFeatures(unittest.TestCase):
         self.assertEqual(nc["qa_profile"], "game")
         self.assertEqual(nc["bake_res"], 2048)
         self.assertEqual(len(nc["references"]), 5)
+        self.assertFalse(nc["include_botanics"])
+        self.assertFalse(nc["include_roads"])
+        self.assertFalse(nc["generate_lods"])
+        self.assertFalse(nc["generate_variants"])
+        self.assertEqual(nc["detail_tier"], "standard")
+
+
+class TestVelumForgeV13OptInAndDetailTiers(unittest.TestCase):
+    def test_four_opt_in_toggles_default_false_and_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ad_def = Path(td) / "garage_default"
+            ad_def.mkdir()
+            spec_p = references.write_asset_spec(
+                ad_def, slug="garage_default", title="Garage Default", kind="building", prompt="Auto shop"
+            )
+            spec = json.loads(spec_p.read_text(encoding="utf-8"))
+            self.assertFalse(spec["include_botanics"])
+            self.assertFalse(spec["include_roads"])
+            self.assertFalse(spec["generate_lods"])
+            self.assertFalse(spec["generate_variants"])
+            self.assertEqual(spec["variants_count"], 1)
+            self.assertEqual(spec["detail_tier"], "standard")
+            self.assertEqual(spec["detail_overrides"], {})
+            self.assertIn("--detail-tier standard", spec["workflow_commands"]["qa"])
+            self.assertNotIn("--lods", spec["workflow_commands"]["bake"])
+            self.assertNotIn("--variants", spec["workflow_commands"]["bake"])
+
+            ad_on = Path(td) / "garage_full"
+            ad_on.mkdir()
+            spec_on_p = references.write_asset_spec(
+                ad_on,
+                slug="garage_full",
+                title="Garage Full",
+                kind="building",
+                prompt="Auto shop with palms, street, variants, and LODs",
+                include_botanics=True,
+                include_roads=True,
+                generate_lods=True,
+                generate_variants=True,
+                detail_tier="ultra",
+                detail_overrides={"hero_prop": 48, "secondary_prop": 16},
+            )
+            spec_on = json.loads(spec_on_p.read_text(encoding="utf-8"))
+            self.assertTrue(spec_on["include_botanics"])
+            self.assertTrue(spec_on["include_roads"])
+            self.assertTrue(spec_on["generate_lods"])
+            self.assertTrue(spec_on["generate_variants"])
+            self.assertEqual(spec_on["variants_count"], 4)
+            self.assertEqual(spec_on["detail_tier"], "ultra")
+            self.assertEqual(spec_on["detail_overrides"], {"hero_prop": 48, "secondary_prop": 16})
+            self.assertIn("--detail-tier ultra", spec_on["workflow_commands"]["qa"])
+            self.assertIn("--lods", spec_on["workflow_commands"]["bake"])
+            self.assertIn("--variants", spec_on["workflow_commands"]["bake"])
+
+    def test_detail_tier_presets_overrides_and_high_poly_coexistence(self) -> None:
+        self.assertEqual(references.DETAIL_TIER_PRESETS["low"]["hero_segs"], 16)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["standard"]["hero_segs"], 24)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["high"]["hero_segs"], 32)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["ultra"]["hero_segs"], 48)
+        self.assertEqual(
+            references.normalize_detail_overrides("hero_prop=32, secondary_prop=16"),
+            {"hero_prop": 32, "secondary_prop": 16},
+        )
+        self.assertEqual(
+            references.normalize_detail_overrides('{"cad_hardware": 24, "furniture": 32}'),
+            {"cad_hardware": 24, "furniture": 32},
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            # High-Poly ON without explicit detail_tier auto-defaults to "high"
+            ad_hp = Path(td) / "hp_auto"
+            ad_hp.mkdir()
+            sp_hp = references.write_asset_spec(
+                ad_hp, slug="hp_auto", title="HP Auto", kind="building", prompt="Bistro", high_poly_uncapped=True
+            )
+            spec_hp = json.loads(sp_hp.read_text(encoding="utf-8"))
+            self.assertTrue(spec_hp["high_poly_uncapped"])
+            self.assertEqual(spec_hp["qa_max_tris"], 0)
+            self.assertEqual(spec_hp["detail_tier"], "high")
+
+            # High-Poly ON with explicit tier preserves explicit tier ("ultra" or "standard")
+            ad_ultra = Path(td) / "hp_ultra"
+            ad_ultra.mkdir()
+            sp_u = references.write_asset_spec(
+                ad_ultra,
+                slug="hp_ultra",
+                title="HP Ultra",
+                kind="building",
+                prompt="Bistro",
+                high_poly_uncapped=True,
+                detail_tier="ultra",
+            )
+            self.assertEqual(json.loads(sp_u.read_text(encoding="utf-8"))["detail_tier"], "ultra")
+
+            # set_review_config auto-bumps standard -> high on high_poly_uncapped=True, while honoring explicit tier
+            ad_rev = Path(td) / "rev_tier"
+            ad_rev.mkdir()
+            references.write_asset_spec(ad_rev, slug="rev_tier", title="Rev Tier", kind="building", prompt="Shop")
+            review.set_review_config(ad_rev, high_poly_uncapped=True)
+            s1 = json.loads((ad_rev / "asset_spec.json").read_text(encoding="utf-8"))
+            self.assertEqual(s1["detail_tier"], "high")
+            self.assertEqual(s1["qa_max_tris"], 0)
+            review.set_review_config(ad_rev, detail_tier="low", detail_overrides={"hero_prop": 32})
+            s2 = json.loads((ad_rev / "asset_spec.json").read_text(encoding="utf-8"))
+            self.assertEqual(s2["detail_tier"], "low")
+            self.assertEqual(s2["detail_overrides"], {"hero_prop": 32})
+            self.assertTrue(s2["high_poly_uncapped"])
+
+    def test_roads_off_zero_apron_and_opt_in_template_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ad = Path(td) / "flush_shop"
+            created = generator.generate_parametric_scripts(
+                ad, slug="flush_shop", title="Flush Shop", kind="building", prompt="Minimalist garage", length_m=14.0, references=[]
+            )
+            build_src = Path(created["build_script"]).read_text(encoding="utf-8")
+            bake_src = Path(created["bake_script"]).read_text(encoding="utf-8")
+            self.assertIn("INCLUDE_BOTANICS = False", build_src)
+            self.assertIn("INCLUDE_ROADS = False", build_src)
+            self.assertIn("Z_SW = 0.152 if INCLUDE_ROADS else 0.000", build_src)
+            self.assertIn("if include_roads:", build_src)
+            self.assertIn("if include_botanics and col_bot is not None:", build_src)
+            self.assertIn("DEFAULT_GENERATE_LODS = False", bake_src)
+            self.assertIn("DEFAULT_GENERATE_VARIANTS = False", bake_src)
+            self.assertIn("VELUM_GENERATE_LODS", bake_src)
+            self.assertIn("VELUM_GENERATE_VARIANTS", bake_src)
+            self.assertIn("if gen_lods:", bake_src)
+
+            # Fish/prop bake template also respects VELUM_GENERATE_LODS / VELUM_GENERATE_VARIANTS
+            ad_prop = Path(td) / "reef_fish"
+            created_prop = generator.generate_parametric_scripts(
+                ad_prop, slug="reef_fish", title="Reef Fish", kind="fish", prompt="Snapper", length_m=0.8, references=[]
+            )
+            prop_bake = Path(created_prop["bake_script"]).read_text(encoding="utf-8")
+            self.assertIn("DEFAULT_GENERATE_LODS = False", prop_bake)
+            self.assertIn("DEFAULT_GENERATE_VARIANTS = False", prop_bake)
+            self.assertIn("active_variants = VARIANTS if gen_variants else VARIANTS[:1]", prop_bake)
+            self.assertIn('"variants_lineup.png" if gen_variants else "blender-render-check.png"', prop_bake)
+
+            # Scaffold writes asset_spec.json and guards botanics, roads, LODs, variants
+            sc_res = scaffold.scaffold_asset("building", "clean_studio", td)
+            self.assertTrue(Path(sc_res["spec"]).is_file())
+            sc_spec = json.loads(Path(sc_res["spec"]).read_text(encoding="utf-8"))
+            self.assertFalse(sc_spec["include_botanics"])
+            self.assertFalse(sc_spec["include_roads"])
+            self.assertFalse(sc_spec["generate_lods"])
+            self.assertFalse(sc_spec["generate_variants"])
+            self.assertEqual(sc_spec["detail_tier"], "standard")
+            sc_build = Path(sc_res["build_script"]).read_text(encoding="utf-8")
+            sc_bake = Path(sc_res["bake_script"]).read_text(encoding="utf-8")
+            self.assertIn("INCLUDE_ROADS = False", sc_build)
+            self.assertIn("INCLUDE_BOTANICS = False", sc_build)
+            self.assertIn("if gen_lods:", sc_bake)
+
+    def test_brief_grill_me_ref_photo_ask_policy_and_dynamic_stages(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ad = Path(td) / "miami_garage"
+            ref_png = _make_sample_png(ad / "references" / "gsv_front.png", (60, 90, 120), "Street View")
+            r_meta = references.analyze_reference_image(ref_png)
+            generator.generate_parametric_scripts(
+                ad,
+                slug="miami_garage",
+                title="Miami Garage",
+                kind="building",
+                prompt="Art Deco 3-bay custom garage",
+                length_m=24.0,
+                references=[r_meta],
+                detail_tier="high",
+                detail_overrides={"hero_prop": 32, "secondary_prop": 16},
+            )
+
+            brief = generator.build_agent_handoff_prompt(ad)
+            # Mandatory Pre-Build Grill-Me Interview & Reference-Photo Ask-User Policy
+            self.assertIn("[PRE-BUILD GRILL-ME INTERVIEW]", brief)
+            self.assertIn("Reference Photos Attached", brief)
+            self.assertIn("**Botanics**", brief)
+            self.assertIn("**Roads**", brief)
+            self.assertIn("**Variants**", brief)
+            self.assertIn("Keep **LODs** strictly `OFF`", brief)
+
+            # Opt-In Features & Roads=OFF zero-apron contract
+            self.assertIn("[OPT-IN FEATURES]", brief)
+            self.assertIn("`Z = 0.0000 m` with ZERO apron", brief)
+            self.assertIn("variants_count: 1", brief)
+            # Stage 5 omits multi-variant lineup & LOD comparison sheet when both are OFF!
+            stage5 = brief.split("5. **Bake Dedicated", 1)[1]
+            self.assertNotIn("renders/variants_lineup.png", stage5)
+            self.assertNotIn("renders/lod_comparison_sheet.png", stage5)
+            self.assertIn("Single Primary Finish — Variants & LODs OFF", stage5)
+            self.assertNotIn(" --lods", stage5)
+            self.assertNotIn(" --variants", stage5)
+
+            # Detail Tier & Hard-Surface/Doors/QA Cohesion contract
+            self.assertIn("[ASSET DETAIL TIER & COHESION]", brief)
+            self.assertIn('detail_tier = "high"', brief)
+            self.assertIn('"hero_prop": 32', brief)
+            self.assertIn("vflib.arch.Footprint2D", brief)
+            self.assertIn("vflib.doors.build_hinged_door_assembly", brief)
+            self.assertIn("vflib.doors.build_sectional_bay_door", brief)
+            self.assertIn("--detail-tier high", brief)
+
+            # Explicit brief overrides activate LODs & Variants dynamically
+            brief_both = generator.build_agent_handoff_prompt(ad, generate_lods=True, generate_variants=True)
+            self.assertIn("renders/variants_lineup.png", brief_both)
+            self.assertIn("renders/lod_comparison_sheet.png", brief_both)
+            self.assertIn(" --lods --variants", brief_both)
+
+            # Next-iteration critique prompt enforces active toggle boundaries & detail tier
+            nxt = review.build_next_iteration_prompt(ad)
+            self.assertIn("`include_botanics`: `OFF`", nxt)
+            self.assertIn("`include_roads`: `OFF`", nxt)
+            self.assertIn("`Z = 0.0000 m` with ZERO apron", nxt)
+            self.assertIn("`generate_lods`: `OFF`", nxt)
+            self.assertIn("`generate_variants`: `OFF`", nxt)
+            self.assertIn("Active Detail Tier & Cohesion Gate (`high`", nxt)
+            self.assertIn("--detail-tier high", nxt)
+
+    def test_bake_guard_env_opt_in_propagation_and_cli_flags(self) -> None:
+        env = bake_guard.build_safe_cycles_env(
+            threads=4, generate_lods=False, generate_variants=True, detail_tier="high"
+        )
+        self.assertEqual(env["VELUM_GENERATE_LODS"], "0")
+        self.assertEqual(env["VELUM_GENERATE_VARIANTS"], "1")
+        self.assertEqual(env["VELUM_DETAIL_TIER"], "high")
+
+        with tempfile.TemporaryDirectory() as td:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(
+                    [
+                        "generate",
+                        "cli_showroom",
+                        "--kind",
+                        "building",
+                        "--dir",
+                        td,
+                        "--engine",
+                        "handoff",
+                        "--botanics",
+                        "--detail-tier",
+                        "high",
+                        "--detail-override",
+                        "hero_prop=32",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            ad = Path(td) / "cli_showroom"
+            spec = json.loads((ad / "asset_spec.json").read_text(encoding="utf-8"))
+            self.assertTrue(spec["include_botanics"])
+            self.assertFalse(spec["include_roads"])
+            self.assertFalse(spec["generate_lods"])
+            self.assertFalse(spec["generate_variants"])
+            self.assertEqual(spec["variants_count"], 1)
+            self.assertEqual(spec["detail_tier"], "high")
+            self.assertEqual(spec["detail_overrides"], {"hero_prop": 32})
+
+            # `vforge brief` CLI overrides work cleanly
+            buf_brf = io.StringIO()
+            with contextlib.redirect_stdout(buf_brf):
+                rc_brf = cli.main(["brief", str(ad), "--roads", "--lods", "--variants", "--detail-tier", "ultra"])
+            self.assertEqual(rc_brf, 0)
+            brf_out = buf_brf.getvalue()
+            self.assertIn('detail_tier = "ultra"', brf_out)
+            self.assertIn(" --lods --variants", brf_out)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_cfg = cli.main(
+                    [
+                        "review",
+                        "config",
+                        str(ad),
+                        "--roads",
+                        "--lods",
+                        "--variants",
+                        "--detail-tier",
+                        "ultra",
+                        "--detail-override",
+                        "secondary_prop=16",
+                    ]
+                )
+            self.assertEqual(rc_cfg, 0)
+            spec2 = json.loads((ad / "asset_spec.json").read_text(encoding="utf-8"))
+            self.assertTrue(spec2["include_roads"])
+            self.assertTrue(spec2["generate_lods"])
+            self.assertTrue(spec2["generate_variants"])
+            self.assertEqual(spec2["variants_count"], 4)
+            self.assertEqual(spec2["detail_tier"], "ultra")
+            self.assertEqual(spec2["detail_overrides"], {"secondary_prop": 16})
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_new = cli.main(["new", "building", "cli_loft", "--dir", td, "--detail-tier", "low"])
+            self.assertEqual(rc_new, 0)
+            loft_spec = json.loads((Path(td) / "cli_loft" / "asset_spec.json").read_text(encoding="utf-8"))
+            self.assertEqual(loft_spec["detail_tier"], "low")
+            self.assertFalse(loft_spec["include_botanics"])
+            self.assertFalse(loft_spec["include_roads"])
+
+    def test_studio_server_generate_review_scaffold_and_ui_controls(self) -> None:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), studio_server.StudioHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. GET / exposes all 4 opt-in switches (unchecked by default), badges & Detail Tier dropdown
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+                html = resp.read().decode("utf-8")
+                for needle in (
+                    'id="gen-botanics"',
+                    'id="gen-roads"',
+                    'id="gen-lods"',
+                    'id="gen-variants"',
+                    'id="gen-detail-tier"',
+                    'id="gen-detail-overrides"',
+                    "Compute-heavy",
+                    "Token/Compute-heavy",
+                    "Low &middot; 16 segs",
+                    "Standard &middot; 24 segs",
+                    "High &middot; 32 segs",
+                    "Ultra &middot; 48 segs",
+                ):
+                    self.assertIn(needle, html)
+                # None of the 4 opt-in toggles may be pre-checked in HTML
+                self.assertNotIn('id="gen-botanics" checked', html)
+                self.assertNotIn('id="gen-roads" checked', html)
+                self.assertNotIn('id="gen-lods" checked', html)
+                self.assertNotIn('id="gen-variants" checked', html)
+
+            with tempfile.TemporaryDirectory() as td:
+                # 2. POST /api/generate (handoff) defaults -> all 4 False, standard tier, variants_count=1
+                req_def = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/generate",
+                    data=json.dumps(
+                        {
+                            "name": "studio_default_bldg",
+                            "kind": "building",
+                            "prompt": "Modern showroom",
+                            "engine": "handoff",
+                            "parent_dir": td,
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_def) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(body["ok"])
+                    self.assertFalse(body["options"]["include_botanics"])
+                    self.assertFalse(body["options"]["include_roads"])
+                    self.assertFalse(body["options"]["generate_lods"])
+                    self.assertFalse(body["options"]["generate_variants"])
+                    self.assertEqual(body["options"]["detail_tier"], "standard")
+                    self.assertIn("[PRE-BUILD GRILL-ME INTERVIEW]", body["handoff_prompt"])
+                    self.assertIn("ZERO apron", body["handoff_prompt"])
+
+                spec_def = json.loads((Path(td) / "studio_default_bldg" / "asset_spec.json").read_text(encoding="utf-8"))
+                self.assertEqual(spec_def["variants_count"], 1)
+                self.assertFalse(spec_def["include_roads"])
+
+                # 3. POST /api/generate (handoff) with explicit ON flags + ultra tier + overrides
+                req_on = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/generate",
+                    data=json.dumps(
+                        {
+                            "name": "studio_full_bldg",
+                            "kind": "building",
+                            "prompt": "Full showroom",
+                            "engine": "handoff",
+                            "parent_dir": td,
+                            "include_botanics": True,
+                            "include_roads": True,
+                            "generate_lods": True,
+                            "generate_variants": True,
+                            "detail_tier": "ultra",
+                            "detail_overrides": {"hero_prop": 48, "secondary_prop": 16},
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_on) as resp:
+                    body_on = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(body_on["ok"])
+                    self.assertEqual(body_on["options"]["detail_tier"], "ultra")
+                    self.assertEqual(body_on["options"]["detail_overrides"], {"hero_prop": 48, "secondary_prop": 16})
+                    self.assertIn("renders/variants_lineup.png", body_on["handoff_prompt"])
+                    self.assertIn("renders/lod_comparison_sheet.png", body_on["handoff_prompt"])
+
+                # 4. POST /api/review/config toggles opt-in flags & High-Poly -> high auto-bump
+                ad_def = Path(td) / "studio_default_bldg"
+                req_cfg = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/review/config",
+                    data=json.dumps(
+                        {
+                            "asset_dir": str(ad_def),
+                            "high_poly_uncapped": True,
+                            "include_botanics": True,
+                            "generate_lods": True,
+                            "detail_overrides": "hero_prop=32, secondary_prop=16",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_cfg) as resp:
+                    body_cfg = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(body_cfg["ok"])
+                    self.assertEqual(body_cfg["spec_options"]["detail_tier"], "high")
+                    self.assertTrue(body_cfg["spec_options"]["include_botanics"])
+                    self.assertFalse(body_cfg["spec_options"]["include_roads"])
+                    self.assertTrue(body_cfg["spec_options"]["generate_lods"])
+                    self.assertFalse(body_cfg["spec_options"]["generate_variants"])
+                    self.assertEqual(
+                        body_cfg["spec_options"]["detail_overrides"], {"hero_prop": 32, "secondary_prop": 16}
+                    )
+                    self.assertIn("--detail-tier high", body_cfg["next_iteration_prompt"])
+
+                # 5. POST /api/scaffold forwards toggles & writes asset_spec.json
+                req_sc = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/scaffold",
+                    data=json.dumps(
+                        {
+                            "kind": "building",
+                            "name": "studio_scaf",
+                            "parent_dir": td,
+                            "include_roads": True,
+                            "detail_tier": "low",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_sc) as resp:
+                    body_sc = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(body_sc["ok"])
+                    sc_spec = json.loads(Path(body_sc["created"]["spec"]).read_text(encoding="utf-8"))
+                    self.assertTrue(sc_spec["include_roads"])
+                    self.assertFalse(sc_spec["include_botanics"])
+                    self.assertEqual(sc_spec["detail_tier"], "low")
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

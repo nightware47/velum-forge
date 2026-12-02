@@ -1,33 +1,36 @@
-# CLAUDE.md — Claude Code Instructions for Velum Forge (v1.2)
+# CLAUDE.md — Claude Code Instructions for Velum Forge (v1.3)
 
 Follow all rules in [`AGENTS.md`](AGENTS.md) and [`docs/AI_AGENT_PLAYBOOK.md`](docs/AI_AGENT_PLAYBOOK.md).
+
+> **Mandatory Pre-Build Rule:** Before writing geometry code for any building or complex asset, grill/interview the user on anything unclear (style, interior layout, usable hinged/bay doors, Detail Tier, opt-in features) — and when reference photos are provided without explicit mention, ALWAYS ask whether to add **Botanics**, **Roads**, and **Variants** (keep **LODs** OFF unless asked/toggled). All 4 opt-in toggles (`--botanics`, `--roads`, `--lods`, `--variants`) default to **OFF**; when `--roads` is OFF, walls sit flush at `Z = 0.0000 m` with zero apron/road/curb/streetlamp/hydrant.
 
 ## Quick Commands (`vforge`)
 
 ```bash
-# 1. Generate a 3D asset (opt-in --iterate = Strict Always-10/10 Review; opt-in --high-poly = uncapped; opt-in --web-research / --ref-url)
-vforge generate ocean_dr_800 --kind building --length 18.0 --ref ./gsv_front.jpg --ref ./gsv_corner.jpg --iterate
-vforge generate la_cafe --kind building --length 22.0 --ref ./hero.jpg --ref-url "https://maps.google.com/?q=La+Cafe" --high-poly --iterate --engine handoff
+# 1. Generate a 3D asset (4 opt-in toggles ALL default OFF: --botanics --roads --lods --variants; --detail-tier defaults to standard)
+vforge generate ocean_dr_800 --kind building --length 18.0 --detail-tier standard --ref ./gsv_front.jpg --ref ./gsv_corner.jpg --iterate
+vforge generate la_cafe --kind building --length 22.0 --detail-tier high --high-poly --botanics --roads --ref ./hero.jpg --ref-url "https://maps.google.com/?q=La+Cafe" --iterate --engine handoff
 
-# 2. Attach perspective photos (or ortho blueprints) to an existing asset & print AI Handoff / Next-Iter Fix Brief
+# 2. Attach perspective photos (or ortho blueprints) & print AI Handoff / Next-Iter Fix Brief
 vforge add-ref examples/mahi_mahi ./mahi_photo.jpg --view hero --lens 50
-vforge brief examples/mahi_mahi --rate-to-10 --high-poly --web-research
+vforge brief examples/mahi_mahi --detail-tier high --rate-to-10 --high-poly --web-research [--botanics] [--roads] [--lods] [--variants]
 vforge brief examples/mahi_mahi --next-iteration
 
 # 3. Optional Iterative Critic & Strict Always-10/10 Rating Loop (`vforge review`)
-vforge review config examples/mahi_mahi --enable --high-poly --web-research --ref-url "https://maps.google.com/?q=..."
+vforge review config examples/mahi_mahi --enable --detail-tier high --high-poly --web-research [--botanics] [--roads] [--lods] [--variants]
 vforge review config examples/mahi_mahi --rate-to-10
 vforge review snapshot examples/mahi_mahi
-vforge review log examples/mahi_mahi --score 7.8 --summary "Strong progress, not 10/10 yet." --strength "Crisp silhouette" --defect "Detail|major|Missing trim|Add beveled molding"
+vforge review log examples/mahi_mahi --score 7.8 --summary "Strong progress, not 10/10 yet." --strength "Welded walls & usable doors" --defect "Detail|major|Hero lift below tier density|Upgrade bevels and hydraulic assembly"
 vforge review status examples/mahi_mahi
 vforge review prompt examples/mahi_mahi
 
-# 4. Run 10-view QA + matched perspective multi-ref comparison (use --high-poly --max-tris 0 for opt-in uncapped mode!)
-vforge qa examples/news_cafe_south_beach/build_news_cafe_south_beach.py --profile game --high-poly --max-tris 0 --forward-axis +Y
-vforge qa examples/mahi_mahi/build_mahi_mahi.py --profile roblox --forward-axis +Y --snapshot-iteration
+# 4. Run 10-view QA + Hard Detail-Consistency & Architectural Audits (`--detail-tier low|standard|high|ultra`)
+vforge qa examples/news_cafe_south_beach/build_news_cafe_south_beach.py --profile game --detail-tier high --high-poly --max-tris 0 --forward-axis +Y
+vforge qa examples/mahi_mahi/build_mahi_mahi.py --profile roblox --detail-tier standard --forward-axis +Y --snapshot-iteration
 
-# 5. Check Blender 5.2+/5.3, sync 5/5 AI skills, and bake dedicated 2K PBR sets + variants + LODs (hardware-safe defaults automatic!)
+# 5. Check Blender 5.2+/5.3, sync AI skills, scaffold, and bake dedicated 2K PBR (1 finish + LOD0 default; opt-in --variants / --lods)
 vforge doctor
 vforge install-ai
-vforge bake examples/mahi_mahi/bake_lod_variants.py [--threads 8] [--device auto|gpu|optix|cuda|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons]
+vforge new building corner_bistro --detail-tier standard [--botanics] [--roads] [--lods] [--variants]
+vforge bake examples/mahi_mahi/bake_lod_variants.py [--lods] [--variants] [--threads 8] [--device auto|gpu|optix|cuda|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons]
 ```

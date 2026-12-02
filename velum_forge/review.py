@@ -132,8 +132,16 @@ def set_review_config(
     high_poly_uncapped: bool | None = None,
     allow_web_research: bool | None = None,
     reference_urls: list[str] | str | None = None,
+    include_botanics: bool | None = None,
+    include_roads: bool | None = None,
+    generate_lods: bool | None = None,
+    generate_variants: bool | None = None,
+    detail_tier: str | None = None,
+    detail_overrides: dict[str, Any] | list[str] | str | None = None,
 ) -> dict[str, Any]:
     """Update and persist `review_loop` (locked 10.0/10 target) & opt-in asset flags in `asset_spec.json`."""
+    from .references import DETAIL_TIER_PRESETS, normalize_detail_overrides, normalize_detail_tier
+
     ad = Path(asset_dir).resolve()
     ad.mkdir(parents=True, exist_ok=True)
     spec_path = ad / "asset_spec.json"
@@ -150,6 +158,14 @@ def set_review_config(
             "qa_profile": "roblox",
             "high_poly_uncapped": False,
             "qa_max_tris": 300000,
+            "include_botanics": False,
+            "include_roads": False,
+            "generate_lods": False,
+            "generate_variants": False,
+            "variants_count": 1,
+            "detail_tier": "standard",
+            "detail_overrides": {},
+            "detail_tier_preset": dict(DETAIL_TIER_PRESETS["standard"]),
             "allow_web_research": False,
             "reference_urls": [],
             "ortho_blueprint_grid": False,
@@ -194,27 +210,76 @@ def set_review_config(
     if allow_web_research is not None:
         spec["allow_web_research"] = bool(allow_web_research)
 
+    if include_botanics is not None:
+        spec["include_botanics"] = bool(include_botanics)
+    else:
+        spec.setdefault("include_botanics", False)
+
+    if include_roads is not None:
+        spec["include_roads"] = bool(include_roads)
+    else:
+        spec.setdefault("include_roads", False)
+
+    if generate_lods is not None:
+        spec["generate_lods"] = bool(generate_lods)
+    else:
+        spec.setdefault("generate_lods", False)
+
+    if generate_variants is not None:
+        spec["generate_variants"] = bool(generate_variants)
+        spec["variants_count"] = 4 if bool(generate_variants) else 1
+    else:
+        spec.setdefault("generate_variants", False)
+        spec.setdefault("variants_count", 4 if spec.get("generate_variants") else 1)
+
+    cur_tier = normalize_detail_tier(spec.get("detail_tier"), high_poly=False)
     if high_poly_uncapped is not None:
         hp = bool(high_poly_uncapped)
         spec["high_poly_uncapped"] = hp
         spec["qa_max_tris"] = 0 if hp else 300000
         if hp:
             spec["qa_profile"] = "game"
+            if detail_tier is None and cur_tier == "standard":
+                cur_tier = "high"
         elif spec.get("kind") not in ("building", "arch") and spec.get("qa_profile") == "game":
             spec["qa_profile"] = "roblox"
-        slug = spec.get("slug") or ad.name
-        qa_prof = spec.get("qa_profile", "game" if hp else "roblox")
-        qa_cmd = f'vforge qa "{ad / f"build_{slug}.py"}" --profile {qa_prof}'
-        if hp:
-            qa_cmd += " --high-poly --max-tris 0"
-        elif qa_prof == "game":
-            qa_cmd += " --max-tris 300000"
-        qa_cmd += " --forward-axis +Y"
-        if cfg["enabled"]:
-            qa_cmd += " --snapshot-iteration"
-        wf = dict(spec.get("workflow_commands") or {})
-        wf["qa"] = qa_cmd
-        spec["workflow_commands"] = wf
+
+    if detail_tier is not None:
+        cur_tier = normalize_detail_tier(detail_tier)
+
+    spec["detail_tier"] = cur_tier
+    spec["detail_tier_preset"] = dict(DETAIL_TIER_PRESETS[cur_tier])
+
+    if detail_overrides is not None:
+        spec["detail_overrides"] = normalize_detail_overrides(detail_overrides)
+    else:
+        spec.setdefault("detail_overrides", {})
+
+    # Keep workflow_commands synchronized with active toggles & detail tier
+    slug = spec.get("slug") or ad.name
+    hp_eff = bool(spec.get("high_poly_uncapped", False))
+    qa_prof = str(spec.get("qa_profile") or ("game" if hp_eff else "roblox"))
+    qa_cmd = f'vforge qa "{ad / f"build_{slug}.py"}" --profile {qa_prof}'
+    if hp_eff:
+        qa_cmd += " --high-poly --max-tris 0"
+    elif qa_prof == "game":
+        qa_cmd += " --max-tris 300000"
+    qa_cmd += f" --forward-axis +Y --detail-tier {cur_tier}"
+    if spec.get("ortho_blueprint_grid"):
+        qa_cmd += " --ortho-grid"
+    if cfg["enabled"]:
+        qa_cmd += " --snapshot-iteration"
+
+    bake_cmd = f'vforge bake "{ad / "bake_lod_variants.py"}"'
+    if spec.get("generate_lods"):
+        bake_cmd += " --lods"
+    if spec.get("generate_variants"):
+        bake_cmd += " --variants"
+
+    wf = dict(spec.get("workflow_commands") or {})
+    wf["qa"] = qa_cmd
+    wf["bake"] = bake_cmd
+    spec["workflow_commands"] = wf
 
     spec["review_loop"] = cfg
     spec["rate_to_ten"] = bool(cfg["enabled"])
@@ -781,6 +846,8 @@ def record_iteration_review(
 
 def build_next_iteration_prompt(asset_dir: str | Path) -> str:
     """Build a targeted AI critique & refinement prompt from the latest review + `qa_report.json`."""
+    from .references import DETAIL_TIER_PRESETS, normalize_detail_overrides, normalize_detail_tier
+
     ad = Path(asset_dir).resolve()
     spec = _load_json(ad / "asset_spec.json")
     hist = load_review_history(ad)
@@ -790,22 +857,62 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
     slug = spec.get("slug") or ad.name
     target = 10.0
     hp_on = bool(spec.get("high_poly_uncapped", False))
+    bot_on = bool(spec.get("include_botanics", False))
+    roads_on = bool(spec.get("include_roads", False))
+    lods_on = bool(spec.get("generate_lods", False))
+    variants_on = bool(spec.get("generate_variants", False))
+    detail_tier = normalize_detail_tier(
+        spec.get("detail_tier"),
+        high_poly=hp_on if "detail_tier" not in spec else False,
+    )
+    tier_meta = DETAIL_TIER_PRESETS[detail_tier]
+    detail_overrides = normalize_detail_overrides(spec.get("detail_overrides"))
+
     qa_profile = "game" if hp_on else str(spec.get("qa_profile", "roblox"))
     qa_flags = f"--profile {qa_profile}"
     if hp_on:
         qa_flags += " --high-poly --max-tris 0"
     elif qa_profile == "game":
         qa_flags += " --max-tris 300000"
-    qa_flags += " --forward-axis +Y --snapshot-iteration"
+    qa_flags += f" --forward-axis +Y --detail-tier {detail_tier} --snapshot-iteration"
 
     strict_rule = (
         "\n- **Strict Always-10/10 Rule:** Rate yourself honestly from `0` to `10` until the outcome genuinely becomes a `10 out of 10`. "
         "It should look brilliant. Do not rush, do not fake or inflate the rating, and NEVER stop, approve, or proceed to Stage 5 baking "
         "on any rating below `10.0 / 10` (e.g., `9.0`, `9.5`, or `9.6` must keep iterating!).\n"
     )
+    opt_in_lines = [
+        f"  - `include_botanics`: `{'ON' if bot_on else 'OFF'}`"
+        + ("" if bot_on else " — NEVER add trees, palms, planters, hedges, or foliage."),
+        f"  - `include_roads`: `{'ON' if roads_on else 'OFF'}`"
+        + ("" if roads_on else " — Keep building walls flush at `Z = 0.0000 m` with ZERO apron, road, curb, streetlamp, or hydrant."),
+        f"  - `generate_lods`: `{'ON' if lods_on else 'OFF'}`"
+        + ("" if lods_on else " — Do NOT generate `LOD1–LOD3` or `lod_comparison_sheet.png`."),
+        f"  - `generate_variants`: `{'ON' if variants_on else 'OFF'}`"
+        + ("" if variants_on else " — Bake ONLY 1 primary finish (`variants_count: 1`); skip alternate palettes and `variants_lineup.png`."),
+    ]
+    opt_in_block = "- **Active Opt-In Scope Boundaries (Respect Strictly):**\n" + "\n".join(opt_in_lines) + "\n"
+    ovr_txt = (
+        f" | Overrides: `{json.dumps(detail_overrides)}`"
+        if detail_overrides
+        else ""
+    )
+    detail_block = (
+        f"- **Active Detail Tier & Cohesion Gate (`{detail_tier}` — {tier_meta['label']}):** "
+        f"Hero segs `>= {tier_meta['hero_segs']}`, tube/small segs `>= {tier_meta['tube_segs']}`, "
+        f"arch fillet `>= {tier_meta['arch_fillet_segs']}`, bevel segs `{tier_meta['bevel_segs']}`, "
+        f"`build123d` deflection `({tier_meta['cad_linear_deflection']} m, {tier_meta['cad_angular_deflection']} rad)` "
+        f"(cap `{tier_meta['cad_max_tris_per_prop']:,}` tris/CAD prop), `min N_eff >= {tier_meta['min_n_eff']}`, "
+        f"`max R_razor <= {int(round(tier_meta['max_razor_ratio'] * 100))}%`, cross-asset `P90/P10 <= {tier_meta['max_spread_ratio']:g}x`{ovr_txt}. "
+        "Detail disparity is a HARD QA ERROR — never mix hyper-dense CAD utility props next to crude cube/cylinder hero props!\n"
+    )
     hp_critic_note = (
-        "- **High-Poly Uncapped Critic Floor:** NEVER slash radial segments or botanical density to chase a tri limit (`--max-tris 0` is uncapped). "
-        "Faceted low-segment cylinders (`<= 10` segs on hero props), sparse stick-like palms, or un-beveled boxy trim are `[MAJOR]` defects blocking `10.0 / 10`.\n"
+        "- **High-Poly Uncapped Critic Floor:** NEVER slash radial segments"
+        + (" or botanical density" if bot_on else "")
+        + " to chase a tri limit (`--max-tris 0` is uncapped). "
+        "Faceted low-segment cylinders (`<= 10` segs on hero props)"
+        + (", sparse stick-like palms," if bot_on else "")
+        + " or un-beveled boxy trim are `[MAJOR]` defects blocking `10.0 / 10`.\n"
         if hp_on
         else ""
     )
@@ -821,11 +928,11 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
     is_arch = str(spec.get("kind") or "") in ("building", "arch")
     macro_gate = (
         "- **Mandatory Macro Close-Up Craft Gate (Before Approving `10.0 / 10`):** Render and visually inspect close-up macro views of: "
-        "(1) **patio/bistro chairs, couches/banquettes & balcony seating** (use `vflib.quadflow.add_parisian_bistro_chair`, `add_parisian_bistro_table`, `add_swivel_barstool`, `add_channel_tufted_banquette` — verify `hypot(leg_x, leg_y) == R_seat` with curved legs entering the seat hoop cleanly, ZERO floating seat-to-leg air gaps, ZERO flat chopped top stubs, ZERO blocky brick couches or stick-wire frames, and NEVER merged into wall/window meshes), "
-        "(2) **window/door wall reveals** (zero see-through wall holes between jambs/sills/headers and masonry piers), "
-        "(3) **every light/lamp** (glowing bulb/lens/flame MUST be a separate mesh object tagged `sc_role=\"neon\"` for Roblox `Neon`, and canopies/downlights/sconces MUST mount flush with zero ceiling or wall clipping), "
-        "(4) **barstool, footrail & bistro chair joints** (4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges, 360°-locked woven seats/backs, downward-pitched awnings, zero negative datum sinking, zero prop-to-prop clipping), and "
-        "(5) **3D stepped framed paintings** (`add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic fine-art prints).\n"
+        "(1) **continuous welded walls, parapets & mitered trim (`vflib.arch`)** (zero `±4 mm` box-stacking ledges, zero open parapet step-down cavities, zero curved-corner slab poke-throughs, zero checkerboard breeze blocks, zero pole/LED streetlight arm clips), "
+        "(2) **real through-wall openings & usable doors (`vflib.doors`)** (zero backdoors pasted onto solid walls, separate hinge-pivot entry leaves with `3–4 mm` gap + overlapping T-astragal, animated multi-panel sectional bay doors that bend around the elbow and seal flush shut), "
+        "(3) **patio/bistro chairs, couches/banquettes & balcony seating** (use `vflib.quadflow.add_parisian_bistro_chair`, `add_parisian_bistro_table`, `add_swivel_barstool`, `add_lounge_armchair`, `add_channel_tufted_banquette` — verify `hypot(leg_x, leg_y) == R_seat` with curved legs entering the seat hoop cleanly, ZERO floating seat-to-leg air gaps, ZERO flat chopped top stubs, ZERO blocky brick couches or stick-wire frames, and NEVER merged into wall/window meshes), "
+        "(4) **every light/lamp** (glowing bulb/lens/flame MUST be a separate mesh object tagged `sc_role=\"neon\"` for Roblox `Neon`, and canopies/downlights/sconces MUST mount flush with zero ceiling or wall clipping), and "
+        "(5) **3D stepped framed paintings & bar joints** (`add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic fine-art prints; 4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges).\n"
         if is_arch
         else "- **Mandatory Close-Up Inspection:** Inspect macro close-ups of joints, thin walls, separate emissive bulb meshes (`sc_role=\"neon\"` on any lights), grounding (`Z=0.0000 m`), and seams before approving `10.0 / 10`.\n"
     )
@@ -835,11 +942,11 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
         return (
             f"Run **Iteration 1 Honest Review** on **{title}** (`{ad}`):\n\n"
             f"1. Visually inspect every rendered image in `{ad / 'renders'}` (especially `ref_comparison.png`, `qa_contact_material.png`, and `qa_contact_diagnostic.png`) directly against all reference photos in `{ad / 'references'}`.\n"
-            f"2. Check `qa_report.json` for any floating parts, z-fighting, UV overlaps, inverted normals, or tri budget violations.\n"
-            f"3. Give an **honest 0.0-10.0 rating** (no grade inflation — call out primitive blobs, boxy couches, wall holes, ceiling-clipped lights, merged furniture, disconnected joints, clipping, signage issues, or flat materials explicitly).\n"
+            f"2. Check `qa_report.json` (from `vforge qa \"{ad / f'build_{slug}.py'}\" {qa_flags}`) for any floating parts, z-fighting, UV overlaps, inverted normals, detail-consistency errors, door/opening defects, or tri budget violations.\n"
+            f"3. Give an **honest 0.0-10.0 rating** (no grade inflation — call out primitive blobs, boxy props, wall holes, solid-wall backdoors, ceiling-clipped lights, merged furniture, disconnected joints, clipping, signage issues, or flat materials explicitly).\n"
             f"4. Log the review with:\n"
             f"   `vforge review log \"{ad}\" --score <X.X> --summary \"...\" --strength \"...\" --defect \"Category|major|Defect description|Exact fix\"`\n"
-            f"5. Fix every defect and keep iterating until **Honest Rating == 10.0 / 10** and **QA = PASS (0 Errors, 0 Warnings)**.{strict_rule}{hp_critic_note}{web_note}{macro_gate}"
+            f"5. Fix every defect and keep iterating until **Honest Rating == 10.0 / 10** and **QA = PASS (0 Errors, 0 Warnings)**.{strict_rule}{opt_in_block}{detail_block}{hp_critic_note}{web_note}{macro_gate}"
         )
 
     last = iters[-1]
@@ -849,7 +956,7 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
         f"  {i}. **[{d['severity'].upper()}] {d['category']}**: {d['description']}"
         + (f" — *Fix:* {d['fix_action']}" if d["fix_action"] else "")
         for i, d in enumerate(defects, 1)
-    ) or "  - (Push silhouette, micro-bevels, interior craft, botanical density & PBR realism to true 10.0 / 10.)"
+    ) or "  - (Push silhouette, micro-bevels, interior craft, cohesive detail density & PBR realism to true 10.0 / 10.)"
 
     qa_snap = last.get("qa_snapshot") or {}
     qa_lines = ""
@@ -865,7 +972,7 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
         f"- **Previous Honest Rating:** `{float(last['honest_rating']):.1f} / 10` (Iteration {last['iteration']})\n"
         f"- **Target Honest Rating:** `{target:.1f} / 10` (Strict — Do Not Proceed Below `10.0 / 10`)\n"
         f"- **Archived Previous Renders:** `{last.get('snapshot_dir', ad / 'reviews')}`\n"
-        f"{focus}{strict_rule}{hp_critic_note}{web_note}{macro_gate}\n"
+        f"{focus}{strict_rule}{opt_in_block}{detail_block}{hp_critic_note}{web_note}{macro_gate}\n"
         f"**Mandatory Defects to Fix in Iteration {next_it}:**\n{defect_lines}\n"
         f"{qa_lines}\n"
         f"**Verification & Logging Steps After Rebuilding:**\n"

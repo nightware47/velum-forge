@@ -20,7 +20,13 @@ from .bake_guard import (
 )
 from .doctor import find_blender_exe, find_venv_python, install_ai_integrations, run_doctor, set_custom_blender_exe
 from .generator import build_agent_handoff_prompt, build_ai_cli_invocation, generate_parametric_scripts, slugify
-from .references import stage_local_reference_files, sync_references_into_spec
+from .references import (
+    VALID_DETAIL_TIERS,
+    normalize_detail_overrides,
+    normalize_detail_tier,
+    stage_local_reference_files,
+    sync_references_into_spec,
+)
 from .review import (
     build_next_iteration_prompt,
     get_review_config,
@@ -46,6 +52,7 @@ def _run_qa_cli(
     user_addons: bool = False,
     max_tris: int | None = None,
     high_poly: bool = False,
+    detail_tier: str | None = None,
 ) -> int:
     t_count = max(1, int(threads if threads is not None else default_safe_threads()))
     asset_p = Path(asset_path).resolve()
@@ -58,6 +65,10 @@ def _run_qa_cli(
             spec = {}
 
     is_high_poly = bool(high_poly or spec.get("high_poly_uncapped", False))
+    resolved_detail_tier = normalize_detail_tier(
+        detail_tier if detail_tier is not None else spec.get("detail_tier"),
+        high_poly=is_high_poly if (detail_tier is None and "detail_tier" not in spec) else False,
+    )
     if profile == "auto":
         resolved_profile = str(spec.get("qa_profile") or ("game" if is_high_poly else "roblox"))
         if is_high_poly and resolved_profile == "roblox":
@@ -91,6 +102,8 @@ def _run_qa_cli(
             str(resolved_max_tris),
             "-ForwardAxis",
             forward_axis,
+            "-DetailTier",
+            resolved_detail_tier,
             "-Threads",
             str(t_count),
             "-Device",
@@ -114,7 +127,9 @@ def _run_qa_cli(
     blender_exe = find_blender_exe() or "blender"
     out_d = REPO_ROOT / ".qa-out" / asset_p.stem
     out_d.mkdir(parents=True, exist_ok=True)
-    safe_env = build_safe_cycles_env(threads=t_count, device=device, cooldown=0.0, tile_size=512)
+    safe_env = build_safe_cycles_env(
+        threads=t_count, device=device, cooldown=0.0, tile_size=512, detail_tier=resolved_detail_tier
+    )
 
     b_cmd = [blender_exe, "-b"]
     if not user_addons:
@@ -137,6 +152,8 @@ def _run_qa_cli(
         str(resolved_max_tris),
         "--forward-axis",
         forward_axis,
+        "--detail-tier",
+        resolved_detail_tier,
     ])
     if is_high_poly:
         b_cmd.append("--high-poly")
@@ -235,6 +252,12 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--iterate", action="store_true", help="Enable optional Iterative Critic & Honest Rating Review Loop (always 10.0/10 target)")
     p_gen.add_argument("--rate-to-10", action="store_true", help="Enable Strict 10/10 Honest Rating Loop (do not rush or fake score)")
     p_gen.add_argument("--high-poly", action="store_true", help="Opt-in High-Poly Uncapped Mode (no 300k/20k tri caps + ArchViz segment floors)")
+    p_gen.add_argument("--botanics", action="store_true", help="Opt-in: include 3D trees, palms, planters & botanicals (default: OFF)")
+    p_gen.add_argument("--roads", action="store_true", help="Opt-in: include roads, curbs, sidewalk apron, streetlamps & hydrants (default: OFF — building flush at Z=0)")
+    p_gen.add_argument("--lods", action="store_true", help="Opt-in (compute-heavy): generate LOD1-LOD3 & lod_comparison_sheet.png (default: OFF)")
+    p_gen.add_argument("--variants", action="store_true", help="Opt-in (token/compute-heavy): bake 4 palette variants & variants_lineup.png (default: OFF — 1 primary finish)")
+    p_gen.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Asset detail tier: low (16), standard (24, default), high (32), ultra (48)")
+    p_gen.add_argument("--detail-override", action="append", default=[], help="Optional per-category segment override as 'category=segs' (repeatable)")
     p_gen.add_argument("--target-score", type=float, default=10.0, help="Target honest rating (locked at 10.0/10 strict)")
     p_gen.add_argument("--max-iterations", type=int, default=0, help="Iteration cap when --iterate is enabled (0 = unlimited until 10.0/10)")
     p_gen.add_argument("--allow-qa-warnings", action="store_true", help="Do not cap rating on QA warnings during iterative review")
@@ -256,6 +279,11 @@ def main(argv: list[str] | None = None) -> int:
     p_brf.add_argument("--rate-to-10", action=argparse.BooleanOptionalAction, default=None, help="Include or suppress strict 10/10 rating loop in printed brief")
     p_brf.add_argument("--high-poly", action=argparse.BooleanOptionalAction, default=None, help="Include or suppress High-Poly Uncapped Mode (no 300k cap) in printed brief")
     p_brf.add_argument("--web-research", action=argparse.BooleanOptionalAction, default=None, help="Include or suppress opt-in Web & Street-View Research in printed brief")
+    p_brf.add_argument("--botanics", action=argparse.BooleanOptionalAction, default=None, help="Override Botanics opt-in status in printed brief")
+    p_brf.add_argument("--roads", action=argparse.BooleanOptionalAction, default=None, help="Override Roads & Site Apron opt-in status in printed brief")
+    p_brf.add_argument("--lods", action=argparse.BooleanOptionalAction, default=None, help="Override LOD1-LOD3 generation opt-in status in printed brief")
+    p_brf.add_argument("--variants", action=argparse.BooleanOptionalAction, default=None, help="Override Multi-Palette Variants opt-in status in printed brief")
+    p_brf.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Override Detail Tier in printed brief")
 
     # 3. REVIEW (Optional Core Feature: Iterative Critic & Honest Rating Reviews)
     p_rev = sub.add_parser("review", help="Optional Iterative Critic & Honest Rating Review tools (config, snapshot, log, status, prompt)")
@@ -269,6 +297,12 @@ def main(argv: list[str] | None = None) -> int:
     p_rcfg.add_argument("--rate-to-10", action="store_true", help="Enable Strict 10/10 mode (always enforced when enabled)")
     p_rcfg.add_argument("--high-poly", action=argparse.BooleanOptionalAction, default=None, help="Toggle opt-in High-Poly Uncapped Mode (--max-tris 0) on this asset")
     p_rcfg.add_argument("--web-research", action=argparse.BooleanOptionalAction, default=None, help="Toggle opt-in Web & Street-View Research on this asset")
+    p_rcfg.add_argument("--botanics", action=argparse.BooleanOptionalAction, default=None, help="Toggle opt-in Botanics on this asset")
+    p_rcfg.add_argument("--roads", action=argparse.BooleanOptionalAction, default=None, help="Toggle opt-in Roads & Site Apron on this asset")
+    p_rcfg.add_argument("--lods", action=argparse.BooleanOptionalAction, default=None, help="Toggle opt-in LOD1-LOD3 generation on this asset")
+    p_rcfg.add_argument("--variants", action=argparse.BooleanOptionalAction, default=None, help="Toggle opt-in Multi-Palette Variants on this asset")
+    p_rcfg.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Set Asset Detail Tier (low, standard, high, ultra)")
+    p_rcfg.add_argument("--detail-override", action="append", default=None, help="Set per-category segment override(s) as 'category=segs' (repeatable)")
     p_rcfg.add_argument("--ref-url", action="append", default=None, help="Set reference URL(s) (Google Maps, website) on this asset (repeatable)")
     p_rcfg.add_argument("--target", type=float, default=None, help="Target honest rating (locked at 10.0/10)")
     p_rcfg.add_argument("--max-iter", type=int, default=None, help="Optional iteration tracking cap (0 = unlimited; never approves below 10.0/10)")
@@ -321,12 +355,19 @@ def main(argv: list[str] | None = None) -> int:
     p_new.add_argument("kind", choices=["boat", "fish", "building", "arch", "prop", "cad"])
     p_new.add_argument("name", help="Asset name or slug")
     p_new.add_argument("--dir", default=str(EXAMPLES_DIR))
+    p_new.add_argument("--botanics", action="store_true", help="Opt-in: include 3D botanicals (default: OFF)")
+    p_new.add_argument("--roads", action="store_true", help="Opt-in: include sidewalk apron/road datum (default: OFF — walls flush at Z=0)")
+    p_new.add_argument("--lods", action="store_true", help="Opt-in: generate LOD1-LOD3 in bake script (default: OFF)")
+    p_new.add_argument("--variants", action="store_true", help="Opt-in: bake multi-palette variants (default: OFF)")
+    p_new.add_argument("--detail-tier", default="standard", choices=list(VALID_DETAIL_TIERS), help="Asset detail tier (default: standard)")
+    p_new.add_argument("--detail-override", action="append", default=[], help="Optional per-category segment override as 'category=segs'")
 
     p_qa = sub.add_parser("qa", help="Run the 10-view visual & geometric QA gate (+ matched perspective & multi-ref comparison)")
     p_qa.add_argument("asset", help="Path to .py, .blend, .glb, .fbx, or .step asset")
     p_qa.add_argument("--profile", default="auto", choices=["auto", "roblox", "game", "render", "print"])
     p_qa.add_argument("--max-tris", type=int, default=None, help="BVH check tri threshold (default: 300000 or 0 when --high-poly; auto-reads asset_spec.json)")
     p_qa.add_argument("--high-poly", action="store_true", help="Opt-in High-Poly Uncapped Mode (no 300k BVH cap / no 20k part cap)")
+    p_qa.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Detail-consistency QA tier (default: auto-read from asset_spec.json or 'standard')")
     p_qa.add_argument("--forward-axis", default="+Y", choices=["+Y", "-Y"])
     p_qa.add_argument("--ref", default="", help="Optional explicit reference image path for side-by-side comparison")
     p_qa.add_argument("--ortho-grid", action="store_true", help="Overlay subtle metric blueprint grid strictly on ORTHO views")
@@ -336,8 +377,11 @@ def main(argv: list[str] | None = None) -> int:
     p_qa.add_argument("--user-addons", action="store_true", help="Load user Blender add-ons instead of --factory-startup")
     p_qa.add_argument("--fast", action="store_true")
 
-    p_bake = sub.add_parser("bake", help="Run hardware-safe headless Blender 5.2+ 2K Cycles PBR bake + variants + LODs script")
+    p_bake = sub.add_parser("bake", help="Run hardware-safe headless Blender 5.2+ 2K Cycles PBR bake (+ optional variants/LODs) script")
     p_bake.add_argument("script", help="Path to bake_lod_variants.py")
+    p_bake.add_argument("--lods", action=argparse.BooleanOptionalAction, default=None, help="Enable/disable LOD1-LOD3 generation via VELUM_GENERATE_LODS (default: asset_spec.json / OFF)")
+    p_bake.add_argument("--variants", action=argparse.BooleanOptionalAction, default=None, help="Enable/disable multi-palette variants via VELUM_GENERATE_VARIANTS (default: asset_spec.json / OFF)")
+    p_bake.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Optional detail tier override via VELUM_DETAIL_TIER")
     p_bake.add_argument("--threads", type=int, default=None, help="Cap Blender/OIDN CPU threads (default: safe <= 8)")
     p_bake.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"], help="Cycles compute device (default: auto GPU-only)")
     p_bake.add_argument("--cooldown", type=float, default=1.0, help="Seconds to pause between heavy Cycles passes (default: 1.0)")
@@ -376,6 +420,8 @@ def main(argv: list[str] | None = None) -> int:
             "strict_ten": True,
             "focus_notes": str(args.focus_notes or ""),
         }
+        resolved_tier = normalize_detail_tier(args.detail_tier, high_poly=hp_on)
+        clean_overrides = normalize_detail_overrides(args.detail_override)
         created = generate_parametric_scripts(
             asset_dir,
             slug=slug,
@@ -392,6 +438,12 @@ def main(argv: list[str] | None = None) -> int:
             review_loop=review_cfg,
             rate_to_ten=True if iter_enabled else None,
             high_poly_uncapped=hp_on,
+            include_botanics=bool(args.botanics),
+            include_roads=bool(args.roads),
+            generate_lods=bool(args.lods),
+            generate_variants=bool(args.variants),
+            detail_tier=resolved_tier,
+            detail_overrides=clean_overrides,
         )
         print(f"[Velum Forge] Staged spec & baseline generator at: {asset_dir}")
         if args.engine == "handoff":
@@ -414,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
             snapshot_iteration=iter_enabled,
             max_tris=(0 if hp_on else 300000),
             high_poly=hp_on,
+            detail_tier=resolved_tier,
         )
         if rc != 0:
             return rc
@@ -421,7 +474,11 @@ def main(argv: list[str] | None = None) -> int:
             blender_exe = find_blender_exe()
             if blender_exe:
                 cmd = build_safe_blender_bake_cmd(blender_exe, created["bake_script"])
-                env = build_safe_cycles_env()
+                env = build_safe_cycles_env(
+                    generate_lods=bool(args.lods),
+                    generate_variants=bool(args.variants),
+                    detail_tier=resolved_tier,
+                )
                 with gpu_bake_lock(enabled=True, label=slug):
                     return subprocess.call(cmd, env=env, creationflags=windows_creationflags())
         return 0
@@ -443,6 +500,11 @@ def main(argv: list[str] | None = None) -> int:
                 rate_to_ten=args.rate_to_10,
                 high_poly=args.high_poly,
                 web_research=args.web_research,
+                include_botanics=args.botanics,
+                include_roads=args.roads,
+                generate_lods=args.lods,
+                generate_variants=args.variants,
+                detail_tier=args.detail_tier,
             )
         )
         return 0
@@ -466,6 +528,12 @@ def main(argv: list[str] | None = None) -> int:
                 high_poly_uncapped=args.high_poly,
                 allow_web_research=args.web_research,
                 reference_urls=args.ref_url,
+                include_botanics=args.botanics,
+                include_roads=args.roads,
+                generate_lods=args.lods,
+                generate_variants=args.variants,
+                detail_tier=args.detail_tier,
+                detail_overrides=args.detail_override,
             )
             print(json.dumps(cfg, indent=2))
             return 0
@@ -556,7 +624,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "new":
-        res = scaffold_asset(args.kind, args.name, args.dir)
+        res = scaffold_asset(
+            args.kind,
+            args.name,
+            args.dir,
+            include_botanics=bool(args.botanics),
+            include_roads=bool(args.roads),
+            generate_lods=bool(args.lods),
+            generate_variants=bool(args.variants),
+            detail_tier=args.detail_tier,
+            detail_overrides=normalize_detail_overrides(args.detail_override),
+        )
         print(json.dumps(res, indent=2))
         return 0
 
@@ -574,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
             user_addons=args.user_addons,
             max_tris=args.max_tris,
             high_poly=bool(args.high_poly),
+            detail_tier=args.detail_tier,
         )
 
     if args.cmd == "bake":
@@ -592,6 +671,9 @@ def main(argv: list[str] | None = None) -> int:
             device=args.device,
             cooldown=args.cooldown,
             tile_size=args.tile_size,
+            generate_lods=args.lods,
+            generate_variants=args.variants,
+            detail_tier=args.detail_tier,
         )
         with gpu_bake_lock(enabled=not args.no_lock, label=Path(args.script).parent.name):
             return subprocess.call(cmd, env=env, creationflags=windows_creationflags())

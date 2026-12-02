@@ -1,5 +1,21 @@
-"""Velum Forge Blender Engine (`vflib`) — Core, Geometry, PBR Baking, BVH Integrity, Refs, LODs & Export."""
-from . import bake, core, export, gameready, geo, integrity, lod, mats, palette, quadflow, refs, render
+"""Velum Forge Blender Engine (`vflib`) — Core, Geometry, Arch, Doors, Detail Tiers, PBR Baking, BVH Integrity, Refs, LODs & Export."""
+from . import arch, bake, core, detail, doors, export, gameready, geo, integrity, lod, mats, palette, quadflow, refs, render
 
-__version__ = "1.2.0"
-__all__ = ["bake", "core", "export", "gameready", "geo", "integrity", "lod", "mats", "palette", "quadflow", "refs", "render"]
+__version__ = "1.3.0"
+__all__ = [
+    "arch",
+    "bake",
+    "core",
+    "detail",
+    "doors",
+    "export",
+    "gameready",
+    "geo",
+    "integrity",
+    "lod",
+    "mats",
+    "palette",
+    "quadflow",
+    "refs",
+    "render",
+]

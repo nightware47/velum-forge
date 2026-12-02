@@ -4,8 +4,10 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR
+from .references import normalize_detail_overrides, normalize_detail_tier, write_asset_spec
 
 
 def _slugify(name: str) -> str:
@@ -17,11 +19,45 @@ def _pascal(slug: str) -> str:
     return "".join(part.capitalize() for part in slug.split("_") if part)
 
 
-def scaffold_asset(kind: str, name: str, parent_dir: str | Path) -> dict[str, str]:
+def scaffold_asset(
+    kind: str,
+    name: str,
+    parent_dir: str | Path,
+    *,
+    include_botanics: bool = False,
+    include_roads: bool = False,
+    generate_lods: bool = False,
+    generate_variants: bool = False,
+    detail_tier: str = "standard",
+    detail_overrides: dict[str, Any] | list[str] | str | None = None,
+) -> dict[str, str]:
     slug = _slugify(name)
     pascal = _pascal(slug)
     out_dir = Path(parent_dir).resolve() / slug
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    bot_on = bool(include_botanics)
+    roads_on = bool(include_roads)
+    lods_on = bool(generate_lods)
+    variants_on = bool(generate_variants)
+    resolved_tier = normalize_detail_tier(detail_tier)
+    clean_overrides = normalize_detail_overrides(detail_overrides)
+    default_lengths = {"fish": 1.1, "building": 14.0, "arch": 16.0, "boat": 7.2, "cad": 0.22, "prop": 0.85}
+
+    spec_path = write_asset_spec(
+        out_dir,
+        slug=slug,
+        title=name.replace("_", " ").title(),
+        kind=kind,
+        prompt=name.replace("_", " ").title(),
+        length_m=default_lengths.get(kind, 1.0),
+        include_botanics=bot_on,
+        include_roads=roads_on,
+        generate_lods=lods_on,
+        generate_variants=variants_on,
+        detail_tier=resolved_tier,
+        detail_overrides=clean_overrides,
+    )
 
     bl_engine = str(BLENDER_ENGINE_DIR).replace("\\", "\\\\")
     cad_engine = str(CAD_ENGINE_DIR).replace("\\", "\\\\")
@@ -29,7 +65,7 @@ def scaffold_asset(kind: str, name: str, parent_dir: str | Path) -> dict[str, st
     if kind == "cad":
         build_py = out_dir / f"build_{slug}_cad.py"
         build_py.write_text(
-            f'''"""Velum Forge Precision B-Rep CAD Part — {pascal} (Meters, Z>=0)."""
+            f'''"""Velum Forge Precision B-Rep CAD Part — {pascal} (Meters, Z>=0, detail_tier={resolved_tier})."""
 from __future__ import annotations
 
 import argparse
@@ -60,8 +96,9 @@ def build_part():
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "cad"))
+    ap.add_argument("--detail-tier", default=os.environ.get("VELUM_DETAIL_TIER", "{resolved_tier}"))
     args = ap.parse_args()
-    res = export_cad_part(build_part(), args.out_dir, "{slug}", metallic=0.85, roughness=0.24)
+    res = export_cad_part(build_part(), args.out_dir, "{slug}", metallic=0.85, roughness=0.24, detail_tier=args.detail_tier)
     print(json.dumps(res, indent=2))
     return 0 if res["inspection"]["pass"] else 1
 
@@ -71,17 +108,18 @@ if __name__ == "__main__":
 ''',
             encoding="utf-8",
         )
-        return {"slug": slug, "dir": str(out_dir), "build_script": str(build_py)}
+        return {"slug": slug, "dir": str(out_dir), "spec": str(spec_path), "build_script": str(build_py)}
 
-    # Full Blender + BVH Integrity + 2K Bake + 4-Tier LOD scaffold (`prop`, `fish`, `boat`, `building`)
+    # Full Blender + BVH Integrity + 2K Bake + Opt-In Variants & LODs scaffold (`prop`, `fish`, `boat`, `building`, `arch`)
     build_py = out_dir / f"build_{slug}.py"
     bake_py = out_dir / "bake_lod_variants.py"
 
     if kind in ("building", "arch"):
         build_py.write_text(
-            f'''"""Velum Forge Architectural / Landmark Builder — {pascal} (`kind=building`, 1 unit = 1.0 m, +Y forward, +Z up)."""
+            f'''"""Velum Forge Architectural / Landmark Builder — {pascal} (`kind={kind}`, 1 unit = 1.0 m, +Y forward, +Z up)."""
 from __future__ import annotations
 
+import math
 import os
 import sys
 
@@ -94,9 +132,13 @@ if "{bl_engine}" not in sys.path:
 
 from vflib import core, gameready, integrity, mats, quadflow, refs  # noqa: E402
 
-# Explicit Multi-Datum Elevations (meters, +Y forward, +Z up)
+# Opt-In Site Feature Defaults & Multi-Datum Elevations (meters, +Y forward, +Z up)
+INCLUDE_BOTANICS = {bot_on}
+INCLUDE_ROADS = {roads_on}
+DETAIL_TIER = "{resolved_tier}"
+
 Z_ROAD = 0.000
-Z_SW = 0.152
+Z_SW = 0.152 if INCLUDE_ROADS else 0.000
 Z_FLOOR_INT = Z_SW + 0.025
 Z_CEILING_INT = Z_SW + 3.600  # True ceiling soffit underside (zero upward lamp clipping)
 
@@ -111,15 +153,24 @@ def clear_scene_and_setup_units() -> None:
     bpy.context.scene.unit_settings.scale_length = 1.0
 
 
-def build_all(collection_name: str = "{pascal}", clear_scene: bool = True) -> tuple[bpy.types.Collection, list[bpy.types.Object]]:
+def build_all(
+    collection_name: str = "{pascal}",
+    clear_scene: bool = True,
+    include_botanics: bool = INCLUDE_BOTANICS,
+    include_roads: bool = INCLUDE_ROADS,
+) -> tuple[bpy.types.Collection, list[bpy.types.Object]]:
     if clear_scene:
         clear_scene_and_setup_units()
+    z_sw = 0.152 if include_roads else 0.000
+    z_floor_int = z_sw + 0.025
+    z_ceiling_int = z_sw + 3.600
+
     root_col = core.fresh_collection(collection_name)
     col_arch = quadflow.sub_collection("Architecture_Shell", root_col)
     col_int = quadflow.sub_collection("Interior_Furniture", root_col)
     col_lit = quadflow.sub_collection("Interior_Lighting", root_col)
     col_patio = quadflow.sub_collection("Patio_Furniture", root_col)
-    col_bot = quadflow.sub_collection("Botanicals", root_col)
+    col_bot = quadflow.sub_collection("Botanicals", root_col) if include_botanics else None
 
     m_stucco = mats.pbr("{pascal}_Stucco", color="#F5EFE6", roughness=0.72)
     m_sw = mats.pbr("{pascal}_Sidewalk", color="#C7B9AD", roughness=0.82)
@@ -131,26 +182,32 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True) -> tu
     m_bulb = mats.pbr("{pascal}_WarmBulb", color="#FFF1D6", roughness=0.22, metallic=0.0, emission="#FFE4B5", emission_strength=6.0, role="neon", roblox_material="Neon")
     m_leaf = mats.pbr("{pascal}_Leaf", color="#2B5E2E", roughness=0.52)
 
-    bm_sw = bmesh.new()
-    quadflow.add_box_bounds(bm_sw, -6.0, 6.0, -5.0, 5.0, Z_ROAD, Z_SW, mat_idx=0)
-    sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
+    meshes: list[bpy.types.Object] = []
+
+    # Opt-in sidewalk apron (ONLY when include_roads=True; when OFF, building walls sit flush at Z=0.0000 m with ZERO apron!)
+    if include_roads:
+        bm_sw = bmesh.new()
+        quadflow.add_box_bounds(bm_sw, -6.0, 6.0, -5.0, 5.0, Z_ROAD, z_sw, mat_idx=0)
+        sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
+        meshes.append(sw_ob)
 
     bm_sh = bmesh.new()
-    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -0.2, Z_SW - 0.002, Z_FLOOR_INT, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -4.1, Z_FLOOR_INT - 0.003, Z_CEILING_INT + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -4.5, -4.1, -4.095, -0.2, Z_FLOOR_INT - 0.003, Z_CEILING_INT + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, 4.1, 4.5, -4.095, -0.2, Z_FLOOR_INT - 0.003, Z_CEILING_INT + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -4.52, 4.52, -4.52, -0.18, Z_CEILING_INT, Z_SW + 4.4, mat_idx=0)
+    z_base = (z_sw - 0.002) if include_roads else 0.000
+    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -0.2, z_base, z_floor_int, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -4.1, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -4.5, -4.1, -4.095, -0.2, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, 4.1, 4.5, -4.095, -0.2, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -4.52, 4.52, -4.52, -0.18, z_ceiling_int, z_sw + 4.4, mat_idx=0)
     sh_ob = quadflow.finalize_part(bm_sh, "Building_Shell", col_arch, mats=[m_stucco], smooth=False, asset_set="facade")
 
     # Separate sculpted interior banquette (NEVER merged into walls/windows!)
     bm_banq = bmesh.new()
-    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -3.65, Z_FLOOR_INT + 0.0014), 2.40, facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
+    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -3.65, z_floor_int + 0.0014), 2.40, facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
     banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
 
     # Flush-mounted ceiling pendant (0.000 m upward clip) + separate sc_role="neon" bulb object
     pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb)
-    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -2.2, Z_CEILING_INT - 0.0010), asset_set="interior_lighting")
+    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -2.2, z_ceiling_int - 0.0010), asset_set="interior_lighting")
 
     # Prototype linked CAD-locked Parisian bistro table & chair centered at local origin
     bm_tbl = bmesh.new()
@@ -161,33 +218,34 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True) -> tu
     quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2)
     chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_Mesh", mats=[m_wood, m_weave, m_brass])
 
-    meshes = [sw_ob, sh_ob, banq_ob, pend_ob, bulb_ob]
+    meshes.extend([sh_ob, banq_ob, pend_ob, bulb_ob])
+    z_patio_seat = (z_sw + 0.0014) if include_roads else 0.0000
     for i, x in enumerate((-2.2, 0.0, 2.2), 1):
-        meshes.append(quadflow.spawn_instance(f"Bistro_Table_{{i}}", tbl_mesh, col_patio, loc=(x, 2.0, Z_SW + 0.0014), asset_set="patio_tables"))
-        meshes.append(quadflow.spawn_instance(f"Bistro_Chair_{{i}}L", chr_mesh, col_patio, loc=(x - 0.56, 2.0, Z_SW + 0.0014), rot=(0.0, 0.0, -1.5708), asset_set="patio_chairs"))
-        meshes.append(quadflow.spawn_instance(f"Bistro_Chair_{{i}}R", chr_mesh, col_patio, loc=(x + 0.56, 2.0, Z_SW + 0.0014), rot=(0.0, 0.0, 1.5708), asset_set="patio_chairs"))
+        meshes.append(quadflow.spawn_instance(f"Bistro_Table_{{i}}", tbl_mesh, col_patio, loc=(x, 2.0, z_patio_seat), asset_set="patio_tables"))
+        meshes.append(quadflow.spawn_instance(f"Bistro_Chair_{{i}}L", chr_mesh, col_patio, loc=(x - 0.56, 2.0, z_patio_seat), rot=(0.0, 0.0, -1.5708), asset_set="patio_chairs"))
+        meshes.append(quadflow.spawn_instance(f"Bistro_Chair_{{i}}R", chr_mesh, col_patio, loc=(x + 0.56, 2.0, z_patio_seat), rot=(0.0, 0.0, 1.5708), asset_set="patio_chairs"))
 
-    # Grounded planter pot + stem + curved 3D leaves with botanical de-confliction (zero floating/z-fight!)
-    bm_bot = bmesh.new()
-    import math
-    px, py = -3.6, 0.6
-    quadflow.add_revolved_profile(
-        bm_bot,
-        [(0.0, Z_SW + 0.004), (0.18, Z_SW + 0.004), (0.215, Z_SW), (0.22, Z_SW + 0.004),
-         (0.28, Z_SW + 0.46), (0.25, Z_SW + 0.46), (0.21, Z_SW + 0.40), (0.0, Z_SW + 0.40)],
-        segs=24, center=(px, py, 0.0), mat_idx=0, cap_poles=False,
-    )
-    quadflow.add_cylinder(bm_bot, (px, py, Z_SW + 0.38), (px, py, Z_SW + 0.68), 0.024, 0.012, segs=10, mat_idx=0)
-    for k in range(6):
-        ang = (2.0 * math.pi * k) / 6.0
-        lz = Z_SW + 0.44 + 0.032 * k
-        quadflow.add_curved_leaf(bm_bot, (px + 0.008 * math.cos(ang), py + 0.008 * math.sin(ang), lz), (math.cos(ang), math.sin(ang), 0.4), length=0.42, width=0.08, mat_idx=0)
-    quadflow.deconflict_botanical_islands(bm_bot)
-    bot_ob = quadflow.finalize_part(bm_bot, "Corner_Planter_Botanicals", col_bot, mats=[m_leaf], asset_set="botanicals")
-    meshes.append(bot_ob)
+    # Opt-in 3D curved planter botanicals (ONLY when include_botanics=True!)
+    if include_botanics and col_bot is not None:
+        bm_bot = bmesh.new()
+        px, py = -3.6, 0.6
+        quadflow.add_revolved_profile(
+            bm_bot,
+            [(0.0, z_sw + 0.004), (0.18, z_sw + 0.004), (0.215, z_sw), (0.22, z_sw + 0.004),
+             (0.28, z_sw + 0.46), (0.25, z_sw + 0.46), (0.21, z_sw + 0.40), (0.0, z_sw + 0.40)],
+            segs=24, center=(px, py, 0.0), mat_idx=0, cap_poles=False,
+        )
+        quadflow.add_cylinder(bm_bot, (px, py, z_sw + 0.38), (px, py, z_sw + 0.68), 0.024, 0.012, segs=10, mat_idx=0)
+        for k in range(6):
+            ang = (2.0 * math.pi * k) / 6.0
+            lz = z_sw + 0.44 + 0.032 * k
+            quadflow.add_curved_leaf(bm_bot, (px + 0.008 * math.cos(ang), py + 0.008 * math.sin(ang), lz), (math.cos(ang), math.sin(ang), 0.4), length=0.42, width=0.08, mat_idx=0)
+        quadflow.deconflict_botanical_islands(bm_bot)
+        bot_ob = quadflow.finalize_part(bm_bot, "Corner_Planter_Botanicals", col_bot, mats=[m_leaf], asset_set="botanicals")
+        meshes.append(bot_ob)
 
     quadflow.ground_objects_safe(meshes, target_z=Z_ROAD)
-    lit_errs = integrity.audit_lighting_fixtures(meshes, ceiling_z=Z_CEILING_INT)
+    lit_errs = integrity.audit_lighting_fixtures(meshes, ceiling_z=z_ceiling_int)
     if lit_errs:
         raise RuntimeError("Lighting audit failed: " + "; ".join(lit_errs))
     refs.load_references(THIS_DIR, subject_objects=meshes)
@@ -208,7 +266,7 @@ if __name__ == "__main__":
             encoding="utf-8",
         )
         bake_py.write_text(
-            f'''"""Velum Forge Dedicated 2K Per-Set Cycles PBR Baker, Instance LOD0-LOD3 & Clean Export for {pascal}."""
+            f'''"""Velum Forge Dedicated 2K Per-Set Cycles PBR Baker (+ Opt-In Variants & Instance LOD0-LOD3) for {pascal}."""
 from __future__ import annotations
 
 import json
@@ -224,8 +282,35 @@ import bpy  # noqa: E402
 from vflib import bake, core, export, lod  # noqa: E402
 import build_{slug} as builder  # noqa: E402
 
+DEFAULT_GENERATE_LODS = {lods_on}
+DEFAULT_GENERATE_VARIANTS = {variants_on}
+
+
+def _load_spec() -> dict:
+    sp = os.path.join(THIS_DIR, "asset_spec.json")
+    if os.path.isfile(sp):
+        try:
+            with open(sp, "r", encoding="utf-8-sig") as fh:
+                return json.load(fh)
+        except Exception:
+            return {{}}
+    return {{}}
+
+
+def _resolve_opt_in(env_key: str, spec_val, default_val: bool) -> bool:
+    raw = os.environ.get(env_key)
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    if spec_val is not None:
+        return bool(spec_val)
+    return bool(default_val)
+
 
 def main() -> int:
+    spec = _load_spec()
+    gen_lods = _resolve_opt_in("VELUM_GENERATE_LODS", spec.get("generate_lods"), DEFAULT_GENERATE_LODS)
+    gen_variants = _resolve_opt_in("VELUM_GENERATE_VARIANTS", spec.get("generate_variants"), DEFAULT_GENERATE_VARIANTS)
+
     col, meshes = builder.build_all(clear_scene=True)
     bake.enable_cycles_gpu(bpy.context.scene)
     groups = bake.group_objects_by_asset_set(meshes, exclude_neon=True)
@@ -240,7 +325,9 @@ def main() -> int:
         tex_sets[skey] = paths
         mats_by_set[skey] = mat
 
-    lod_summary = lod.build_lod_chain(meshes, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}", planar_sets={{"facade"}})
+    lod_summary = {{}}
+    if gen_lods:
+        lod_summary = lod.build_lod_chain(meshes, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}", planar_sets={{"facade"}})
     specs = [
         dict(
             name=o.name,
@@ -261,7 +348,15 @@ def main() -> int:
         max_tris=300000,
     )
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_variants_lods.blend"))
-    rep = {{"ok": True, "asset": "{slug}", "bake_res": 2048, "lods": lod_summary, "variants": {{"default": {{"textures": tex_sets}}}}}}
+    rep = {{
+        "ok": True,
+        "asset": "{slug}",
+        "bake_res": 2048,
+        "generate_lods": gen_lods,
+        "generate_variants": gen_variants,
+        "lods": lod_summary,
+        "variants": {{"default": {{"textures": tex_sets}}}},
+    }}
     with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
         json.dump(rep, fh, indent=2)
     return 0
@@ -272,7 +367,13 @@ if __name__ == "__main__":
 ''',
             encoding="utf-8",
         )
-        return {"slug": slug, "dir": str(out_dir), "build_script": str(build_py), "bake_script": str(bake_py)}
+        return {
+            "slug": slug,
+            "dir": str(out_dir),
+            "spec": str(spec_path),
+            "build_script": str(build_py),
+            "bake_script": str(bake_py),
+        }
 
     # Full Blender + BVH Integrity + 2K Bake + 4-Tier LOD scaffold (`prop`, `fish`, `boat`)
     build_py = out_dir / f"build_{slug}.py"
@@ -371,7 +472,7 @@ if __name__ == "__main__":
     )
 
     bake_py.write_text(
-        f'''"""Velum Forge 2048x2048 Cycles PBR Baker & 4-Tier LOD Runner for {pascal}."""
+        f'''"""Velum Forge 2048x2048 Cycles PBR Baker (+ Opt-In LOD0-LOD3 & Variants) Runner for {pascal}."""
 from __future__ import annotations
 
 import json
@@ -387,14 +488,49 @@ import bpy  # noqa: E402
 from vflib import bake, core, lod  # noqa: E402
 import build_{slug} as builder  # noqa: E402
 
+DEFAULT_GENERATE_LODS = {lods_on}
+DEFAULT_GENERATE_VARIANTS = {variants_on}
+
+
+def _load_spec() -> dict:
+    sp = os.path.join(THIS_DIR, "asset_spec.json")
+    if os.path.isfile(sp):
+        try:
+            with open(sp, "r", encoding="utf-8-sig") as fh:
+                return json.load(fh)
+        except Exception:
+            return {{}}
+    return {{}}
+
+
+def _resolve_opt_in(env_key: str, spec_val, default_val: bool) -> bool:
+    raw = os.environ.get(env_key)
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    if spec_val is not None:
+        return bool(spec_val)
+    return bool(default_val)
+
 
 def main() -> int:
+    spec = _load_spec()
+    gen_lods = _resolve_opt_in("VELUM_GENERATE_LODS", spec.get("generate_lods"), DEFAULT_GENERATE_LODS)
+    gen_variants = _resolve_opt_in("VELUM_GENERATE_VARIANTS", spec.get("generate_variants"), DEFAULT_GENERATE_VARIANTS)
+
     col, meshes = builder.build_all(clear_scene=True)
     part_objs = {{o["sc_part"]: o for o in meshes}}
     bake.enable_cycles_gpu(bpy.context.scene)
-    lod_summary = lod.build_lod_chain(part_objs, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}")
+    lod_summary = {{}}
+    if gen_lods:
+        lod_summary = lod.build_lod_chain(part_objs, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}")
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_variants_lods.blend"))
-    rep = {{"ok": True, "asset": "{slug}", "lods": lod_summary}}
+    rep = {{
+        "ok": True,
+        "asset": "{slug}",
+        "generate_lods": gen_lods,
+        "generate_variants": gen_variants,
+        "lods": lod_summary,
+    }}
     with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
         json.dump(rep, fh, indent=2)
     return 0
@@ -405,4 +541,10 @@ if __name__ == "__main__":
 ''',
         encoding="utf-8",
     )
-    return {"slug": slug, "dir": str(out_dir), "build_script": str(build_py), "bake_script": str(bake_py)}
+    return {
+        "slug": slug,
+        "dir": str(out_dir),
+        "spec": str(spec_path),
+        "build_script": str(build_py),
+        "bake_script": str(bake_py),
+    }

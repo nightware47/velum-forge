@@ -19,6 +19,9 @@ param(
     [ValidateSet("auto", "roblox", "game", "render", "print")]
     [string]$Profile = "auto",
 
+    [ValidateSet("auto", "low", "standard", "high", "ultra", "off")]
+    [string]$DetailTier = "auto",
+
     [ValidateSet("auto", "cycles", "workbench")]
     [string]$Renderer = "auto",
 
@@ -135,7 +138,7 @@ $env:MKL_NUM_THREADS = "$SafeThreads"
 $BlenderArgs = @("-b")
 if (-not $UserAddons) { $BlenderArgs += "--factory-startup" }
 $BlenderArgs += @("-t", "$SafeThreads")
-$PipelineArgs = @("--out-dir", $OutDir, "--profile", $Profile, "--max-tris", "$MaxTris", "--renderer", $Renderer, "--asset-name", $AssetStem, "--forward-axis", $ForwardAxis)
+$PipelineArgs = @("--out-dir", $OutDir, "--profile", $Profile, "--detail-tier", $DetailTier, "--max-tris", "$MaxTris", "--renderer", $Renderer, "--asset-name", $AssetStem, "--forward-axis=$ForwardAxis")
 if ($HighPoly) { $PipelineArgs += "--high-poly" }
 if ($Fast) { $PipelineArgs += "--fast" }
 if ($OrthoGrid) { $PipelineArgs += "--ortho-grid" }
@@ -246,9 +249,10 @@ $PassFlag = [bool]$Qa.pass
 $Badge = if ($PassFlag) { "PASS" } else { "FAIL" }
 $Color = if ($PassFlag) { "Green" } else { "Red" }
 
+$DetailLabel = if ($Qa.PSObject.Properties["detail_tier"] -and $Qa.detail_tier) { [string]$Qa.detail_tier } else { "standard" }
 Write-Host ""
 Write-Host "=== Velum Forge Visual QA [$Badge] ===" -ForegroundColor $Color
-Write-Host ("Asset:      {0} (profile={1}, renderer={2})" -f $Qa.asset_name, $Qa.profile, $Qa.renderer)
+Write-Host ("Asset:      {0} (profile={1}, detail={2}, renderer={3})" -f $Qa.asset_name, $Qa.profile, $DetailLabel, $Qa.renderer)
 Write-Host ("Geometry:   {0} tris across {1} mesh(es) | ground_z={2} m" -f $Qa.total_tris, $Qa.object_count, $Qa.ground_z)
 Write-Host ("Size (m):   {0} x {1} x {2}" -f $Qa.size_m[0], $Qa.size_m[1], $Qa.size_m[2])
 Write-Host ("Studs(3/m): {0} x {1} x {2}" -f $Qa.size_studs_sclib[0], $Qa.size_studs_sclib[1], $Qa.size_studs_sclib[2])

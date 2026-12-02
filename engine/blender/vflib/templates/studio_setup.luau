@@ -241,7 +241,7 @@ for name, info in M.parts do
 	if info.rename then
 		p.Name = info.rename
 	end
-	if not hinged[name] then
+	if not hinged[name] and not info.skinned then
 		local w = mark(Instance.new("WeldConstraint"))
 		w.Name = "Weld_" .. p.Name
 		w.Part0 = primary
@@ -361,6 +361,47 @@ for _, h in M.hinges do
 	hc.Parent = servos
 end
 
+-- Sectional Overhead Bay Doors (track kinematics & physical collision metadata)
+local bayDoorCount = 0
+if M.bay_doors and #M.bay_doors > 0 then
+	local bayFolder = model:FindFirstChild("BayDoors")
+	if not bayFolder then
+		bayFolder = mark(Instance.new("Folder"))
+		bayFolder.Name = "BayDoors"
+		bayFolder.Parent = model
+	end
+	for _, bd in M.bay_doors do
+		bayDoorCount += 1
+		local cfg = mark(Instance.new("Configuration"))
+		cfg.Name = bd.name or ("BayDoor_" .. tostring(bayDoorCount))
+		cfg:SetAttribute("OpeningName", bd.opening_name or "")
+		cfg:SetAttribute("PanelCount", bd.panel_count or 5)
+		cfg:SetAttribute("PanelHeightStuds", (bd.panel_height_studs or 0) * bestScale)
+		cfg:SetAttribute("RElbowStuds", (bd.r_elbow_studs or 0) * bestScale)
+		cfg:SetAttribute("ZFloorStuds", (bd.z_floor_studs or 0) * bestScale)
+		cfg:SetAttribute("ZBayTopStuds", (bd.z_bay_top_studs or 0) * bestScale)
+		cfg:SetAttribute("ZOverheadStuds", (bd.z_overhead_studs or 0) * bestScale)
+		cfg:SetAttribute("DoorWidthStuds", (bd.door_width_studs or 0) * bestScale)
+		cfg:SetAttribute("DMaxStuds", (bd.d_max_studs or 0) * bestScale)
+		cfg:SetAttribute("YawRad", bd.yaw_rad or 0)
+		cfg:SetAttribute("DefaultOpenFraction", bd.open_fraction_default or 0)
+		cfg:SetAttribute("ArmatureName", bd.armature or "")
+		cfg:SetAttribute("FrameMesh", bd.frame_mesh or "")
+		cfg:SetAttribute("GlassMesh", bd.glass_mesh or "")
+		cfg:SetAttribute("TrackMesh", bd.track_mesh or "")
+		if bd.track_origin_studs then
+			cfg:SetAttribute("TrackOriginWorld", toWorld(bd.track_origin_studs))
+		end
+		CollectionService:AddTag(cfg, "VelumBayDoor")
+		cfg.Parent = bayFolder
+		for _, partKey in { bd.frame_mesh, bd.glass_mesh, bd.track_mesh } do
+			if partKey and parts[partKey] then
+				parts[partKey]:SetAttribute("BayDoorName", cfg.Name)
+			end
+		end
+	end
+end
+
 for k, v in M.attributes do
 	model:SetAttribute(k, v)
 end
@@ -385,12 +426,13 @@ for _ in parts do
 	partCount += 1
 end
 print(
-	("[sclib] %s ready: %d parts, %d attachments, %d seats, %d servos (frame fit error %.3f studs)"):format(
+	("[sclib] %s ready: %d parts, %d attachments, %d seats, %d servos, %d bay doors (frame fit error %.3f studs)"):format(
 		M.asset,
 		partCount,
 		#M.sockets,
 		#M.seats,
 		#M.hinges,
+		bayDoorCount,
 		bestErr
 	)
 )

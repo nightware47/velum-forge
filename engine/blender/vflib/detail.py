@@ -1,0 +1,323 @@
+"""Shared Asset Detail Tier specification and resolver for Velum Forge.
+
+Pure-Python module (zero `bpy` imports) so it can be imported identically by:
+- Blender scene builders (`vflib.arch`, `vflib.doors`, `vflib.quadflow`)
+- Blender QA audits (`vflib.integrity`, `qa_check.py`, `qa_pipeline.py`)
+- OpenCascade B-Rep CAD bridge (`engine/cad/cad_bridge.py`)
+- CLI / Studio server / unit tests (`velum_forge/*`)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any, Mapping
+
+
+DEFAULT_DETAIL_TIER = "standard"
+VALID_DETAIL_TIERS = ("low", "standard", "high", "ultra")
+DETAIL_CLASSES = (
+    "arch_shell",
+    "site_ground",
+    "glazing",
+    "neon_bulbs",
+    "botanicals",
+    "hero_prop",
+    "furniture",
+    "cad_hardware",
+    "secondary_prop",
+)
+
+_OVERRIDABLE_FIELDS = frozenset(
+    {
+        "hero_segs",
+        "tube_segs",
+        "arch_fillet_segs",
+        "bevel_segs",
+        "substeps",
+        "cad_linear_deflection",
+        "cad_angular_deflection",
+        "cad_max_tris_per_prop",
+        "hero_rho_min",
+        "hero_rho_max",
+        "cad_rho_max",
+        "min_n_eff",
+        "max_razor_ratio",
+        "max_spread_ratio",
+        "max_intra_mesh_spread",
+        "max_boxiness_ortho",
+    }
+)
+
+
+class DetailTierSpec(dict):
+    """Dict-compatible detail tier configuration supporting both `spec['k']` and `spec.k` access."""
+
+    def __getattr__(self, key: str) -> Any:
+        if key == "arc_segs":
+            return self["arch_fillet_segs"]
+        try:
+            return self[key]
+        except KeyError as exc:
+            raise AttributeError(f"DetailTierSpec has no attribute {key!r}") from exc
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: (dict(v) if isinstance(v, Mapping) else v) for k, v in self.items()}
+
+    def category_override(self, category: str, default: Any = None) -> Any:
+        overrides = self.get("overrides") or {}
+        if category in overrides:
+            return overrides[category]
+        return default
+
+    def segs_for(self, category: str = "hero_prop", default: int | None = None) -> int:
+        """Return effective radial segment count for a semantic category, honoring `overrides`."""
+        ov = self.category_override(category)
+        if isinstance(ov, (int, float)) and ov > 0:
+            return int(round(ov))
+        if isinstance(ov, Mapping):
+            for k in ("segs", "hero_segs", "radial_segs", "tube_segs"):
+                if k in ov and isinstance(ov[k], (int, float)) and ov[k] > 0:
+                    return int(round(ov[k]))
+        if default is not None:
+            return int(default)
+        cat = str(category or "").lower()
+        if cat in ("secondary_prop", "tube", "piping"):
+            return int(self["tube_segs"])
+        if cat in ("arch_shell", "arch_fillet", "curved_corner"):
+            return int(self["arch_fillet_segs"])
+        return int(self["hero_segs"])
+
+
+_RAW_TIERS: dict[str, dict[str, Any]] = {
+    "low": {
+        "name": "low",
+        "label": "Low (16 segs)",
+        "enabled": True,
+        "hero_segs": 16,
+        "tube_segs": 8,
+        "arch_fillet_segs": 12,
+        "bevel_segs": 1,
+        "substeps": 2,
+        "cad_linear_deflection": 0.0040,
+        "cad_angular_deflection": 0.55,
+        "cad_max_tris_per_prop": 3500,
+        "hero_rho_min": 350.0,
+        "hero_rho_max": 2500.0,
+        "cad_rho_max": 3500.0,
+        "min_n_eff": 12,
+        "max_razor_ratio": 0.55,
+        "max_spread_ratio": 12.0,
+        "max_intra_mesh_spread": 15.0,
+        "max_boxiness_ortho": 0.85,
+        "high_poly": False,
+        "overrides": {},
+    },
+    "standard": {
+        "name": "standard",
+        "label": "Standard (24 segs)",
+        "enabled": True,
+        "hero_segs": 24,
+        "tube_segs": 12,
+        "arch_fillet_segs": 18,
+        "bevel_segs": 2,
+        "substeps": 3,
+        "cad_linear_deflection": 0.0025,
+        "cad_angular_deflection": 0.40,
+        "cad_max_tris_per_prop": 8000,
+        "hero_rho_min": 700.0,
+        "hero_rho_max": 5000.0,
+        "cad_rho_max": 7000.0,
+        "min_n_eff": 16,
+        "max_razor_ratio": 0.40,
+        "max_spread_ratio": 11.0,
+        "max_intra_mesh_spread": 15.0,
+        "max_boxiness_ortho": 0.85,
+        "high_poly": False,
+        "overrides": {},
+    },
+    "high": {
+        "name": "high",
+        "label": "High (32 segs)",
+        "enabled": True,
+        "hero_segs": 32,
+        "tube_segs": 16,
+        "arch_fillet_segs": 24,
+        "bevel_segs": 3,
+        "substeps": 4,
+        "cad_linear_deflection": 0.0012,
+        "cad_angular_deflection": 0.28,
+        "cad_max_tris_per_prop": 16000,
+        "hero_rho_min": 1200.0,
+        "hero_rho_max": 10000.0,
+        "cad_rho_max": 12000.0,
+        "min_n_eff": 24,
+        "max_razor_ratio": 0.25,
+        "max_spread_ratio": 10.5,
+        "max_intra_mesh_spread": 15.0,
+        "max_boxiness_ortho": 0.85,
+        "high_poly": False,
+        "overrides": {},
+    },
+    "ultra": {
+        "name": "ultra",
+        "label": "Ultra (48 segs)",
+        "enabled": True,
+        "hero_segs": 48,
+        "tube_segs": 24,
+        "arch_fillet_segs": 36,
+        "bevel_segs": 4,
+        "substeps": 4,
+        "cad_linear_deflection": 0.0006,
+        "cad_angular_deflection": 0.18,
+        "cad_max_tris_per_prop": 30000,
+        "hero_rho_min": 2000.0,
+        "hero_rho_max": 18000.0,
+        "cad_rho_max": 20000.0,
+        "min_n_eff": 32,
+        "max_razor_ratio": 0.18,
+        "max_spread_ratio": 10.0,
+        "max_intra_mesh_spread": 15.0,
+        "max_boxiness_ortho": 0.85,
+        "high_poly": False,
+        "overrides": {},
+    },
+}
+
+DETAIL_TIERS: dict[str, DetailTierSpec] = {
+    k: DetailTierSpec({**v, "overrides": dict(v["overrides"])}) for k, v in _RAW_TIERS.items()
+}
+
+
+def resolve_detail_tier(
+    tier_name: str | Mapping[str, Any] | None = DEFAULT_DETAIL_TIER,
+    overrides: Mapping[str, Any] | None = None,
+    high_poly: bool = False,
+) -> DetailTierSpec:
+    """Resolve a detail tier name + optional overrides + `high_poly` flag into a `DetailTierSpec`.
+
+    - Accepts `"low"`, `"standard"`, `"high"`, `"ultra"`, `"off"`, `None`, or an existing spec mapping.
+    - When `tier_name is None` and `high_poly=True`, defaults to `"high"`; otherwise defaults to `"standard"`.
+    - `overrides` may contain direct tier fields (e.g. `{"bevel_segs": 3}`) and/or per-category
+      overrides (e.g. `{"hero_prop": 32, "secondary_prop": 16}`), stored under `spec["overrides"]`.
+    """
+    if isinstance(tier_name, Mapping):
+        base = dict(tier_name)
+        merged_ov = dict(base.get("overrides") or {})
+        base_name = str(base.get("name") or DEFAULT_DETAIL_TIER).strip().lower()
+        if base_name in _RAW_TIERS:
+            merged = dict(_RAW_TIERS[base_name])
+            merged.update(base)
+        else:
+            merged = dict(_RAW_TIERS[DEFAULT_DETAIL_TIER])
+            merged.update(base)
+        merged["overrides"] = merged_ov
+        if high_poly:
+            merged["high_poly"] = True
+        spec = DetailTierSpec(merged)
+    else:
+        raw = "" if tier_name is None else str(tier_name).strip().lower()
+        if not raw:
+            raw = "high" if high_poly else DEFAULT_DETAIL_TIER
+        if raw in ("off", "none", "disabled"):
+            merged = dict(_RAW_TIERS[DEFAULT_DETAIL_TIER])
+            merged["name"] = "off"
+            merged["label"] = "Off (Unchecked)"
+            merged["enabled"] = False
+            merged["high_poly"] = bool(high_poly)
+            merged["overrides"] = {}
+            spec = DetailTierSpec(merged)
+        else:
+            if raw not in _RAW_TIERS:
+                raise ValueError(
+                    f"Unknown detail tier {tier_name!r}; expected one of {VALID_DETAIL_TIERS} or 'off'."
+                )
+            merged = dict(_RAW_TIERS[raw])
+            merged["high_poly"] = bool(high_poly)
+            merged["overrides"] = {}
+            spec = DetailTierSpec(merged)
+
+    if overrides:
+        ov_dict = dict(spec.get("overrides") or {})
+        for k, v in overrides.items():
+            if v is None:
+                continue
+            key_str = str(k).strip()
+            if key_str in _OVERRIDABLE_FIELDS:
+                if key_str in (
+                    "hero_segs",
+                    "tube_segs",
+                    "arch_fillet_segs",
+                    "bevel_segs",
+                    "substeps",
+                    "cad_max_tris_per_prop",
+                    "min_n_eff",
+                ):
+                    spec[key_str] = int(v)
+                else:
+                    spec[key_str] = float(v)
+            else:
+                ov_dict[key_str] = v
+        spec["overrides"] = ov_dict
+
+    return spec
+
+
+def load_asset_detail_tier(
+    asset_dir: str | os.PathLike[str] | None,
+    *,
+    fallback_tier: str = DEFAULT_DETAIL_TIER,
+    overrides: Mapping[str, Any] | None = None,
+    high_poly: bool | None = None,
+) -> DetailTierSpec:
+    """Load `detail_tier` & `detail_overrides` from `<asset_dir>/asset_spec.json` (with env fallback).
+
+    `asset_dir` may be a directory containing `asset_spec.json`, a direct path to `asset_spec.json`,
+    or a file inside the asset directory (its parent directory is inspected automatically).
+    """
+    spec_data: dict[str, Any] = {}
+    if asset_dir is not None:
+        p = Path(asset_dir)
+        candidates = []
+        if p.is_file():
+            if p.name == "asset_spec.json":
+                candidates.append(p)
+            else:
+                candidates.append(p.parent / "asset_spec.json")
+                candidates.append(p.parent.parent / "asset_spec.json")
+        else:
+            candidates.append(p / "asset_spec.json")
+        for cand in candidates:
+            if cand.is_file():
+                try:
+                    spec_data = json.loads(cand.read_text(encoding="utf-8"))
+                    break
+                except Exception:
+                    pass
+
+    env_tier = (os.environ.get("VELUM_DETAIL_TIER") or "").strip().lower()
+    raw_tier = env_tier or spec_data.get("detail_tier") or None
+    raw_hp = spec_data.get("high_poly", False) if high_poly is None else bool(high_poly)
+
+    if not raw_tier:
+        raw_tier = "high" if (raw_hp and fallback_tier == DEFAULT_DETAIL_TIER) else fallback_tier
+
+    merged_overrides: dict[str, Any] = {}
+    if isinstance(spec_data.get("detail_overrides"), Mapping):
+        merged_overrides.update(spec_data["detail_overrides"])
+    if overrides:
+        merged_overrides.update(overrides)
+
+    return resolve_detail_tier(raw_tier, overrides=merged_overrides or None, high_poly=bool(raw_hp))
+
+
+__all__ = [
+    "DEFAULT_DETAIL_TIER",
+    "DETAIL_CLASSES",
+    "DETAIL_TIERS",
+    "DetailTierSpec",
+    "VALID_DETAIL_TIERS",
+    "load_asset_detail_tier",
+    "resolve_detail_tier",
+]

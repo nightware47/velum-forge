@@ -40,7 +40,13 @@ from .generator import (
     generate_parametric_scripts,
     slugify,
 )
-from .references import analyze_reference_image, save_uploaded_reference, sync_references_into_spec
+from .references import (
+    analyze_reference_image,
+    normalize_detail_overrides,
+    normalize_detail_tier,
+    save_uploaded_reference,
+    sync_references_into_spec,
+)
 from .review import (
     build_next_iteration_prompt,
     find_latest_qa_report,
@@ -282,6 +288,11 @@ def discover_assets() -> list[dict[str, Any]]:
             raw_mt = spec_data.get("qa_max_tris")
             qa_max_tris = int(raw_mt) if raw_mt is not None else (0 if hp_on else 300000)
             qa_profile = spec_data.get("qa_profile") or ("game" if (hp_on or inferred_kind in ("building", "arch") or len(pbr_maps) > 12) else "roblox")
+            detail_tier = normalize_detail_tier(
+                spec_data.get("detail_tier"),
+                high_poly=hp_on if "detail_tier" not in spec_data else False,
+            )
+            detail_overrides = normalize_detail_overrides(spec_data.get("detail_overrides"))
 
             assets.append(
                 {
@@ -292,6 +303,12 @@ def discover_assets() -> list[dict[str, Any]]:
                     "qa_profile": qa_profile,
                     "high_poly_uncapped": hp_on,
                     "qa_max_tris": qa_max_tris,
+                    "include_botanics": bool(spec_data.get("include_botanics", False)),
+                    "include_roads": bool(spec_data.get("include_roads", False)),
+                    "generate_lods": bool(spec_data.get("generate_lods", False)),
+                    "generate_variants": bool(spec_data.get("generate_variants", False)),
+                    "detail_tier": detail_tier,
+                    "detail_overrides": detail_overrides,
                     "allow_web_research": bool(spec_data.get("allow_web_research", False) or spec_data.get("reference_urls")),
                     "reference_urls": list(spec_data.get("reference_urls") or []),
                     "bake_res": int(spec_data.get("bake_res") or 2048),
@@ -386,6 +403,30 @@ def _start_chained_job(
     return jid
 
 
+def _read_sibling_spec(asset_path: str) -> dict[str, Any]:
+    if not asset_path:
+        return {}
+    p = Path(asset_path).resolve()
+    spec_file = (p / "asset_spec.json") if p.is_dir() else (p.parent / "asset_spec.json")
+    if spec_file.is_file():
+        try:
+            return json.loads(spec_file.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _bake_step_label(gen_variants: bool, gen_lods: bool) -> str:
+    parts = ["2K Cycles PBR Bake"]
+    if gen_variants:
+        parts.append("Variants")
+    if gen_lods:
+        parts.append("LOD0-LOD3")
+    if len(parts) == 1:
+        return "2K Cycles PBR Bake (Primary Finish, Safe GPU-Only)"
+    return " + ".join(parts) + " (Safe GPU-Only)"
+
+
 def _build_qa_cmd(
     asset_path: str,
     profile: str = "roblox",
@@ -395,7 +436,9 @@ def _build_qa_cmd(
     snapshot_iteration: bool = False,
     max_tris: int = 300000,
     high_poly: bool = False,
+    detail_tier: str | None = None,
 ) -> list[str]:
+    resolved_tier = normalize_detail_tier(detail_tier, high_poly=high_poly) if detail_tier is not None else None
     if platform.system() == "Windows":
         ps_exe = shutil.which("powershell") or "powershell.exe"
         cmd = [
@@ -414,6 +457,8 @@ def _build_qa_cmd(
             "-ForwardAxis",
             fwd,
         ]
+        if resolved_tier:
+            cmd.extend(["-DetailTier", resolved_tier])
         if high_poly:
             cmd.append("-HighPoly")
         if ortho_grid:
@@ -424,6 +469,8 @@ def _build_qa_cmd(
 
     py = find_venv_python()
     cmd = [py, "-m", "velum_forge.cli", "qa", asset_path, "--profile", profile, "--max-tris", str(max_tris), "--forward-axis", fwd]
+    if resolved_tier:
+        cmd.extend(["--detail-tier", resolved_tier])
     if high_poly:
         cmd.append("--high-poly")
     if ortho_grid:
@@ -546,6 +593,13 @@ class StudioHandler(BaseHTTPRequestHandler):
             title = str(body.get("title") or raw_name.replace("_", " ").title()).strip()
             kind = str(body.get("kind") or "fish")
             hp_on = bool(body.get("high_poly_uncapped", False))
+            include_botanics = bool(body.get("include_botanics", False))
+            include_roads = bool(body.get("include_roads", False))
+            generate_lods = bool(body.get("generate_lods", False))
+            generate_variants = bool(body.get("generate_variants", False))
+            raw_tier = body.get("detail_tier")
+            detail_tier = normalize_detail_tier(raw_tier, high_poly=hp_on)
+            detail_overrides = normalize_detail_overrides(body.get("detail_overrides"))
             raw_ref_urls = body.get("reference_urls")
             web_research_on = bool(body.get("allow_web_research", False) or raw_ref_urls)
             raw_profile = str(body.get("profile") or "auto")
@@ -602,11 +656,33 @@ class StudioHandler(BaseHTTPRequestHandler):
                 review_loop=review_loop,
                 rate_to_ten=True if rate_to_ten is True else None,
                 high_poly_uncapped=hp_on,
+                include_botanics=include_botanics,
+                include_roads=include_roads,
+                generate_lods=generate_lods,
+                generate_variants=generate_variants,
+                detail_tier=detail_tier,
+                detail_overrides=detail_overrides,
             )
             handoff = build_agent_handoff_prompt(asset_dir)
 
             if engine == "handoff":
-                self._send_json({"ok": True, "mode": "handoff", "created": created, "handoff_prompt": handoff})
+                self._send_json(
+                    {
+                        "ok": True,
+                        "mode": "handoff",
+                        "created": created,
+                        "handoff_prompt": handoff,
+                        "options": {
+                            "include_botanics": include_botanics,
+                            "include_roads": include_roads,
+                            "generate_lods": generate_lods,
+                            "generate_variants": generate_variants,
+                            "detail_tier": detail_tier,
+                            "detail_overrides": detail_overrides,
+                            "high_poly_uncapped": hp_on,
+                        },
+                    }
+                )
                 return
 
             steps: list[tuple[str, list[str], str]] = []
@@ -645,6 +721,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                             snapshot_iteration=iter_enabled,
                             max_tris=(0 if hp_on else 300000),
                             high_poly=hp_on,
+                            detail_tier=detail_tier,
                         ),
                         str(REPO_ROOT),
                     )
@@ -652,7 +729,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if created.get("bake_script") and blender_exe:
                     steps.append(
                         (
-                            "4-Variant Showcase + LOD0-LOD3 Build (Safe GPU-Only)",
+                            _bake_step_label(generate_variants, generate_lods),
                             build_safe_blender_bake_cmd(blender_exe, created["bake_script"]),
                             str(asset_dir),
                         )
@@ -662,7 +739,11 @@ class StudioHandler(BaseHTTPRequestHandler):
                 f"Generate 3D Asset: {title}",
                 steps,
                 use_gpu_lock=(engine == "parametric"),
-                env_override=build_safe_cycles_env(),
+                env_override=build_safe_cycles_env(
+                    generate_lods=generate_lods,
+                    generate_variants=generate_variants,
+                    detail_tier=detail_tier,
+                ),
             )
             self._send_json({"ok": True, "job_id": jid, "slug": slug, "created": created, "handoff_prompt": handoff})
             return
@@ -703,11 +784,28 @@ class StudioHandler(BaseHTTPRequestHandler):
                 high_poly_uncapped=body.get("high_poly_uncapped"),
                 allow_web_research=body.get("allow_web_research"),
                 reference_urls=body.get("reference_urls"),
+                include_botanics=body.get("include_botanics"),
+                include_roads=body.get("include_roads"),
+                generate_lods=body.get("generate_lods"),
+                generate_variants=body.get("generate_variants"),
+                detail_tier=body.get("detail_tier"),
+                detail_overrides=body.get("detail_overrides"),
             )
+            updated_spec = _read_sibling_spec(str(target_dir))
             self._send_json(
                 {
                     "ok": True,
                     "config": cfg,
+                    "spec_options": {
+                        "include_botanics": bool(updated_spec.get("include_botanics", False)),
+                        "include_roads": bool(updated_spec.get("include_roads", False)),
+                        "generate_lods": bool(updated_spec.get("generate_lods", False)),
+                        "generate_variants": bool(updated_spec.get("generate_variants", False)),
+                        "detail_tier": str(updated_spec.get("detail_tier", "standard")),
+                        "detail_overrides": dict(updated_spec.get("detail_overrides") or {}),
+                        "high_poly_uncapped": bool(updated_spec.get("high_poly_uncapped", False)),
+                        "allow_web_research": bool(updated_spec.get("allow_web_research", False)),
+                    },
                     "handoff_prompt": build_agent_handoff_prompt(target_dir),
                     "next_iteration_prompt": build_next_iteration_prompt(target_dir),
                 }
@@ -791,7 +889,17 @@ class StudioHandler(BaseHTTPRequestHandler):
             kind = str(body.get("kind") or "prop")
             name = str(body.get("name") or "new_asset")
             parent = str(body.get("parent_dir") or EXAMPLES_DIR)
-            res = scaffold_asset(kind, name, parent)
+            res = scaffold_asset(
+                kind,
+                name,
+                parent,
+                include_botanics=bool(body.get("include_botanics", False)),
+                include_roads=bool(body.get("include_roads", False)),
+                generate_lods=bool(body.get("generate_lods", False)),
+                generate_variants=bool(body.get("generate_variants", False)),
+                detail_tier=normalize_detail_tier(body.get("detail_tier")),
+                detail_overrides=normalize_detail_overrides(body.get("detail_overrides")),
+            )
             self._send_json({"ok": True, "created": res})
             return
 
@@ -815,18 +923,24 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if route == "/api/run-qa":
             asset_path = str(body.get("path") or "")
+            spec = _read_sibling_spec(asset_path)
             profile = str(body.get("profile") or "auto")
             fwd = str(body.get("forward_axis") or "+Y")
             ortho_grid = bool(body.get("ortho_grid", False))
             snap_iter = bool(body.get("snapshot_iteration", False))
-            high_poly = bool(body.get("high_poly", False))
+            high_poly = bool(body.get("high_poly", spec.get("high_poly_uncapped", False)))
             raw_mt = body.get("max_tris")
             max_tris = int(raw_mt) if raw_mt is not None else (0 if high_poly else 300000)
+            raw_tier = body.get("detail_tier")
+            detail_tier = normalize_detail_tier(
+                raw_tier if raw_tier is not None else spec.get("detail_tier"),
+                high_poly=high_poly if (raw_tier is None and "detail_tier" not in spec) else False,
+            )
             jid = _start_chained_job(
                 f"10-View QA + Multi-Ref Comparison ({Path(asset_path).name})",
                 [
                     (
-                        "Run 10-View QA",
+                        f"Run 10-View QA (Detail: {detail_tier})",
                         _build_qa_cmd(
                             asset_path,
                             profile,
@@ -835,6 +949,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                             snapshot_iteration=snap_iter,
                             max_tris=max_tris,
                             high_poly=high_poly,
+                            detail_tier=detail_tier,
                         ),
                         str(REPO_ROOT),
                     )
@@ -849,23 +964,37 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not blender_exe or not Path(bake_path).is_file():
                 self._send_json({"ok": False, "error": "Blender 5.2+ or bake script not found"}, status=400)
                 return
+            spec = _read_sibling_spec(bake_path)
             threads = body.get("threads")
             device = str(body.get("device") or "auto")
             cooldown = float(body.get("cooldown") if body.get("cooldown") is not None else 1.0)
             tile_size = int(body.get("tile_size") if body.get("tile_size") is not None else 512)
             user_addons = bool(body.get("user_addons", False))
             no_lock = bool(body.get("no_lock", False))
+            gen_lods = bool(body["generate_lods"]) if body.get("generate_lods") is not None else bool(spec.get("generate_lods", False))
+            gen_variants = bool(body["generate_variants"]) if body.get("generate_variants") is not None else bool(spec.get("generate_variants", False))
+            raw_tier = body.get("detail_tier")
+            detail_tier = normalize_detail_tier(raw_tier if raw_tier is not None else spec.get("detail_tier"))
+            step_lbl = _bake_step_label(gen_variants, gen_lods)
             jid = _start_chained_job(
-                f"2K Cycles PBR Bake + Variants + LODs ({Path(bake_path).parent.name})",
+                f"{step_lbl} — {Path(bake_path).parent.name}",
                 [
                     (
-                        "Cycles PBR Bake & LODs (Safe GPU-Only)",
+                        step_lbl,
                         build_safe_blender_bake_cmd(blender_exe, bake_path, threads=threads, user_addons=user_addons),
                         str(Path(bake_path).parent),
                     )
                 ],
                 use_gpu_lock=not no_lock,
-                env_override=build_safe_cycles_env(threads=threads, device=device, cooldown=cooldown, tile_size=tile_size),
+                env_override=build_safe_cycles_env(
+                    threads=threads,
+                    device=device,
+                    cooldown=cooldown,
+                    tile_size=tile_size,
+                    generate_lods=gen_lods,
+                    generate_variants=gen_variants,
+                    detail_tier=detail_tier,
+                ),
             )
             self._send_json({"ok": True, "job_id": jid})
             return

@@ -22,7 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, EXAMPLES_DIR, REPO_ROOT
-from .references import write_asset_spec
+from .references import (
+    DETAIL_TIER_PRESETS,
+    normalize_detail_overrides,
+    normalize_detail_tier,
+    write_asset_spec,
+)
 from .review import get_review_config, normalize_review_config
 
 
@@ -69,6 +74,11 @@ def build_agent_handoff_prompt(
     rate_to_ten: bool | None = None,
     high_poly: bool | None = None,
     web_research: bool | None = None,
+    include_botanics: bool | None = None,
+    include_roads: bool | None = None,
+    generate_lods: bool | None = None,
+    generate_variants: bool | None = None,
+    detail_tier: str | None = None,
 ) -> str:
     """Build a crystal-clear, copy-paste-ready prompt for Antigravity, Cursor, Claude Code, or Codex."""
     spec_file = asset_dir / "asset_spec.json"
@@ -80,6 +90,17 @@ def build_agent_handoff_prompt(
     length_m = spec.get("target_length_m", 1.2)
     is_arch = kind in ("building", "arch")
     hp_on = bool(spec.get("high_poly_uncapped", False)) if high_poly is None else bool(high_poly)
+    bot_on = bool(spec.get("include_botanics", False)) if include_botanics is None else bool(include_botanics)
+    roads_on = bool(spec.get("include_roads", False)) if include_roads is None else bool(include_roads)
+    lods_on = bool(spec.get("generate_lods", False)) if generate_lods is None else bool(generate_lods)
+    variants_on = bool(spec.get("generate_variants", False)) if generate_variants is None else bool(generate_variants)
+    resolved_tier = normalize_detail_tier(
+        detail_tier if detail_tier is not None else spec.get("detail_tier"),
+        high_poly=hp_on if (detail_tier is None and "detail_tier" not in spec) else False,
+    )
+    tier_meta = DETAIL_TIER_PRESETS[resolved_tier]
+    detail_overrides = normalize_detail_overrides(spec.get("detail_overrides"))
+
     ref_urls = list(spec.get("reference_urls") or [])
     web_on = bool(spec.get("allow_web_research", False) or ref_urls) if web_research is None else bool(web_research)
     qa_profile = "game" if hp_on else spec.get("qa_profile", "game" if is_arch else "roblox")
@@ -111,6 +132,76 @@ def build_agent_handoff_prompt(
 
     ref_lines = "\n".join(_fmt_ref(r) for r in refs) or (
         "  - (No reference images attached — research real-world dimensions & proportions first)"
+    )
+
+    ref_ask_callout = (
+        f"   - **Reference Photos Attached ({len(refs)} image(s)) — Mandatory Ask-User Check:** "
+        "Unless the user's prompt already explicitly requested them, ASK the user before modeling whether to enable "
+        "**Botanics** (trees/palms/planters/hedges), **Roads** (street/curbs/sidewalk apron/streetlamps/hydrants), "
+        "and **Variants** (multi-palette finishes — token/compute-heavy). Keep **LODs** strictly `OFF` unless explicitly asked or toggled ON!"
+        if refs
+        else (
+            "   - **Reference-Photo Ask-User Policy:** Whenever the user supplies reference photos without explicitly naming "
+            "site extras, ASK the user before writing geometry whether to include **Botanics**, **Roads**, and **Variants** "
+            "(keep **LODs** strictly `OFF` unless requested or toggled ON)."
+        )
+    )
+    grill_me_section = (
+        "0. **[PRE-BUILD GRILL-ME INTERVIEW] (MANDATORY BEFORE WRITING ANY GEOMETRY CODE):**\n"
+        "   - Before writing a single line of Blender/CAD geometry, review the prompt and reference photos for ANY ambiguity "
+        "(architectural style, story/parapet heights, interior rooms & equipment layout, usable hinged doors / animated sectional bay doors, "
+        "target Detail Tier, and opt-in site features) and ask the user concise, focused clarifying questions (like `/grill-me`) to lock in every decision first!\n"
+        f"{ref_ask_callout}\n\n"
+    )
+
+    opt_in_section = (
+        "   - **[OPT-IN FEATURES]** (ALL 4 default `OFF` unless toggled ON or explicitly requested in the prompt):\n"
+        f"     - `Botanics (include_botanics)`: **`{'ON' if bot_on else 'OFF'}`** — "
+        + (
+            "Include 3D curved botanicals (`t_half >= 0.80 mm`, `deconflict_botanical_islands`)."
+            if bot_on
+            else "Do NOT model trees, palms, planters, hedges, or foliage."
+        )
+        + "\n"
+        f"     - `Roads (include_roads)`: **`{'ON' if roads_on else 'OFF'}`** — "
+        + (
+            "Include road/curb/sidewalk apron multi-datum (`Z_ROAD`, `Z_SW`) and street furniture as requested."
+            if roads_on
+            else "Building walls & foundation MUST rest flush at `Z = 0.0000 m` with ZERO apron, sidewalk slab, road, curb, streetlamp, or fire hydrant!"
+        )
+        + "\n"
+        f"     - `LODs (generate_lods)`: **`{'ON' if lods_on else 'OFF'}`** (compute-heavy) — "
+        + (
+            "Generate instance-aware `LOD0–LOD3`, `lods/*.glb`, and `renders/lod_comparison_sheet.png`."
+            if lods_on
+            else "Skip `LOD1–LOD3` decimation, `lods/*.glb`, and `renders/lod_comparison_sheet.png` completely."
+        )
+        + "\n"
+        f"     - `Variants (generate_variants)`: **`{'ON' if variants_on else 'OFF'}`** (token/compute-heavy) — "
+        + (
+            "Bake multi-palette finishes (`variants_count: 4`) and render `renders/variants_lineup.png`."
+            if variants_on
+            else "Bake ONLY a single primary finish (`variants_count: 1`); skip alternate color palettes and `renders/variants_lineup.png`."
+        )
+    )
+
+    overrides_line = (
+        f"\n     - Per-Category `detail_overrides`: `{json.dumps(detail_overrides)}`"
+        if detail_overrides
+        else ""
+    )
+    detail_cohesion_section = (
+        f"\n   - **[ASSET DETAIL TIER & COHESION]** (`detail_tier = \"{resolved_tier}\"` — **{tier_meta['label']}**):\n"
+        f"     - Calibrate BOTH `vflib` meshes AND `build123d` CAD (`cad_bridge.py`) to tier **`{resolved_tier}`**: "
+        f"`hero_segs={tier_meta['hero_segs']}`, `tube_segs={tier_meta['tube_segs']}`, `arch_fillet_segs={tier_meta['arch_fillet_segs']}`, "
+        f"`bevel_segs={tier_meta['bevel_segs']}`, CAD deflection `(lin={tier_meta['cad_linear_deflection']} m, ang={tier_meta['cad_angular_deflection']} rad)` "
+        f"(cap `{tier_meta['cad_max_tris_per_prop']:,}` tris/CAD prop), `hero_rho_norm` band `{int(tier_meta['hero_rho_min'])}–{int(tier_meta['hero_rho_max'])}`, "
+        f"`min_n_eff >= {tier_meta['min_n_eff']}`, `max_razor_ratio <= {int(round(tier_meta['max_razor_ratio'] * 100))}%`, "
+        f"cross-asset spread `P90/P10 <= {tier_meta['max_spread_ratio']:g}x`.{overrides_line}\n"
+        "     - **Hard-Surface Welded Architecture (`vflib.arch`):** Use `vflib.arch.Footprint2D`, `WallShellBuilder` (monolithic welded G1 tangent-filleted walls, stepped parapets with welded risers, mandatory `OpeningRecord` real through-wall cutouts — NEVER paste backdoors onto solid walls!, footprint-clipped single slabs), `sweep_profile_along_path` (continuous mitered plinths/belt courses/eyebrows/copings), `add_breeze_block_screen` (flush welded masonry, zero checkerboard stagger), `build_streetlight_fixture` (when Roads ON — zero pole/LED lens clipping), and `finalize_hard_surface` (`BEVEL` `MITER_ARC` + `set_sharp_from_angle` + `WEIGHTED_NORMAL`).\n"
+        "     - **Usable Doors & Animated Sectional Bay Doors (`vflib.doors`):** Bind every door to a real `OpeningRecord`; use `vflib.doors.build_hinged_door_assembly(...)` for separate pivot-at-hinge swinging leaves (`3–4 mm` double-door gap + overlapping T-astragal, Roblox `HingeConstraint` / `SOCKET_Hinge_*`), and `vflib.doors.build_sectional_bay_door(...)` for rigid-chord multi-panel Armature sectional garage doors that bend smoothly around the track elbow and seal flush shut!\n"
+        "     - **HARD QA Detail-Consistency Error Gate:** `qa_check.py --detail-tier "
+        f"{resolved_tier}` enforces scale-normalized density (`rho_norm`), razor-edge ratio, curved-loop `N_eff`, PCA/OBB boxiness, and cross-asset `P90/P10` spread as **HARD ERRORS** blocking `PASS` — never mix hyper-dense CAD utility props next to crude box/cylinder hero props!"
     )
 
     if web_on:
@@ -155,32 +246,43 @@ def build_agent_handoff_prompt(
         else ("`velum-organic-species`, " if kind == "fish" else "")
     )
     if hp_on:
+        bot_hp_line = (
+            "     - 3D Botanicals (`include_botanics=ON`): `20–24`-seg curved ringed palm trunks with `14–18` arching fronds × `16–22` pairs of `3`-seg curved V-folded leaflets; dense multi-branch shade trees & lush 3D hedges/bougainvillea (`40k–250k+` botanical tris expected).\n"
+            if bot_on
+            else "     - 3D Botanicals: `OFF` (`include_botanics=False` — do not add greenery unless opted in).\n"
+        )
         budget_rule = (
             "**[HIGH-POLY UNCAPPED MODE: ON — NO 300k / 20k TRI CAP]**\n"
-            "   - Use `--profile game --high-poly --max-tris 0` (unlimited BVH & geometry budget — ignore any 300k scene limit or 20k per-part limit). Keep repeating props as linked `Mesh` instances (`vf_asset_set`, `vf_instanced = True`) and split any merged multi-prop object strictly for clean 2K PBR UV texel density — NEVER decimate or slash radial segments/foliage to chase a tri limit.\n"
+            "   - Use `--profile game --high-poly --max-tris 0` (unlimited BVH & geometry budget — ignore any 300k scene limit or 20k per-part limit). Keep repeating props as linked `Mesh` instances (`vf_asset_set`, `vf_instanced = True`) and split any merged multi-prop object strictly for clean 2K PBR UV texel density — NEVER decimate or slash radial segments to chase a tri limit.\n"
             "   - **Photorealistic ArchViz Geometry Floors (Universal Architectural Standard):**\n"
-            "     - Hero furniture, tabletops, cushions, barstools, rings & globes: `24–36` radial segments; curved bentwood tubes & splayed legs: `12–16` segs + Catmull-Rom smoothing (`vflib.quadflow.add_spline_tube(..., substeps=3)`).\n"
+            "     - Hero furniture, tabletops, cushions, barstools, rings & globes: `24–36` radial segments; curved bentwood tubes & splayed legs: `12–16` segs + Centripetal Catmull-Rom smoothing (`vflib.quadflow.add_spline_tube(..., substeps=3)`).\n"
             "     - Tableware, wine glasses, cups, bottles & brass sconces: `16–24` radial segments (`>= 80%` `Alt+J` quad recovery).\n"
-            "     - Architectural trim, window frames/sills, columns & curbs: micro-beveled edges (`vflib.quadflow.add_box(..., bevel=0.004..0.020)`) and smooth `20–24`-seg curved arches, curbs & Art Deco quatrefoil breeze blocks (`add_breeze_block(..., style=\"quatrefoil\")`).\n"
-            "     - 3D Botanicals: `20–24`-seg curved ringed palm trunks with `14–18` arching fronds × `16–22` pairs of `3`-seg curved V-folded leaflets; dense multi-branch shade trees & lush 3D hedges/bougainvillea (`40k–250k+` botanical tris expected).\n"
-            "     - Critic Rule: faceted low-segment cylinders (`<= 10` segs on hero props), sparse stick-like palms, or un-beveled boxy trim are `[MAJOR]` defects that block `10.0 / 10`."
+            "     - Architectural trim, window frames/sills, columns & copings: continuous welded `vflib.arch` profiles + micro-beveled edges and smooth `20–24`-seg curved arches & Art Deco quatrefoil breeze blocks (`vflib.arch.add_breeze_block_screen(..., style=\"quatrefoil\")`).\n"
+            f"{bot_hp_line}"
+            "     - Critic Rule: faceted low-segment cylinders (`<= 10` segs on hero props) or un-beveled boxy trim are `[MAJOR]` defects that block `10.0 / 10`."
         )
     else:
+        datum_txt = (
+            "multi-datum grounding (`Z_ROAD`, `Z_SW`, `Z_FLOOR_INT`, `Z_CEILING_INT`)"
+            if roads_on
+            else "flush building grounding (`Z = 0.0000 m` walls with ZERO apron/road/curb, `Z_FLOOR_INT`, `Z_CEILING_INT`)"
+        )
+        bot_txt = ", 3D curved botanicals (`deconflict_botanical_islands`)" if bot_on else ""
         base_rule = (
-            "Real-world meter scale (`+Y` forward, `+Z` up, `ground_objects_safe`), multi-datum grounding (`Z_ROAD`, `Z_SW`, `Z_FLOOR_INT`, `Z_CEILING_INT`), `2D` obstacle clearances, structured `FIXED` quad-flow furniture (`>= 80%` `Alt+J` quads), 3D curved botanicals (`deconflict_botanical_islands`), modular Outliner instancing + `vf_asset_set` (if any object exceeds `20k` tris because repeated/separable items like 2+ stools or chairs are joined together, split them into separate linked instances or sub-parts before reducing detail), and `--profile game --max-tris 300000`."
+            f"Real-world meter scale (`+Y` forward, `+Z` up, `ground_objects_safe`), {datum_txt}, `2D` obstacle clearances, structured `FIXED` quad-flow furniture (`>= 80%` `Alt+J` quads){bot_txt}, modular Outliner instancing + `vf_asset_set` (if any object exceeds `20k` tris because repeated/separable items like 2+ stools or chairs are joined together, split them into separate linked instances or sub-parts before reducing detail), and `--profile game --max-tris 300000`."
             if is_arch
             else "Real-world meter scale (`+Y` forward, `+Z` up, `ground_objects_safe`), `< 20,000` tris per `MeshPart` (`--profile roblox` — if any object exceeds `20k` tris because repeated/separable items like 2+ stools or props are joined together, split them into separate linked instances or sub-parts first instead of lowering detail), `>= 1.6 mm` wall thickness, positive signed volume normals, and `0` BVH shell breaches."
         )
         budget_rule = (
             f"{base_rule}\n"
-            "   - *(High-Poly Uncapped Mode is OFF by default. Pass `--high-poly`, toggle `High-Poly Photorealistic Mode` in Studio UI, or explicitly request High-Poly Uncapped Mode in your prompt to remove the 300k/20k tri caps and enforce Photorealistic ArchViz high-poly segment floors.)*"
+            "   - *(High-Poly Uncapped Mode is OFF by default. Pass `--high-poly`, toggle `High-Poly Photorealistic Mode` in Studio UI, or explicitly request High-Poly Uncapped Mode in your prompt to remove the 300k/20k tri caps and auto-bump `standard` detail tier to `high`.)*"
         )
 
     arch_craft_rules = (
         "\n   - **Mandatory Architectural Craft, Lighting & Separation Rules (Universal — Applies to ALL Buildings & Environments):**\n"
         "     - **Patio/Bistro Chairs, Lounge Armchairs, Tables, Barstools & Banquettes (Canonical `vflib.quadflow` Primitives — ZERO Floating Legs or Boxy Bricks):** Use `vflib.quadflow.add_parisian_bistro_chair(...)`, `add_parisian_bistro_table(...)`, `add_swivel_barstool(...)`, `add_lounge_armchair(...)`, and `add_channel_tufted_banquette(...)` / `add_lofted_tube(...)` as your canonical architectural furniture helpers. When building any custom chair/seating, **mathematically lock leg-to-seat-hoop contact (`hypot(leg_x, leg_y) == R_seat`)** so all 4 curved legs sweep cleanly INTO the underside of the seat hoop & tuck inward (ZERO floating air gaps between legs and seat rim, ZERO flat chopped top stubs, circular stretcher ring penetrating legs directly with turned collars), give secondary/balcony/lobby lounge chairs smooth Catmull-Rom frames + lofted cushions (`add_lounge_armchair`, never kinked stick-wire + bricks), and NEVER build couches out of raw `add_quad_grid_box` bricks.\n"
         "     - **Never Merge Movable Furniture Into Walls/Windows:** Keep EVERY chair, balcony/lobby lounge seat, couch, stool, table, and movable planter as its own separate linked furniture instance in a furniture collection — NEVER join seating into structural wall or window meshes.\n"
-        "     - **Zero Wall / Window-Reveal Holes:** Every window/doorway jamb, header, and sill MUST physically seal/overlap adjacent solid masonry piers and lintels (`>= 2–3 cm` overlap on all 4 sides — zero see-through air gaps).\n"
+        "     - **Zero Wall / Window-Reveal Holes:** Build continuous welded shells via `vflib.arch.WallShellBuilder` with real through-wall `OpeningRecord` cutouts; every window/doorway jamb, header, and sill MUST physically seal/overlap adjacent solid masonry piers and lintels (`>= 2–3 cm` overlap on all 4 sides — zero see-through air gaps and zero solid-wall backdoors!).\n"
         "     - **Separate Emissive Bulb Object (`sc_role=\"neon\"`) & Zero Ceiling/Wall Clipping on EVERY Light/Lamp:** Use `vflib.quadflow.build_pendant_with_neon_bulb_meshes` / `build_recessed_downlight_with_neon_bulb_meshes` / `spawn_fixture_with_neon_bulb` (or equivalent pair) so every pendant, chandelier, wall sconce, picture light, recessed ceiling LED, lantern, candle flame, or streetlamp keeps its glowing bulb/lens/flame as a **separate mesh object** (`<Fixture>_Bulb`, `sc_role = \"neon\"`, `vf_is_bulb = True`, excluded automatically from PBR baking by `bake.group_objects_by_asset_set`) distinct from its housing for independent Roblox `Enum.Material.Neon` assignment — and mount canopies/bezels/backplates flush (`+0.000 m`) against `Z_CEILING_INT` or wall face (verified by `vflib.integrity.audit_lighting_fixtures`, NEVER clipping upward through the ceiling slab!).\n"
         "     - **3D Stepped Framed Art, Connected Joints & Zero Sinking/Clipping:** Build framed art with stepped `vflib.quadflow.add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic art prints (never flat stick cartoons); lock 4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges, 360°-locked woven chair backs, and downward-pitched awnings; verify `0` sinking / `0` prop clipping via `vflib.integrity.audit_grounding_and_clearances(...)`."
         if is_arch
@@ -192,14 +294,33 @@ def build_agent_handoff_prompt(
         qa_flags += " --high-poly --max-tris 0"
     elif qa_profile == "game":
         qa_flags += " --max-tris 300000"
-    qa_flags += " --forward-axis +Y"
+    qa_flags += f" --forward-axis +Y --detail-tier {resolved_tier}"
     if ortho_grid and ortho_refs:
         qa_flags += " --ortho-grid"
     if review_cfg["enabled"]:
         qa_flags += " --snapshot-iteration"
 
+    bake_cmd = f'vforge bake "{asset_dir / "bake_lod_variants.py"}"'
+    if lods_on:
+        bake_cmd += " --lods"
+    if variants_on:
+        bake_cmd += " --variants"
+
+    if variants_on and lods_on:
+        bake_heading = f"Bake Dedicated `{bake_res}x{bake_res}` Per-Set Cycles GPU PBR Maps, Variants & Instance-Aware `LOD0`–`LOD3`"
+        bake_inspect = "`renders/variants_lineup.png`, `renders/lod_comparison_sheet.png`"
+    elif variants_on:
+        bake_heading = f"Bake Dedicated `{bake_res}x{bake_res}` Per-Set Cycles GPU PBR Maps & Multi-Palette Variants (LODs OFF)"
+        bake_inspect = "`renders/variants_lineup.png` (skip `LOD1–LOD3` — `generate_lods=False`)"
+    elif lods_on:
+        bake_heading = f"Bake Dedicated `{bake_res}x{bake_res}` Per-Set Cycles GPU PBR Maps (Single Primary Finish) & Instance-Aware `LOD0`–`LOD3`"
+        bake_inspect = "`renders/blender-render-check.png` and `renders/lod_comparison_sheet.png` (single primary finish — `generate_variants=False`)"
+    else:
+        bake_heading = f"Bake Dedicated `{bake_res}x{bake_res}` Per-Set Cycles GPU PBR Maps (Single Primary Finish — Variants & LODs OFF)"
+        bake_inspect = "`renders/blender-render-check.png` (single primary finish only — skip alternate palettes & `LOD1–LOD3`)"
+
     macro_inspect_line = (
-        "   - **Mandatory Close-Up Macro Inspection:** Before finishing or rating `10.0 / 10`, render and visually inspect close-up macro views of: (1) barstool & footrail joints, (2) bistro/balcony chair & table joints, (3) couch/banquette + 3D framed art, (4) ceiling/wall light mount flushness + separate bulb mesh, and (5) window-to-wall reveal seams (zero wall holes)!"
+        "   - **Mandatory Close-Up Macro Inspection:** Before finishing or rating `10.0 / 10`, render and visually inspect close-up macro views of: (1) continuous welded walls, parapet step-downs & mitered trim, (2) real through-wall doors (hinge reveal/astragal & animated sectional bay door elbow/seal), (3) barstool, bistro/balcony chair & banquette joints + 3D framed art, (4) ceiling/wall light mount flushness + separate bulb mesh, and (5) window-to-wall reveal seams (zero wall holes)!"
         if is_arch
         else "   - Visually inspect `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, and `renders/ref_comparison.png` (plus macro close-ups of joints/hardware/bulbs)!"
     )
@@ -210,36 +331,38 @@ def build_agent_handoff_prompt(
         review_section = (
             f"5. **Optional Iterative Critic & Honest Rating Loop (`ENABLED` — Strict Target `10.0 / 10`, Never Proceed Below `10/10`):**\n"
             f"   - After inspecting ALL rendered views (`renders/ref_comparison.png`, `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, individual `renders/refcam_*.png`, and close-up macro views) against every reference photo + `qa_report.json`:\n"
-            f"   - Write a brutally honest **Iteration N Review — Honest Rating: X.X / 10** (NO grade inflation — explicitly list strengths AND categorized defects such as boxy couches, wall holes, ceiling-clipped lights, merged furniture, disconnected joints, primitive foliage blobs, faceted low-segment props, buried windows, clipping umbrellas/props, blurry signage, floating parts, or UV overlaps).{focus_line}\n"
+            f"   - Write a brutally honest **Iteration N Review — Honest Rating: X.X / 10** (NO grade inflation — explicitly list strengths AND categorized defects such as boxy props, detail-density disparity, wall holes, solid-wall backdoors, ceiling-clipped lights, merged furniture, disconnected joints, faceted low-segment props, buried windows, clipping props, blurry signage, floating parts, or UV overlaps).{focus_line}\n"
             f"   - **Strict Always-10/10 Rule:** Rate yourself honestly from `0` to `10` until the outcome genuinely becomes a `10 out of 10`. It should look brilliant. Do not rush, do not fake or inflate the rating, and **NEVER stop, approve, or proceed to Stage 5 baking below `10.0 / 10`** (even `9.0`, `9.5`, or `9.6` must keep iterating!).\n"
             f"   - Persist every iteration review so Velum Forge tracks progression & builds `reviews/iteration_progression.png`:\n"
             f"     `vforge review log \"{asset_dir}\" --score <X.X> --summary \"...\" --strength \"...\" --defect \"Category|major|Defect|Exact fix\"`\n"
             f"   - Keep iterating (fixing all defects and geometric QA issues) until **Honest Rating == 10.0 / 10**, `0` unresolved defects, and **QA PASS (`0` Errors{qa_warn_req})**.\n\n"
-            f"6. **Bake Dedicated `{bake_res}x{bake_res}` Per-Set Cycles GPU PBR Maps, Variants & Instance-Aware `LOD0`–`LOD3`:**\n"
-            f"   - Run: `vforge bake \"{asset_dir / 'bake_lod_variants.py'}\"` (`isolate_for_ao=True`, Dual-UV `GraphicUV`, clean Outliner with `0` `_src` suffixes) and inspect `renders/variants_lineup.png`, `renders/lod_comparison_sheet.png`, and `reviews/iteration_progression.png`."
+            f"6. **{bake_heading}:**\n"
+            f"   - Run: `{bake_cmd}` (`isolate_for_ao=True`, Dual-UV `GraphicUV`, clean Outliner with `0` `_src` suffixes) and inspect {bake_inspect}, and `reviews/iteration_progression.png`."
         )
     else:
         review_section = (
-            f"5. **Bake Dedicated `{bake_res}x{bake_res}` Per-Set Cycles GPU PBR Maps, Variants & Instance-Aware `LOD0`–`LOD3`:**\n"
+            f"5. **{bake_heading}:**\n"
             f"   - *(Iterative Rating Review Loop is `OFF` for this asset — single-pass QA mode. Toggle it ON anytime with `vforge review config \"{asset_dir}\" --enable` — when enabled, target is always `10.0 / 10`.)*\n"
-            f"   - Run: `vforge bake \"{asset_dir / 'bake_lod_variants.py'}\"` (`isolate_for_ao=True`, Dual-UV `GraphicUV`, clean Outliner with `0` `_src` suffixes) and inspect `renders/variants_lineup.png` and `renders/lod_comparison_sheet.png`."
+            f"   - Run: `{bake_cmd}` (`isolate_for_ao=True`, Dual-UV `GraphicUV`, clean Outliner with `0` `_src` suffixes) and inspect {bake_inspect}."
         )
 
     return (
-        f"Build and refine the Velum Forge 3D asset **{title}** (`{slug}`, archetype=`{kind}`, target_length=`{length_m} m`) "
+        f"Build and refine the Velum Forge 3D asset **{title}** (`{slug}`, archetype=`{kind}`, target_length=`{length_m} m`, detail_tier=`{resolved_tier}`) "
         f"in `{asset_dir}` following the Velum Forge 6-Gate Standard:\n\n"
+        f"{grill_me_section}"
         f"1. **Read Spec & Inspect Every Reference Image First:**\n"
         f"   - Spec JSON: `{spec_file}`\n"
         f"   - User Description: {prompt}\n"
         f"   - Extracted Reference Palette: {', '.join(pal)}\n"
         f"   - Reference Images (visually inspect EVERY image before modeling!):\n{ref_lines}\n"
         f"{ref_strategy}\n"
+        f"{opt_in_section}\n"
         f"{web_section}\n\n"
         f"2. **Read Velum Forge Skills & Guardrails (`{REPO_ROOT}`):**\n"
         f"   - Activate `velum-3d-workflow`, {extra_skill}`velum-cad-brep`, `velum-organic-species`, and `velum-pbr-bake-lods`.\n"
-        f"   - Engine imports: `sys.path.insert(0, r\"{BLENDER_ENGINE_DIR}\")` -> `from vflib import core, mats, gameready, integrity, bake, lod, export, quadflow, refs`.\n\n"
+        f"   - Engine imports: `sys.path.insert(0, r\"{BLENDER_ENGINE_DIR}\")` -> `from vflib import arch, bake, core, detail, doors, export, gameready, integrity, lod, mats, quadflow, refs`.\n\n"
         f"3. **Author Bespoke Geometry & Shaders (`build_{slug}.py` + `bake_lod_variants.py`):**\n"
-        f"   - {budget_rule}{arch_craft_rules}\n\n"
+        f"   - {budget_rule}{detail_cohesion_section}{arch_craft_rules}\n\n"
         f"4. **Verify 10-View QA + Multi-Angle Side-by-Side Reference Comparison (`PASS` 0 Errors, 0 Warnings):**\n"
         f"   - Run: `vforge qa \"{asset_dir / f'build_{slug}.py'}\" {qa_flags}`\n"
         f"   - Visually inspect `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, and `renders/ref_comparison.png`!\n"
@@ -265,10 +388,21 @@ def generate_parametric_scripts(
     review_loop: dict[str, Any] | None = None,
     rate_to_ten: bool | None = None,
     high_poly_uncapped: bool = False,
+    include_botanics: bool = False,
+    include_roads: bool = False,
+    generate_lods: bool = False,
+    generate_variants: bool = False,
+    detail_tier: str | None = None,
+    detail_overrides: dict[str, Any] | list[str] | str | None = None,
 ) -> dict[str, str]:
     """Write reference-calibrated multi-part `build_<slug>.py` + `bake_lod_variants.py` + `asset_spec.json`."""
     asset_dir.mkdir(parents=True, exist_ok=True)
     hp_on = bool(high_poly_uncapped)
+    bot_on = bool(include_botanics)
+    roads_on = bool(include_roads)
+    lods_on = bool(generate_lods)
+    variants_on = bool(generate_variants)
+    resolved_tier = normalize_detail_tier(detail_tier, high_poly=hp_on)
     if profile == "auto":
         resolved_profile = "game" if (hp_on or kind in ("building", "arch")) else "roblox"
     else:
@@ -284,6 +418,12 @@ def generate_parametric_scripts(
         bake_res=bake_res,
         rate_to_ten=rate_to_ten,
         high_poly_uncapped=hp_on,
+        include_botanics=bot_on,
+        include_roads=roads_on,
+        generate_lods=lods_on,
+        generate_variants=variants_on,
+        detail_tier=resolved_tier,
+        detail_overrides=detail_overrides,
         references=references,
         reference_urls=reference_urls,
         allow_web_research=allow_web_research,
@@ -542,8 +682,11 @@ def build_part():
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "cad"))
+    ap.add_argument("--detail-tier", default=os.environ.get("VELUM_DETAIL_TIER", "{resolved_tier}"))
     args = ap.parse_args()
-    res = export_cad_part(build_part(), args.out_dir, "{slug}", color="{c_primary}", metallic=0.85, roughness=0.24)
+    res = export_cad_part(
+        build_part(), args.out_dir, "{slug}", color="{c_primary}", metallic=0.85, roughness=0.24, detail_tier=args.detail_tier
+    )
     print(json.dumps(res, indent=2))
     return 0 if res["inspection"]["pass"] else 1
 
@@ -580,9 +723,13 @@ if "{bl_engine}" not in sys.path:
 
 from vflib import core, gameready, integrity, mats, quadflow, refs  # noqa: E402
 
-# Multi-datum elevation constants (meters, +Y forward, +Z up)
+# Opt-in site feature defaults (from asset_spec.json) & multi-datum elevation constants (meters, +Y forward, +Z up)
+INCLUDE_BOTANICS = {bot_on}
+INCLUDE_ROADS = {roads_on}
+DETAIL_TIER = "{resolved_tier}"
+
 Z_ROAD = 0.000
-Z_SW = 0.152
+Z_SW = 0.152 if INCLUDE_ROADS else 0.000
 Z_FLOOR_INT = Z_SW + 0.025
 W_EXT = {width_m:.4f}
 D_EXT = {depth_m:.4f}
@@ -604,15 +751,25 @@ def _clear_obstacles(xy: tuple[float, float], r_item: float, obstacles: list[tup
     return all(((xy[0] - ox) ** 2 + (xy[1] - oy) ** 2) ** 0.5 >= (r_item + orad + margin) for ox, oy, orad in obstacles)
 
 
-def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_override: dict | None = None):
+def build_all(
+    collection_name: str = "{pascal}",
+    clear_scene: bool = True,
+    mat_override: dict | None = None,
+    include_botanics: bool = INCLUDE_BOTANICS,
+    include_roads: bool = INCLUDE_ROADS,
+):
     if clear_scene:
         clear_scene_and_setup_units()
+    z_sw = 0.152 if include_roads else 0.000
+    z_floor_int = z_sw + 0.025
+    z_ceiling_int = z_sw + H_EXT * 0.62
+
     root_col = core.fresh_collection(collection_name)
     col_arch = quadflow.sub_collection("Architecture_Shell", root_col)
     col_int = quadflow.sub_collection("Interior_Bar_And_Decor", root_col)
     col_lit = quadflow.sub_collection("Interior_Lighting", root_col)
     col_patio = quadflow.sub_collection("Patio_Furniture", root_col)
-    col_bot = quadflow.sub_collection("Botanicals", root_col)
+    col_bot = quadflow.sub_collection("Botanicals", root_col) if include_botanics else None
 
     ov = mat_override or {{}}
     m_stucco = ov.get("Facade") or mats.pbr("{pascal}_Facade", color="{c_belly}", roughness=0.72, metallic=0.0)
@@ -632,43 +789,48 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_o
     m_leaf = ov.get("Botanical") or mats.pbr("{pascal}_Botanical", color="#2B6130", roughness=0.52, metallic=0.0)
     m_bloom = mats.pbr("{pascal}_Bloom", color="#C22564", roughness=0.55, metallic=0.0)
 
-    # 1. Sidewalk & Curb Base + Facade Shell (+Y forward!) + Interior Floor Slab + Upper Story
-    bm_sw = bmesh.new()
-    quadflow.add_box_bounds(bm_sw, -0.58 * W_EXT, 0.58 * W_EXT, -0.55 * D_EXT, 0.65 * D_EXT, Z_ROAD, Z_SW, mat_idx=0)
-    sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
+    meshes = []
+
+    # 1. Opt-In Sidewalk & Curb Base (ONLY when include_roads=True; when OFF, walls rest flush at Z=0.0000 m with ZERO apron!)
+    if include_roads:
+        bm_sw = bmesh.new()
+        quadflow.add_box_bounds(bm_sw, -0.58 * W_EXT, 0.58 * W_EXT, -0.55 * D_EXT, 0.65 * D_EXT, Z_ROAD, z_sw, mat_idx=0)
+        sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
+        meshes.append(sw_ob)
 
     bm_sh = bmesh.new()
-    quadflow.add_box_bounds(bm_sh, -0.45 * W_EXT, 0.45 * W_EXT, -0.48 * D_EXT, 0.0, Z_SW - 0.002, Z_FLOOR_INT, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -0.45 * W_EXT, 0.45 * W_EXT, -0.48 * D_EXT, -0.42 * D_EXT, Z_FLOOR_INT - 0.003, Z_SW + H_EXT * 0.62 + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -0.45 * W_EXT, -0.41 * W_EXT, -0.417 * D_EXT, 0.0, Z_FLOOR_INT - 0.003, Z_SW + H_EXT * 0.62 + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, 0.41 * W_EXT, 0.45 * W_EXT, -0.417 * D_EXT, 0.0, Z_FLOOR_INT - 0.003, Z_SW + H_EXT * 0.62 + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -0.452 * W_EXT, 0.452 * W_EXT, -0.482 * D_EXT, 0.002, Z_SW + H_EXT * 0.62, Z_SW + H_EXT, mat_idx=0)
+    z_base = (z_sw - 0.002) if include_roads else 0.000
+    quadflow.add_box_bounds(bm_sh, -0.45 * W_EXT, 0.45 * W_EXT, -0.48 * D_EXT, 0.0, z_base, z_floor_int, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -0.45 * W_EXT, 0.45 * W_EXT, -0.48 * D_EXT, -0.42 * D_EXT, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -0.45 * W_EXT, -0.41 * W_EXT, -0.417 * D_EXT, 0.0, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, 0.41 * W_EXT, 0.45 * W_EXT, -0.417 * D_EXT, 0.0, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -0.452 * W_EXT, 0.452 * W_EXT, -0.482 * D_EXT, 0.002, z_ceiling_int, z_sw + H_EXT, mat_idx=0)
     sh_ob = quadflow.finalize_part(bm_sh, "Building_Facade_Shell", col_arch, mats=[m_stucco], smooth=False, asset_set="facade")
 
     bm_awn = bmesh.new()
-    quadflow.add_box(bm_awn, (0.0, 0.78, Z_SW + H_EXT * 0.54), (0.86 * W_EXT, 1.65, 0.08), mat_idx=0, rot_euler=(math.radians(-14.0), 0.0, 0.0))
+    quadflow.add_box(bm_awn, (0.0, 0.78, z_sw + H_EXT * 0.54), (0.86 * W_EXT, 1.65, 0.08), mat_idx=0, rot_euler=(math.radians(-14.0), 0.0, 0.0))
     awn_ob = quadflow.finalize_part(bm_awn, "Storefront_Awning", col_arch, mats=[m_awn], smooth=False, asset_set="awnings")
 
     # 2. 3D Interior Bar Counter, Speed Footrail & 45-deg Mitered Art Frame facing +Y
     bm_bar = bmesh.new()
-    quadflow.add_quad_grid_box(bm_bar, (0.0, -0.24 * D_EXT, Z_FLOOR_INT + 0.52 + 0.0016), (0.48 * W_EXT, 0.68, 1.04), segs=(4, 2, 2), radius=0.015, mat_idx=0)
-    quadflow.add_torus_ring(bm_bar, (0.0, -0.24 * D_EXT + 0.46, Z_FLOOR_INT + 0.18), 0.18, 0.016, major_segs=24, minor_segs=10, axis=(0, 1, 0), mat_idx=1)
-    quadflow.add_spline_tube(bm_bar, [(-0.22 * W_EXT, -0.24 * D_EXT + 0.46, Z_FLOOR_INT + 0.18), (0.22 * W_EXT, -0.24 * D_EXT + 0.46, Z_FLOOR_INT + 0.18)], 0.018, segs=16, mat_idx=1)
+    quadflow.add_quad_grid_box(bm_bar, (0.0, -0.24 * D_EXT, z_floor_int + 0.52 + 0.0016), (0.48 * W_EXT, 0.68, 1.04), segs=(4, 2, 2), radius=0.015, mat_idx=0)
+    quadflow.add_torus_ring(bm_bar, (0.0, -0.24 * D_EXT + 0.46, z_floor_int + 0.18), 0.18, 0.016, major_segs=24, minor_segs=10, axis=(0, 1, 0), mat_idx=1)
+    quadflow.add_spline_tube(bm_bar, [(-0.22 * W_EXT, -0.24 * D_EXT + 0.46, z_floor_int + 0.18), (0.22 * W_EXT, -0.24 * D_EXT + 0.46, z_floor_int + 0.18)], 0.018, segs=16, mat_idx=1)
     bar_ob = quadflow.finalize_part(bm_bar, "Interior_Bar_Counter", col_int, mats=[m_wood, m_brass], asset_set="interior_bar")
 
     bm_art = bmesh.new()
-    quadflow.add_mitered_frame(bm_art, (0.0, -0.42 * D_EXT + 0.014, Z_FLOOR_INT + 1.85), 1.35, 0.92, facing_axis="+Y", mat_idx=0, front_inset=0.007, step_depth=0.009)
-    quadflow.add_uv_mapped_sign_plate(bm_art, (0.0, -0.42 * D_EXT + 0.014, Z_FLOOR_INT + 1.85), 1.26, 0.83, thickness=0.018, facing_axis="+Y", mat_front=1, mat_back=0)
+    quadflow.add_mitered_frame(bm_art, (0.0, -0.42 * D_EXT + 0.014, z_floor_int + 1.85), 1.35, 0.92, facing_axis="+Y", mat_idx=0, front_inset=0.007, step_depth=0.009)
+    quadflow.add_uv_mapped_sign_plate(bm_art, (0.0, -0.42 * D_EXT + 0.014, z_floor_int + 1.85), 1.26, 0.83, thickness=0.018, facing_axis="+Y", mat_front=1, mat_back=0)
     art_ob = quadflow.finalize_part(bm_art, "Interior_Mitered_Artwork", col_int, mats=[m_brass, m_art], asset_set="interior_art")
 
     # 2A. Sculpted Lofted Channel-Tufted Interior Banquette (standalone object, NEVER blocky bricks or merged with walls!)
     bm_banq = bmesh.new()
-    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -0.36 * D_EXT, Z_FLOOR_INT + 0.0014), min(2.6, 0.36 * W_EXT), facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
+    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -0.36 * D_EXT, z_floor_int + 0.0014), min(2.6, 0.36 * W_EXT), facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
     banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
 
     # 2B. Ceiling Pendant flush to Z_CEILING_INT (0.000 m ceiling clipping) + Separate sc_role="neon" Bulb Object
     pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb)
-    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -0.24 * D_EXT, Z_CEILING_INT - 0.0010), asset_set="interior_lighting")
+    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -0.24 * D_EXT, z_ceiling_int - 0.0010), asset_set="interior_lighting")
 
     # 3. Canonical CAD-Locked Quad-Flow Bistro Table & Chair Prototype Meshes (linked instances, ZERO floating leg gaps!)
     bm_tbl = bmesh.new()
@@ -681,33 +843,35 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_o
 
     # 4. Deterministic Obstacle Clearances & Front (+Y) Patio Placement
     obstacles = [(-0.42 * W_EXT, 0.05, 0.35), (0.42 * W_EXT, 0.05, 0.35)]
-    meshes = [sw_ob, sh_ob, awn_ob, bar_ob, art_ob, banq_ob, pend_ob, bulb_ob]
+    meshes.extend([sh_ob, awn_ob, bar_ob, art_ob, banq_ob, pend_ob, bulb_ob])
     n_sets = max(2, min(5, int(W_EXT // 2.8)))
+    z_patio_seat = (z_sw + 0.0014) if include_roads else 0.0000
     for i in range(n_sets):
         tx = -0.32 * W_EXT + (i / max(1, n_sets - 1)) * (0.64 * W_EXT)
         ty = 0.28 * D_EXT
         if _clear_obstacles((tx, ty), 0.75, obstacles):
             obstacles.append((tx, ty, 0.75))
-            meshes.append(quadflow.spawn_instance(f"Patio_Table_{{i+1}}", tbl_mesh, col_patio, loc=(tx, ty, Z_SW + 0.0014), asset_set="patio_tables"))
-            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}L", chr_mesh, col_patio, loc=(tx - 0.56, ty, Z_SW + 0.0014), rot=(0, 0, -0.5 * math.pi), asset_set="patio_chairs"))
-            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}R", chr_mesh, col_patio, loc=(tx + 0.56, ty, Z_SW + 0.0014), rot=(0, 0, 0.5 * math.pi), asset_set="patio_chairs"))
+            meshes.append(quadflow.spawn_instance(f"Patio_Table_{{i+1}}", tbl_mesh, col_patio, loc=(tx, ty, z_patio_seat), asset_set="patio_tables"))
+            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}L", chr_mesh, col_patio, loc=(tx - 0.56, ty, z_patio_seat), rot=(0, 0, -0.5 * math.pi), asset_set="patio_chairs"))
+            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}R", chr_mesh, col_patio, loc=(tx + 0.56, ty, z_patio_seat), rot=(0, 0, 0.5 * math.pi), asset_set="patio_chairs"))
 
-    # 5. Realistic 3D Curved Planter Botanicals + Stem Connections
-    bm_bot = bmesh.new()
-    for px in (-0.43 * W_EXT, 0.43 * W_EXT):
-        py = 0.15 * D_EXT
-        quadflow.add_revolved_profile(bm_bot, [(0.0, Z_SW + 0.004), (0.18, Z_SW + 0.004), (0.215, Z_SW), (0.22, Z_SW + 0.004), (0.28, Z_SW + 0.48), (0.25, Z_SW + 0.48), (0.21, Z_SW + 0.42), (0.0, Z_SW + 0.42)], segs=24, center=(px, py, 0.0), mat_idx=0)
-        quadflow.add_cylinder(bm_bot, (px, py, Z_SW + 0.40), (px, py, Z_SW + 0.72), 0.025, 0.012, segs=10, mat_idx=0)
-        for k in range(7):
-            ang = (2.0 * math.pi * k) / 7.0
-            lz = Z_SW + 0.45 + 0.024 * k
-            quadflow.add_curved_leaf(bm_bot, (px + 0.008 * math.cos(ang), py + 0.008 * math.sin(ang), lz), (math.cos(ang), math.sin(ang), 0.38), length=0.40, width=0.075, mat_idx=0)
-        quadflow.add_bougainvillea_cluster(bm_bot, (px, py, Z_SW + 0.70), radius=0.05, bract_mat_idx=1, stamen_mat_idx=1)
-    bot_ob = quadflow.finalize_part(bm_bot, "Corner_Planters_3D_Botanicals", col_bot, mats=[m_leaf, m_bloom], asset_set="botanicals")
-    meshes.append(bot_ob)
+    # 5. Opt-In 3D Curved Planter Botanicals (ONLY when include_botanics=True!)
+    if include_botanics and col_bot is not None:
+        bm_bot = bmesh.new()
+        for px in (-0.43 * W_EXT, 0.43 * W_EXT):
+            py = 0.15 * D_EXT
+            quadflow.add_revolved_profile(bm_bot, [(0.0, z_sw + 0.004), (0.18, z_sw + 0.004), (0.215, z_sw), (0.22, z_sw + 0.004), (0.28, z_sw + 0.48), (0.25, z_sw + 0.48), (0.21, z_sw + 0.42), (0.0, z_sw + 0.42)], segs=24, center=(px, py, 0.0), mat_idx=0)
+            quadflow.add_cylinder(bm_bot, (px, py, z_sw + 0.40), (px, py, z_sw + 0.72), 0.025, 0.012, segs=10, mat_idx=0)
+            for k in range(7):
+                ang = (2.0 * math.pi * k) / 7.0
+                lz = z_sw + 0.45 + 0.024 * k
+                quadflow.add_curved_leaf(bm_bot, (px + 0.008 * math.cos(ang), py + 0.008 * math.sin(ang), lz), (math.cos(ang), math.sin(ang), 0.38), length=0.40, width=0.075, mat_idx=0)
+            quadflow.add_bougainvillea_cluster(bm_bot, (px, py, z_sw + 0.70), radius=0.05, bract_mat_idx=1, stamen_mat_idx=1)
+        bot_ob = quadflow.finalize_part(bm_bot, "Corner_Planters_3D_Botanicals", col_bot, mats=[m_leaf, m_bloom], asset_set="botanicals")
+        meshes.append(bot_ob)
 
     quadflow.ground_objects_safe(meshes, target_z=Z_ROAD)
-    lit_errs = integrity.audit_lighting_fixtures(meshes, ceiling_z=Z_CEILING_INT)
+    lit_errs = integrity.audit_lighting_fixtures(meshes, ceiling_z=z_ceiling_int)
     if lit_errs:
         raise RuntimeError("Lighting audit failed: " + "; ".join(lit_errs))
     refs.load_references(THIS_DIR, subject_objects=meshes)
@@ -728,7 +892,7 @@ if __name__ == "__main__":
             encoding="utf-8",
         )
         bake_py.write_text(
-            f'''"""Velum Forge Dedicated {int(bake_res)}x{int(bake_res)} Per-Set Cycles Bake, 4 Variants & Instance LOD0-LOD3 for {title}."""
+            f'''"""Velum Forge Dedicated {int(bake_res)}x{int(bake_res)} Per-Set Cycles Bake (+ Opt-In Variants & Instance LOD0-LOD3) for {title}."""
 from __future__ import annotations
 
 import json
@@ -746,6 +910,8 @@ from vflib import bake, core, export, lod, mats, render  # noqa: E402
 import build_{slug} as builder  # noqa: E402
 
 BAKE_RES = {int(bake_res)}
+DEFAULT_GENERATE_LODS = {lods_on}
+DEFAULT_GENERATE_VARIANTS = {variants_on}
 VARIANTS = [
     ("reference_match", "{c_primary}", "{c_secondary}"),
     ("ocean_dr_mint", "#7BB59D", "#D4AF37"),
@@ -754,7 +920,32 @@ VARIANTS = [
 ]
 
 
+def _load_spec() -> dict:
+    sp = os.path.join(THIS_DIR, "asset_spec.json")
+    if os.path.isfile(sp):
+        try:
+            with open(sp, "r", encoding="utf-8-sig") as fh:
+                return json.load(fh)
+        except Exception:
+            return {{}}
+    return {{}}
+
+
+def _resolve_opt_in(env_key: str, spec_val, default_val: bool) -> bool:
+    raw = os.environ.get(env_key)
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    if spec_val is not None:
+        return bool(spec_val)
+    return bool(default_val)
+
+
 def main() -> int:
+    spec = _load_spec()
+    gen_lods = _resolve_opt_in("VELUM_GENERATE_LODS", spec.get("generate_lods"), DEFAULT_GENERATE_LODS)
+    gen_variants = _resolve_opt_in("VELUM_GENERATE_VARIANTS", spec.get("generate_variants"), DEFAULT_GENERATE_VARIANTS)
+    active_variants = VARIANTS if gen_variants else VARIANTS[:1]
+
     builder.clear_scene_and_setup_units()
     col, meshes = builder.build_all(clear_scene=False)
     bake.enable_cycles_gpu(bpy.context.scene)
@@ -773,7 +964,7 @@ def main() -> int:
     variant_reports = {{}}
     re_bake_variant_sets = {{"facade", "awnings", "interior_bar", "patio_tables"}}
 
-    for vidx, (vid, c1, c2) in enumerate(VARIANTS):
+    for vidx, (vid, c1, c2) in enumerate(active_variants):
         v_tex_sets = {{}}
         for skey, g_objs in groups.items():
             if vidx > 0 and skey not in re_bake_variant_sets:
@@ -803,10 +994,12 @@ def main() -> int:
     for skey, g_objs in groups.items():
         bake.assign_baked_and_strip_graphic_uv(g_objs, flagship_mats_by_set[skey])
 
-    lod_summary = lod.build_lod_chain(
-        meshes, os.path.join(THIS_DIR, "lods"), "{slug}",
-        collection_prefix="{pascal}", planar_sets={{"facade", "awnings", "street_curbs"}},
-    )
+    lod_summary = {{}}
+    if gen_lods:
+        lod_summary = lod.build_lod_chain(
+            meshes, os.path.join(THIS_DIR, "lods"), "{slug}",
+            collection_prefix="{pascal}", planar_sets={{"facade", "awnings", "street_curbs"}},
+        )
     specs = [
         dict(
             name=o.name,
@@ -823,11 +1016,12 @@ def main() -> int:
         prebaked_materials_by_set=flagship_mats_by_set, max_tris={2_000_000 if hp_on else 300000},
     )
 
-    for l_idx in (1, 2, 3):
-        lc = bpy.data.collections.get(f"{pascal}_LOD{{l_idx}}")
-        if lc:
-            lc.hide_render = True
-            lc.hide_viewport = True
+    if gen_lods:
+        for l_idx in (1, 2, 3):
+            lc = bpy.data.collections.get(f"{pascal}_LOD{{l_idx}}")
+            if lc:
+                lc.hide_render = True
+                lc.hide_viewport = True
 
     sc = bpy.context.scene
     sc.cycles.samples = 64
@@ -856,6 +1050,8 @@ def main() -> int:
         "asset": "{slug}",
         "kind": "{kind}",
         "bake_res": BAKE_RES,
+        "generate_lods": gen_lods,
+        "generate_variants": gen_variants,
         "lods": lod_summary,
         "variants": variant_reports,
     }}
@@ -1023,9 +1219,9 @@ if __name__ == "__main__":
             encoding="utf-8",
         )
 
-    # Write complete 4-Variant + 4-Tier LOD + Studio Showcase Renderer script (`bake_lod_variants.py`)
+    # Write Cycles Bake + Opt-In Multi-Variant & LOD0-LOD3 Showcase Renderer script (`bake_lod_variants.py`)
     bake_py.write_text(
-        f'''"""Velum Forge 4-Variant Showcase, LOD0-LOD3 & Render Generator for {title}."""
+        f'''"""Velum Forge Cycles Showcase, Opt-In Multi-Variant & Opt-In LOD0-LOD3 Generator for {title}."""
 from __future__ import annotations
 
 import json
@@ -1043,6 +1239,8 @@ from mathutils import Vector  # noqa: E402
 from vflib import bake, core, lod, mats, render  # noqa: E402
 import build_{slug} as builder  # noqa: E402
 
+DEFAULT_GENERATE_LODS = {lods_on}
+DEFAULT_GENERATE_VARIANTS = {variants_on}
 VARIANTS = [
     ("reference_match", "{c_primary}", "{c_secondary}"),
     ("cobalt_edition", "#0F4C81", "#38BDF8"),
@@ -1051,13 +1249,38 @@ VARIANTS = [
 ]
 
 
+def _load_spec() -> dict:
+    sp = os.path.join(THIS_DIR, "asset_spec.json")
+    if os.path.isfile(sp):
+        try:
+            with open(sp, "r", encoding="utf-8-sig") as fh:
+                return json.load(fh)
+        except Exception:
+            return {{}}
+    return {{}}
+
+
+def _resolve_opt_in(env_key: str, spec_val, default_val: bool) -> bool:
+    raw = os.environ.get(env_key)
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    if spec_val is not None:
+        return bool(spec_val)
+    return bool(default_val)
+
+
 def main() -> int:
+    spec = _load_spec()
+    gen_lods = _resolve_opt_in("VELUM_GENERATE_LODS", spec.get("generate_lods"), DEFAULT_GENERATE_LODS)
+    gen_variants = _resolve_opt_in("VELUM_GENERATE_VARIANTS", spec.get("generate_variants"), DEFAULT_GENERATE_VARIANTS)
+    active_variants = VARIANTS if gen_variants else VARIANTS[:1]
+
     builder.clear_scene_and_setup_units()
     variant_cols = {{}}
     flagship_parts = {{}}
     lod_summary = {{}}
 
-    for idx, (vid, c1, c2) in enumerate(VARIANTS):
+    for idx, (vid, c1, c2) in enumerate(active_variants):
         m_ov = {{
             "Body": mats.pbr(f"{{vid}}_body", color=c1, roughness=0.22, metallic=0.32),
             "Fins": mats.pbr(f"{{vid}}_fins", color=c2, roughness=0.28, metallic=0.22),
@@ -1085,24 +1308,27 @@ def main() -> int:
 
         if idx == 0:
             flagship_parts = p_objs
-            lod_summary = lod.build_lod_chain(flagship_parts, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}")
+            if gen_lods:
+                lod_summary = lod.build_lod_chain(flagship_parts, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}")
 
     lo, hi = core.world_bbox(list(flagship_parts.values()))
     span_x = max((hi.x - lo.x) * 2.25, (hi.y - lo.y) * 0.42, 0.25)
     all_m = []
+    center_offset = (len(variant_cols) - 1) * 0.5
     for idx, (vid, vcol) in enumerate(variant_cols.items()):
-        dx = (idx - 1.5) * span_x
+        dx = (idx - center_offset) * span_x
         for o in vcol.objects:
             o.location.x += dx
             if o.type == "MESH":
                 all_m.append(o)
     bpy.context.view_layer.update()
 
-    for l_idx in (1, 2, 3):
-        lc = bpy.data.collections.get(f"{pascal}_LOD{{l_idx}}")
-        if lc:
-            lc.hide_render = True
-            lc.hide_viewport = True
+    if gen_lods:
+        for l_idx in (1, 2, 3):
+            lc = bpy.data.collections.get(f"{pascal}_LOD{{l_idx}}")
+            if lc:
+                lc.hide_render = True
+                lc.hide_viewport = True
 
     sc = bpy.context.scene
     bake.enable_cycles_gpu(sc)
@@ -1121,8 +1347,9 @@ def main() -> int:
     cm.location = ctr + Vector((rad * 1.15, rad * 1.75, rad * 0.68))
     cm.data.lens = 35.0
     cm.rotation_euler = (ctr - cm.location).to_track_quat("-Z", "Y").to_euler()
-    out_lineup = os.path.join(THIS_DIR, "renders", "variants_lineup.png")
-    bake.render_still_safe(sc, out_lineup)
+    os.makedirs(os.path.join(THIS_DIR, "renders"), exist_ok=True)
+    out_img = os.path.join(THIS_DIR, "renders", "variants_lineup.png" if gen_variants else "blender-render-check.png")
+    bake.render_still_safe(sc, out_img)
     core.clear_collection(st)
     bpy.data.collections.remove(st)
 
@@ -1130,14 +1357,16 @@ def main() -> int:
     bpy.ops.wm.save_as_mainfile(filepath=master_blend)
     os.makedirs(core.DESIGN_OUTPUT_DIR, exist_ok=True)
     shutil.copy2(master_blend, os.path.join(core.DESIGN_OUTPUT_DIR, "{slug}.blend"))
-    shutil.copy2(out_lineup, os.path.join(core.DESIGN_OUTPUT_DIR, "blender-render-check.png"))
+    shutil.copy2(out_img, os.path.join(core.DESIGN_OUTPUT_DIR, "blender-render-check.png"))
 
     rep = {{
         "ok": True,
         "asset": "{slug}",
-        "bake_res": 2048,
+        "bake_res": {int(bake_res)},
+        "generate_lods": gen_lods,
+        "generate_variants": gen_variants,
         "lods": lod_summary,
-        "variants": {{vid: {{"color": c1, "accent": c2}} for vid, c1, c2 in VARIANTS}},
+        "variants": {{vid: {{"color": c1, "accent": c2}} for vid, c1, c2 in active_variants}},
     }}
     with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
         json.dump(rep, fh, indent=2)
