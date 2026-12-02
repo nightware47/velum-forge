@@ -94,10 +94,11 @@ if "{bl_engine}" not in sys.path:
 
 from vflib import core, gameready, integrity, mats, quadflow, refs  # noqa: E402
 
-# Explicit Multi-Datum Elevations (meters)
+# Explicit Multi-Datum Elevations (meters, +Y forward, +Z up)
 Z_ROAD = 0.000
 Z_SW = 0.152
 Z_FLOOR_INT = Z_SW + 0.025
+Z_CEILING_INT = Z_SW + 3.600  # True ceiling soffit underside (zero upward lamp clipping)
 
 
 def clear_scene_and_setup_units() -> None:
@@ -115,12 +116,19 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True) -> tu
         clear_scene_and_setup_units()
     root_col = core.fresh_collection(collection_name)
     col_arch = quadflow.sub_collection("Architecture_Shell", root_col)
+    col_int = quadflow.sub_collection("Interior_Furniture", root_col)
+    col_lit = quadflow.sub_collection("Interior_Lighting", root_col)
     col_patio = quadflow.sub_collection("Patio_Furniture", root_col)
     col_bot = quadflow.sub_collection("Botanicals", root_col)
 
     m_stucco = mats.pbr("{pascal}_Stucco", color="#F5EFE6", roughness=0.72)
     m_sw = mats.pbr("{pascal}_Sidewalk", color="#C7B9AD", roughness=0.82)
     m_wood = mats.pbr("{pascal}_Wood", color="#5C3A21", roughness=0.45)
+    m_weave = mats.pbr("{pascal}_Weave", color="#B3844D", roughness=0.55)
+    m_leather = mats.pbr("{pascal}_Leather", color="#6E1D1B", roughness=0.40)
+    m_marble = mats.pbr("{pascal}_Marble", color="#F2EFE9", roughness=0.18)
+    m_brass = mats.pbr("{pascal}_Brass", color="#D4AF37", roughness=0.22, metallic=0.92)
+    m_bulb = mats.pbr("{pascal}_WarmBulb", color="#FFF1D6", roughness=0.22, metallic=0.0, emission="#FFE4B5", emission_strength=6.0, role="neon", roblox_material="Neon")
     m_leaf = mats.pbr("{pascal}_Leaf", color="#2B5E2E", roughness=0.52)
 
     bm_sw = bmesh.new()
@@ -128,30 +136,60 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True) -> tu
     sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
 
     bm_sh = bmesh.new()
-    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -0.2, Z_SW - 0.002, Z_SW + 4.2, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -0.2, Z_SW - 0.002, Z_FLOOR_INT, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -4.1, Z_FLOOR_INT - 0.003, Z_CEILING_INT + 0.003, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -4.5, -4.1, -4.095, -0.2, Z_FLOOR_INT - 0.003, Z_CEILING_INT + 0.003, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, 4.1, 4.5, -4.095, -0.2, Z_FLOOR_INT - 0.003, Z_CEILING_INT + 0.003, mat_idx=0)
+    quadflow.add_box_bounds(bm_sh, -4.52, 4.52, -4.52, -0.18, Z_CEILING_INT, Z_SW + 4.4, mat_idx=0)
     sh_ob = quadflow.finalize_part(bm_sh, "Building_Shell", col_arch, mats=[m_stucco], smooth=False, asset_set="facade")
 
-    # Prototype linked bistro table mesh centered at local origin
+    # Separate sculpted interior banquette (NEVER merged into walls/windows!)
+    bm_banq = bmesh.new()
+    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -3.65, Z_FLOOR_INT + 0.0014), 2.40, facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
+    banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
+
+    # Flush-mounted ceiling pendant (0.000 m upward clip) + separate sc_role="neon" bulb object
+    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb)
+    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -2.2, Z_CEILING_INT - 0.0010), asset_set="interior_lighting")
+
+    # Prototype linked CAD-locked Parisian bistro table & chair centered at local origin
     bm_tbl = bmesh.new()
-    quadflow.add_cylinder(bm_tbl, (0, 0, 0.0015), (0, 0, 0.03), 0.24, 0.20, segs=24, mat_idx=0)
-    quadflow.add_cylinder(bm_tbl, (0, 0, 0.03), (0, 0, 0.72), 0.03, 0.03, segs=16, mat_idx=0)
-    quadflow.add_revolved_ring(bm_tbl, (0, 0, 0.74), 0.0, 0.34, 0.032, segs=32, bevel=0.008, mat_idx=0)
-    tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_Mesh", mats=[m_wood])
+    quadflow.add_parisian_bistro_table(bm_tbl, (0.0, 0.0, 0.0), mat_iron=0, mat_marble=1, mat_brass=2)
+    tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_Mesh", mats=[m_wood, m_marble, m_brass])
 
-    meshes = [sw_ob, sh_ob]
+    bm_chr = bmesh.new()
+    quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2)
+    chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_Mesh", mats=[m_wood, m_weave, m_brass])
+
+    meshes = [sw_ob, sh_ob, banq_ob, pend_ob, bulb_ob]
     for i, x in enumerate((-2.2, 0.0, 2.2), 1):
-        meshes.append(quadflow.spawn_instance(f"Bistro_Table_{{i}}", tbl_mesh, col_patio, loc=(x, 2.0, Z_SW), asset_set="patio_tables"))
+        meshes.append(quadflow.spawn_instance(f"Bistro_Table_{{i}}", tbl_mesh, col_patio, loc=(x, 2.0, Z_SW + 0.0014), asset_set="patio_tables"))
+        meshes.append(quadflow.spawn_instance(f"Bistro_Chair_{{i}}L", chr_mesh, col_patio, loc=(x - 0.56, 2.0, Z_SW + 0.0014), rot=(0.0, 0.0, -1.5708), asset_set="patio_chairs"))
+        meshes.append(quadflow.spawn_instance(f"Bistro_Chair_{{i}}R", chr_mesh, col_patio, loc=(x + 0.56, 2.0, Z_SW + 0.0014), rot=(0.0, 0.0, 1.5708), asset_set="patio_chairs"))
 
-    # Curved 3D planter leaves with botanical de-confliction
+    # Grounded planter pot + stem + curved 3D leaves with botanical de-confliction (zero floating/z-fight!)
     bm_bot = bmesh.new()
-    for ang in (0.0, 1.4, 2.8, 4.2, 5.4):
-        import math
-        quadflow.add_curved_leaf(bm_bot, (-3.6, 0.6, Z_SW + 0.35), (math.cos(ang), math.sin(ang), 0.4), length=0.45, width=0.09, mat_idx=0)
+    import math
+    px, py = -3.6, 0.6
+    quadflow.add_revolved_profile(
+        bm_bot,
+        [(0.0, Z_SW + 0.004), (0.18, Z_SW + 0.004), (0.215, Z_SW), (0.22, Z_SW + 0.004),
+         (0.28, Z_SW + 0.46), (0.25, Z_SW + 0.46), (0.21, Z_SW + 0.40), (0.0, Z_SW + 0.40)],
+        segs=24, center=(px, py, 0.0), mat_idx=0, cap_poles=False,
+    )
+    quadflow.add_cylinder(bm_bot, (px, py, Z_SW + 0.38), (px, py, Z_SW + 0.68), 0.024, 0.012, segs=10, mat_idx=0)
+    for k in range(6):
+        ang = (2.0 * math.pi * k) / 6.0
+        lz = Z_SW + 0.44 + 0.032 * k
+        quadflow.add_curved_leaf(bm_bot, (px + 0.008 * math.cos(ang), py + 0.008 * math.sin(ang), lz), (math.cos(ang), math.sin(ang), 0.4), length=0.42, width=0.08, mat_idx=0)
     quadflow.deconflict_botanical_islands(bm_bot)
     bot_ob = quadflow.finalize_part(bm_bot, "Corner_Planter_Botanicals", col_bot, mats=[m_leaf], asset_set="botanicals")
     meshes.append(bot_ob)
 
     quadflow.ground_objects_safe(meshes, target_z=Z_ROAD)
+    lit_errs = integrity.audit_lighting_fixtures(meshes, ceiling_z=Z_CEILING_INT)
+    if lit_errs:
+        raise RuntimeError("Lighting audit failed: " + "; ".join(lit_errs))
     refs.load_references(THIS_DIR, subject_objects=meshes)
     gameready.validate(meshes, max_tris=300000, deduplicate_meshes=True)
     return root_col, meshes
@@ -190,7 +228,7 @@ import build_{slug} as builder  # noqa: E402
 def main() -> int:
     col, meshes = builder.build_all(clear_scene=True)
     bake.enable_cycles_gpu(bpy.context.scene)
-    groups = bake.group_objects_by_asset_set(meshes)
+    groups = bake.group_objects_by_asset_set(meshes, exclude_neon=True)
     tex_dir = os.path.join(THIS_DIR, "textures")
     tex_sets = {{}}
     mats_by_set = {{}}
@@ -203,7 +241,16 @@ def main() -> int:
         mats_by_set[skey] = mat
 
     lod_summary = lod.build_lod_chain(meshes, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}", planar_sets={{"facade"}})
-    specs = [dict(name=o.name, objects=[o], role="baked_solid", texture_set=o.get("vf_asset_set")) for o in meshes]
+    specs = [
+        dict(
+            name=o.name,
+            objects=[o],
+            role="neon" if bake.is_neon_bulb(o) else "baked_solid",
+            material="Neon" if bake.is_neon_bulb(o) else "SmoothPlastic",
+            texture_set=None if bake.is_neon_bulb(o) else o.get("vf_asset_set"),
+        )
+        for o in meshes
+    ]
     export.export_roblox(
         "{pascal}",
         os.path.join(THIS_DIR, "roblox"),

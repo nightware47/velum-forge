@@ -158,7 +158,7 @@ def build_agent_handoff_prompt(
         budget_rule = (
             "**[HIGH-POLY UNCAPPED MODE: ON — NO 300k / 20k TRI CAP]**\n"
             "   - Use `--profile game --high-poly --max-tris 0` (unlimited BVH & geometry budget — ignore any 300k scene limit or 20k per-part limit). Keep repeating props as linked `Mesh` instances (`vf_asset_set`, `vf_instanced = True`) and split any merged multi-prop object strictly for clean 2K PBR UV texel density — NEVER decimate or slash radial segments/foliage to chase a tri limit.\n"
-            "   - **Photorealistic ArchViz Geometry Floors (News Cafe Standard):**\n"
+            "   - **Photorealistic ArchViz Geometry Floors (Universal Architectural Standard):**\n"
             "     - Hero furniture, tabletops, cushions, barstools, rings & globes: `24–36` radial segments; curved bentwood tubes & splayed legs: `12–16` segs + Catmull-Rom smoothing (`vflib.quadflow.add_spline_tube(..., substeps=3)`).\n"
             "     - Tableware, wine glasses, cups, bottles & brass sconces: `16–24` radial segments (`>= 80%` `Alt+J` quad recovery).\n"
             "     - Architectural trim, window frames/sills, columns & curbs: micro-beveled edges (`vflib.quadflow.add_box(..., bevel=0.004..0.020)`) and smooth `20–24`-seg curved arches, curbs & Art Deco quatrefoil breeze blocks (`add_breeze_block(..., style=\"quatrefoil\")`).\n"
@@ -167,24 +167,24 @@ def build_agent_handoff_prompt(
         )
     else:
         base_rule = (
-            "Real-world meter scale (`+Y` forward, `+Z` up, `ground_objects_safe`), multi-datum grounding (`Z_ROAD`, `Z_SW`, `Z_FLOOR_INT`), `2D` obstacle clearances, structured `FIXED` quad-flow furniture (`>= 80%` `Alt+J` quads), 3D curved botanicals (`deconflict_botanical_islands`), modular Outliner instancing + `vf_asset_set` (if any object exceeds `20k` tris because repeated/separable items like 2+ stools or chairs are joined together, split them into separate linked instances or sub-parts before reducing detail), and `--profile game --max-tris 300000`."
+            "Real-world meter scale (`+Y` forward, `+Z` up, `ground_objects_safe`), multi-datum grounding (`Z_ROAD`, `Z_SW`, `Z_FLOOR_INT`, `Z_CEILING_INT`), `2D` obstacle clearances, structured `FIXED` quad-flow furniture (`>= 80%` `Alt+J` quads), 3D curved botanicals (`deconflict_botanical_islands`), modular Outliner instancing + `vf_asset_set` (if any object exceeds `20k` tris because repeated/separable items like 2+ stools or chairs are joined together, split them into separate linked instances or sub-parts before reducing detail), and `--profile game --max-tris 300000`."
             if is_arch
             else "Real-world meter scale (`+Y` forward, `+Z` up, `ground_objects_safe`), `< 20,000` tris per `MeshPart` (`--profile roblox` — if any object exceeds `20k` tris because repeated/separable items like 2+ stools or props are joined together, split them into separate linked instances or sub-parts first instead of lowering detail), `>= 1.6 mm` wall thickness, positive signed volume normals, and `0` BVH shell breaches."
         )
         budget_rule = (
             f"{base_rule}\n"
-            "   - *(High-Poly Uncapped Mode is OFF by default. Pass `--high-poly`, toggle `High-Poly Photorealistic Mode` in Studio UI, or explicitly request High-Poly Uncapped Mode in your prompt to remove the 300k/20k tri caps and enforce News Cafe ArchViz high-poly segment floors.)*"
+            "   - *(High-Poly Uncapped Mode is OFF by default. Pass `--high-poly`, toggle `High-Poly Photorealistic Mode` in Studio UI, or explicitly request High-Poly Uncapped Mode in your prompt to remove the 300k/20k tri caps and enforce Photorealistic ArchViz high-poly segment floors.)*"
         )
 
     arch_craft_rules = (
-        "\n   - **Mandatory Architectural Craft, Lighting & Separation Rules (Non-Negotiable):**\n"
-        "     - **Patio/Bistro Chairs, Tables, Barstools & Banquettes (Canonical `vflib.quadflow` Primitives — ZERO Floating Legs or Boxy Bricks):** Use `vflib.quadflow.add_parisian_bistro_chair(...)`, `add_parisian_bistro_table(...)`, `add_swivel_barstool(...)`, and `add_channel_tufted_banquette(...)` / `add_lofted_tube(...)` as your canonical hospitality furniture helpers. When building any custom chair/seating, **mathematically lock leg-to-seat-hoop contact (`hypot(leg_x, leg_y) == R_seat`)** so all 4 curved legs sweep cleanly INTO the underside of the seat hoop & tuck inward (ZERO floating air gaps between legs and seat rim, ZERO flat chopped top stubs, circular stretcher ring penetrating legs directly with turned collars), give secondary/balcony chairs smooth Catmull-Rom frames + lofted cushions (never kinked stick-wire + bricks), and NEVER build couches out of raw `add_quad_grid_box` bricks.\n"
-        "     - **Never Merge Movable Furniture Into Walls/Windows:** Keep EVERY chair, balcony lounge seat, couch, stool, table, and movable planter as its own separate linked furniture instance in a furniture collection — NEVER join seating into structural wall or window meshes.\n"
+        "\n   - **Mandatory Architectural Craft, Lighting & Separation Rules (Universal — Applies to ALL Buildings & Environments):**\n"
+        "     - **Patio/Bistro Chairs, Lounge Armchairs, Tables, Barstools & Banquettes (Canonical `vflib.quadflow` Primitives — ZERO Floating Legs or Boxy Bricks):** Use `vflib.quadflow.add_parisian_bistro_chair(...)`, `add_parisian_bistro_table(...)`, `add_swivel_barstool(...)`, `add_lounge_armchair(...)`, and `add_channel_tufted_banquette(...)` / `add_lofted_tube(...)` as your canonical architectural furniture helpers. When building any custom chair/seating, **mathematically lock leg-to-seat-hoop contact (`hypot(leg_x, leg_y) == R_seat`)** so all 4 curved legs sweep cleanly INTO the underside of the seat hoop & tuck inward (ZERO floating air gaps between legs and seat rim, ZERO flat chopped top stubs, circular stretcher ring penetrating legs directly with turned collars), give secondary/balcony/lobby lounge chairs smooth Catmull-Rom frames + lofted cushions (`add_lounge_armchair`, never kinked stick-wire + bricks), and NEVER build couches out of raw `add_quad_grid_box` bricks.\n"
+        "     - **Never Merge Movable Furniture Into Walls/Windows:** Keep EVERY chair, balcony/lobby lounge seat, couch, stool, table, and movable planter as its own separate linked furniture instance in a furniture collection — NEVER join seating into structural wall or window meshes.\n"
         "     - **Zero Wall / Window-Reveal Holes:** Every window/doorway jamb, header, and sill MUST physically seal/overlap adjacent solid masonry piers and lintels (`>= 2–3 cm` overlap on all 4 sides — zero see-through air gaps).\n"
-        "     - **Separate Emissive Bulb Object (`sc_role=\"neon\"`) & Zero Ceiling/Wall Clipping on EVERY Light/Lamp:** Every pendant, chandelier, wall sconce, picture light, recessed ceiling LED, lantern, candle flame, or streetlamp MUST keep its glowing bulb/lens/flame as a **separate mesh object** (`<Fixture>_Bulb`, `sc_role = \"neon\"`) distinct from its housing so Roblox Studio can assign `Enum.Material.Neon` independently — and mount canopies/bezels/backplates flush (`+0.000 m`) against the ceiling underside or wall face (NEVER clipping upward through the ceiling slab!).\n"
+        "     - **Separate Emissive Bulb Object (`sc_role=\"neon\"`) & Zero Ceiling/Wall Clipping on EVERY Light/Lamp:** Use `vflib.quadflow.build_pendant_with_neon_bulb_meshes` / `build_recessed_downlight_with_neon_bulb_meshes` / `spawn_fixture_with_neon_bulb` (or equivalent pair) so every pendant, chandelier, wall sconce, picture light, recessed ceiling LED, lantern, candle flame, or streetlamp keeps its glowing bulb/lens/flame as a **separate mesh object** (`<Fixture>_Bulb`, `sc_role = \"neon\"`, `vf_is_bulb = True`, excluded automatically from PBR baking by `bake.group_objects_by_asset_set`) distinct from its housing for independent Roblox `Enum.Material.Neon` assignment — and mount canopies/bezels/backplates flush (`+0.000 m`) against `Z_CEILING_INT` or wall face (verified by `vflib.integrity.audit_lighting_fixtures`, NEVER clipping upward through the ceiling slab!).\n"
         "     - **3D Stepped Framed Art, Connected Joints & Zero Sinking/Clipping:** Build framed art with stepped `vflib.quadflow.add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic art prints (never flat stick cartoons); lock 4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges, 360°-locked woven chair backs, and downward-pitched awnings; verify `0` sinking / `0` prop clipping via `vflib.integrity.audit_grounding_and_clearances(...)`."
         if is_arch
-        else "\n   - **Lighting & Part Separation Rule:** If the asset includes any light source, lamp, beacon, or emissive lens, keep the glowing bulb/lens as its own separate mesh object (`sc_role = \"neon\"`) flush-mounted with zero clipping."
+        else "\n   - **Lighting & Part Separation Rule:** If the asset includes any light source, lamp, beacon, or emissive lens, keep the glowing bulb/lens as its own separate mesh object (`sc_role = \"neon\"`, `vf_is_bulb = True`) flush-mounted with zero clipping."
     )
 
     qa_flags = f"--profile {qa_profile}"
@@ -623,6 +623,9 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_o
         if bsdf and "Specular IOR Level" in bsdf.inputs:
             bsdf.inputs["Specular IOR Level"].default_value = 0.07
     m_wood = ov.get("Furniture") or mats.pbr("{pascal}_Wood", color="#5B3922", roughness=0.42, metallic=0.0)
+    m_weave = ov.get("Weave") or mats.pbr("{pascal}_Weave", color="#B3844D", roughness=0.55, metallic=0.0)
+    m_leather = ov.get("Leather") or mats.pbr("{pascal}_Leather", color="#6E1D1B", roughness=0.40, metallic=0.0)
+    m_marble = ov.get("Marble") or mats.pbr("{pascal}_Marble", color="#F2EFE9", roughness=0.18, metallic=0.0)
     m_brass = ov.get("Brass") or mats.pbr("{pascal}_Brass", color="{c_secondary}", roughness=0.22, metallic=0.92)
     m_bulb = ov.get("Bulb") or mats.pbr("{pascal}_WarmBulb", color="#FFF1D6", roughness=0.22, metallic=0.0, emission="#FFE4B5", emission_strength=6.0, role="neon", roblox_material="Neon")
     m_art = ov.get("Art") or mats.pbr("{pascal}_Art", color="#1E293B", roughness=0.38, metallic=0.05)
@@ -654,62 +657,40 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_o
     bar_ob = quadflow.finalize_part(bm_bar, "Interior_Bar_Counter", col_int, mats=[m_wood, m_brass], asset_set="interior_bar")
 
     bm_art = bmesh.new()
-    quadflow.add_mitered_frame(bm_art, (0.0, -0.42 * D_EXT + 0.014, Z_FLOOR_INT + 1.85), 1.35, 0.92, facing_axis="+Y", mat_idx=0)
+    quadflow.add_mitered_frame(bm_art, (0.0, -0.42 * D_EXT + 0.014, Z_FLOOR_INT + 1.85), 1.35, 0.92, facing_axis="+Y", mat_idx=0, front_inset=0.007, step_depth=0.009)
     quadflow.add_uv_mapped_sign_plate(bm_art, (0.0, -0.42 * D_EXT + 0.014, Z_FLOOR_INT + 1.85), 1.26, 0.83, thickness=0.018, facing_axis="+Y", mat_front=1, mat_back=0)
     art_ob = quadflow.finalize_part(bm_art, "Interior_Mitered_Artwork", col_int, mats=[m_brass, m_art], asset_set="interior_art")
 
-    # 2B. Ceiling Pendant flush to Z_CEILING_INT (0.000 m ceiling clipping) + Separate sc_role="neon" Bulb Object
-    bm_pend = bmesh.new()
-    quadflow.add_revolved_profile(
-        bm_pend,
-        [(0.0, -0.0005), (0.058, -0.0005), (0.058, -0.022), (0.016, -0.032), (0.012, -0.52), (0.045, -0.56), (0.19, -0.66), (0.18, -0.67), (0.035, -0.57), (0.0, -0.56)],
-        segs=20, mat_idx=0,
-    )
-    pend_mesh = quadflow.finalize_mesh_data(bm_pend, "Interior_Pendant_Housing", mats=[m_brass])
-    bm_bulb = bmesh.new()
-    quadflow.add_quad_sphere(bm_bulb, (0.0, 0.0, -0.66), 0.068, segs=16, mat_idx=0)
-    bulb_mesh = quadflow.finalize_mesh_data(bm_bulb, "Interior_Pendant_Bulb", mats=[m_bulb])
-    pend_ob = quadflow.spawn_instance("Interior_Pendant_01", pend_mesh, col_lit, loc=(0.0, -0.24 * D_EXT, Z_CEILING_INT), asset_set="interior_lighting")
-    bulb_ob = quadflow.spawn_instance("Interior_Pendant_Bulb_01", bulb_mesh, col_lit, loc=(0.0, -0.24 * D_EXT, Z_CEILING_INT), asset_set="neon_bulbs")
-    bulb_ob["sc_role"] = "neon"
-    bulb_ob["vf_is_bulb"] = True
+    # 2A. Sculpted Lofted Channel-Tufted Interior Banquette (standalone object, NEVER blocky bricks or merged with walls!)
+    bm_banq = bmesh.new()
+    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -0.36 * D_EXT, Z_FLOOR_INT + 0.0014), min(2.6, 0.36 * W_EXT), facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
+    banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
 
-    # 3. Structured Quad-Flow Bistro Table & Chair Prototype Meshes (linked instances!)
+    # 2B. Ceiling Pendant flush to Z_CEILING_INT (0.000 m ceiling clipping) + Separate sc_role="neon" Bulb Object
+    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb)
+    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -0.24 * D_EXT, Z_CEILING_INT - 0.0010), asset_set="interior_lighting")
+
+    # 3. Canonical CAD-Locked Quad-Flow Bistro Table & Chair Prototype Meshes (linked instances, ZERO floating leg gaps!)
     bm_tbl = bmesh.new()
-    quadflow.add_revolved_profile(
-        bm_tbl,
-        [
-            (0.0, 0.004), (0.14, 0.004), (0.21, 0.002), (0.235, 0.0), (0.24, 0.004),
-            (0.23, 0.03), (0.12, 0.05), (0.04, 0.07),
-            (0.036, 0.28), (0.034, 0.50), (0.032, 0.72),
-            (0.14, 0.73), (0.06, 0.73), (0.0, 0.73),
-        ],
-        segs=28, mat_idx=1,
-    )
-    quadflow.add_revolved_ring(bm_tbl, (0.0, 0.0, 0.732), 0.0, 0.36, 0.032, segs=32, bevel=0.008, mat_idx=0)
-    tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_QuadFlow", mats=[m_wood, m_brass])
+    quadflow.add_parisian_bistro_table(bm_tbl, (0.0, 0.0, 0.0), mat_iron=0, mat_marble=1, mat_brass=2)
+    tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_QuadFlow", mats=[m_wood, m_marble, m_brass])
 
     bm_chr = bmesh.new()
-    quadflow.add_revolved_ring(bm_chr, (0.0, 0.0, 0.45), 0.0, 0.205, 0.032, segs=24, bevel=0.006, mat_idx=0)
-    quadflow.add_torus_ring(bm_chr, (0.0, 0.0, 0.20), 0.174, 0.011, major_segs=24, minor_segs=10, mat_idx=0)
-    for ang_deg in (42, 138, 222, 318):
-        a = math.radians(ang_deg)
-        quadflow.add_cylinder(bm_chr, (0.18 * math.cos(a), 0.18 * math.sin(a), 0.0015), (0.17 * math.cos(a), 0.17 * math.sin(a), 0.45), 0.013, 0.012, segs=12, mat_idx=0)
-    quadflow.add_spline_tube(bm_chr, [(-0.135, -0.135, 0.44), (-0.135, -0.175, 0.76), (0.0, -0.185, 0.87), (0.135, -0.175, 0.76), (0.135, -0.135, 0.44)], 0.013, segs=12, mat_idx=0)
-    chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_QuadFlow", mats=[m_wood])
+    quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2)
+    chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_QuadFlow", mats=[m_wood, m_weave, m_brass])
 
     # 4. Deterministic Obstacle Clearances & Front (+Y) Patio Placement
     obstacles = [(-0.42 * W_EXT, 0.05, 0.35), (0.42 * W_EXT, 0.05, 0.35)]
-    meshes = [sw_ob, sh_ob, awn_ob, bar_ob, art_ob, pend_ob, bulb_ob]
+    meshes = [sw_ob, sh_ob, awn_ob, bar_ob, art_ob, banq_ob, pend_ob, bulb_ob]
     n_sets = max(2, min(5, int(W_EXT // 2.8)))
     for i in range(n_sets):
         tx = -0.32 * W_EXT + (i / max(1, n_sets - 1)) * (0.64 * W_EXT)
         ty = 0.28 * D_EXT
         if _clear_obstacles((tx, ty), 0.75, obstacles):
             obstacles.append((tx, ty, 0.75))
-            meshes.append(quadflow.spawn_instance(f"Patio_Table_{{i+1}}", tbl_mesh, col_patio, loc=(tx, ty, Z_SW), asset_set="patio_tables"))
-            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}L", chr_mesh, col_patio, loc=(tx - 0.56, ty, Z_SW), rot=(0, 0, -0.5 * math.pi), asset_set="patio_chairs"))
-            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}R", chr_mesh, col_patio, loc=(tx + 0.56, ty, Z_SW), rot=(0, 0, 0.5 * math.pi), asset_set="patio_chairs"))
+            meshes.append(quadflow.spawn_instance(f"Patio_Table_{{i+1}}", tbl_mesh, col_patio, loc=(tx, ty, Z_SW + 0.0014), asset_set="patio_tables"))
+            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}L", chr_mesh, col_patio, loc=(tx - 0.56, ty, Z_SW + 0.0014), rot=(0, 0, -0.5 * math.pi), asset_set="patio_chairs"))
+            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}R", chr_mesh, col_patio, loc=(tx + 0.56, ty, Z_SW + 0.0014), rot=(0, 0, 0.5 * math.pi), asset_set="patio_chairs"))
 
     # 5. Realistic 3D Curved Planter Botanicals + Stem Connections
     bm_bot = bmesh.new()
@@ -726,6 +707,9 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_o
     meshes.append(bot_ob)
 
     quadflow.ground_objects_safe(meshes, target_z=Z_ROAD)
+    lit_errs = integrity.audit_lighting_fixtures(meshes, ceiling_z=Z_CEILING_INT)
+    if lit_errs:
+        raise RuntimeError("Lighting audit failed: " + "; ".join(lit_errs))
     refs.load_references(THIS_DIR, subject_objects=meshes)
     gameready.validate(meshes, max_tris={2_000_000 if hp_on else 300000}, deduplicate_meshes=True)
     return root_col, meshes

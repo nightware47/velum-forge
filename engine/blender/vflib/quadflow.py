@@ -939,6 +939,231 @@ def add_swivel_barstool(
     return _append_transformed_bmesh(bm, b2, xf)
 
 
+def add_lounge_armchair(
+    bm,
+    center,
+    *,
+    facing_axis="+Y",
+    yaw_rad=None,
+    mat_frame=0,
+    mat_cushion=1,
+    mat_brass=2,
+):
+    """Standalone high-poly balcony/patio/lobby lounge armchair (`Z_min == center.z`, NEVER stick-wire or bricks!).
+
+    Features:
+      - Twin continuous Catmull-Rom curved tubular side frames (front leg -> rounded knee -> armrest -> rear leg)
+      - Turned brass floor glides flush at `Z_local = 0.000 m`
+      - Recessed seat rail deck with 5 ergonomic slats & reclined backrest stanchions + curved crest rail
+      - Sculpted multi-ring waterfall plush seat cushion + perimeter piping welt + contoured lumbar back cushion
+    """
+    b2 = bmesh.new()
+    hw = 0.295
+    y_back = -0.285
+    y_front = 0.285
+
+    # 1. Twin graceful continuous curved tubular side frames + flush turned brass glides + rear posts + deck rails
+    glide_prof = [(0.0, 0.0), (0.012, 0.0), (0.022, 0.0), (0.022, 0.008), (0.0195, 0.024), (0.004, 0.024), (0.0, 0.024)]
+    for sx in (-hw, hw):
+        side_pts = [
+            (sx, y_front, 0.012),
+            (sx, y_front + 0.012, 0.28),
+            (sx, y_front + 0.005, 0.50),
+            (sx, y_front - 0.035, 0.585),
+            (sx, 0.05, 0.600),
+            (sx, y_back + 0.045, 0.592),
+            (sx, y_back, 0.52),
+            (sx, y_back - 0.012, 0.26),
+            (sx, y_back - 0.018, 0.012),
+        ]
+        add_spline_tube(b2, side_pts, 0.0165, segs=16, substeps=3, mat_idx=mat_frame)
+        for gy in (y_front, y_back - 0.018):
+            add_revolved_profile(b2, glide_prof, segs=16, center=(sx, gy, 0.0), mat_idx=mat_brass, cap_poles=False)
+        back_post = [
+            (sx, y_back + 0.004, 0.545),
+            (sx, y_back - 0.018, 0.680),
+            (sx, y_back - 0.052, 0.820),
+            (sx, y_back - 0.072, 0.905),
+        ]
+        add_spline_tube(b2, back_post, 0.0145, segs=14, substeps=3, mat_idx=mat_frame)
+        add_cylinder(b2, (sx, y_back - 0.005, 0.345), (sx, y_front + 0.006, 0.355), 0.013, 0.013, segs=14, mat_idx=mat_frame)
+
+    # 2. Cross-rails + curved top backrest rail + 5 under-seat ergonomic slats (tucked inside side frames -> zero overhang)
+    add_cylinder(b2, (-hw + 0.004, y_front + 0.008, 0.355), (hw - 0.004, y_front + 0.008, 0.355), 0.013, 0.013, segs=14, mat_idx=mat_frame)
+    add_cylinder(b2, (-hw + 0.004, y_back - 0.006, 0.345), (hw - 0.004, y_back - 0.006, 0.345), 0.013, 0.013, segs=14, mat_idx=mat_frame)
+    add_cylinder(b2, (-hw + 0.004, y_back - 0.014, 0.195), (hw - 0.004, y_back - 0.014, 0.195), 0.011, 0.011, segs=12, mat_idx=mat_frame)
+    top_bar = [
+        (-hw + 0.004, y_back - 0.072, 0.905),
+        (-hw * 0.5, y_back - 0.088, 0.922),
+        (0.0, y_back - 0.094, 0.928),
+        (hw * 0.5, y_back - 0.088, 0.922),
+        (hw - 0.004, y_back - 0.072, 0.905),
+    ]
+    add_spline_tube(b2, top_bar, 0.0135, segs=14, substeps=3, mat_idx=mat_frame)
+    for k in range(5):
+        sy = y_back + 0.08 + k * 0.105
+        add_quad_grid_box(b2, (0.0, sy, 0.350), (2.0 * hw - 0.018, 0.042, 0.012), segs=(4, 2, 1), radius=0.003, mat_idx=mat_frame)
+
+    # 3. Sculpted multi-ring plush waterfall seat cushion (seated cleanly into slats -> zero floating & zero coplanar!)
+    seat_hw = hw - 0.020
+    seat_yz = [
+        (-0.265, 0.351), (0.245, 0.351), (0.282, 0.372), (0.296, 0.405),
+        (0.292, 0.438), (0.268, 0.464), (0.200, 0.478), (0.040, 0.486),
+        (-0.140, 0.480), (-0.245, 0.466), (-0.276, 0.440), (-0.280, 0.396),
+    ]
+    n_x = 12
+    seat_rings = []
+    for ix in range(n_x + 1):
+        u = -1.0 + 2.0 * (ix / n_x)
+        px = u * seat_hw
+        crown = 0.016 * (1.0 - u * u) - 0.010 * (u ** 6)
+        ring = [Vector((px, ly, lz + (crown if lz > 0.42 else 0.0))) for ly, lz in seat_yz]
+        seat_rings.append(ring)
+    add_lofted_tube(b2, seat_rings, Vector((-seat_hw - 0.004, 0.0, 0.42)), Vector((seat_hw + 0.004, 0.0, 0.42)), mat_idx=mat_cushion)
+
+    def _seat_z_crown(px_v, base_z=0.464):
+        u_v = max(-1.0, min(1.0, px_v / seat_hw))
+        return base_z + 0.016 * (1.0 - u_v * u_v) - 0.010 * (u_v ** 6)
+
+    px_max = seat_hw - 0.008
+    py_min, py_max = -0.242, 0.258
+    cr = 0.026
+    pipe_pts = []
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        px_v = (-px_max + cr) + t * (2.0 * (px_max - cr))
+        pipe_pts.append((px_v, py_min, _seat_z_crown(px_v, 0.466)))
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        py_v = (py_min + cr) + t * ((py_max - cr) - (py_min + cr))
+        pipe_pts.append((px_max, py_v, _seat_z_crown(px_max, 0.463)))
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        px_v = (px_max - cr) - t * (2.0 * (px_max - cr))
+        pipe_pts.append((px_v, py_max, _seat_z_crown(px_v, 0.463)))
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        py_v = (py_max - cr) - t * ((py_max - cr) - (py_min + cr))
+        pipe_pts.append((-px_max, py_v, _seat_z_crown(-px_max, 0.463)))
+    add_spline_tube(b2, pipe_pts, 0.0062, segs=10, substeps=1, closed=True, mat_idx=mat_cushion)
+
+    # 4. Sculpted multi-ring contoured reclined lumbar backrest pillow cushion
+    back_hw = hw - 0.024
+    back_rings = []
+    n_v = 10
+    for iv in range(n_v + 1):
+        t = iv / n_v
+        lz = 0.455 + 0.440 * t
+        recline_y = -0.215 - 0.072 * t
+        lumbar = 0.028 * math.sin(math.pi * (t ** 0.78))
+        half_d = 0.056 + 0.016 * math.sin(math.pi * t)
+        ring = []
+        for j in range(16):
+            ang = 2.0 * math.pi * j / 16
+            px = back_hw * math.cos(ang)
+            curve_y = -0.022 * ((px / back_hw) ** 2)
+            py = recline_y + lumbar + curve_y + half_d * math.sin(ang)
+            ring.append(Vector((px, py, lz)))
+        back_rings.append(ring)
+    add_lofted_tube(b2, back_rings, Vector((0.0, -0.215, 0.448)), Vector((0.0, -0.285, 0.902)), mat_idx=mat_cushion)
+
+    xf = Matrix.Translation(Vector(center)) @ Matrix.Rotation(_resolve_yaw(facing_axis, yaw_rad), 4, "Z")
+    return _append_transformed_bmesh(bm, b2, xf)
+
+
+def build_pendant_with_neon_bulb_meshes(
+    name_prefix,
+    mat_housing,
+    mat_bulb,
+    *,
+    drop_m=0.66,
+    shade_r=0.19,
+    bulb_r=0.068,
+    segs=24,
+):
+    """Build reusable `(housing_mesh, bulb_mesh)` pair mounted strictly flush at local `Z = 0.000` (`max_z <= 0.0`).
+
+    Zero upward ceiling clipping; pair with `spawn_fixture_with_neon_bulb(...)` so every light source has its
+    own separate `sc_role="neon"` bulb object for Roblox `Enum.Material.Neon` and PBR bake exclusion.
+    """
+    d = max(0.24, float(drop_m))
+    sr = max(0.08, float(shade_r))
+    br = max(0.025, float(bulb_r))
+
+    bm_h = bmesh.new()
+    prof = [
+        (0.0, -0.0005), (0.058, -0.0005), (0.058, -0.020), (0.016, -0.030),
+        (0.011, -(d - 0.14)), (0.044, -(d - 0.10)), (sr, -d),
+        (sr - 0.010, -(d + 0.010)), (0.036, -(d - 0.09)), (0.0, -(d - 0.10)),
+    ]
+    add_revolved_profile(bm_h, prof, segs=segs, center=(0.0, 0.0, 0.0), mat_idx=0, cap_poles=False)
+    housing_mesh = finalize_mesh_data(bm_h, f"{name_prefix}_Housing", mats=[mat_housing], smooth=True, sharp_angle=38.0)
+
+    bm_b = bmesh.new()
+    # Seat bulb top cleanly into the pendant socket (`-(d - 0.10)`) -> ZERO floating bulb gap!
+    bulb_cz = -(d - 0.10) - br * 0.85
+    add_quad_sphere(bm_b, (0.0, 0.0, bulb_cz), radius=br, segs=max(16, segs), rings=10, mat_idx=0)
+    bulb_mesh = finalize_mesh_data(bm_b, f"{name_prefix}_Bulb", mats=[mat_bulb], smooth=True, sharp_angle=60.0)
+    return housing_mesh, bulb_mesh
+
+
+def build_recessed_downlight_with_neon_bulb_meshes(
+    name_prefix,
+    mat_bezel,
+    mat_bulb,
+    *,
+    outer_r=0.105,
+    lens_r=0.076,
+    segs=24,
+):
+    """Build flush-mounted soffit/ceiling recessed downlight `(bezel_mesh, bulb_mesh)` (`max_z <= 0.0`, zero clip!)."""
+    orad = max(0.04, float(outer_r))
+    lrad = min(orad - 0.015, max(0.02, float(lens_r)))
+
+    bm_h = bmesh.new()
+    # Closed hollow bezel ring sitting flush from z = -0.001 down to -0.019 (zero upward slab clipping!)
+    bezel_prof = [
+        (lrad + 0.002, -0.019), (orad - 0.006, -0.019), (orad, -0.009),
+        (orad, -0.001), (lrad + 0.002, -0.001),
+    ]
+    n_p = len(bezel_prof)
+    vr = []
+    for i in range(segs):
+        ang = 2.0 * math.pi * i / segs
+        ca, sa = math.cos(ang), math.sin(ang)
+        vr.append([bm_h.verts.new((r * ca, r * sa, z)) for r, z in bezel_prof])
+    faces_h = []
+    for i in range(segs):
+        inxt = (i + 1) % segs
+        for p in range(n_p):
+            pn = (p + 1) % n_p
+            f = bm_h.faces.new((vr[i][p], vr[inxt][p], vr[inxt][pn], vr[i][pn]))
+            f.material_index = 0
+            f.normal_update()
+            faces_h.append(f)
+    _apply_uv_rect_to_faces(bm_h, faces_h)
+    housing_mesh = finalize_mesh_data(bm_h, f"{name_prefix}_Bezel", mats=[mat_bezel], smooth=True, sharp_angle=38.0)
+
+    bm_b = bmesh.new()
+    add_cylinder(bm_b, (0.0, 0.0, -0.022), (0.0, 0.0, -0.002), lrad, lrad, segs=segs, mat_idx=0)
+    bulb_mesh = finalize_mesh_data(bm_b, f"{name_prefix}_Bulb", mats=[mat_bulb], smooth=True, sharp_angle=45.0)
+    return housing_mesh, bulb_mesh
+
+
+def spawn_fixture_with_neon_bulb(
+    name,
+    housing_mesh,
+    bulb_mesh,
+    col,
+    *,
+    loc=(0.0, 0.0, 0.0),
+    rot=(0.0, 0.0, 0.0),
+    asset_set="interior_lighting",
+):
+    """Spawn a paired `(housing_ob, bulb_ob)` where the glowing bulb is tagged `sc_role='neon'` & `vf_is_bulb=True`."""
+    ob_h = spawn_instance(name, housing_mesh, col, loc=loc, rot=rot, asset_set=asset_set)
+    ob_b = spawn_instance(f"{name}_Bulb", bulb_mesh, col, loc=loc, rot=rot, asset_set="neon_bulbs")
+    ob_b["sc_role"] = "neon"
+    ob_b["vf_is_bulb"] = True
+    return ob_h, ob_b
+
+
 def add_torus_ring(bm, center, major_r, minor_r, major_segs=36, minor_segs=14,
                    axis=(0, 0, 1), mat_idx=0):
     """Zero-twist analytical torus ring aligned to `axis`."""

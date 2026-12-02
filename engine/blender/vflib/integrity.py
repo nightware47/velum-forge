@@ -208,7 +208,10 @@ def render_quad_flow_proof(objs, out_path, cam_loc=(1.6, -1.8, 1.3), target=(0.0
 
 def audit_grounding_and_clearances(objs, floor_z=0.0, obstacles_xy_r=(), tol=0.003):
     """Audit world `min_z >= floor_z - tol` and `2D` clearance from obstacle `(x, y, r)` circles."""
+    import bpy
     from mathutils import Vector
+
+    bpy.context.view_layer.update()
     violations = []
     for o in objs:
         if o is None or o.type != "MESH" or not o.bound_box:
@@ -227,4 +230,41 @@ def audit_grounding_and_clearances(objs, floor_z=0.0, obstacles_xy_r=(), tol=0.0
                 dist = ((cx - ox) ** 2 + (cy - oy) ** 2) ** 0.5
                 if dist < (orad + r_obj - tol):
                     violations.append(f"{o.name}: overlaps obstacle ({ox:.2f},{oy:.2f}) dist={dist:.3f}")
+    return violations
+
+
+def audit_lighting_fixtures(objs, ceiling_z=None, tol=0.002):
+    """Audit architectural lighting: zero upward ceiling clipping (`max_z <= ceiling_z + tol`) & separate `neon` bulbs."""
+    import bpy
+    from mathutils import Vector
+
+    bpy.context.view_layer.update()
+    violations = []
+    meshes = [o for o in objs if o is not None and o.type == "MESH" and o.bound_box]
+    light_kw = ("pendant", "chandelier", "downlight", "sconce", "lantern", "lamp", "picture_light")
+    neon_bulbs = [
+        o for o in meshes
+        if str(o.get("sc_role") or "").lower() == "neon" or bool(o.get("vf_is_bulb"))
+    ]
+    fixtures = [
+        o for o in meshes
+        if o not in neon_bulbs and any(k in o.name.lower() for k in light_kw)
+    ]
+
+    if fixtures and not neon_bulbs:
+        violations.append(
+            f"Found {len(fixtures)} light fixture housing(s) ({fixtures[0].name}...) with 0 separate sc_role='neon' bulb objects"
+        )
+
+    if ceiling_z is not None:
+        cz = float(ceiling_z)
+        ceiling_kw = ("pendant", "chandelier", "downlight", "soffit")
+        for o in fixtures + neon_bulbs:
+            low = o.name.lower()
+            if not any(k in low for k in ceiling_kw):
+                continue
+            corners = [o.matrix_world @ Vector(c) for c in o.bound_box]
+            mxz = max(c.z for c in corners)
+            if mxz > cz + tol:
+                violations.append(f"{o.name}: clips upward through ceiling (max_z={mxz:.4f} > ceiling_z={cz:.4f})")
     return violations

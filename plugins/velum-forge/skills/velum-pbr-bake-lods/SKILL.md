@@ -34,7 +34,7 @@ Procedural Blender nodes (`TexNoise`, `TexVoronoi`, `TexWave`, `Bump`, `Mix`) re
    - Never cramp unrelated facades, patios, furniture, bars, and botanicals onto one UV atlas — group by `vf_asset_set` (`2048x2048` each, `15x–45x` texel density).
    - Enable **`isolate_for_ao=True`** when baking instanced sets (`unique_mesh_reps`) so shadows aren't baked onto one shared prototype and tiled across all copies!
    - Preserve Dual-UV `GraphicUV` artwork (`prepare_sign_fixture_uvs`, `prepare_continuous_graphic_atlas_uvs`), weight tiny rivets/screws down (`downweight_parts`), and strip `GraphicUV` via `assign_baked_and_strip_graphic_uv`.
-   - **Exclude Emissive Bulbs (`sc_role == "neon"` / `vf_is_bulb == True`) From PBR Baking:** Filter out separate light bulb/lens/flame objects before `group_objects_by_asset_set` so they keep pure emissive shading and export cleanly with `role = "neon"` / `Enum.Material.Neon` in Roblox Studio.
+   - **Exclude Emissive Bulbs (`sc_role == "neon"` / `vf_is_bulb == True`) From PBR Baking (Automatic in `vflib.bake`):** `vflib.bake.group_objects_by_asset_set(objs, exclude_neon=True)` automatically excludes separate light bulb/lens/flame objects across ALL projects so they keep pure emissive shading and export cleanly with `role = "neon"` / `Enum.Material.Neon` in Roblox Studio (`vflib.bake.is_neon_bulb(ob)`).
    - Reuse the single-packed `UVMap` across variants via `shared_non_color=...` (`5x` faster variant re-bakes).
 
 ## Standard 6-Map `2048x2048` Output Set

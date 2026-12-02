@@ -370,11 +370,20 @@ def unique_mesh_reps(objs):
     return reps
 
 
-def group_objects_by_asset_set(objs, default_set="main"):
-    """Group mesh objects by `ob.get('vf_asset_set', default_set)`."""
+def is_neon_bulb(ob) -> bool:
+    """Return True if `ob` is a standalone emissive light bulb/lens/flame excluded from PBR texture baking."""
+    if ob is None or ob.type != "MESH":
+        return False
+    return str(ob.get("sc_role") or "").lower() == "neon" or bool(ob.get("vf_is_bulb"))
+
+
+def group_objects_by_asset_set(objs, default_set="main", *, exclude_neon=True):
+    """Group mesh objects by `ob.get('vf_asset_set', default_set)`, excluding `sc_role=='neon'` bulbs by default."""
     groups = {}
     for o in objs:
         if o is None or o.type != "MESH":
+            continue
+        if exclude_neon and is_neon_bulb(o):
             continue
         skey = str(o.get("vf_asset_set") or default_set)
         groups.setdefault(skey, []).append(o)
