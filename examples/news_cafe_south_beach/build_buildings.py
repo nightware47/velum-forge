@@ -30,6 +30,7 @@ NC_Y_BALC = 5.55
 Z_F1 = Z_SW
 Z_FLOOR_INT = Z_F1 + 0.042
 Z_F2_BOT = Z_SW + 3.68
+Z_CEILING_INT = Z_F2_BOT - 0.060  # Exact underside of cantilevered floor-2 soffit/drip slab!
 Z_F2_TOP = Z_F2_BOT + 0.26
 Z_F3_BOT = Z_F2_TOP + 2.68
 Z_F3_TOP = Z_F3_BOT + 0.26
@@ -112,25 +113,25 @@ def build_news_cafe_shell(col: bpy.types.Collection, m: dict) -> bpy.types.Objec
     bm = bmesh.new()
     mat_list = [m["stucco_cream"], m["stucco_white"], m["roof_membrane"], m["column_green"], m["interior_floor"], m["warm_lamp"], m["brass_warm"], m["cast_iron"]]
 
-    # 1. Ground Floor Main Solid Rear Mass & Side/Front Piers (EXACT flush base at Z_F1 -> ZERO buried overhangs!)
+    # 1. Ground Floor Main Solid Rear Mass & Side/Front Piers (EXACT flush base at Z_F1 -> ZERO holes or gaps!)
     gu.add_box_bounds(bm, NC_X_NORTH + 0.006, NC_X_SOUTH - 0.006, NC_Y_WEST + 0.006, -4.15, Z_F1, Z_F2_BOT + 0.02, 0)
-    gu.add_box_bounds(bm, NC_X_NORTH + 0.012, NC_X_NORTH + 0.42, -4.15, NC_Y_EAST_WALL - 0.012, Z_F1, Z_F2_BOT + 0.02, 0)
-    gu.add_box_bounds(bm, NC_X_SOUTH - 0.38, NC_X_SOUTH - 0.006, -4.15, NC_Y_EAST_WALL - 0.012, Z_F1, Z_F1 + 0.90, 0)
-    gu.add_box_bounds(bm, NC_X_SOUTH - 0.38, NC_X_SOUTH - 0.006, -4.15, NC_Y_EAST_WALL - 0.012, Z_F1 + 2.88, Z_F2_BOT + 0.02, 0)
-    for y0, y1 in [(3.55, 3.98), (-0.85, -0.30), (-2.95, -2.50), (-4.15, -3.75)]:
-        gu.add_box_bounds(bm, NC_X_SOUTH - 0.37, NC_X_SOUTH - 0.014, y0, y1, Z_F1 + 0.88, Z_F1 + 2.90, 0)
-    gu.add_box_bounds(bm, NC_X_NORTH + 0.018, NC_X_SOUTH - 0.018, NC_Y_EAST_WALL - 0.34, NC_Y_EAST_WALL - 0.006, Z_F1 + 2.94, Z_F2_BOT + 0.02, 0)
-    for x0, x1 in [(-5.26, -4.55), (-0.95, -0.25), (3.55, 4.25), (8.60, 9.26)]:
-        gu.add_box_bounds(bm, x0, x1, NC_Y_EAST_WALL - 0.33, NC_Y_EAST_WALL - 0.014, Z_F1, Z_F1 + 2.96, 0, bevel=0.010)
+    gu.add_box_bounds(bm, NC_X_NORTH + 0.006, NC_X_NORTH + 0.42, -4.16, NC_Y_EAST_WALL - 0.006, Z_F1, Z_F2_BOT + 0.02, 0)
+    gu.add_box_bounds(bm, NC_X_SOUTH - 0.38, NC_X_SOUTH - 0.006, -4.16, NC_Y_EAST_WALL - 0.006, Z_F1, Z_F1 + 0.90, 0)
+    gu.add_box_bounds(bm, NC_X_SOUTH - 0.38, NC_X_SOUTH - 0.006, -4.16, NC_Y_EAST_WALL - 0.006, Z_F1 + 2.88, Z_F2_BOT + 0.02, 0)
+    for y0, y1 in [(3.55, NC_Y_EAST_WALL - 0.006), (-0.85, -0.30), (-2.95, -2.50), (-4.16, -3.75)]:
+        gu.add_box_bounds(bm, NC_X_SOUTH - 0.38, NC_X_SOUTH - 0.006, y0, y1, Z_F1 + 0.88, Z_F1 + 2.90, 0)
+    gu.add_box_bounds(bm, NC_X_NORTH + 0.006, NC_X_SOUTH - 0.006, NC_Y_EAST_WALL - 0.34, NC_Y_EAST_WALL - 0.006, Z_F1 + 2.94, Z_F2_BOT + 0.02, 0)
+    for x0, x1 in [(-5.29, -4.55), (-0.95, -0.25), (3.55, 4.25), (8.60, NC_X_SOUTH - 0.006)]:
+        gu.add_box_bounds(bm, x0, x1, NC_Y_EAST_WALL - 0.34, NC_Y_EAST_WALL - 0.006, Z_F1, Z_F1 + 2.96, 0, bevel=0.010)
 
     # Interior terrazzo cafe floor slab resting cleanly on Z_F1 (top surface = exact Z_FLOOR_INT = Z_F1 + 0.042!)
-    gu.add_box_bounds(bm, NC_X_NORTH + 0.42, NC_X_SOUTH - 0.38, -4.15, NC_Y_BALC - 0.04, Z_F1, Z_FLOOR_INT, 4)
+    gu.add_box_bounds(bm, NC_X_NORTH + 0.40, NC_X_SOUTH - 0.36, -4.16, NC_Y_BALC - 0.04, Z_F1, Z_FLOOR_INT, 4)
 
     # Chamfered dark-green structural corner columns w/ molded base plinths & capitals (EXACT flush on Z_F1!)
     for cx, cy in PATIO_COLUMN_XY:
         gu.add_box_bounds(bm, cx - 0.15, cx + 0.15, cy - 0.15, cy + 0.15, Z_F1, Z_F1 + 0.30, 3, bevel=0.010)
-        gu.add_box_bounds(bm, cx - 0.12, cx + 0.12, cy - 0.12, cy + 0.12, Z_F1 + 0.28, Z_F2_BOT - 0.12, 3, bevel=0.012)
-        gu.add_box_bounds(bm, cx - 0.15, cx + 0.15, cy - 0.15, cy + 0.15, Z_F2_BOT - 0.14, Z_F2_BOT, 3, bevel=0.010)
+        gu.add_box_bounds(bm, cx - 0.12, cx + 0.12, cy - 0.12, cy + 0.12, Z_F1 + 0.28, Z_CEILING_INT - 0.12, 3, bevel=0.012)
+        gu.add_box_bounds(bm, cx - 0.15, cx + 0.15, cy - 0.15, cy + 0.15, Z_CEILING_INT - 0.14, Z_CEILING_INT + 0.01, 3, bevel=0.010)
 
     # Corner low stepped stucco curb wall & crisp beveled white concrete base plinth along 8th St (flush on Z_F1!)
     gu.add_box_bounds(bm, NC_X_SOUTH - 0.34, NC_X_SOUTH + 0.02, NC_Y_EAST_WALL - 0.04, NC_Y_BALC + 0.02, Z_F1, Z_F1 + 0.56, 0, bevel=0.010)
@@ -143,13 +144,10 @@ def build_news_cafe_shell(col: bpy.types.Collection, m: dict) -> bpy.types.Objec
     for py in (-11.45, -6.10, -3.65, -1.25, 3.55):
         gu.add_box_bounds(bm, NC_X_SOUTH - 0.016, NC_X_SOUTH + 0.026, py - 0.56, py + 0.56, Z_F2_TOP - 0.02, Z_RF_BOT + 0.02, 1, bevel=0.006)
 
-    # 4. Cantilevered Beveled White Art Deco Floor Slabs, Drip Moldings & Recessed Brass LED Downlights!
+    # 4. Cantilevered Beveled White Art Deco Floor Slabs & Drip Moldings (downlights built separately w/ separate Neon bulbs!)
     for z_bot, z_top in [(Z_F2_BOT, Z_F2_TOP), (Z_F3_BOT, Z_F3_TOP), (Z_RF_BOT, Z_RF_TOP)]:
         gu.add_box_bounds(bm, NC_X_NORTH - 0.34, NC_X_SOUTH + 0.44, NC_Y_WEST - 0.25, NC_Y_BALC + 0.04, z_bot, z_top, 1, bevel=0.014)
         gu.add_box_bounds(bm, NC_X_NORTH - 0.28, NC_X_SOUTH + 0.38, NC_Y_WEST - 0.20, NC_Y_BALC - 0.04, z_bot - 0.06, z_bot + 0.025, 1, bevel=0.008)
-        for lx in (-2.8, 2.0, 6.8):
-            gu.add_cylinder(bm, (lx, NC_Y_EAST_WALL + 0.78, z_bot + 0.02), (lx, NC_Y_EAST_WALL + 0.78, z_bot - 0.022), 0.105, 0.098, segs=18, mat_idx=6)
-            gu.add_cylinder(bm, (lx, NC_Y_EAST_WALL + 0.78, z_bot + 0.01), (lx, NC_Y_EAST_WALL + 0.78, z_bot - 0.028), 0.078, 0.078, segs=18, mat_idx=5)
 
     # 5. Roof Membrane Deck & Solid Beveled White Parapet Walls
     gu.add_box_bounds(bm, NC_X_NORTH + 0.22, NC_X_SOUTH - 0.12, NC_Y_WEST + 0.22, NC_Y_BALC - 0.22, Z_RF_TOP - 0.02, Z_RF_TOP + 0.06, 2)
@@ -189,8 +187,9 @@ def build_news_cafe_breeze_blocks(col: bpy.types.Collection, m: dict) -> list[bp
     mortar_d = blk_d - 0.032
     rows = 4
 
-    def _build_balcony_tier(name: str, z_base: float, include_south_vents: bool = False) -> bpy.types.Object:
-        bm = bmesh.new()
+    def _build_balcony_tier(name: str, z_base: float, include_south_vents: bool = False) -> list[bpy.types.Object]:
+        """Split each high-poly breeze-block balustrade into `<20k`-tri modular sections so Roblox imports cleanly!"""
+        tier_objs: list[bpy.types.Object] = []
         x_start = NC_X_NORTH - 0.30
         x_end = NC_X_SOUTH + 0.40
         y_front = NC_Y_BALC - 0.04
@@ -198,16 +197,36 @@ def build_news_cafe_breeze_blocks(col: bpy.types.Collection, m: dict) -> list[bp
         bx_e = x_end - 0.16
         n_front = int(round((bx_e - bx_s) / blk_w))
         actual_w = (bx_e - bx_s) / n_front
+        top_z = z_base + rows * blk_h
 
-        for r in range(rows):
-            cz = z_base + (r + 0.5) * blk_h
-            for i in range(n_front):
-                cx = bx_s + (i + 0.5) * actual_w
-                gu.add_breeze_block(bm, (cx, y_front, cz), actual_w - 0.008, blk_h - 0.008, blk_d, normal_axis="+Y", mat_idx=0)
-        for r in range(rows + 1):
-            mz = z_base + r * blk_h
-            gu.add_box_bounds(bm, x_start + 0.06, x_end - 0.06, y_front - mortar_d * 0.5, y_front + mortar_d * 0.5, mz - 0.014, mz + 0.014, 1)
+        # Split front face into 4 clean `<16k`-tri bays (`A..D`) so EVERY part stays strictly `<20k` tris!
+        chunk = max(1, (n_front + 3) // 4)
+        for seg_idx, label in enumerate(("A", "B", "C", "D")):
+            i0 = seg_idx * chunk
+            i1 = min(n_front, (seg_idx + 1) * chunk)
+            if i0 >= i1:
+                continue
+            bm = bmesh.new()
+            sx0 = x_start if seg_idx == 0 else (bx_s + i0 * actual_w)
+            sx1 = x_end if i1 == n_front else (bx_s + i1 * actual_w)
+            for r in range(rows):
+                cz = z_base + (r + 0.5) * blk_h
+                for i in range(i0, i1):
+                    cx = bx_s + (i + 0.5) * actual_w
+                    gu.add_breeze_block(bm, (cx, y_front, cz), actual_w - 0.008, blk_h - 0.008, blk_d, normal_axis="+Y", mat_idx=0)
+            for r in range(rows + 1):
+                mz = z_base + r * blk_h
+                gu.add_box_bounds(bm, sx0 + (0.06 if seg_idx == 0 else 0.0), sx1 - (0.06 if i1 == n_front else 0.0), y_front - mortar_d * 0.5, y_front + mortar_d * 0.5, mz - 0.014, mz + 0.014, 1)
+            gu.add_box_bounds(bm, sx0 - (0.02 if seg_idx == 0 else 0.0), sx1 + (0.02 if i1 == n_front else 0.0), y_front - 0.088, y_front + 0.088, top_z - 0.012, top_z + 0.075, 1, bevel=0.010)
+            gu.add_box_bounds(bm, sx0 - (0.02 if seg_idx == 0 else 0.0), sx1 + (0.02 if i1 == n_front else 0.0), y_front - 0.082, y_front + 0.082, z_base - 0.035, z_base + 0.016, 1)
+            if seg_idx == 0:
+                gu.add_box(bm, (x_start + 0.075, y_front, z_base + rows * blk_h * 0.5), (0.148, blk_d + 0.032, rows * blk_h + 0.06), 1, bevel=0.008)
+            if i1 == n_front:
+                gu.add_box(bm, (x_end - 0.075, y_front, z_base + rows * blk_h * 0.5), (0.148, blk_d + 0.032, rows * blk_h + 0.06), 1, bevel=0.008)
+            tier_objs.append(gu.finalize_part(bm, f"{name}_{label}", col, mat_list, smooth_angle_deg=32.0, asset_set="hero"))
 
+        # Side returns (+ optional rooftop south parapet vents) in their own `<16k`-tri part!
+        bm_ret = bmesh.new()
         y_ret_start = NC_Y_EAST_WALL + 0.03
         y_ret_end = y_front - 0.12
         n_ret = 4
@@ -217,20 +236,13 @@ def build_news_cafe_breeze_blocks(col: bpy.types.Collection, m: dict) -> list[bp
                 cz = z_base + (r + 0.5) * blk_h
                 for j in range(n_ret):
                     cy = y_ret_start + (j + 0.5) * ret_w
-                    gu.add_breeze_block(bm, (side_x, cy, cz), ret_w - 0.008, blk_h - 0.008, blk_d, normal_axis="+X", mat_idx=0)
+                    gu.add_breeze_block(bm_ret, (side_x, cy, cz), ret_w - 0.008, blk_h - 0.008, blk_d, normal_axis="+X", mat_idx=0)
             for r in range(rows + 1):
                 mz = z_base + r * blk_h
-                gu.add_box_bounds(bm, side_x - mortar_d * 0.5, side_x + mortar_d * 0.5, y_ret_start - 0.042, y_front - 0.01, mz - 0.011, mz + 0.011, 1)
-
-        top_z = z_base + rows * blk_h
-        gu.add_box_bounds(bm, x_start - 0.02, x_end + 0.02, y_front - 0.088, y_front + 0.088, top_z - 0.012, top_z + 0.075, 1, bevel=0.010)
-        gu.add_box_bounds(bm, x_start - 0.02, x_end + 0.02, y_front - 0.082, y_front + 0.082, z_base - 0.035, z_base + 0.016, 1)
+                gu.add_box_bounds(bm_ret, side_x - mortar_d * 0.5, side_x + mortar_d * 0.5, y_ret_start - 0.042, y_front - 0.01, mz - 0.011, mz + 0.011, 1)
         for sx0, sx1 in [(x_start - 0.015, x_start + 0.155), (x_end - 0.155, x_end + 0.015)]:
-            gu.add_box_bounds(bm, sx0, sx1, y_ret_start - 0.068, y_front - 0.08, top_z - 0.008, top_z + 0.070, 1, bevel=0.008)
-            gu.add_box_bounds(bm, sx0, sx1, y_ret_start - 0.068, y_front - 0.08, z_base - 0.030, z_base + 0.018, 1)
-
-        for cx in (x_start + 0.075, x_end - 0.075):
-            gu.add_box(bm, (cx, y_front, z_base + rows * blk_h * 0.5), (0.148, blk_d + 0.032, rows * blk_h + 0.06), 1, bevel=0.008)
+            gu.add_box_bounds(bm_ret, sx0, sx1, y_ret_start - 0.068, y_front - 0.08, top_z - 0.008, top_z + 0.070, 1, bevel=0.008)
+            gu.add_box_bounds(bm_ret, sx0, sx1, y_ret_start - 0.068, y_front - 0.08, z_base - 0.030, z_base + 0.018, 1)
 
         if include_south_vents:
             vent_ranges = [(-13.2, -11.9), (-9.2, -7.9), (-5.2, -3.9), (-1.2, 0.1)]
@@ -241,15 +253,16 @@ def build_news_cafe_breeze_blocks(col: bpy.types.Collection, m: dict) -> list[bp
                     cz = Z_RF_TOP + 0.24 + (r + 0.5) * 0.23
                     for j in range(n_v):
                         cy = v0 + (j + 0.5) * vw
-                        gu.add_breeze_block(bm, (NC_X_SOUTH + 0.22, cy, cz), vw - 0.008, 0.216, 0.12, normal_axis="+X", mat_idx=0)
+                        gu.add_breeze_block(bm_ret, (NC_X_SOUTH + 0.22, cy, cz), vw - 0.008, 0.216, 0.12, normal_axis="+X", mat_idx=0)
                 for rz in (Z_RF_TOP + 0.24, Z_RF_TOP + 0.47, Z_RF_TOP + 0.70):
-                    gu.add_box_bounds(bm, NC_X_SOUTH + 0.18, NC_X_SOUTH + 0.26, v0 - 0.06, v1 + 0.06, rz - 0.014, rz + 0.014, 1)
+                    gu.add_box_bounds(bm_ret, NC_X_SOUTH + 0.18, NC_X_SOUTH + 0.26, v0 - 0.06, v1 + 0.06, rz - 0.014, rz + 0.014, 1)
 
-        return gu.finalize_part(bm, name, col, mat_list, smooth_angle_deg=32.0)
+        tier_objs.append(gu.finalize_part(bm_ret, f"{name}_Returns", col, mat_list, smooth_angle_deg=32.0, asset_set="hero"))
+        return tier_objs
 
-    objs.append(_build_balcony_tier("NewsCafe_Breeze_L2", Z_F2_TOP))
-    objs.append(_build_balcony_tier("NewsCafe_Breeze_L3", Z_F3_TOP))
-    objs.append(_build_balcony_tier("NewsCafe_Breeze_Roof", Z_RF_TOP, include_south_vents=True))
+    objs.extend(_build_balcony_tier("NewsCafe_Breeze_L2", Z_F2_TOP))
+    objs.extend(_build_balcony_tier("NewsCafe_Breeze_L3", Z_F3_TOP))
+    objs.extend(_build_balcony_tier("NewsCafe_Breeze_Roof", Z_RF_TOP, include_south_vents=True))
 
     bm_pw = bmesh.new()
     pw_y = 7.45
@@ -272,52 +285,21 @@ def build_news_cafe_breeze_blocks(col: bpy.types.Collection, m: dict) -> list[bp
     return objs
 
 
-def build_news_cafe_windows(col: bpy.types.Collection, m: dict) -> bpy.types.Object:
-    """Build high-poly `NewsCafe_Windows`: tilted jalousie windows, corrugated roll-up door, accordion portals & balcony armchairs."""
-    bm = bmesh.new()
+def build_news_cafe_windows(col: bpy.types.Collection, m: dict) -> list[bpy.types.Object]:
+    """Build `<20k`-tri modular `NewsCafe_Windows`, `NewsCafe_Windows_Side` & `NewsCafe_Trims` with ZERO wall gaps (chairs removed!)."""
     mat_list = [
         m["window_glass"], m["aluminum_frame"], m["cafe_mullion"], m["shutter_white"],
         m["boxwood_balcony"], m["column_green"], m["window_jalousie_dark"], m["rattan_cream"],
     ]
 
+    # 1. `NewsCafe_Windows` (East Ocean Dr + South 8th St windows — strictly `<18k` tris, ZERO wall-pier gaps!)
+    bm_main = bmesh.new()
     for z_fl in (Z_F2_TOP, Z_F3_TOP):
         zc = z_fl + 1.48
-        _add_window_assembly(bm, (-2.65, NC_Y_EAST_WALL, zc), 2.75, 1.68, face_axis="+Y", panes_x=2, jalousie_slats=7, mat_glass=0, mat_frame=1)
-        _add_window_assembly(bm, (2.05, NC_Y_EAST_WALL, zc), 2.70, 1.68, face_axis="+Y", panes_x=2, jalousie_slats=7, mat_glass=0, mat_frame=1)
-        _add_window_assembly(bm, (4.35, NC_Y_EAST_WALL, z_fl + 1.18), 0.92, 2.24, face_axis="+Y", panes_x=1, jalousie_slats=5, mat_glass=6, mat_frame=1)
-        _add_window_assembly(bm, (6.95, NC_Y_EAST_WALL, zc), 2.35, 1.68, face_axis="+Y", panes_x=2, jalousie_slats=7, mat_glass=0, mat_frame=1)
-
-        # Framed boxwood privacy dividers resting EXACTLY FLUSH on balcony deck `z_fl`!
-        for div_x in (-0.30, 5.15):
-            gu.add_box_bounds(bm, div_x - 0.078, div_x + 0.078, NC_Y_EAST_WALL + 0.002, NC_Y_BALC - 0.145, z_fl + 0.002, z_fl + 2.345, 4)
-            gu.add_box_bounds(bm, div_x - 0.095, div_x + 0.095, NC_Y_BALC - 0.16, NC_Y_BALC - 0.10, z_fl, z_fl + 2.37, 5, bevel=0.008)
-
-        # Fully Connected Curved Tubular Hotel Balcony Lounge Armchairs resting EXACTLY FLUSH on `z_fl`!
-        for ch_x in (-2.40, 2.20):
-            y_b, y_f = NC_Y_EAST_WALL + 0.44, NC_Y_EAST_WALL + 0.98
-            # Twin side tubular frames (front leg -> armrest -> rear leg, flush at z_fl!)
-            for ldx in (-0.28, 0.28):
-                gu.add_spline_tube(
-                    bm,
-                    [
-                        Vector((ch_x + ldx, y_f, z_fl)),
-                        Vector((ch_x + ldx, y_f, z_fl + 0.56)),
-                        Vector((ch_x + ldx, y_b, z_fl + 0.58)),
-                        Vector((ch_x + ldx, y_b, z_fl)),
-                    ],
-                    0.016, segs=12, substeps=3, mat_idx=5, cap_round=False,
-                )
-                # Horizontal side seat support rails tucked cleanly inside the 16mm legs (zero coincident cylinder caps!)
-                gu.add_cylinder(bm, (ch_x + ldx, y_b + 0.004, z_fl + 0.34), (ch_x + ldx, y_f - 0.004, z_fl + 0.34), 0.013, 0.013, segs=10, mat_idx=5)
-                # Rear angled backrest support stanchions rising cleanly from rear armrest bend to top rail!
-                gu.add_cylinder(bm, (ch_x + ldx, y_b, z_fl + 0.565), (ch_x + ldx, y_b - 0.06, z_fl + 0.88), 0.013, 0.013, segs=10, mat_idx=5)
-            # Cross-rails linking left & right frames cleanly (slightly inset inside side tube centers -> zero welded cap T-junctions!)
-            gu.add_cylinder(bm, (ch_x - 0.274, y_f, z_fl + 0.34), (ch_x + 0.274, y_f, z_fl + 0.34), 0.012, 0.012, segs=10, mat_idx=5)
-            gu.add_cylinder(bm, (ch_x - 0.274, y_b, z_fl + 0.34), (ch_x + 0.274, y_b, z_fl + 0.34), 0.012, 0.012, segs=10, mat_idx=5)
-            gu.add_cylinder(bm, (ch_x - 0.274, y_b - 0.06, z_fl + 0.88), (ch_x + 0.274, y_b - 0.06, z_fl + 0.88), 0.012, 0.012, segs=10, mat_idx=5)
-            # Plump beveled seat & reclined backrest cushions resting solidly ON the tubular frame!
-            gu.add_box(bm, (ch_x, 0.5 * (y_b + y_f), z_fl + 0.405), (0.54, 0.54, 0.115), 7, bevel=0.032)
-            gu.add_box(bm, (ch_x, y_b + 0.02, z_fl + 0.67), (0.53, 0.115, 0.46), 7, rot_euler=(math.radians(-10.0), 0.0, 0.0), bevel=0.032)
+        _add_window_assembly(bm_main, (-2.65, NC_Y_EAST_WALL, zc), 2.75, 1.68, face_axis="+Y", panes_x=2, jalousie_slats=7, mat_glass=0, mat_frame=1)
+        _add_window_assembly(bm_main, (2.05, NC_Y_EAST_WALL, zc), 2.70, 1.68, face_axis="+Y", panes_x=2, jalousie_slats=7, mat_glass=0, mat_frame=1)
+        _add_window_assembly(bm_main, (4.35, NC_Y_EAST_WALL, z_fl + 1.18), 0.92, 2.24, face_axis="+Y", panes_x=1, jalousie_slats=5, mat_glass=6, mat_frame=1)
+        _add_window_assembly(bm_main, (6.95, NC_Y_EAST_WALL, zc), 2.35, 1.68, face_axis="+Y", panes_x=2, jalousie_slats=7, mat_glass=0, mat_frame=1)
 
     south_specs = [
         (1.65, 2.75, 3, 7), (-1.25, 0.96, 1, 6), (-3.65, 0.96, 1, 6), (-6.10, 0.96, 1, 6),
@@ -326,41 +308,261 @@ def build_news_cafe_windows(col: bpy.types.Collection, m: dict) -> bpy.types.Obj
     for z_fl in (Z_F2_TOP, Z_F3_TOP):
         zc = z_fl + 1.46
         for wy, ww, px, sl in south_specs:
-            _add_window_assembly(bm, (NC_X_SOUTH, wy, zc), ww, 1.48, face_axis="+X", panes_x=px, jalousie_slats=sl, mat_glass=0, mat_frame=1)
+            _add_window_assembly(bm_main, (NC_X_SOUTH, wy, zc), ww, 1.48, face_axis="+X", panes_x=px, jalousie_slats=sl, mat_glass=0, mat_frame=1)
 
+    # Ground Floor 8th St Cafe Windows: FULL wall-depth reveal (`0.38 m`) + `+3 cm` rabbet overlap into piers/sills/headers -> ZERO holes!
+    _add_window_assembly(bm_main, (NC_X_SOUTH - 0.36, 1.625, Z_F1 + 1.89), 3.91, 2.02, face_axis="+X", panes_x=4, jalousie_slats=3, mat_glass=6, mat_frame=2, frame_t=0.072, reveal_depth=0.38)
+    _add_window_assembly(bm_main, (NC_X_SOUTH - 0.36, -1.675, Z_F1 + 1.89), 1.71, 2.02, face_axis="+X", panes_x=2, jalousie_slats=3, mat_glass=6, mat_frame=2, frame_t=0.072, reveal_depth=0.38)
+    _add_window_assembly(bm_main, (NC_X_SOUTH - 0.36, -3.350, Z_F1 + 1.89), 0.86, 2.02, face_axis="+X", panes_x=1, jalousie_slats=3, mat_glass=6, mat_frame=2, frame_t=0.072, reveal_depth=0.38)
+    _add_window_assembly(bm_main, (NC_X_SOUTH, -9.15, Z_F1 + 1.89), 2.95, 1.98, face_axis="+X", panes_x=3, jalousie_slats=3, mat_glass=0, mat_frame=2, frame_t=0.072)
+
+    ob_win = gu.finalize_part(bm_main, "NewsCafe_Windows", col, mat_list, smooth_angle_deg=36.0, asset_set="hero")
+
+    # 2. `NewsCafe_Windows_Side` (North wall windows — matches Project Americas 9 split!)
+    bm_side = bmesh.new()
     for z_fl in (Z_F2_TOP, Z_F3_TOP):
         zc = z_fl + 1.46
         for wy, ww, px in [(1.5, 2.55, 3), (-2.2, 2.45, 3), (-6.2, 2.45, 3), (-10.5, 2.45, 3)]:
-            _add_window_assembly(bm, (NC_X_NORTH, wy, zc), ww, 1.44, face_axis="-X", panes_x=px, jalousie_slats=6, mat_glass=0, mat_frame=1)
+            _add_window_assembly(bm_side, (NC_X_NORTH, wy, zc), ww, 1.44, face_axis="-X", panes_x=px, jalousie_slats=6, mat_glass=0, mat_frame=1)
+    ob_side = gu.finalize_part(bm_side, "NewsCafe_Windows_Side", col, mat_list, smooth_angle_deg=36.0, asset_set="hero")
 
-    # Ground Floor 8th Street Cream-Framed Multi-Pane Cafe Windows
-    _add_window_assembly(bm, (NC_X_SOUTH - 0.14, 1.62, Z_F1 + 1.89), 3.72, 1.94, face_axis="+X", panes_x=4, jalousie_slats=3, mat_glass=6, mat_frame=2, frame_t=0.072)
-    _add_window_assembly(bm, (NC_X_SOUTH - 0.14, -1.68, Z_F1 + 1.89), 1.56, 1.94, face_axis="+X", panes_x=2, jalousie_slats=3, mat_glass=6, mat_frame=2, frame_t=0.072)
-    _add_window_assembly(bm, (NC_X_SOUTH - 0.14, -3.35, Z_F1 + 1.89), 0.76, 1.94, face_axis="+X", panes_x=1, jalousie_slats=3, mat_glass=6, mat_frame=2, frame_t=0.072)
-    _add_window_assembly(bm, (NC_X_SOUTH, -9.15, Z_F1 + 1.89), 2.95, 1.94, face_axis="+X", panes_x=3, jalousie_slats=3, mat_glass=0, mat_frame=2, frame_t=0.072)
+    # 3. `NewsCafe_Trims` (Roll-up security door, ground bi-fold portals overlapping piers w/ ZERO gaps & balcony boxwood dividers!)
+    bm_trim = bmesh.new()
+    for z_fl in (Z_F2_TOP, Z_F3_TOP):
+        for div_x in (-0.30, 5.15):
+            gu.add_box_bounds(bm_trim, div_x - 0.078, div_x + 0.078, NC_Y_EAST_WALL + 0.002, NC_Y_BALC - 0.145, z_fl + 0.002, z_fl + 2.345, 4)
+            gu.add_box_bounds(bm_trim, div_x - 0.095, div_x + 0.095, NC_Y_BALC - 0.16, NC_Y_BALC - 0.10, z_fl, z_fl + 2.37, 5, bevel=0.008)
 
     # 'the hotel @ 800' White Corrugated Roll-Up Security Door (28 smooth rounded slats + hood box + side guide rails, flush at Z_F1!)
     hx, hy = NC_X_SOUTH + 0.032, -5.65
-    gu.add_box(bm, (hx - 0.015, hy, Z_F1 + 1.36), (0.07, 1.50, 2.72), 3)
+    gu.add_box(bm_trim, (hx - 0.015, hy, Z_F1 + 1.36), (0.07, 1.50, 2.72), 3)
     for s in range(28):
         sz = Z_F1 + 0.08 + s * 0.092
-        gu.add_cylinder(bm, (hx + 0.025, hy - 0.70, sz), (hx + 0.025, hy + 0.70, sz), 0.024, 0.024, segs=10, mat_idx=3)
-    gu.add_box(bm, (hx + 0.04, hy - 0.78, Z_F1 + 1.375), (0.16, 0.10, 2.73), 2, bevel=0.008)
-    gu.add_box(bm, (hx + 0.04, hy + 0.78, Z_F1 + 1.375), (0.16, 0.10, 2.73), 2, bevel=0.008)
-    gu.add_box(bm, (hx + 0.055, hy, Z_F1 + 2.74), (0.20, 1.72, 0.22), 2, bevel=0.012)
+        gu.add_cylinder(bm_trim, (hx + 0.025, hy - 0.70, sz), (hx + 0.025, hy + 0.70, sz), 0.024, 0.024, segs=10, mat_idx=3)
+    gu.add_box(bm_trim, (hx + 0.04, hy - 0.78, Z_F1 + 1.375), (0.16, 0.10, 2.73), 2, bevel=0.008)
+    gu.add_box(bm_trim, (hx + 0.04, hy + 0.78, Z_F1 + 1.375), (0.16, 0.10, 2.73), 2, bevel=0.008)
+    gu.add_box(bm_trim, (hx + 0.055, hy, Z_F1 + 2.74), (0.20, 1.72, 0.22), 2, bevel=0.012)
 
-    # Ground Floor East Open Accordion Bi-Fold Cafe Doors folded cleanly against piers!
-    for px0, px1 in [(-4.52, -0.98), (-0.22, 3.52), (4.28, 8.58)]:
+    # Ground Floor East Open Accordion Bi-Fold Cafe Doors overlapping piers & header tightly (ZERO gaps!)
+    for px0, px1 in [(-4.56, -0.94), (-0.26, 3.56), (4.24, 8.61)]:
         pc, pw = 0.5 * (px0 + px1), px1 - px0
-        gu.add_box(bm, (pc, NC_Y_EAST_WALL - 0.14, Z_F1 + 2.88), (pw + 0.12, 0.14, 0.10), 2, bevel=0.006)
-        gu.add_box(bm, (px0 + 0.05, NC_Y_EAST_WALL - 0.14, Z_F1 + 1.44), (0.20, 0.11, 2.86), 2, bevel=0.006)
-        gu.add_box(bm, (px1 - 0.05, NC_Y_EAST_WALL - 0.14, Z_F1 + 1.44), (0.20, 0.11, 2.86), 2, bevel=0.006)
-        # Folded open bi-fold door leaves angled neatly inside the reveal
-        for leaf_x, ang_y in [(px0 + 0.22, 0.35), (px1 - 0.22, -0.35)]:
-            gu.add_box(bm, (leaf_x, NC_Y_EAST_WALL - 0.28, Z_F1 + 1.44), (0.05, 0.42, 2.78), 2, rot_euler=(0.0, 0.0, ang_y), bevel=0.004)
-            gu.add_box(bm, (leaf_x, NC_Y_EAST_WALL - 0.28, Z_F1 + 1.62), (0.022, 0.32, 1.65), 6, rot_euler=(0.0, 0.0, ang_y))
+        gu.add_box(bm_trim, (pc, NC_Y_EAST_WALL - 0.17, Z_F1 + 2.91), (pw + 0.14, 0.34, 0.12), 2, bevel=0.006)
+        gu.add_box(bm_trim, (px0 + 0.05, NC_Y_EAST_WALL - 0.17, Z_F1 + 1.47), (0.14, 0.33, 2.94), 2, bevel=0.006)
+        gu.add_box(bm_trim, (px1 - 0.05, NC_Y_EAST_WALL - 0.17, Z_F1 + 1.47), (0.14, 0.33, 2.94), 2, bevel=0.006)
+        for leaf_x, ang_y in [(px0 + 0.24, 0.35), (px1 - 0.24, -0.35)]:
+            gu.add_box(bm_trim, (leaf_x, NC_Y_EAST_WALL - 0.28, Z_F1 + 1.46), (0.05, 0.42, 2.82), 2, rot_euler=(0.0, 0.0, ang_y), bevel=0.004)
+            gu.add_box(bm_trim, (leaf_x, NC_Y_EAST_WALL - 0.28, Z_F1 + 1.62), (0.022, 0.32, 1.65), 6, rot_euler=(0.0, 0.0, ang_y))
 
-    return gu.finalize_part(bm, "NewsCafe_Windows", col, mat_list, smooth_angle_deg=36.0)
+    ob_trims = gu.finalize_part(bm_trim, "NewsCafe_Trims", col, mat_list, smooth_angle_deg=36.0, asset_set="hero")
+    return [ob_win, ob_side, ob_trims]
+
+
+def _add_balcony_lounge_chair(bm: bmesh.types.BMesh, mat_frame: int, mat_cushion: int, mat_brass: int) -> None:
+    """High-poly structured quad-flow resort balcony lounge armchair (local pivot X=0, Y=0, Z=0 floor flush!).
+
+    Features:
+      - Smooth multi-point swept emerald-green tubular frame (16-seg, substeps=4 -> ZERO jagged octagon corners!)
+      - Turned brass floor glides resting flush at Z=0.000
+      - Recessed seat rail deck w/ 5 smooth curved horizontal ergonomic slats & collared welded rail joints
+      - Sculpted multi-ring waterfall upholstered seat cushion + contoured reclined lumbar backrest cushion w/ piping welt!
+    """
+    hw = 0.295
+    y_back = -0.285
+    y_front = 0.285
+
+    # 1. Twin graceful continuous curved tubular side frames (front leg -> smooth rounded knee -> sweeping armrest -> rear leg)
+    for sx in (-hw, hw):
+        side_pts = [
+            Vector((sx, y_front, 0.012)),
+            Vector((sx, y_front + 0.012, 0.28)),
+            Vector((sx, y_front + 0.005, 0.50)),
+            Vector((sx, y_front - 0.035, 0.585)),
+            Vector((sx, 0.05, 0.600)),
+            Vector((sx, y_back + 0.045, 0.592)),
+            Vector((sx, y_back, 0.52)),
+            Vector((sx, y_back - 0.012, 0.26)),
+            Vector((sx, y_back - 0.018, 0.012)),
+        ]
+        gu.add_spline_tube(bm, side_pts, 0.0165, segs=16, substeps=3, mat_idx=mat_frame, cap_round=False)
+        # Turned brass floor glides flush at Z=0.000
+        for gy in (y_front, y_back - 0.018):
+            gu.add_revolved_profile(
+                bm, (sx, gy, 0.0),
+                [(0.004, 0.0), (0.020, 0.0), (0.020, 0.008), (0.018, 0.024), (0.004, 0.024)],
+                segs=16, mat_idx=mat_brass,
+            )
+        # Smooth reclined rear backrest stanchion sweeping gently back from rear elbow to upper crest
+        back_post = [
+            Vector((sx, y_back + 0.004, 0.545)),
+            Vector((sx, y_back - 0.018, 0.680)),
+            Vector((sx, y_back - 0.052, 0.820)),
+            Vector((sx, y_back - 0.072, 0.905)),
+        ]
+        gu.add_spline_tube(bm, back_post, 0.0145, segs=14, substeps=3, mat_idx=mat_frame, cap_round=True)
+        # Side horizontal seat-deck rail tucked cleanly inside front/rear leg tube centerlines
+        gu.add_cylinder(bm, (sx, y_back - 0.005, 0.345), (sx, y_front + 0.006, 0.355), 0.013, 0.013, segs=14, mat_idx=mat_frame)
+
+    # 2. Front, rear & mid cross-rails + curved top backrest rail + 5 under-seat ergonomic slats (zero overhang!)
+    gu.add_cylinder(bm, (-hw + 0.004, y_front + 0.008, 0.355), (hw - 0.004, y_front + 0.008, 0.355), 0.013, 0.013, segs=14, mat_idx=mat_frame)
+    gu.add_cylinder(bm, (-hw + 0.004, y_back - 0.006, 0.345), (hw - 0.004, y_back - 0.006, 0.345), 0.013, 0.013, segs=14, mat_idx=mat_frame)
+    gu.add_cylinder(bm, (-hw + 0.004, y_back - 0.014, 0.195), (hw - 0.004, y_back - 0.014, 0.195), 0.011, 0.011, segs=12, mat_idx=mat_frame)
+    top_bar = [
+        Vector((-hw + 0.004, y_back - 0.072, 0.905)),
+        Vector((-hw * 0.5, y_back - 0.088, 0.922)),
+        Vector((0.0, y_back - 0.094, 0.928)),
+        Vector((hw * 0.5, y_back - 0.088, 0.922)),
+        Vector((hw - 0.004, y_back - 0.072, 0.905)),
+    ]
+    gu.add_spline_tube(bm, top_bar, 0.0135, segs=14, substeps=3, mat_idx=mat_frame, cap_round=True)
+    for k in range(5):
+        sy = y_back + 0.08 + k * 0.105
+        gu.add_quad_grid_box(bm, (0.0, sy, 0.350), (2.0 * hw - 0.025, 0.042, 0.012), mat_frame, segs_xyz=(4, 2, 1), round_r=0.003)
+
+    # 3. Sculpted Multi-Ring Plush Waterfall Resort Seat Cushion (crowned pillow loft + stitched perimeter piping!)
+    seat_hw = hw - 0.020
+    seat_yz = [
+        (-0.265, 0.358), (0.245, 0.362), (0.282, 0.376), (0.296, 0.405),
+        (0.292, 0.438), (0.268, 0.464), (0.200, 0.478), (0.040, 0.486),
+        (-0.140, 0.480), (-0.245, 0.466), (-0.276, 0.440), (-0.280, 0.396),
+    ]
+    n_x = 12
+    seat_rings: list[list[Vector]] = []
+    for ix in range(n_x + 1):
+        u = -1.0 + 2.0 * (ix / n_x)
+        px = u * seat_hw
+        crown = 0.016 * (1.0 - u * u) - 0.010 * (u ** 6)
+        ring = [Vector((px, ly, lz + (crown if lz > 0.42 else 0.0))) for ly, lz in seat_yz]
+        seat_rings.append(ring)
+    gu.add_closed_tube(bm, seat_rings, Vector((-seat_hw - 0.004, 0.0, 0.42)), Vector((seat_hw + 0.004, 0.0, 0.42)), mat_idx=mat_cushion)
+    # Continuous stitched piping welt hugging the exact upper cushion seam (zero Catmull-Rom corner overshoot!)
+    def _seat_z_crown(px_v: float, base_z: float = 0.464) -> float:
+        u_v = max(-1.0, min(1.0, px_v / seat_hw))
+        return base_z + 0.016 * (1.0 - u_v * u_v) - 0.010 * (u_v ** 6)
+
+    px_max = seat_hw - 0.008
+    py_min, py_max = -0.242, 0.258
+    cr = 0.026
+    pipe_pts: list[Vector] = []
+    # Back edge -> right edge -> front edge -> left edge with tight rounded corners
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        px_v = (-px_max + cr) + t * (2.0 * (px_max - cr))
+        pipe_pts.append(Vector((px_v, py_min, _seat_z_crown(px_v, 0.466))))
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        py_v = (py_min + cr) + t * ((py_max - cr) - (py_min + cr))
+        pipe_pts.append(Vector((px_max, py_v, _seat_z_crown(px_max, 0.463))))
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        px_v = (px_max - cr) - t * (2.0 * (px_max - cr))
+        pipe_pts.append(Vector((px_v, py_max, _seat_z_crown(px_v, 0.463))))
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        py_v = (py_max - cr) - t * ((py_max - cr) - (py_min + cr))
+        pipe_pts.append(Vector((-px_max, py_v, _seat_z_crown(-px_max, 0.463))))
+    pipe_pts.append(pipe_pts[0].copy())
+    gu.add_spline_tube(bm, pipe_pts, 0.0062, segs=10, substeps=1, mat_idx=mat_cushion, cap_round=False)
+
+    # 4. Sculpted Multi-Ring Contoured Reclined Backrest Pillow Cushion (smooth curved loft + lumbar swell!)
+    back_hw = hw - 0.024
+    back_rings: list[list[Vector]] = []
+    n_v = 10
+    for iv in range(n_v + 1):
+        t = iv / n_v
+        lz = 0.455 + 0.440 * t
+        recline_y = -0.215 - 0.072 * t
+        lumbar = 0.028 * math.sin(math.pi * (t ** 0.78))
+        half_d = 0.056 + 0.016 * math.sin(math.pi * t)
+        ring = []
+        for j in range(16):
+            ang = math.tau * j / 16
+            px = back_hw * math.cos(ang)
+            curve_y = -0.022 * ((px / back_hw) ** 2)
+            py = recline_y + lumbar + curve_y + half_d * math.sin(ang)
+            ring.append(Vector((px, py, lz)))
+        back_rings.append(ring)
+    gu.add_closed_tube(bm, back_rings, Vector((0.0, -0.215, 0.448)), Vector((0.0, -0.285, 0.902)), mat_idx=mat_cushion)
+
+
+def build_balcony_furniture(col: bpy.types.Collection, m: dict) -> list[bpy.types.Object]:
+    """Build 4 standalone linked-instance high-poly Balcony Lounge Armchairs in their own `Balcony_Furniture` collection!"""
+    col_bf = gu.sub_collection(col, "Balcony_Furniture")
+    bm = bmesh.new()
+    _add_balcony_lounge_chair(bm, mat_frame=0, mat_cushion=1, mat_brass=2)
+    me_chair = gu.finalize_mesh_data(
+        bm, "Mesh_Balcony_Lounge_Chair", col_bf,
+        [m["column_green"], m["rattan_cream"], m["brass_warm"]],
+        smooth_angle_deg=44.0,
+    )
+    objs: list[bpy.types.Object] = []
+    idx = 0
+    for z_fl in (Z_F2_TOP, Z_F3_TOP):
+        for ch_x in (-2.40, 2.20):
+            idx += 1
+            objs.append(
+                gu.spawn_instance(
+                    f"Balcony_Lounge_Chair_{idx:02d}", me_chair, col_bf,
+                    (ch_x, NC_Y_EAST_WALL + 0.72, z_fl), 0.0, asset_set="balcony_chair",
+                )
+            )
+    return objs
+
+
+def build_exterior_lighting(col: bpy.types.Collection, m: dict) -> list[bpy.types.Object]:
+    """Build flush-mounted soffit downlights + separate Neon bulb objects for EVERY exterior light source (ZERO clipping!)."""
+    col_ext_lit = gu.sub_collection(col, "Exterior_Lighting")
+    objs: list[bpy.types.Object] = []
+
+    # 1. 9 Recessed Soffit Brass LED Downlights mounted FLUSH on true slab underside (`z_bot - 0.060` -> ZERO clipping!)
+    bm_dl_fix = bmesh.new()
+    gu.add_revolved_profile(
+        bm_dl_fix, (0.0, 0.0, 0.0),
+        [(0.078, -0.019), (0.098, -0.019), (0.106, -0.009), (0.106, -0.001), (0.078, -0.001)],
+        segs=24, mat_idx=0,
+    )
+    me_dl_fix = gu.finalize_mesh_data(bm_dl_fix, "Mesh_Soffit_Downlight_Fixture", col_ext_lit, [m["brass_warm"]], smooth_angle_deg=42.0)
+
+    bm_dl_bulb = bmesh.new()
+    gu.add_cylinder(bm_dl_bulb, (0.0, 0.0, -0.022), (0.0, 0.0, -0.002), 0.076, 0.076, segs=24, mat_idx=0)
+    me_dl_bulb = gu.finalize_mesh_data(bm_dl_bulb, "Mesh_Soffit_Downlight_Bulb", col_ext_lit, [m["warm_lamp"]], smooth_angle_deg=42.0)
+
+    dl_i = 0
+    for z_bot in (Z_F2_BOT, Z_F3_BOT, Z_RF_BOT):
+        z_soffit = z_bot - 0.060  # Exact underside of cantilevered soffit drip slab!
+        for lx in (-2.8, 2.0, 6.8):
+            dl_i += 1
+            objs.append(gu.spawn_instance(f"Soffit_Downlight_{dl_i:02d}", me_dl_fix, col_ext_lit, (lx, NC_Y_EAST_WALL + 0.78, z_soffit), 0.0, asset_set="int_lighting"))
+            ob_b = gu.spawn_instance(f"Soffit_Downlight_Bulb_{dl_i:02d}", me_dl_bulb, col_ext_lit, (lx, NC_Y_EAST_WALL + 0.78, z_soffit), 0.0, asset_set="neon_bulbs")
+            ob_b["sc_role"] = "neon"
+            ob_b["vf_is_bulb"] = True
+            objs.append(ob_b)
+
+    # 2. Separate Neon Bulbs for 804 Ocean Dr Carriage Lanterns (2x), 820 Ocean Dr Sconce (1x) & Streetlight Cobra Lamps (2x)
+    bm_lan_b = bmesh.new()
+    gu.add_cylinder(bm_lan_b, (0.0, 0.0, -0.13), (0.0, 0.0, 0.13), 0.064, 0.082, segs=12, mat_idx=0)
+    me_lan_b = gu.finalize_mesh_data(bm_lan_b, "Mesh_Carriage_Lantern_Bulb", col_ext_lit, [m["warm_lamp"]], smooth_angle_deg=42.0)
+    y_cen_804 = 4.15 - 0.55
+    for idx_l, sx in enumerate((-12.56, -10.74), start=1):
+        ob_b = gu.spawn_instance(f"Neighbor_804_Lantern_Bulb_{idx_l:02d}", me_lan_b, col_ext_lit, (sx, y_cen_804 + 0.20, Z_F1 + 2.015), 0.0, asset_set="neon_bulbs")
+        ob_b["sc_role"] = "neon"
+        ob_b["vf_is_bulb"] = True
+        objs.append(ob_b)
+
+    bm_sc_b = bmesh.new()
+    gu.add_box(bm_sc_b, (0.0, 0.0, 0.0), (0.068, 0.036, 0.136), 0, bevel=0.004)
+    ob_sc_b = gu.finalize_part(bm_sc_b, "Neighbor_820_Sconce_Bulb_01", col_ext_lit, [m["warm_lamp"]], location=(-17.28, 4.75 + 0.125, Z_F1 + 2.50), asset_set="neon_bulbs")
+    ob_sc_b["sc_role"] = "neon"
+    ob_sc_b["vf_is_bulb"] = True
+    objs.append(ob_sc_b)
+
+    bm_sl_b = bmesh.new()
+    gu.add_box(bm_sl_b, (0.0, 0.0, 0.0), (0.29, 0.15, 0.018), 0, bevel=0.004)
+    me_sl_b = gu.finalize_mesh_data(bm_sl_b, "Mesh_Street_Lamp_Bulb", col_ext_lit, [m["warm_lamp"]], smooth_angle_deg=42.0)
+    for idx_sl, (lx, ly, yaw, z_base) in enumerate([(12.55, 1.35, 0.0, Z_SW + 0.011), (-15.80, 10.95, math.pi * 0.5, Z_SW)], start=1):
+        c, s = math.cos(yaw), math.sin(yaw)
+        bx, by = lx + 2.40 * c, ly + 2.40 * s
+        ob_b = gu.spawn_instance(f"Street_Lamp_Bulb_{idx_sl:02d}", me_sl_b, col_ext_lit, (bx, by, z_base + 7.552), yaw, asset_set="neon_bulbs")
+        ob_b["sc_role"] = "neon"
+        ob_b["vf_is_bulb"] = True
+        objs.append(ob_b)
+
+    return objs
 
 
 def _add_scalloped_awning(
@@ -641,11 +843,10 @@ def _add_brass_picture_light(
     wall_y: float,
     cz: float,
     mat_brass: int,
-    mat_lamp: int,
     *,
     face_axis: str = "+Y",
 ) -> None:
-    """REAL 3D Brass Gooseneck Picture Light mounted flush on wall above gallery frames (supports `+Y` & `+X`!)."""
+    """REAL 3D Brass Gooseneck Picture Light body (bulb separated into `Mesh_Brass_Picture_Light_Bulb` for Roblox Neon!)."""
     if face_axis == "+X":
         gu.add_cylinder(bm, (cx, wall_y, cz), (cx + 0.024, wall_y, cz), 0.048, 0.042, segs=18, mat_idx=mat_brass)
         neck = [
@@ -656,7 +857,6 @@ def _add_brass_picture_light(
         ]
         gu.add_spline_tube(bm, neck, 0.009, segs=10, substeps=3, mat_idx=mat_brass, cap_round=True)
         gu.add_cylinder(bm, (cx + 0.25, wall_y - 0.22, cz - 0.018), (cx + 0.25, wall_y + 0.22, cz - 0.018), 0.022, 0.022, segs=16, mat_idx=mat_brass)
-        gu.add_box(bm, (cx + 0.246, wall_y, cz - 0.036), (0.020, 0.38, 0.010), mat_lamp)
     else:
         gu.add_cylinder(bm, (cx, wall_y, cz), (cx, wall_y + 0.024, cz), 0.048, 0.042, segs=18, mat_idx=mat_brass)
         neck = [
@@ -667,7 +867,6 @@ def _add_brass_picture_light(
         ]
         gu.add_spline_tube(bm, neck, 0.009, segs=10, substeps=3, mat_idx=mat_brass, cap_round=True)
         gu.add_cylinder(bm, (cx - 0.22, wall_y + 0.25, cz - 0.018), (cx + 0.22, wall_y + 0.25, cz - 0.018), 0.022, 0.022, segs=16, mat_idx=mat_brass)
-        gu.add_box(bm, (cx, wall_y + 0.246, cz - 0.036), (0.38, 0.020, 0.010), mat_lamp)
 
 
 def _add_luxury_banquette(
@@ -884,21 +1083,21 @@ def build_news_cafe_interior(
     gu.add_box_bounds(bm_arch, -4.87, 8.91, y_wall, y_wall + 0.022, zf, zf + 1.06, 0)
     gu.add_box_bounds(bm_arch, -4.866, 8.906, y_wall + 0.003, y_wall + 0.044, zf, zf + 0.145, 0, bevel=0.006)
     gu.add_box_bounds(bm_arch, -4.866, 8.906, y_wall + 0.003, y_wall + 0.052, zf + 1.03, zf + 1.09, 0, bevel=0.008)
-    gu.add_box_bounds(bm_arch, -4.868, 8.908, y_wall + 0.001, y_wall + 0.018, zf + 1.075, Z_F2_BOT - 0.002, 1)
-    gu.add_box_bounds(bm_arch, -4.864, 8.904, y_wall + 0.004, y_wall + 0.095, Z_F2_BOT - 0.11, Z_F2_BOT, 0, bevel=0.010)
+    gu.add_box_bounds(bm_arch, -4.868, 8.908, y_wall + 0.001, y_wall + 0.018, zf + 1.075, Z_CEILING_INT - 0.002, 1)
+    gu.add_box_bounds(bm_arch, -4.864, 8.904, y_wall + 0.004, y_wall + 0.095, Z_CEILING_INT - 0.11, Z_CEILING_INT, 0, bevel=0.010)
     for px in [1.65 + k * 0.72 for k in range(10)]:
         gu.add_box_bounds(bm_arch, px - 0.28, px + 0.28, y_wall + 0.016, y_wall + 0.036, zf + 0.22, zf + 0.94, 0, bevel=0.006)
 
     gu.add_box_bounds(bm_arch, x_nwall, x_nwall + 0.022, -4.136, 3.65, zf, zf + 1.06, 0)
     gu.add_box_bounds(bm_arch, x_nwall + 0.003, x_nwall + 0.044, -4.132, 3.646, zf, zf + 0.145, 0, bevel=0.006)
     gu.add_box_bounds(bm_arch, x_nwall + 0.003, x_nwall + 0.052, -4.132, 3.646, zf + 1.03, zf + 1.09, 0, bevel=0.008)
-    gu.add_box_bounds(bm_arch, x_nwall + 0.001, x_nwall + 0.018, -4.134, 3.648, zf + 1.075, Z_F2_BOT - 0.002, 1)
-    gu.add_box_bounds(bm_arch, x_nwall + 0.004, x_nwall + 0.095, -4.130, 3.644, Z_F2_BOT - 0.11, Z_F2_BOT, 0, bevel=0.010)
+    gu.add_box_bounds(bm_arch, x_nwall + 0.001, x_nwall + 0.018, -4.134, 3.648, zf + 1.075, Z_CEILING_INT - 0.002, 1)
+    gu.add_box_bounds(bm_arch, x_nwall + 0.004, x_nwall + 0.095, -4.130, 3.644, Z_CEILING_INT - 0.11, Z_CEILING_INT, 0, bevel=0.010)
     for py in [-3.40 + k * 0.78 for k in range(9)]:
         gu.add_box_bounds(bm_arch, x_nwall + 0.016, x_nwall + 0.036, py - 0.30, py + 0.30, zf + 0.22, zf + 0.94, 0, bevel=0.006)
 
     for bx_c in (-0.60, 3.90):
-        gu.add_box_bounds(bm_arch, bx_c - 0.13, bx_c + 0.13, -4.14, 3.66, Z_F2_BOT - 0.16, Z_F2_BOT, 0, bevel=0.008)
+        gu.add_box_bounds(bm_arch, bx_c - 0.13, bx_c + 0.13, -4.14, 3.66, Z_CEILING_INT - 0.16, Z_CEILING_INT, 0, bevel=0.008)
 
     # Carved Mahogany & Brass-Railed Mid-Room Booth Partition Wall (`x = 1.45 .. 8.85`, flush on zf!)
     gu.add_box_bounds(bm_arch, 1.45, 8.85, -0.14, 0.02, zf, zf + 1.18, 0, bevel=0.010)
@@ -952,17 +1151,29 @@ def build_news_cafe_interior(
             )
         )
 
-    # Shared Hero Mesh for all 6 Brass Gooseneck Picture Lights (`int_lighting` 2K)!
+    # Shared Hero Mesh for all 6 Brass Gooseneck Picture Lights (`int_lighting` 2K) + SEPARATE Neon Bulbs (`Picture_Light_Bulb_01..06`)!
     bm_pl = bmesh.new()
-    _add_brass_picture_light(bm_pl, 0.0, 0.0, 0.0, mat_brass=0, mat_lamp=1, face_axis="+Y")
-    me_pic_light = gu.finalize_mesh_data(bm_pl, "Mesh_Brass_Picture_Light", col_gal, [m["brass_warm"], m["warm_lamp"]], smooth_angle_deg=42.0)
+    _add_brass_picture_light(bm_pl, 0.0, 0.0, 0.0, mat_brass=0, face_axis="+Y")
+    me_pic_light = gu.finalize_mesh_data(bm_pl, "Mesh_Brass_Picture_Light", col_gal, [m["brass_warm"]], smooth_angle_deg=42.0)
+    bm_pl_b = bmesh.new()
+    gu.add_box(bm_pl_b, (0.0, 0.246, -0.038), (0.37, 0.018, 0.010), 0, bevel=0.003)
+    me_pic_bulb = gu.finalize_mesh_data(bm_pl_b, "Mesh_Brass_Picture_Light_Bulb", col_gal, [m["warm_lamp"]], smooth_angle_deg=42.0)
+
     pl_idx = 0
     for lx_pl in (2.35, 4.15, 5.95, 7.75):
         pl_idx += 1
         out_objs.append(gu.spawn_instance(f"Picture_Light_{pl_idx:02d}", me_pic_light, col_gal, (lx_pl, y_art_wall, zf + 3.04), 0.0, asset_set="int_lighting"))
+        ob_pb = gu.spawn_instance(f"Picture_Light_Bulb_{pl_idx:02d}", me_pic_bulb, col_gal, (lx_pl, y_art_wall, zf + 3.04), 0.0, asset_set="neon_bulbs")
+        ob_pb["sc_role"] = "neon"
+        ob_pb["vf_is_bulb"] = True
+        out_objs.append(ob_pb)
     for gcy in (-1.90, -0.15):
         pl_idx += 1
         out_objs.append(gu.spawn_instance(f"Picture_Light_{pl_idx:02d}", me_pic_light, col_gal, (x_art_nwall, gcy, zf + 2.74), -math.pi * 0.5, asset_set="int_lighting"))
+        ob_pb = gu.spawn_instance(f"Picture_Light_Bulb_{pl_idx:02d}", me_pic_bulb, col_gal, (x_art_nwall, gcy, zf + 2.74), -math.pi * 0.5, asset_set="neon_bulbs")
+        ob_pb["sc_role"] = "neon"
+        ob_pb["vf_is_bulb"] = True
+        out_objs.append(ob_pb)
 
     # 3. `Interior_Bar_Counter` (dedicated 2K `int_bar`): Credenza, Antique Mirror, Shelves, Front Bar & Zero-Poke Brass Footrail!
     bm_bar = bmesh.new()
@@ -1128,16 +1339,18 @@ def build_news_cafe_interior(
     gu.add_quad_grid_box(bm_it, (0.0, 0.0, 0.722), (1.36, 0.76, 0.040), 1, segs_xyz=(8, 6, 2), round_r=0.010)
     gu.add_quad_grid_box(bm_it, (0.0, 0.0, 0.720), (1.385, 0.785, 0.022), 2, segs_xyz=(8, 6, 2), round_r=0.005)
     gu.add_revolved_profile(bm_it, (0.0, 0.0, 0.742), int_votive_prof, segs=24, mat_idx=2)
-    gu.add_quad_sphere(bm_it, (0.0, 0.0, 0.742 + 0.082), (0.008, 0.008, 0.016), segs=12, rings=8, mat_idx=3)
     for sdx in (-0.34, 0.34):
-        gu.add_revolved_profile(bm_it, (sdx, -0.18, 0.742), int_plate_prof, segs=24, mat_idx=4)
-        gu.add_revolved_profile(bm_it, (sdx, +0.18, 0.742), int_plate_prof, segs=24, mat_idx=4)
-        gu.add_quad_grid_box(bm_it, (sdx + 0.15, -0.18, 0.742 + 0.0065), (0.078, 0.138, 0.013), 5, segs_xyz=(4, 6, 2), round_r=0.003)
+        gu.add_revolved_profile(bm_it, (sdx, -0.18, 0.742), int_plate_prof, segs=24, mat_idx=3)
+        gu.add_revolved_profile(bm_it, (sdx, +0.18, 0.742), int_plate_prof, segs=24, mat_idx=3)
+        gu.add_quad_grid_box(bm_it, (sdx + 0.15, -0.18, 0.742 + 0.0065), (0.078, 0.138, 0.013), 4, segs_xyz=(4, 6, 2), round_r=0.003)
     me_int_table = gu.finalize_mesh_data(
         bm_it, "Mesh_Interior_Dining_Table", col_din,
-        [m["mahogany_wood"], m["marble_top"], m["brass_warm"], m["warm_lamp"], m["ceramic_white"], m["linen_napkin"]],
+        [m["mahogany_wood"], m["marble_top"], m["brass_warm"], m["ceramic_white"], m["linen_napkin"]],
         smooth_angle_deg=42.0,
     )
+    bm_cand = bmesh.new()
+    gu.add_quad_sphere(bm_cand, (0.0, 0.0, 0.742 + 0.082), (0.009, 0.009, 0.018), segs=14, rings=8, mat_idx=0)
+    me_candle_bulb = gu.finalize_mesh_data(bm_cand, "Mesh_Votive_Candle_Bulb", col_din, [m["warm_lamp"]], smooth_angle_deg=42.0)
 
     if chair_mesh is None:
         bm_ic = bmesh.new()
@@ -1151,24 +1364,46 @@ def build_news_cafe_interior(
             ty = row_y_back + 1.16
             out_objs.append(gu.spawn_instance(f"Interior_Banquette_{bq_i:02d}", me_banq, col_banq, (bx, row_y_back, zf), 0.0, asset_set="int_banquette"))
             out_objs.append(gu.spawn_instance(f"Interior_Table_{bq_i:02d}", me_int_table, col_din, (bx, ty, zf), 0.0, asset_set="int_dining_table"))
+            ob_cb = gu.spawn_instance(f"Interior_Table_Candle_Bulb_{bq_i:02d}", me_candle_bulb, col_din, (bx, ty, zf), 0.0, asset_set="neon_bulbs")
+            ob_cb["sc_role"] = "neon"
+            ob_cb["vf_is_bulb"] = True
+            out_objs.append(ob_cb)
             for sdx in (-0.34, 0.34):
                 ic_i += 1
                 out_objs.append(gu.spawn_instance(f"Interior_Chair_{ic_i:02d}", chair_mesh, col_din, (bx + sdx, ty + 0.58, zf), math.pi, asset_set="chair_honey"))
 
-    # 8. `Interior_Lighting`: 10 Instanced Brass & Opal Glass Dome Pendant Lights (shared 2K `Mesh_Brass_Pendant_Light`!)
+    # 8. `Interior_Lighting`: 10 Brass Dome Pendants FLUSH on TRUE ceiling (`Z_CEILING_INT`) + SEPARATE Opal Glass Bulb Objects!
     bm_pd = bmesh.new()
-    shade_prof = [(0.042, 0.18), (0.062, 0.14), (0.145, 0.08), (0.195, 0.01), (0.184, 0.0)]
-    gu.add_cylinder(bm_pd, (0.0, 0.0, -0.032), (0.0, 0.0, 0.0), 0.056, 0.068, segs=18, mat_idx=0)
-    gu.add_cylinder(bm_pd, (0.0, 0.0, -0.500), (0.0, 0.0, -0.025), 0.011, 0.011, segs=12, mat_idx=0)
-    gu.add_revolved_profile(bm_pd, (0.0, 0.0, -0.660), shade_prof, segs=24, mat_idx=0)
-    gu.add_quad_sphere(bm_pd, (0.0, 0.0, -0.670), (0.082, 0.082, 0.092), segs=16, rings=10, mat_idx=1)
-    me_pendant = gu.finalize_mesh_data(bm_pd, "Mesh_Brass_Pendant_Light", col_lit, [m["brass_warm"], m["warm_lamp"]], smooth_angle_deg=42.0)
+    # Stepped brass ceiling canopy flush at z_local=0.000 (NEVER extends above 0 -> ZERO ceiling clipping!)
+    canopy_prof = [
+        (0.008, 0.000), (0.072, 0.000), (0.072, -0.012), (0.064, -0.022),
+        (0.042, -0.034), (0.018, -0.038), (0.018, -0.052), (0.008, -0.052),
+    ]
+    gu.add_revolved_profile(bm_pd, (0.0, 0.0, 0.0), canopy_prof, segs=24, mat_idx=0)
+    gu.add_cylinder(bm_pd, (0.0, 0.0, -0.495), (0.0, 0.0, -0.048), 0.011, 0.011, segs=14, mat_idx=0)
+    # Turned socket collar + double-walled spun brass Art Deco dome shade (`z_local = -0.660 .. -0.480`)
+    shade_prof = [
+        (0.012, 0.185), (0.044, 0.180), (0.068, 0.140), (0.148, 0.082),
+        (0.198, 0.014), (0.196, 0.000), (0.186, 0.000), (0.142, 0.072),
+        (0.062, 0.130), (0.036, 0.168), (0.012, 0.170),
+    ]
+    gu.add_revolved_profile(bm_pd, (0.0, 0.0, -0.660), shade_prof, segs=28, mat_idx=0)
+    me_pendant = gu.finalize_mesh_data(bm_pd, "Mesh_Brass_Pendant_Light", col_lit, [m["brass_warm"]], smooth_angle_deg=42.0)
+
+    # Separate Opal Glass Globe Bulb (`sc_role="neon"` -> dedicated Roblox Neon material!)
+    bm_pd_bulb = bmesh.new()
+    gu.add_quad_sphere(bm_pd_bulb, (0.0, 0.0, -0.668), (0.080, 0.080, 0.090), segs=20, rings=12, mat_idx=0)
+    me_pendant_bulb = gu.finalize_mesh_data(bm_pd_bulb, "Mesh_Brass_Pendant_Bulb", col_lit, [m["warm_lamp"]], smooth_angle_deg=42.0)
 
     pd_i = 0
     for px in (-3.2, -0.8, 2.65, 5.15, 7.65):
         for py in (-1.35, 1.85):
             pd_i += 1
-            out_objs.append(gu.spawn_instance(f"Interior_Pendant_{pd_i:02d}", me_pendant, col_lit, (px, py, Z_F2_BOT), 0.0, asset_set="int_lighting"))
+            out_objs.append(gu.spawn_instance(f"Interior_Pendant_{pd_i:02d}", me_pendant, col_lit, (px, py, Z_CEILING_INT), 0.0, asset_set="int_lighting"))
+            ob_b = gu.spawn_instance(f"Interior_Pendant_Bulb_{pd_i:02d}", me_pendant_bulb, col_lit, (px, py, Z_CEILING_INT), 0.0, asset_set="neon_bulbs")
+            ob_b["sc_role"] = "neon"
+            ob_b["vf_is_bulb"] = True
+            out_objs.append(ob_b)
 
     return out_objs
 
@@ -1236,7 +1471,7 @@ def build_neighbor_804(col: bpy.types.Collection, m: dict) -> bpy.types.Object:
         gu.add_cylinder(bm, (hx_pull, y_cen + 0.175, Z_F1 + 1.05), (hx_pull, y_cen + 0.175, Z_F1 + 1.32), 0.014, 0.014, segs=12, mat_idx=9)
         gu.add_cylinder(bm, (hx_pull, y_cen + 0.10, Z_F1 + 1.18), (hx_pull, y_cen + 0.18, Z_F1 + 1.18), 0.012, 0.012, segs=10, mat_idx=9)
 
-    # Twin Hexagonal Spanish Wrought-Iron Wall Carriage Lanterns w/ Curved Scroll Brackets & Pyramidal Caps!
+    # Twin Hexagonal Spanish Wrought-Iron Wall Carriage Lantern frames (glowing bulbs separated into `Neighbor_804_Lantern_Bulb_01..02`!)
     for sx in (-12.56, -10.74):
         gu.add_box(bm, (sx, y_cen + 0.02, Z_F1 + 2.02), (0.09, 0.04, 0.24), 10, bevel=0.006)
         gu.add_spline_tube(
@@ -1244,7 +1479,6 @@ def build_neighbor_804(col: bpy.types.Collection, m: dict) -> bpy.types.Object:
             [Vector((sx, y_cen + 0.03, Z_F1 + 1.94)), Vector((sx, y_cen + 0.14, Z_F1 + 1.98)), Vector((sx, y_cen + 0.20, Z_F1 + 2.18))],
             0.013, segs=8, substeps=3, mat_idx=10,
         )
-        gu.add_cylinder(bm, (sx, y_cen + 0.20, Z_F1 + 1.88), (sx, y_cen + 0.20, Z_F1 + 2.15), 0.068, 0.088, segs=6, mat_idx=8)
         gu.add_cylinder(bm, (sx, y_cen + 0.20, Z_F1 + 2.14), (sx, y_cen + 0.20, Z_F1 + 2.26), 0.105, 0.015, segs=6, mat_idx=10)
         gu.add_cylinder(bm, (sx, y_cen + 0.20, Z_F1 + 1.82), (sx, y_cen + 0.20, Z_F1 + 1.89), 0.022, 0.075, segs=6, mat_idx=10)
 
@@ -1323,9 +1557,8 @@ def build_neighbor_820(col: bpy.types.Collection, m: dict) -> bpy.types.Object:
         gu.add_box_bounds(bm, px - 0.039, px + 0.039, y_e + 0.138, y_e + 0.192, Z_F1, Z_F1 + 1.09, 1, bevel=0.006)
         gu.add_cylinder(bm, (px, y_e + 0.138, Z_F1 + 1.09), (px, y_e + 0.192, Z_F1 + 1.09), 0.039, 0.039, segs=12, mat_idx=1)
 
-    # Crisp red 'FDC' plaque + black wrought-iron outdoor wall sconce beside it (Photo 4!)
+    # Crisp red 'FDC' plaque + black wrought-iron outdoor wall sconce housing (bulb separated into `Neighbor_820_Sconce_Bulb_01`!)
     gu.add_uv_mapped_sign_plate(bm, (-17.28, y_e + 0.012, Z_F1 + 1.98), 0.34, 0.34, 0.036, face_dir="+Y", mat_front=4, mat_back=0, uv_layer=uv_layer)
     gu.add_box(bm, (-17.28, y_e + 0.06, Z_F1 + 2.52), (0.11, 0.14, 0.22), 5, bevel=0.008)
-    gu.add_box(bm, (-17.28, y_e + 0.12, Z_F1 + 2.50), (0.07, 0.04, 0.14), 6)
 
     return gu.finalize_part(bm, "Neighbor_820", col, mat_list, smooth_angle_deg=38.0, preserve_existing_uv=True)

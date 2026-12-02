@@ -126,3 +126,10 @@ Looping over objects and translating `ob.data` vertices directly shifts a shared
 ## 14. Non-Destructive Roblox Export Naming (`_src` Suffix Leak)
 Renaming conflicting source objects to `<name>_src` inside `export_roblox()` without restoring them leaves permanent `_src` suffixes across Outliner collections when saving the `.blend`.
 - **Fix:** Wrap export cleanup in `try ... finally` and restore every original source object name after writing `.fbx` / `.glb` / `.luau`.
+
+
+---
+
+## 15. True Ceiling Soffit Datums & Separate `*_Bulb` (`sc_role="neon"`) Light Objects
+Floor slabs with lower drip moldings or architectural soffits drop the visible ceiling plane below `Z_F2_BOT` (e.g., `Z_CEILING_INT = Z_F2_BOT - 0.060`). Mounting pendant canopies or recessed downlights at `Z_F2_BOT` buries them upward inside the ceiling slab. Additionally, merging light bulbs into metal lamp housings prevents Roblox Studio from assigning `Enum.Material.Neon` to bulbs independently of PBR `SurfaceAppearance`.
+- **Fix:** Anchor every ceiling/soffit light strictly flush at `Z_CEILING_INT` (`max_z <= Z_CEILING_INT`, `0.000 m` upward penetration), split EVERY glowing bulb/LED/candle flame into its own separate mesh object (`<Fixture>_Bulb_01`, `sc_role="neon"`, `vf_is_bulb=True`), exclude `sc_role == "neon"` objects from PBR texture baking, and export them with `role="neon"` (`material="Neon"`).

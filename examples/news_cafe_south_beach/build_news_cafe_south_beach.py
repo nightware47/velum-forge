@@ -73,28 +73,32 @@ def build_all(
     meshes.append(build_street_and_nature.build_road_and_curbs(col_street, m))
     meshes.append(build_street_and_nature.build_sidewalks_and_apron(col_street, m))
 
-    # 2. Hero Building Shell, Breeze Blocks, Windows & Awnings (800 Ocean Dr) + Adjacent Neighbors (804 & 820 Ocean Dr)
+    # 2. Hero Building Shell, Modular `<20k` Breeze Blocks, Split Windows/Trims & Awnings (800 Ocean Dr) + Adjacent Neighbors (804 & 820 Ocean Dr)
     meshes.append(build_buildings.build_news_cafe_shell(col_arch, m))
     meshes.extend(build_buildings.build_news_cafe_breeze_blocks(col_arch, m))
-    meshes.append(build_buildings.build_news_cafe_windows(col_arch, m))
+    meshes.extend(build_buildings.build_news_cafe_windows(col_arch, m))
     meshes.append(build_buildings.build_news_cafe_awnings(col_arch, m))
     meshes.append(build_buildings.build_neighbor_804(col_arch, m))
     meshes.append(build_buildings.build_neighbor_820(col_arch, m))
 
+    # 2b. Standalone High-Poly Linked Balcony Lounge Chairs (`Balcony_Furniture` -> dedicated 2K `balcony_chair`) + Exterior Lights & Neon Bulbs!
+    meshes.extend(build_buildings.build_balcony_furniture(col, m))
+    meshes.extend(build_buildings.build_exterior_lighting(col, m))
+
     # 3. Modular Sidewalk Patio Furniture Sets (Dedicated 2K UV Sets & Instanced Prototypes -> 15x-45x Higher Texel Density!)
-    meshes.append(build_street_and_nature.build_patio_umbrellas(col, m))
+    meshes.extend(build_street_and_nature.build_patio_umbrellas(col, m))
     patio_objs, shared_chair_honey = build_street_and_nature.build_patio_furniture(col, m)
     meshes.extend(patio_objs)
     meshes.append(build_street_and_nature.build_street_furniture(col_street, m))
 
-    # 4. Modular News Cafe Interior (7 Dedicated 2K Semantic Sets: Architecture, Bar, Equipment, Gallery Art, Banquettes, Barstools, Dining, Lighting!)
+    # 4. Modular News Cafe Interior (Dedicated 2K Semantic Sets + Separate Neon Bulbs!)
     meshes.extend(build_buildings.build_news_cafe_interior(col, m, chair_mesh=shared_chair_honey))
 
-    # 5. Photorealistic 3D Tropical Botanicals (Feathery Palms, Leafy Shade Trees, Leafy Hedges & Bougainvillea!)
+    # 5. Photorealistic 3D Tropical Botanicals (Feathery Palms, Leafy Shade Trees, Leafy Hedges & Split `<20k` Bougainvillea!)
     ob_tr, ob_frs, ob_frn, tree_bough_tips = build_street_and_nature.build_palms_and_tree_trunks(col_bot, m)
     meshes.extend([ob_tr, ob_frs, ob_frn])
-    ob_tree, ob_hdg, ob_bgv = build_street_and_nature.build_foliage_and_bougainvillea(col_bot, m, tree_bough_tips)
-    meshes.extend([ob_tree, ob_hdg, ob_bgv])
+    ob_tree, ob_hdg, bgv_objs = build_street_and_nature.build_foliage_and_bougainvillea(col_bot, m, tree_bough_tips)
+    meshes.extend([ob_tree, ob_hdg, *bgv_objs])
 
     # 6. Guarantee exact Z = 0.0000 m grounding across all parts (safe with shared instanced mesh datablocks!)
     lo, hi = core.world_bbox(meshes)

@@ -361,16 +361,18 @@ UMBRELLA_SPECS_804 = [
 ]
 
 
-def build_patio_umbrellas(col: bpy.types.Collection, m: dict) -> bpy.types.Object:
-    bm = bmesh.new()
+def build_patio_umbrellas(col: bpy.types.Collection, m: dict) -> list[bpy.types.Object]:
     mat_list = [m["umbrella_green"], m["cast_iron"], m["stainless_steel"], m["umbrella_sage"], m["brass_warm"]]
-
+    bm_nc = bmesh.new()
     for ux, uy, ur, uh in UMBRELLA_SPECS_NC:
-        _add_market_umbrella(bm, ux, uy, radius=ur, height=uh, mat_canopy=0, mat_pole=1, mat_base=2, mat_brass=4)
-    for ux, uy, ur, uh in UMBRELLA_SPECS_804:
-        _add_market_umbrella(bm, ux, uy, radius=ur, height=uh, mat_canopy=3, mat_pole=1, mat_base=2, mat_brass=4)
+        _add_market_umbrella(bm_nc, ux, uy, radius=ur, height=uh, mat_canopy=0, mat_pole=1, mat_base=2, mat_brass=4)
+    ob_nc = gu.finalize_part(bm_nc, "Patio_Umbrellas", col, mat_list, smooth_angle_deg=44.0, asset_set="patio_umbrellas")
 
-    return gu.finalize_part(bm, "Patio_Umbrellas", col, mat_list, smooth_angle_deg=44.0)
+    bm_804 = bmesh.new()
+    for ux, uy, ur, uh in UMBRELLA_SPECS_804:
+        _add_market_umbrella(bm_804, ux, uy, radius=ur, height=uh, mat_canopy=3, mat_pole=1, mat_base=2, mat_brass=4)
+    ob_804 = gu.finalize_part(bm_804, "Neighbor_804_Umbrellas", col, mat_list, smooth_angle_deg=44.0, asset_set="patio_umbrellas")
+    return [ob_nc, ob_804]
 
 
 def _add_parisian_bistro_chair(
@@ -566,7 +568,7 @@ def build_street_furniture(col: bpy.types.Collection, m: dict) -> bpy.types.Obje
         gu.add_spline_tube(bm, arm_ctrl, [0.044, 0.040, 0.036, 0.034], segs=14, substeps=3, mat_idx=2)
         tip_x, tip_y = lx + 2.02 * c, ly + 2.02 * s
         gu.import_cad_to_bmesh(bm, lamp_glb, (tip_x, tip_y, z_base + 7.56), rot_z_rad=yaw, mat_idx=2)
-        gu.add_box(bm, (tip_x + 0.38 * c, tip_y + 0.38 * s, z_base + 7.562), (0.30, 0.16, 0.018), 12, (0.0, 0.0, yaw))
+        # Note: glowing LED luminaire lens separated into `Street_Lamp_Bulb_01..02` (`sc_role="neon"`) for Roblox Neon!
 
     def _add_sign_post_flush(px: float, py: float, z_base: float, top_h: float, rad: float = 0.028) -> None:
         gu.add_cylinder(bm, (px, py, z_base), (px, py, z_base + 0.018), rad * 2.4, rad * 2.1, segs=14, mat_idx=2)
@@ -957,32 +959,35 @@ def build_foliage_and_bougainvillea(
                 mat_choices=[0, 1, 2], stem_anchor=p_base, stem_mat=0, hub_mat=0,
             )
 
-    # 3. `Bougainvillea`: Smooth twisting woody climbing vines bursting w/ REAL 3-bract cupped papery blooms + cream florets + oval leaves!
-    def _add_bougainvillea_spray(p_anchor: Vector, p_bloom: Vector) -> None:
+    # 3. `Bougainvillea_01..03` (Entry, South Corner & North/Archway) — split cleanly `<18k` tris each!
+    bm_bgv1 = bmesh.new()
+    bm_bgv2 = bmesh.new()
+    bm_bgv3 = bmesh.new()
+
+    def _add_bougainvillea_spray(bm_dst: bmesh.types.BMesh, p_anchor: Vector, p_bloom: Vector) -> None:
         mid = p_anchor.lerp(p_bloom, 0.5) + Vector((rng.uniform(-0.05, 0.05), rng.uniform(-0.05, 0.05), -0.02))
-        gu.add_spline_tube(bm_bgv, [p_anchor, mid, p_bloom], [0.014, 0.010, 0.007], segs=6, substeps=2, mat_idx=3)
-        # 2-3 cupped 3-bract magenta flower clusters per spray + 4 dark-green curved oval leaves!
+        gu.add_spline_tube(bm_dst, [p_anchor, mid, p_bloom], [0.014, 0.010, 0.007], segs=6, substeps=2, mat_idx=3)
         for _ in range(3):
             off = Vector((rng.uniform(-0.10, 0.10), rng.uniform(-0.08, 0.10), rng.uniform(-0.08, 0.08)))
             n_d = Vector((rng.uniform(-0.8, 0.8), rng.uniform(0.2, 1.0), rng.uniform(-0.3, 0.8))).normalized()
             gu.add_bougainvillea_cluster(
-                bm_bgv, p_bloom + off, n_d, rng.uniform(0.068, 0.095), rng,
+                bm_dst, p_bloom + off, n_d, rng.uniform(0.068, 0.095), rng,
                 mat_bract=rng.choice([0, 0, 1]), mat_floret=4,
             )
         for _ in range(4):
             l_dir = Vector((rng.uniform(-1, 1), rng.uniform(-0.5, 1.0), rng.uniform(-0.6, 0.6))).normalized()
             up_h = Vector((rng.uniform(-0.4, 0.4), rng.uniform(-0.4, 0.4), 1.0)).normalized()
             gu.add_curved_leaf(
-                bm_bgv, p_bloom, l_dir, up_h, rng.uniform(0.09, 0.13), rng.uniform(0.06, 0.09),
+                bm_dst, p_bloom, l_dir, up_h, rng.uniform(0.09, 0.13), rng.uniform(0.06, 0.09),
                 droop=0.02, thickness=0.005, n_segs=2, shape="ovate", mat_idx=2,
             )
 
     vine_columns = [
-        (3.88, NC_Y_BALC - 0.10, 0.94, 3.04, 36),
-        (9.05, NC_Y_BALC - 0.10, 0.65, 3.06, 32),
-        (-4.95, NC_Y_BALC - 0.10, 0.65, 3.06, 24),
+        (3.88, NC_Y_BALC - 0.10, 0.94, 3.04, 36, bm_bgv1),
+        (9.05, NC_Y_BALC - 0.10, 0.65, 3.06, 32, bm_bgv2),
+        (-4.95, NC_Y_BALC - 0.10, 0.65, 3.06, 24, bm_bgv3),
     ]
-    for vx, vy, z0, z1, n_sp in vine_columns:
+    for vx, vy, z0, z1, n_sp, bm_dst in vine_columns:
         pts_v = [
             Vector((
                 vx + 0.07 * math.sin((k / 8.0) * 7.5),
@@ -991,27 +996,30 @@ def build_foliage_and_bougainvillea(
             ))
             for k in range(10)
         ]
-        gu.add_spline_tube(bm_bgv, pts_v, [0.036 * (1.0 - 0.45 * (k / 9.0)) for k in range(10)], segs=10, substeps=2, mat_idx=3)
+        gu.add_spline_tube(bm_dst, pts_v, [0.036 * (1.0 - 0.45 * (k / 9.0)) for k in range(10)], segs=10, substeps=2, mat_idx=3)
         for k in range(n_sp):
             t = k / max(n_sp - 1, 1)
             bz = Z_SW + z0 + (z1 - z0) * t
             spread = 0.40 if t > 0.58 else 0.24
             bx = vx + rng.uniform(-spread, spread)
             by = vy + rng.uniform(-0.12, 0.24)
-            _add_bougainvillea_spray(Vector((vx, vy, bz - 0.04)), Vector((bx, by, bz)))
+            _add_bougainvillea_spray(bm_dst, Vector((vx, vy, bz - 0.04)), Vector((bx, by, bz)))
 
     p_a = Vector((1.76, NC_Y_BALC + 0.06, Z_SW + 3.04))
     p_b = Vector((3.88, NC_Y_BALC - 0.08, Z_SW + 3.04))
-    gu.add_spline_tube(bm_bgv, [Vector((1.76, NC_Y_BALC - 0.06, Z_SW + 3.68)), p_a, p_a.lerp(p_b, 0.5) + Vector((0, 0.06, -0.04)), p_b], 0.026, segs=8, substeps=2, mat_idx=3)
+    gu.add_spline_tube(bm_bgv3, [Vector((1.76, NC_Y_BALC - 0.06, Z_SW + 3.68)), p_a, p_a.lerp(p_b, 0.5) + Vector((0, 0.06, -0.04)), p_b], 0.026, segs=8, substeps=2, mat_idx=3)
     for k in range(26):
         t = k / 25.0
         gx = 1.74 + t * 2.12
         z_cap = 3.20 if gx < 2.32 else 2.94
         gz = Z_SW + z_cap - 0.14 + rng.uniform(-0.16, 0.12)
         gy = (NC_Y_BALC + 0.12 if gx < 2.32 else NC_Y_BALC - 0.06) + rng.uniform(-0.12, 0.20)
-        _add_bougainvillea_spray(p_a.lerp(p_b, t), Vector((gx, gy, gz)))
+        _add_bougainvillea_spray(bm_bgv3, p_a.lerp(p_b, t), Vector((gx, gy, gz)))
 
+    bm_bgv.free()
     ob_tree = gu.finalize_part(bm_tree, "Foliage_Trees", col, mat_tree, smooth_angle_deg=52.0)
     ob_hdg = gu.finalize_part(bm_hdg, "Hedges_Shrubs", col, mat_hdg, smooth_angle_deg=52.0)
-    ob_bgv = gu.finalize_part(bm_bgv, "Bougainvillea", col, mat_bgv, smooth_angle_deg=52.0)
-    return ob_tree, ob_hdg, ob_bgv
+    ob_bgv1 = gu.finalize_part(bm_bgv1, "Bougainvillea_01", col, mat_bgv, smooth_angle_deg=52.0, asset_set="nature")
+    ob_bgv2 = gu.finalize_part(bm_bgv2, "Bougainvillea_02", col, mat_bgv, smooth_angle_deg=52.0, asset_set="nature")
+    ob_bgv3 = gu.finalize_part(bm_bgv3, "Bougainvillea_03", col, mat_bgv, smooth_angle_deg=52.0, asset_set="nature")
+    return ob_tree, ob_hdg, [ob_bgv1, ob_bgv2, ob_bgv3]
