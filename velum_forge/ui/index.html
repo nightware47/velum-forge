@@ -73,7 +73,7 @@
       font-size: 12px; color: var(--muted); line-height: 1.5;
     }
 
-    main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    main { flex: 1; min-inline-size: 0; display: flex; flex-direction: column; overflow: hidden; }
     header {
       height: 64px; padding: 0 28px; border-bottom: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between;
@@ -106,13 +106,14 @@
       border-color: rgba(74, 222, 128, 0.55); color: #fff;
     }
 
-    .view { display: none; flex: 1; overflow-y: auto; padding: 24px 28px; }
+    .view { display: none; flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: 24px 28px; }
     .view.active { display: block; }
 
     /* Generator Wizard Grid */
     .gen-grid {
-      display: grid; grid-template-columns: 1.04fr 0.96fr; gap: 22px; align-items: start;
+      display: grid; grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr); gap: 22px; align-items: start;
     }
+    .gen-grid > * { min-inline-size: 0; }
     .step-card {
       background: var(--bg-card); border: 1px solid var(--border);
       border-radius: 16px; padding: 20px 22px; margin-bottom: 18px;
@@ -182,7 +183,7 @@
       background: #09101f; border: 1px solid var(--border); border-radius: 10px;
       padding: 7px; position: relative;
     }
-    .ref-card img { width: 100%; height: 90px; object-fit: contain; border-radius: 6px; background: #050811; }
+    .ref-card img { display: block; width: 100%; max-inline-size: 100%; height: 90px; object-fit: contain; border-radius: 6px; background: #050811; }
     .ref-card select {
       width: 100%; margin-top: 5px; padding: 4px 6px; font-size: 11px;
       background: #111c33; color: #fff; border: 1px solid var(--border); border-radius: 6px;
@@ -200,8 +201,8 @@
     }
 
     /* Showroom Split */
-    .studio-split { display: grid; grid-template-columns: 315px 1fr; gap: 22px; align-items: start; }
-    .asset-list { display: flex; flex-direction: column; gap: 10px; }
+    .studio-split { display: grid; grid-template-columns: 315px minmax(0, 1fr); gap: 22px; align-items: start; }
+    .asset-list { display: flex; flex-direction: column; gap: 10px; min-inline-size: 0; }
     .asset-item {
       padding: 13px 14px; border-radius: 12px; background: var(--bg-card);
       border: 1px solid var(--border); cursor: pointer; transition: all 0.15s ease;
@@ -223,21 +224,28 @@
     .pill.err { color: #f87171; border-color: rgba(239, 68, 68, 0.48); }
     .pill.cyan { color: var(--cyan); border-color: rgba(34, 211, 238, 0.38); }
 
-    .detail-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px; padding: 22px; }
+    .detail-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px; padding: 22px; min-inline-size: 0; max-inline-size: 100%; }
     .detail-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
     .hero-stage {
-      width: 100%; aspect-ratio: 16 / 9; background: #0a101f;
-      border-radius: 12px; border: 1px solid var(--border); overflow: hidden;
-      display: grid; place-items: center; margin-bottom: 14px;
+      position: relative;
+      inline-size: 100%; aspect-ratio: 16 / 9; max-block-size: min(60dvh, 560px); background: #0a101f;
+      border-radius: 12px; border: 1px solid var(--border); overflow: clip;
+      display: flex; align-items: center; justify-content: center; margin-bottom: 14px;
     }
-    .hero-stage img { width: 100%; height: 100%; object-fit: contain; }
-    .thumb-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 16px; }
+    .hero-stage img {
+      position: absolute; inset: 0; display: block;
+      inline-size: 100%; block-size: 100%; object-fit: contain; padding: 4px;
+    }
+    .thumb-strip {
+      display: flex; gap: 10px; overflow-x: auto; max-inline-size: 100%; min-inline-size: 0;
+      padding-bottom: 8px; margin-bottom: 16px; overscroll-behavior-x: contain;
+    }
     .thumb {
-      width: 124px; height: 76px; border-radius: 8px; overflow: hidden;
+      width: 124px; height: 76px; border-radius: 8px; overflow: clip;
       border: 2px solid transparent; cursor: pointer; flex-shrink: 0; background: #0b1324; position: relative;
     }
     .thumb.active { border-color: var(--cyan); }
-    .thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
     .thumb span {
       position: absolute; bottom: 0; left: 0; right: 0;
       background: rgba(7, 11, 20, 0.86); font-size: 10px; padding: 2px 5px;
