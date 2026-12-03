@@ -1662,8 +1662,12 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
             "def reset_scene_with_project_layout(",
             "def scale_scene_uniform(",
             "def migrate_blend_to_project_layout(",
+            "def import_glb_meters(",
         ):
             self.assertIn(sym, core_src, msg=f"vflib/core.py missing {sym!r}")
+
+        cad_src = (REPO_ROOT / "engine" / "cad" / "cad_bridge.py").read_text(encoding="utf-8")
+        self.assertIn("unit_settings.scale_length = 1.0", cad_src, msg="cad_bridge.import_cad_glb must neutralize scale_length=0.1")
 
         export_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "export.py").read_text(encoding="utf-8")
         self.assertIn("core.get_scene_scale", export_src, msg="export.py must respect vf_scene_scale")

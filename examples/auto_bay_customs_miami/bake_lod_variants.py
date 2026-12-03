@@ -1110,11 +1110,16 @@ def main() -> int:
         f"generate_lods={gen_lods}"
     )
 
+    shared_non_color_cache: dict[str, dict[str, str]] = {}
+    classic_blend = os.path.join(VAR_DIR, "auto_bay_miami_classic_cyan.blend")
+    packed_proc_blend = os.path.join(VAR_DIR, "_classic_procedural_packed.blend")
+
+    # Build master scene ONCE (loads Project Americas workspace layout) BEFORE binding `sc` & Cycles GPU!
+    core.log("=== Building Master Scene & Packing Dedicated 2K PBR Atlases ===")
+    col, meshes = builder.build_all(clear_scene=True, palette_override={})
     sc = bpy.context.scene
     backend = bake.enable_cycles_gpu(sc)
     core.log(f"[Stage5-6] Cycles GPU backend active: {backend}")
-
-    shared_non_color_cache: dict[str, dict[str, str]] = {}
     report: dict = {
         "backend": backend,
         "generate_variants": gen_variants,
@@ -1124,12 +1129,6 @@ def main() -> int:
         "lods": {},
         "roblox": {},
     }
-    classic_blend = os.path.join(VAR_DIR, "auto_bay_miami_classic_cyan.blend")
-    packed_proc_blend = os.path.join(VAR_DIR, "_classic_procedural_packed.blend")
-
-    # Build master scene ONCE and pack all dedicated 2K PBR atlases ONCE
-    core.log("=== Building Master Scene & Packing Dedicated 2K PBR Atlases ===")
-    col, meshes = builder.build_all(clear_scene=True, palette_override={})
     armatures = [o for o in col.all_objects if o.type == "ARMATURE"]
     atlas_groups = _resolve_atlas_groups(meshes)
     core.log(f"[Atlas] Resolved {len(atlas_groups)} dedicated 2K texture sets across {len(meshes)} meshes + {len(armatures)} armatures!")

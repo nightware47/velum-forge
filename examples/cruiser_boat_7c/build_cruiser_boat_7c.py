@@ -527,7 +527,7 @@ def import_cad_glb(
         raise FileNotFoundError(f"Missing CAD GLB: {glb_path}. Run build_hardware_cad.py first.")
 
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=glb_path)
+    core.import_glb_meters(glb_path)
     imported = [o for o in bpy.data.objects if o not in before]
     mesh_obs = [o for o in imported if o.type == "MESH"]
     non_mesh = [o for o in imported if o.type != "MESH"]

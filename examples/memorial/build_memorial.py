@@ -1044,7 +1044,7 @@ def build_bronze_plaque(col: bpy.types.Collection, mlib: dict[str, bpy.types.Mat
         )
 
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=cad_glb)
+    core.import_glb_meters(cad_glb)
     imported = [o for o in bpy.data.objects if o not in before]
     mesh_obs = [o for o in imported if o.type == "MESH"]
     if not mesh_obs:

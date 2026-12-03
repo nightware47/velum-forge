@@ -72,7 +72,13 @@ def _import_asset(path: str) -> None:
     ext = os.path.splitext(path)[1].lower()
     if ext in (".glb", ".gltf"):
         _clear_default_scene()
-        bpy.ops.import_scene.gltf(filepath=path)
+        _sc = bpy.context.scene
+        _prev_sl = float(_sc.unit_settings.scale_length)
+        _sc.unit_settings.scale_length = 1.0
+        try:
+            bpy.ops.import_scene.gltf(filepath=path)
+        finally:
+            _sc.unit_settings.scale_length = _prev_sl
     elif ext == ".fbx":
         _clear_default_scene()
         bpy.ops.import_scene.fbx(filepath=path)

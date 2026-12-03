@@ -25,14 +25,6 @@
           "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_signage_ORM.png",
           "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_signage_Color.png"
         },
-        "street": {
-          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_Normal.png",
-          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_Roughness.png",
-          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_Metalness.png",
-          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_AO.png",
-          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_ORM.png",
-          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_Color.png"
-        },
         "bay_doors": {
           "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_bay_doors_Normal.png",
           "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_bay_doors_Roughness.png",
@@ -64,38 +56,6 @@
           "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_lighting_AO.png",
           "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_lighting_ORM.png",
           "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_lighting_Color.png"
-        },
-        "breeze_wall": {
-          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_breeze_wall_Normal.png",
-          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_breeze_wall_Roughness.png",
-          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_breeze_wall_Metalness.png",
-          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_breeze_wall_AO.png",
-          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_breeze_wall_ORM.png",
-          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_breeze_wall_Color.png"
-        },
-        "patio_umbrellas": {
-          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_umbrellas_Normal.png",
-          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_umbrellas_Roughness.png",
-          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_umbrellas_Metalness.png",
-          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_umbrellas_AO.png",
-          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_umbrellas_ORM.png",
-          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_umbrellas_Color.png"
-        },
-        "street_hardware": {
-          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_hardware_Normal.png",
-          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_hardware_Roughness.png",
-          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_hardware_Metalness.png",
-          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_hardware_AO.png",
-          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_hardware_ORM.png",
-          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_street_hardware_Color.png"
-        },
-        "nature": {
-          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_nature_Normal.png",
-          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_nature_Roughness.png",
-          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_nature_Metalness.png",
-          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_nature_AO.png",
-          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_nature_ORM.png",
-          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_nature_Color.png"
         },
         "shop_lift": {
           "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_shop_lift_Normal.png",
@@ -185,22 +145,6 @@
           "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_barstool_ORM.png",
           "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_barstool_Color.png"
         },
-        "patio_table": {
-          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_table_Normal.png",
-          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_table_Roughness.png",
-          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_table_Metalness.png",
-          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_table_AO.png",
-          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_table_ORM.png",
-          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_table_Color.png"
-        },
-        "patio_chair": {
-          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_chair_Normal.png",
-          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_chair_Roughness.png",
-          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_chair_Metalness.png",
-          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_chair_AO.png",
-          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_chair_ORM.png",
-          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_patio_chair_Color.png"
-        },
         "showroom_pedestals": {
           "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_showroom_pedestals_Normal.png",
           "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\auto_bay_customs_miami\\textures\\T_AutoBay_miami_classic_cyan_showroom_pedestals_Roughness.png",
@@ -222,8 +166,8 @@
   },
   "lods": {
     "LOD0": {
-      "tris": 1151116,
-      "parts": 121,
+      "tris": 482928,
+      "parts": 89,
       "screen_size": 1.0,
       "glb": "lods/auto_bay_customs_miami_LOD0.glb"
     }
@@ -233,9 +177,9 @@
     "glb": "roblox/AutoBayCustomsMiami.glb",
     "manifest": "roblox/AutoBayCustomsMiami.manifest.json",
     "setup_luau": "roblox/AutoBayCustomsMiami.studio_setup.luau",
-    "total_tris": 1151116,
-    "parts": 88,
-    "sockets": 10,
+    "total_tris": 482928,
+    "parts": 68,
+    "sockets": 9,
     "hinges": 4,
     "bay_doors": 3
   }

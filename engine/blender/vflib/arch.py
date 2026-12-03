@@ -4451,9 +4451,10 @@ def add_rooftop_hvac_bmesh(
     b_segs = max(1, int(tier.bevel_segs))
     is_low = cyl_segs <= 8
     is_std = cyl_segs <= 16
-    guard_major = 10 if is_low else min(20, cyl_segs)
-    guard_minor = 6
+    guard_major = 10 if is_low else (12 if is_std else min(20, cyl_segs))
+    guard_minor = 5 if (is_low or is_std) else 6
     motor_segs = 8 if is_low else min(20, cyl_segs)
+    detail_b_segs = 1 if (is_low or is_std) else b_segs
 
     L = max(0.70, float(width))
     W = max(0.62, float(depth))
@@ -4493,7 +4494,7 @@ def add_rooftop_hvac_bmesh(
     #    so cabinet island density stays well-balanced with fan shrouds & hubs (`intra_mesh_spread < 10x` across all tiers!)
     cab_z0 = curb_h - 0.004
     cab_h = max(0.08, h_well_floor - cab_z0)
-    cab_segs = (4, 3, 2) if is_low else ((8, 5, 4) if is_std else (10, 7, 5))
+    cab_segs = (4, 3, 2) if is_low else ((6, 4, 3) if is_std else (10, 7, 5))
     quadflow.add_quad_grid_box(
         bm_loc,
         (0.0, 0.0, cab_z0 + 0.5 * cab_h),
@@ -4600,7 +4601,7 @@ def add_rooftop_hvac_bmesh(
                 -0.0035, 0.0035,
                 mat_idx=mat_blade,
                 bevel=0.0015,
-                bevel_segments=b_segs,
+                bevel_segments=detail_b_segs,
             )
             xf_bl = (
                 Matrix.Translation((fx, 0.0, z_blade))
@@ -4648,7 +4649,7 @@ def add_rooftop_hvac_bmesh(
                 bm_loc, lx - 0.018, lx + 0.018,
                 y_wall + (-0.006 if sy > 0 else -0.022), y_wall + (0.022 if sy > 0 else 0.006),
                 louver_z0 - 0.016, louver_z1 + 0.016, mat_idx=mat_dark,
-                bevel=0.002, bevel_segments=b_segs,
+                bevel=0.002, bevel_segments=detail_b_segs,
             )
         for li in range(n_louvers):
             lz = louver_z0 + ((li + 0.5) / n_louvers) * (louver_z1 - louver_z0)
@@ -4659,7 +4660,7 @@ def add_rooftop_hvac_bmesh(
                 mat_idx=mat_dark,
                 rot_euler=(sy * math.radians(28.0), 0.0, 0.0),
                 bevel=0.0015,
-                bevel_segments=b_segs,
+                bevel_segments=detail_b_segs,
             )
 
     # Service access panel + electrical disconnect box on -X end wall (inset 2% W from panel +Y edge -> 0 coplanar ZF!)

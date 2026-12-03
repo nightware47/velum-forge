@@ -1451,7 +1451,13 @@ def import_cad_to_bmesh(
 ) -> list[bmesh.types.BMFace]:
     """Import a `cad_bridge.py` 1:1m watertight GLB directly into `bm` with optional local-coord material zoning."""
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=glb_path)
+    _sc_imp = bpy.context.scene
+    _prev_sl = float(_sc_imp.unit_settings.scale_length)
+    _sc_imp.unit_settings.scale_length = 1.0
+    try:
+        bpy.ops.import_scene.gltf(filepath=glb_path)
+    finally:
+        _sc_imp.unit_settings.scale_length = _prev_sl
     new_obs = [o for o in bpy.data.objects if o not in before]
     xf_world = (
         Matrix.Translation(Vector(location))

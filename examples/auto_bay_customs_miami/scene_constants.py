@@ -27,7 +27,7 @@ for _p in (ENGINE_BLENDER, ENGINE_CAD):
         sys.path.insert(0, _p)
 
 import cad_bridge  # noqa: E402
-from vflib import arch, detail, quadflow as qf  # noqa: E402
+from vflib import arch, core, detail, quadflow as qf  # noqa: E402
 
 CAD_DIR = os.path.join(THIS_DIR, "cad")
 TEX_SRC_DIR = os.path.join(THIS_DIR, "textures_src")
@@ -299,7 +299,7 @@ def import_cad_into_bmesh(
         raise FileNotFoundError(f"CAD GLB missing: {glb_path}")
 
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=glb_path)
+    core.import_glb_meters(glb_path)
     new_obs = [o for o in bpy.data.objects if o not in before]
 
     rot_m = (
@@ -365,7 +365,7 @@ def build_cad_mesh(
         raise FileNotFoundError(f"CAD GLB missing: {glb_path}")
 
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=glb_path)
+    core.import_glb_meters(glb_path)
     bpy.context.view_layer.update()
     new_obs = [o for o in bpy.data.objects if o not in before]
 

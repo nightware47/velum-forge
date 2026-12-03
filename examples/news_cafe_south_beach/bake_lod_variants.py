@@ -1212,18 +1212,17 @@ def main() -> int:
     for d in (TEX_DIR, VAR_DIR, LOD_DIR, RBX_DIR, RENDERS_DIR):
         os.makedirs(d, exist_ok=True)
 
-    sc = bpy.context.scene
-    backend = bake.enable_cycles_gpu(sc)
-    core.log(f"[Stage5-6] Cycles GPU backend active: {backend}")
-
     shared_non_color_cache: dict[str, dict[str, str]] = {}
-    report: dict = {"backend": backend, "variants": {}, "lods": {}, "roblox": {}}
     classic_blend = os.path.join(VAR_DIR, "news_cafe_classic_ocean_dr.blend")
     packed_proc_blend = os.path.join(VAR_DIR, "_classic_procedural_packed.blend")
 
-    # Build classic_ocean_dr ONCE and pack ALL 19 semantic 2K atlases ONCE -> 100% BIT-IDENTICAL UVs across all 4 variants!
+    # Build classic_ocean_dr ONCE (loads Project Americas layout) BEFORE binding `sc` & Cycles GPU!
     core.log("=== Building Master Modular Scene & Packing All 19 Dedicated 2K PBR Atlases ===")
     col, meshes = builder.build_all(clear_scene=True, palette_override={})
+    sc = bpy.context.scene
+    backend = bake.enable_cycles_gpu(sc)
+    core.log(f"[Stage5-6] Cycles GPU backend active: {backend}")
+    report: dict = {"backend": backend, "variants": {}, "lods": {}, "roblox": {}}
     atlas_groups = _resolve_atlas_groups(meshes)
     core.log(f"[Atlas] Resolved {len(atlas_groups)} dedicated 2K texture sets across {len(meshes)} objects!")
     for aname, grp_objs in atlas_groups.items():

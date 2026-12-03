@@ -919,7 +919,13 @@ def import_cad_glb(
             pass
 
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=str(p))
+    _sc = bpy.context.scene
+    _prev_sl = float(_sc.unit_settings.scale_length)
+    _sc.unit_settings.scale_length = 1.0
+    try:
+        bpy.ops.import_scene.gltf(filepath=str(p))
+    finally:
+        _sc.unit_settings.scale_length = _prev_sl
     bpy.context.view_layer.update()
     imported = [o for o in bpy.data.objects if o not in before]
     mesh_obs = [o for o in imported if o.type == "MESH" and o.data is not None]

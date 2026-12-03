@@ -457,7 +457,7 @@ def import_cad_part(
 ) -> bpy.types.Object:
     path = os.path.join(CAD_DIR, filename)
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=path)
+    core.import_glb_meters(path)
     imported = [o for o in bpy.data.objects if o not in before]
     meshes = [o for o in imported if o.type == "MESH"]
     for o in imported:

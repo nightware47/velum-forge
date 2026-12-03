@@ -264,6 +264,17 @@ def get_scene_scale(scene=None) -> float:
         return 1.0
 
 
+def import_glb_meters(filepath: str, **kwargs):
+    """Import a 1:1m glTF/GLB at exact meter Blender Units regardless of `scene.unit_settings.scale_length`."""
+    sc = bpy.context.scene
+    prev_sl = float(sc.unit_settings.scale_length)
+    sc.unit_settings.scale_length = 1.0
+    try:
+        return bpy.ops.import_scene.gltf(filepath=str(filepath), **kwargs)
+    finally:
+        sc.unit_settings.scale_length = prev_sl
+
+
 def reset_scene_with_project_layout(*, clear_objects=True, scene_scale=1.0, template_path=None):
     """Reset the Blender scene to the Project Americas 11-workspace layout + `0.1/cm` units."""
     ensure_object_mode()
