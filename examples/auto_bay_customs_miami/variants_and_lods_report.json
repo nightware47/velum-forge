@@ -222,8 +222,8 @@
   },
   "lods": {
     "LOD0": {
-      "tris": 1149476,
-      "parts": 113,
+      "tris": 1150934,
+      "parts": 115,
       "screen_size": 1.0,
       "glb": "lods/auto_bay_customs_miami_LOD0.glb"
     }
@@ -233,8 +233,8 @@
     "glb": "roblox/AutoBayCustomsMiami.glb",
     "manifest": "roblox/AutoBayCustomsMiami.manifest.json",
     "setup_luau": "roblox/AutoBayCustomsMiami.studio_setup.luau",
-    "total_tris": 1149476,
-    "parts": 80,
+    "total_tris": 1150934,
+    "parts": 82,
     "sockets": 10,
     "hinges": 4,
     "bay_doors": 3

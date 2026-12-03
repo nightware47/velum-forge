@@ -721,7 +721,7 @@ THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if "{bl_engine}" not in sys.path:
     sys.path.insert(0, "{bl_engine}")
 
-from vflib import core, gameready, integrity, mats, quadflow, refs  # noqa: E402
+from vflib import arch, core, detail, doors, gameready, integrity, mats, quadflow, refs  # noqa: E402
 
 # Opt-in site feature defaults (from asset_spec.json) & multi-datum elevation constants (meters, +Y forward, +Z up)
 INCLUDE_BOTANICS = {bot_on}
@@ -760,9 +760,12 @@ def build_all(
 ):
     if clear_scene:
         clear_scene_and_setup_units()
+    tier = detail.resolve_detail_tier(DETAIL_TIER)
     z_sw = 0.152 if include_roads else 0.000
     z_floor_int = z_sw + 0.025
     z_ceiling_int = z_sw + H_EXT * 0.62
+    z_parapet = z_sw + H_EXT
+    wall_t = 0.300
 
     root_col = core.fresh_collection(collection_name)
     col_arch = quadflow.sub_collection("Architecture_Shell", root_col)
@@ -773,6 +776,10 @@ def build_all(
 
     ov = mat_override or {{}}
     m_stucco = ov.get("Facade") or mats.pbr("{pascal}_Facade", color="{c_belly}", roughness=0.72, metallic=0.0)
+    m_trim = ov.get("Trim") or mats.pbr("{pascal}_Trim", color="#E7DFD3", roughness=0.64, metallic=0.0)
+    m_plinth = ov.get("Plinth") or mats.pbr("{pascal}_Plinth", color="#8B857C", roughness=0.78, metallic=0.0)
+    m_metal = ov.get("Metal") or mats.pbr("{pascal}_MetalFrame", color="{c_accent}", roughness=0.32, metallic=0.82)
+    m_glass = ov.get("Glass") or mats.pbr("{pascal}_Glass", color="#CFE4F2", roughness=0.06, metallic=0.05)
     m_sw = ov.get("Sidewalk") or mats.pbr("{pascal}_Sidewalk", color="#C4B6AA", roughness=0.84, metallic=0.0)
     m_awn = ov.get("Awning") or mats.pbr("{pascal}_Awning", color="{c_primary}", roughness=0.86, metallic=0.0)
     if m_awn.node_tree is not None:
@@ -798,39 +805,120 @@ def build_all(
         sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
         meshes.append(sw_ob)
 
+    # 1B. Monolithic Welded Architectural Shell (`Footprint2D` + `WallShellBuilder` with Real Front Door & Storefront Windows)
+    z_base = (z_sw - 0.010) if include_roads else 0.000
+    x0, x1 = -0.45 * W_EXT, 0.45 * W_EXT
+    y0, y1 = -0.48 * D_EXT, 0.0
+    fp = arch.Footprint2D.from_corners(
+        [(x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0)],
+        closed=True,
+        detail_tier=tier,
+        wall_ids=["rear", "east", "front", "west"],
+    )
+    ws = arch.WallShellBuilder(
+        fp,
+        wall_t=wall_t,
+        z_bot=z_base,
+        z_top=z_parapet,
+        mat_ext=0,
+        mat_int=0,
+        mat_reveal=1,
+        mat_top=0,
+        mat_bot=0,
+    )
+    l_front = x1 - x0
+    door_double = l_front >= 7.2
+    door_w = 1.70 if door_double else 1.04
+    door_h = min(2.25, max(1.95, z_ceiling_int - z_floor_int - 0.35))
+    s_d0 = 0.5 * (l_front - door_w)
+    s_d1 = 0.5 * (l_front + door_w)
+    op_entry = ws.add_opening("front", s_d0, s_d1, z_floor_int, z_floor_int + door_h, kind="door", name="Front_Entry_Door")
+
+    win_z0 = z_floor_int + 0.55
+    win_z1 = min(z_floor_int + 2.45, z_ceiling_int - 0.25)
+    win_ops = []
+    if s_d0 >= 1.65:
+        win_ops.append(("Front_Storefront_Window_E", ws.add_opening("front", 0.55, s_d0 - 0.35, win_z0, win_z1, kind="window", name="Front_Storefront_Window_E")))
+    if (l_front - s_d1) >= 1.65:
+        win_ops.append(("Front_Storefront_Window_W", ws.add_opening("front", s_d1 + 0.35, l_front - 0.55, win_z0, win_z1, kind="window", name="Front_Storefront_Window_W")))
+
     bm_sh = bmesh.new()
-    z_base = (z_sw - 0.002) if include_roads else 0.000
-    quadflow.add_box_bounds(bm_sh, -0.45 * W_EXT, 0.45 * W_EXT, -0.48 * D_EXT, 0.0, z_base, z_floor_int, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -0.45 * W_EXT, 0.45 * W_EXT, -0.48 * D_EXT, -0.42 * D_EXT, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -0.45 * W_EXT, -0.41 * W_EXT, -0.417 * D_EXT, 0.0, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, 0.41 * W_EXT, 0.45 * W_EXT, -0.417 * D_EXT, 0.0, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -0.452 * W_EXT, 0.452 * W_EXT, -0.482 * D_EXT, 0.002, z_ceiling_int, z_sw + H_EXT, mat_idx=0)
-    sh_ob = quadflow.finalize_part(bm_sh, "Building_Facade_Shell", col_arch, mats=[m_stucco], smooth=False, asset_set="facade")
+    ws.build(bm_sh)
+    fp.extrude_slab(bm_sh, z_base + 0.004, z_floor_int, inset=wall_t - 0.04, mat_top=1, mat_bot=1, mat_side=1)
+    fp.extrude_slab(bm_sh, z_ceiling_int, z_ceiling_int + 0.28, inset=wall_t - 0.04, mat_top=1, mat_bot=1, mat_side=1)
+    sh_ob = quadflow.finalize_part(
+        bm_sh, "Building_Facade_Shell", col_arch, mats=[m_stucco, m_trim],
+        smooth=True, sharp_angle=35.0, triangulate=False, asset_set="facade",
+    )
+    arch.finalize_hard_surface(sh_ob, bevel_width=0.0, sharp_angle_deg=35.0, detail_tier=tier, triangulate=False, triangulate_ngons_only=True)
+    sh_ob["vf_arch_role"] = "wall_shell"
+    sh_ob["vf_detail_class"] = "arch_shell"
+
+    # Usable hinged front entry door, gap-free storefront windows, grounded base plinth & parapet coping
+    door_res = doors.build_hinged_door_assembly(
+        col_arch,
+        op_entry,
+        "Front_Entry_Door",
+        style="glazed",
+        double=door_double,
+        swing_dir=1,
+        mats={{"frame": m_metal, "leaf": m_metal, "glass": m_glass, "hardware": m_brass}},
+        detail_tier=tier,
+        animate=True,
+        asset_set="facade",
+    )
+    win_obs = []
+    for w_name, w_op in win_ops:
+        w_cols = max(1, int(round(w_op.width / 1.35)))
+        win_obs.append(
+            arch.add_window_assembly(
+                col_arch, w_op, w_name,
+                mats=[m_metal, m_glass], mullion_cols=w_cols, detail_tier=tier, asset_set="facade",
+            )
+        )
+    plinth_ob = arch.add_plinth(
+        col_arch, ws, "Base_Plinth",
+        ground_z=z_sw, height=0.34, projection=0.055, embed_wall=0.020,
+        embed_below=(0.010 if include_roads else 0.0), mat=m_plinth, margin=0.028, asset_set="facade",
+    )
+    coping_ob, _cop_info = arch.build_parapet_coping(
+        col_arch, ws, "Parapet_Coping", mat=m_metal, asset_set="facade",
+    )
 
     bm_awn = bmesh.new()
-    quadflow.add_box(bm_awn, (0.0, 0.78, z_sw + H_EXT * 0.54), (0.86 * W_EXT, 1.65, 0.08), mat_idx=0, rot_euler=(math.radians(-14.0), 0.0, 0.0))
+    z_awn = max(win_z1 + 0.34, z_sw + H_EXT * 0.56)
+    quadflow.add_box_bounds(bm_awn, -0.43 * W_EXT - 0.03, 0.43 * W_EXT + 0.03, -0.04, 0.06, z_awn + 0.10, z_awn + 0.24, mat_idx=0, bevel=0.006)
+    quadflow.add_box(bm_awn, (0.0, 0.78, z_awn), (0.86 * W_EXT, 1.65, 0.08), mat_idx=0, rot_euler=(math.radians(-14.0), 0.0, 0.0))
     awn_ob = quadflow.finalize_part(bm_awn, "Storefront_Awning", col_arch, mats=[m_awn], smooth=False, asset_set="awnings")
+    awn_ob["vf_detail_class"] = "arch_shell"
 
     # 2. 3D Interior Bar Counter, Speed Footrail & 45-deg Mitered Art Frame facing +Y
+    y_rear_in = y0 + wall_t
     bm_bar = bmesh.new()
-    quadflow.add_quad_grid_box(bm_bar, (0.0, -0.24 * D_EXT, z_floor_int + 0.52 + 0.0016), (0.48 * W_EXT, 0.68, 1.04), segs=(4, 2, 2), radius=0.015, mat_idx=0)
-    quadflow.add_torus_ring(bm_bar, (0.0, -0.24 * D_EXT + 0.46, z_floor_int + 0.18), 0.18, 0.016, major_segs=24, minor_segs=10, axis=(0, 1, 0), mat_idx=1)
-    quadflow.add_spline_tube(bm_bar, [(-0.22 * W_EXT, -0.24 * D_EXT + 0.46, z_floor_int + 0.18), (0.22 * W_EXT, -0.24 * D_EXT + 0.46, z_floor_int + 0.18)], 0.018, segs=16, mat_idx=1)
-    bar_ob = quadflow.finalize_part(bm_bar, "Interior_Bar_Counter", col_int, mats=[m_wood, m_brass], asset_set="interior_bar")
+    bar_y = -0.20 * D_EXT
+    bar_w = 0.48 * W_EXT
+    quadflow.add_quad_grid_box(bm_bar, (0.0, bar_y, z_floor_int + 0.50 + 0.0016), (bar_w, 0.64, 1.00), segs=(12, 4, 4), radius=0.016, mat_idx=0)
+    quadflow.add_quad_grid_box(bm_bar, (0.0, bar_y + 0.03, z_floor_int + 1.016), (bar_w + 0.12, 0.78, 0.052), segs=(12, 4, 2), radius=0.012, mat_idx=0)
+    for sx_b in (-0.36 * bar_w, 0.0, 0.36 * bar_w):
+        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.44, z_floor_int + 0.002), (sx_b, bar_y + 0.44, z_floor_int + 0.178), 0.014, 0.014, segs=16, mat_idx=1)
+        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.28, z_floor_int + 0.18), (sx_b, bar_y + 0.436, z_floor_int + 0.18), 0.014, 0.014, segs=16, mat_idx=1)
+    quadflow.add_spline_tube(bm_bar, [(-0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18), (0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18)], 0.020, segs=16, mat_idx=1)
+    bar_ob = quadflow.finalize_part(bm_bar, "Interior_Bar_Counter", col_int, mats=[m_wood, m_brass], weld_tol=1e-5, asset_set="interior_bar")
+    bar_ob["vf_detail_class"] = "arch_shell"
 
     bm_art = bmesh.new()
-    quadflow.add_mitered_frame(bm_art, (0.0, -0.42 * D_EXT + 0.014, z_floor_int + 1.85), 1.35, 0.92, facing_axis="+Y", mat_idx=0, front_inset=0.007, step_depth=0.009)
-    quadflow.add_uv_mapped_sign_plate(bm_art, (0.0, -0.42 * D_EXT + 0.014, z_floor_int + 1.85), 1.26, 0.83, thickness=0.018, facing_axis="+Y", mat_front=1, mat_back=0)
+    quadflow.add_mitered_frame(bm_art, (0.0, y_rear_in + 0.016, z_floor_int + 1.85), 1.35, 0.92, facing_axis="+Y", mat_idx=0, front_inset=0.007, step_depth=0.009)
+    quadflow.add_uv_mapped_sign_plate(bm_art, (0.0, y_rear_in + 0.016, z_floor_int + 1.85), 1.26, 0.83, thickness=0.018, facing_axis="+Y", mat_front=1, mat_back=0)
     art_ob = quadflow.finalize_part(bm_art, "Interior_Mitered_Artwork", col_int, mats=[m_brass, m_art], asset_set="interior_art")
 
     # 2A. Sculpted Lofted Channel-Tufted Interior Banquette (standalone object, NEVER blocky bricks or merged with walls!)
     bm_banq = bmesh.new()
-    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -0.36 * D_EXT, z_floor_int + 0.0014), min(2.6, 0.36 * W_EXT), facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
+    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, y_rear_in + 0.44, z_floor_int + 0.0014), min(2.6, 0.36 * W_EXT), facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
     banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
 
     # 2B. Ceiling Pendant flush to Z_CEILING_INT (0.000 m ceiling clipping) + Separate sc_role="neon" Bulb Object
     pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb)
-    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -0.24 * D_EXT, z_ceiling_int - 0.0010), asset_set="interior_lighting")
+    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -0.20 * D_EXT, z_ceiling_int - 0.0010), asset_set="interior_lighting")
 
     # 3. Canonical CAD-Locked Quad-Flow Bistro Table & Chair Prototype Meshes (linked instances, ZERO floating leg gaps!)
     bm_tbl = bmesh.new()
@@ -843,7 +931,7 @@ def build_all(
 
     # 4. Deterministic Obstacle Clearances & Front (+Y) Patio Placement
     obstacles = [(-0.42 * W_EXT, 0.05, 0.35), (0.42 * W_EXT, 0.05, 0.35)]
-    meshes.extend([sh_ob, awn_ob, bar_ob, art_ob, banq_ob, pend_ob, bulb_ob])
+    meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], *win_obs, plinth_ob, coping_ob, awn_ob, bar_ob, art_ob, banq_ob, pend_ob, bulb_ob])
     n_sets = max(2, min(5, int(W_EXT // 2.8)))
     z_patio_seat = (z_sw + 0.0014) if include_roads else 0.0000
     for i in range(n_sets):

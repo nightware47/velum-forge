@@ -1354,7 +1354,185 @@ def _render_arch_audit_tiles(
         )
         _render_tile("macros", "macro_plinth_pilaster", "MACRO: PLINTH & PILASTER BASE", "PERSP", macro_rx, macro_ry, hide_botanicals=True)
 
-        # (4e) Optional bonus CAD hardware macro (Forged Wheel / Brake Rotor hub shading)
+        # (4e) Window-Wall Jamb Seams Closeup Macro (exposes any >= 2 mm jamb/mullion-to-masonry gap!)
+        win_obs = [
+            o for o in targets
+            if (
+                o.get("vf_window_id") is not None
+                or str(o.get("vf_window_role") or "").strip().lower() in ("window", "curtain_wall")
+                or str(o.get("vf_detail_class") or "").strip().lower() == "glazing"
+                or any(k in o.name.lower() for k in ("glaz", "window", "curtain", "storefront", "transom"))
+            )
+            and not any(ex in o.name.lower() for ex in ("baydoor", "bay_door", "garage", "door_leaf", "door_frame", "table", "display"))
+            and str(o.get("vf_bay_role") or o.get("vf_bay_door_part") or "") == ""
+        ]
+        win_jamb_cands: list[tuple[Vector, Vector, Vector]] = []  # (seam_pt, out_n, tan_in)
+        for wob in win_obs:
+            arc_pts = _vfi._parse_points_2d_prop(wob.get("vf_window_arc_pts"))
+            oc_w = _vfi._parse_vec3_prop(wob.get("vf_opening_center"))
+            oh_w = wob.get("vf_opening_height")
+            wlo, whi = _world_bbox([wob])
+            z_top_w = (oc_w.z + 0.5 * float(oh_w)) if (oc_w is not None and oh_w is not None) else whi.z
+            z_bot_w = (oc_w.z - 0.5 * float(oh_w)) if (oc_w is not None and oh_w is not None) else wlo.z
+            z_foc = z_top_w - min(0.24, max(0.10, 0.14 * (z_top_w - z_bot_w)))
+            if len(arc_pts) >= 2:
+                p0_w = Vector((arc_pts[0][0], arc_pts[0][1], z_foc))
+                p1_w = Vector((arc_pts[1][0], arc_pts[1][1], z_foc))
+                pn_w = Vector((arc_pts[-1][0], arc_pts[-1][1], z_foc))
+                pnm1_w = Vector((arc_pts[-2][0], arc_pts[-2][1], z_foc))
+                for p_end, p_adj in ((p0_w, p1_w), (pn_w, pnm1_w)):
+                    t_in = Vector((p_adj.x - p_end.x, p_adj.y - p_end.y, 0.0))
+                    if t_in.length > 1e-5:
+                        t_in.normalize()
+                        win_jamb_cands.append((p_end, _outward_facade_normal(p_end), t_in))
+            elif oc_w is not None and wob.get("vf_opening_width") is not None:
+                u_w = _vfi._parse_vec3_prop(wob.get("vf_opening_u_axis"))
+                n_w = _vfi._parse_vec3_prop(wob.get("vf_opening_normal"))
+                if u_w is not None and u_w.length > 0.5:
+                    u_w = Vector((u_w.x, u_w.y, 0.0)).normalized()
+                    out_w = (
+                        Vector((n_w.x, n_w.y, 0.0)).normalized()
+                        if (n_w is not None and n_w.length > 0.5)
+                        else _outward_facade_normal(oc_w)
+                    )
+                    if (oc_w - bldg_center).dot(out_w) < 0:
+                        out_w = -out_w
+                    hw = 0.5 * float(wob.get("vf_opening_width"))
+                    for sgn in (-1.0, 1.0):
+                        p_j = Vector((oc_w.x + sgn * hw * u_w.x, oc_w.y + sgn * hw * u_w.y, z_foc))
+                        win_jamb_cands.append((p_j, out_w, -u_w * sgn))
+            else:
+                bm_w = _vfi._world_bmesh(wob, evaluated=True)
+                try:
+                    _, g_isls = _vfi._connected_islands_data(bm_w)
+                    for isl in g_isls:
+                        if not _vfi._is_glass_island(wob, bm_w, isl):
+                            continue
+                        if isl["dims"].z < 0.35 or max(isl["dims"].x, isl["dims"].y) < 0.35:
+                            continue
+                        for cap in _vfi._extract_glass_end_caps(bm_w, isl):
+                            z_fc = cap["z1"] - min(0.24, max(0.10, 0.14 * (cap["z1"] - cap["z0"])))
+                            p_j = Vector((cap["pos"].x, cap["pos"].y, z_fc))
+                            out_w = _outward_facade_normal(p_j)
+                            win_jamb_cands.append((p_j, out_w, -cap["n_cap"]))
+                finally:
+                    bm_w.free()
+
+        if win_jamb_cands:
+            best_wj = None  # (score, cam_loc, tgt_pt)
+            for idx_w, (p_j, out_w, t_in) in enumerate(win_jamb_cands):
+                # Prefer exterior facade jambs (near building perimeter)
+                dist_perim = min(
+                    abs(p_j.x - bldg_lo.x), abs(p_j.x - bldg_hi.x),
+                    abs(p_j.y - bldg_lo.y), abs(p_j.y - bldg_hi.y),
+                )
+                is_ext_jamb = dist_perim <= 0.65
+                for ang_s in (0.04, -0.04, 0.16, -0.16):
+                    cand_cam = p_j + out_w * 1.45 + t_in * (ang_s * 1.0) + Vector((0.0, 0.0, -0.04))
+                    clear_all, clear_non_bot = _check_macro_los(cand_cam, p_j, tol=0.25)
+                    score = (
+                        1 if is_ext_jamb else 0,
+                        2 if clear_all else (1 if clear_non_bot else 0),
+                        -idx_w,
+                    )
+                    if best_wj is None or score > best_wj[0]:
+                        best_wj = (score, cand_cam, p_j)
+                    if is_ext_jamb and clear_all:
+                        break
+                if best_wj is not None and best_wj[0][0] == 1 and best_wj[0][1] == 2:
+                    break
+            if best_wj is not None:
+                _aim_persp_cam(cam, best_wj[1], best_wj[2], lens_mm=52.0, clip_start=0.04)
+                _render_tile(
+                    "macros",
+                    "macro_window_jamb",
+                    "MACRO: WINDOW-WALL JAMB SEAMS",
+                    "PERSP",
+                    macro_rx,
+                    macro_ry,
+                    hide_botanicals=True,
+                )
+
+        # (4f) Stepped Parapet & Bulkhead T-Junction Closeup Macro (exposes step straddling / unwelded T-junctions!)
+        shell_cands_t = [
+            o for o in targets
+            if _vfi._is_wall_shell_candidate(o)
+            and "interior" not in o.name.lower()
+            and _vfi._arch_role(o) not in ("plinth", "pilaster", "parapet_coping", "parapet_step", "trim_belt", "wall_vent", "canopy")
+        ]
+        tj_cands: list[tuple[Vector, Vector, Vector, int]] = []  # (tgt, n_low, inward_t, priority)
+        if shell_cands_t:
+            from mathutils.bvhtree import BVHTree as _BVHTree
+
+            sh_bms = []
+            sv_all: list[Vector] = []
+            st_all: list[tuple[int, int, int]] = []
+            try:
+                for sob in shell_cands_t:
+                    bm_s = _vfi._world_bmesh(sob, evaluated=True)
+                    _, s_isls = _vfi._connected_islands_data(bm_s)
+                    sh_bms.append((sob, bm_s, s_isls))
+                    base_s = len(sv_all)
+                    sv_all.extend(v.co.copy() for v in bm_s.verts)
+                    for f in bm_s.faces:
+                        if len(f.verts) >= 3:
+                            v0 = base_s + f.verts[0].index
+                            for k in range(1, len(f.verts) - 1):
+                                st_all.append((v0, base_s + f.verts[k].index, base_s + f.verts[k + 1].index))
+                if st_all:
+                    sh_bvh = _BVHTree.FromPolygons(sv_all, st_all, epsilon=0.0)
+                    geom_steps = _vfi._detect_parapet_steps_geom(
+                        sh_bms, sh_bvh, bldg_lo.z, bldg_size.z, bldg_center.x, bldg_center.y
+                    )
+                    for st in geom_steps:
+                        p_st = st["pos"].copy()
+                        n_low = st["n_low"]
+                        in_t = st["inward_t"]
+                        z_top_st = st["z_high"]
+                        # Check if a roof bulkhead/cross-wall joins behind this parapet step
+                        p_bh_probe = n_low * p_st.dot(n_low) + in_t * (st["t_inner"] + 0.45) + Vector((0.0, 0.0, z_top_st + 0.25))
+                        loc_bh, _, _, _ = sh_bvh.ray_cast(p_bh_probe, Vector((0.0, 0.0, -1.0)), 0.80)
+                        has_bh = loc_bh is not None and loc_bh.z > st["z_low"] + 0.05
+                        # Target the exact top T-junction corner slightly inward from the step riser
+                        tgt_tj = Vector((p_st.x, p_st.y, 0.5 * (st["z_low"] + z_top_st) + 0.05)) + in_t * 0.14
+                        tj_cands.append((tgt_tj, n_low, in_t, 2 if has_bh else 1))
+            finally:
+                for _, bm_s, _ in sh_bms:
+                    bm_s.free()
+
+        if tj_cands:
+            tj_cands.sort(key=lambda t: (-t[3], t[0].y))
+            best_tj = None  # (score, cam_loc, tgt_pt)
+            for idx_t, (tgt_tj, n_low, in_t, prio) in enumerate(tj_cands):
+                # Prefer elevated oblique roof-side 3/4 view (directly reveals bulkhead T-junction & step notch!)
+                for side_w, side_label_bonus in ((1.0, 1), (-1.0, 0)):
+                    cand_cam = tgt_tj + n_low * 1.15 + in_t * (side_w * 1.15) + Vector((0.0, 0.0, 1.05))
+                    clear_all, clear_non_bot = _check_macro_los(cand_cam, tgt_tj, tol=0.25)
+                    score = (
+                        prio,
+                        2 if clear_all else (1 if clear_non_bot else 0),
+                        side_label_bonus,
+                        -idx_t,
+                    )
+                    if best_tj is None or score > best_tj[0]:
+                        best_tj = (score, cand_cam, tgt_tj)
+                    if clear_all and prio == 2 and side_label_bonus == 1:
+                        break
+                if best_tj is not None and best_tj[0][0] == 2 and best_tj[0][1] == 2:
+                    break
+            if best_tj is not None:
+                _aim_persp_cam(cam, best_tj[1], best_tj[2], lens_mm=55.0, clip_start=0.04)
+                _render_tile(
+                    "macros",
+                    "macro_parapet_t_junction",
+                    "MACRO: STEPPED PARAPET & BULKHEAD T-JUNCTION",
+                    "PERSP",
+                    macro_rx,
+                    macro_ry,
+                    hide_botanicals=True,
+                )
+
+        # (4g) Optional bonus CAD hardware macro (Forged Wheel / Brake Rotor hub shading)
         cad_disp = [
             o for o in targets
             if any(k in o.name.lower() for k in ("forgedwheel", "displaywheel", "drilledbrake", "displaybrake"))

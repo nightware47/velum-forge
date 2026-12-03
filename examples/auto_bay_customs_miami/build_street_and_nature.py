@@ -82,92 +82,182 @@ def _add_uv_quad_top(
 
 
 def build_road_and_sidewalks(col_street: bpy.types.Collection, m: dict) -> list[bpy.types.Object]:
+    """Build 100% watertight multi-region roads, curbs, driveway ramp, forecourt & curved SE showroom sidewalk.
+
+    Uses `vflib.arch.build_watertight_pavement_regions` + `vflib.arch.add_site_pavement_slab` so every XY cell
+    inside site bounds shares exact vertices with ZERO linear seam cracks, ZERO enclosed pits, and ZERO Z-fighting!
+    """
     objs: list[bpy.types.Object] = []
 
+    ccx = sc.ROAD_SIDE_X - sc.CURB_CORNER_R   # 11.10
+    ccy = sc.ROAD_FRONT_Y - sc.CURB_CORNER_R  # 6.10
+
+    # 1. Monolithic Shared-Vertex Asphalt Roadbed + Continuous Welded Curbs + Sloped Driveway Ramp
     bm_rd = bmesh.new()
     rd_mats = [
-        m["road_blvd"],      # 0
-        m["road_side"],      # 1
-        m["plinth_dark"],    # 2
-        m["curb_grey"],      # 3
-        m["curb_yellow"],    # 4
-        m["concrete_apron"], # 5
+        m["road_blvd"],      # 0 front boulevard (AB_Road_Blvd)
+        m["road_side"],      # 1 east side street (AB_Road_Side)
+        m["plinth_dark"],    # 2 sub-base / curved-corner road apron / skirt
+        m["curb_grey"],      # 3 concrete grey street curbs
+        m["curb_yellow"],    # 4 Miami yellow no-parking corner curb
+        m["concrete_apron"], # 5 sloped concrete driveway apron ramp
     ]
-    qf.add_box_bounds(bm_rd, sc.SITE_X0, sc.ROAD_SIDE_X - 0.004, sc.SITE_Y0, sc.ROAD_FRONT_Y - 0.004, sc.Z_BASE, sc.Z_ROAD - 0.016, mat_idx=2)
-    _add_uv_quad_top(bm_rd, -18.0, -0.002, sc.ROAD_FRONT_Y, sc.SITE_Y1, sc.Z_BASE, sc.Z_ROAD, mat_top=0, mat_side=2, uv_rect=(0.0, 0.0, 1.0, 1.0))
-    _add_uv_quad_top(bm_rd, 0.002, 18.0, sc.ROAD_FRONT_Y, sc.SITE_Y1, sc.Z_BASE, sc.Z_ROAD, mat_top=0, mat_side=2, uv_rect=(0.0, 0.0, 1.0, 1.0))
-    qf.add_box_bounds(bm_rd, -0.01, 0.01, sc.ROAD_FRONT_Y + 0.01, sc.SITE_Y1 - 0.01, sc.Z_BASE + 0.005, sc.Z_ROAD - 0.004, mat_idx=2)
-    _add_uv_quad_top(bm_rd, sc.ROAD_SIDE_X, sc.SITE_X1, 1.002, sc.ROAD_FRONT_Y - 0.003, sc.Z_BASE, sc.Z_ROAD, mat_top=1, mat_side=2, uv_rect=(0.0, 0.0, 1.0, 1.0))
-    _add_uv_quad_top(bm_rd, sc.ROAD_SIDE_X, sc.SITE_X1, sc.SITE_Y0, 0.998, sc.Z_BASE, sc.Z_ROAD, mat_top=1, mat_side=2, uv_rect=(0.0, 0.45, 1.0, 0.98))
+    # Full site roadbed from Z_BASE=0.000 to Z_ROAD=0.300 (one unbroken watertight plinth base!)
+    arch.build_watertight_pavement_regions(
+        None,
+        regions=[
+            {"bounds": (sc.SITE_X0, 0.0, sc.ROAD_FRONT_Y, sc.SITE_Y1), "z_top": sc.Z_ROAD, "mat_top": 0, "mat_side": 2, "mat_bot": 2},
+            {"bounds": (0.0, sc.SITE_X1, sc.ROAD_FRONT_Y, sc.SITE_Y1), "z_top": sc.Z_ROAD, "mat_top": 0, "mat_side": 2, "mat_bot": 2},
+            {"bounds": (sc.ROAD_SIDE_X, sc.SITE_X1, 1.00, sc.ROAD_FRONT_Y), "z_top": sc.Z_ROAD, "mat_top": 1, "mat_side": 2, "mat_bot": 2},
+            {"bounds": (sc.ROAD_SIDE_X, sc.SITE_X1, sc.SITE_Y0, 1.00), "z_top": sc.Z_ROAD, "mat_top": 1, "mat_side": 2, "mat_bot": 2},
+            {"bounds": (sc.SITE_X0, sc.ROAD_SIDE_X, sc.SITE_Y0, sc.ROAD_FRONT_Y), "z_top": sc.Z_ROAD, "mat_top": 2, "mat_side": 2, "mat_bot": 2},
+            # Sloped Concrete Driveway Apron Ramp embedded 14 mm into flanking sidewalks/curbs & 12 mm into forecourt (0 gap, 0 ZF!)
+            {
+                "bounds": (-13.214, 2.614, 7.408, 8.54),
+                "slope_axis": "y",
+                "z_start": sc.Z_SW - 0.001,
+                "z_end": sc.Z_ROAD + 0.010,
+                "z_bot": sc.Z_ROAD - 0.04,
+                "mat_top": 5,
+                "mat_side": 5,
+                "mat_bot": 5,
+            },
+        ],
+        base_z_top=sc.Z_ROAD,
+        base_z_bot=sc.Z_BASE,
+        bm=bm_rd,
+    )
 
-    # Concrete Street Curbs (continuous welded corner curb sweep!)
-    ccx, ccy = sc.ROAD_SIDE_X - sc.CURB_CORNER_R, sc.ROAD_FRONT_Y - sc.CURB_CORNER_R
-    qf.add_box_bounds(bm_rd, -18.0, -13.20, sc.ROAD_FRONT_Y - 0.24, sc.ROAD_FRONT_Y + 0.02, sc.Z_ROAD - 0.04, sc.Z_SW + 0.008, mat_idx=3, bevel=0.016)
-    qf.add_box_bounds(bm_rd, sc.ROAD_SIDE_X - 0.24, sc.ROAD_SIDE_X + 0.02, sc.SITE_Y0, 0.496, sc.Z_ROAD - 0.04, sc.Z_SW + 0.008, mat_idx=3, bevel=0.016)
-    # Continuous swept yellow Miami corner curb (CCW: East 0.504 -> SE rounded curb -> Front 2.60!)
+    # Assign continuous loop-level GraphicUV & UVMap onto road asphalt top quads (zero mesh split at X=0 / Y=1!)
+    uv_layer = bm_rd.loops.layers.uv.get("UVMap") or bm_rd.loops.layers.uv.new("UVMap")
+    guv_layer = bm_rd.loops.layers.uv.get("GraphicUV") or bm_rd.loops.layers.uv.new("GraphicUV")
+    for f in bm_rd.faces:
+        c = f.calc_center_median()
+        if f.normal.z > 0.9 and f.material_index == 0:
+            x_base = sc.SITE_X0 if c.x < 0.0 else 0.0
+            for lp in f.loops:
+                u = max(0.0, min(1.0, (lp.vert.co.x - x_base) / 18.0))
+                v = max(0.0, min(1.0, (lp.vert.co.y - sc.ROAD_FRONT_Y) / (sc.SITE_Y1 - sc.ROAD_FRONT_Y)))
+                lp[uv_layer].uv = (u, v)
+                lp[guv_layer].uv = (u, v)
+        elif f.normal.z > 0.9 and f.material_index == 1:
+            for lp in f.loops:
+                u = max(0.0, min(1.0, (lp.vert.co.x - sc.ROAD_SIDE_X) / (sc.SITE_X1 - sc.ROAD_SIDE_X)))
+                if c.y >= 1.0:
+                    v = max(0.0, min(1.0, (lp.vert.co.y - 1.0) / (sc.ROAD_FRONT_Y - 1.0)))
+                else:
+                    t_y = max(0.0, min(1.0, (lp.vert.co.y - sc.SITE_Y0) / (1.0 - sc.SITE_Y0)))
+                    v = 0.45 + t_y * (0.98 - 0.45)
+                lp[uv_layer].uv = (u, v)
+                lp[guv_layer].uv = (u, v)
+        else:
+            for lp in f.loops:
+                lp[guv_layer].uv = (0.02, 0.02)
+
+    # Concrete Street Curbs: West grey curb + ONE continuous welded East->SE-Corner->Front curb (0 gap at Y=0.50!)
+    # End caps stepped >= 4 mm from sidewalk ends & embedded >= 20 mm into ramp -> 0 coplanar Z-fighting!
+    qf.add_box_bounds(
+        bm_rd, sc.SITE_X0 + 0.008, -13.192, sc.ROAD_FRONT_Y - 0.24, sc.ROAD_FRONT_Y + 0.016,
+        sc.Z_ROAD - 0.04, sc.Z_SW + 0.008, mat_idx=3, bevel=0.016,
+    )
     fp_curb = arch.Footprint2D.from_corners(
-        [(sc.ROAD_SIDE_X, 0.504, 0.0), (sc.ROAD_SIDE_X, sc.ROAD_FRONT_Y, sc.CURB_CORNER_R), (2.60, sc.ROAD_FRONT_Y, 0.0)],
+        [
+            (sc.ROAD_SIDE_X, sc.SITE_Y0 + 0.008, 0.0),
+            (sc.ROAD_SIDE_X, 0.50, 0.0),
+            (sc.ROAD_SIDE_X, sc.ROAD_FRONT_Y, sc.CURB_CORNER_R),
+            (2.592, sc.ROAD_FRONT_Y, 0.0),
+        ],
         closed=False,
         detail_tier="high",
     )
     curb_prof = [
         (-0.24, sc.Z_ROAD - 0.04),
-        (0.02, sc.Z_ROAD - 0.04),
-        (0.02, sc.Z_SW - 0.008),
-        (0.004, sc.Z_SW + 0.008),
+        (0.016, sc.Z_ROAD - 0.04),
+        (0.016, sc.Z_SW - 0.008),
+        (0.000, sc.Z_SW + 0.008),
         (-0.224, sc.Z_SW + 0.008),
         (-0.24, sc.Z_SW - 0.008),
     ]
+    n_faces_pre_curb = len(bm_rd.faces)
     arch.sweep_profile_along_path(bm_rd, fp_curb, curb_prof, closed_path=False, up_lock="+Z", mat_idx=4, z_base=0.0)
+    bm_rd.faces.ensure_lookup_table()
+    for f in bm_rd.faces[n_faces_pre_curb:]:
+        if f.calc_center_median().y < 0.50:
+            f.material_index = 3
+        for lp in f.loops:
+            lp[guv_layer].uv = (0.02, 0.02)
 
-    # Sloped Concrete Driveway Apron Ramp bridging road up to bay forecourt
-    rx0, rx1 = -13.19, 2.59
-    v_rmp = [
-        bm_rd.verts.new((rx0, 7.42, sc.Z_ROAD - 0.04)), bm_rd.verts.new((rx1, 7.42, sc.Z_ROAD - 0.04)),
-        bm_rd.verts.new((rx1, 8.54, sc.Z_ROAD - 0.04)), bm_rd.verts.new((rx0, 8.54, sc.Z_ROAD - 0.04)),
-        bm_rd.verts.new((rx0, 7.42, sc.Z_SW)), bm_rd.verts.new((rx1, 7.42, sc.Z_SW)),
-        bm_rd.verts.new((rx1, 8.54, sc.Z_ROAD + 0.014)), bm_rd.verts.new((rx0, 8.54, sc.Z_ROAD + 0.014)),
-    ]
-    for qv in (
-        (v_rmp[4], v_rmp[5], v_rmp[6], v_rmp[7]),
-        (v_rmp[0], v_rmp[3], v_rmp[2], v_rmp[1]),
-        (v_rmp[0], v_rmp[1], v_rmp[5], v_rmp[4]),
-        (v_rmp[3], v_rmp[7], v_rmp[6], v_rmp[2]),
-        (v_rmp[0], v_rmp[4], v_rmp[7], v_rmp[3]),
-        (v_rmp[1], v_rmp[2], v_rmp[6], v_rmp[5]),
-    ):
-        bm_rd.faces.new(qv).material_index = 5
-
-    ob_rd = sc.clean_finalize_part(bm_rd, "Street_RoadAndCurbs", col_street, mats=rd_mats, smooth=True, sharp_angle=35.0, asset_set="street")
+    ob_rd = sc.clean_finalize_part(
+        bm_rd, "Street_RoadAndCurbs", col_street, mats=rd_mats, smooth=True, sharp_angle=35.0,
+        triangulate=False, asset_set="street",
+    )
+    ob_rd["vf_arch_role"] = "site_ground"
     sc.tag_asset(ob_rd, part="Street_RoadAndCurbs", asset_set="street", detail_class="site_ground")
     objs.append(ob_rd)
 
-    # 2. Scored Concrete Forecourt & Unified Curved-Clipped Miami Pink-Buff Corner Sidewalk!
+    # 2. Monolithic Watertight Forecourt + West/East/Curved-SE Sidewalk (`build_watertight_pavement_regions` +
+    #    welded SE quarter-circle `add_site_pavement_slab` -> 0 seam cracks, 0 enclosed pits at (2.88, 7.87)!)
+    #    Seated at z_sw_bot = Z_ROAD - 0.025 (15 mm above curb/ramp z_bot, 275 mm above Z_BASE) & inset 4 mm at
+    #    outer site edge (-17.996, -13.996) -> ZERO coplanar Z-fighting with Street_RoadAndCurbs!
     bm_sw = bmesh.new()
     sw_mats = [m["concrete_apron"], m["sidewalk_pink"], m["epoxy_stripe_cyan"], m["epoxy_stripe_yellow"]]
-    z_sw_bot = sc.Z_ROAD - 0.030
-    qf.add_box_bounds(bm_sw, sc.SITE_X0, 3.196, sc.SITE_Y0, 7.425, z_sw_bot, sc.Z_SW, mat_idx=0)
-    qf.add_box_bounds(bm_sw, sc.SITE_X0, -13.204, 7.429, sc.ROAD_FRONT_Y - 0.236, z_sw_bot - 0.004, sc.Z_SW, mat_idx=1)
+    z_sw_bot = sc.Z_ROAD - 0.025
+    x_sw_west = sc.SITE_X0 + 0.004
+    y_sw_south = sc.SITE_Y0 + 0.004
+    curb_tuck = 0.18  # Tucks 60 mm cleanly inside the 240 mm wide raised curbs -> 0 seam crack, 0 ZF!
+    y_sw_front = sc.ROAD_FRONT_Y - curb_tuck  # 8.32
+    x_sw_east = sc.ROAD_SIDE_X - curb_tuck    # 13.32
+    r_sw = sc.CURB_CORNER_R - curb_tuck       # 2.22
 
-    # ONE unified curved-clipped East+Front showroom sidewalk slab via Footprint2D.extrude_slab!
-    fp_sw_east = arch.Footprint2D.from_corners(
-        [
-            (3.204, sc.SITE_Y0, 0.0),
-            (sc.ROAD_SIDE_X - 0.236, sc.SITE_Y0, 0.0),
-            (sc.ROAD_SIDE_X - 0.236, sc.ROAD_FRONT_Y - 0.236, sc.CURB_CORNER_R - 0.236),
-            (3.204, sc.ROAD_FRONT_Y - 0.236, 0.0),
+    arch.build_watertight_pavement_regions(
+        None,
+        regions=[
+            {"bounds": (x_sw_west, 3.20, y_sw_south, 7.42), "z_top": sc.Z_SW, "mat_top": 0, "mat_side": 0, "mat_bot": 0},
+            {"bounds": (x_sw_west, -13.20, 7.42, y_sw_front), "z_top": sc.Z_SW, "mat_top": 1, "mat_side": 1, "mat_bot": 1},
+            {"bounds": (2.60, 3.20, 7.42, y_sw_front), "z_top": sc.Z_SW, "mat_top": 1, "mat_side": 1, "mat_bot": 1},
+            {"bounds": (3.20, ccx, y_sw_south, y_sw_front), "z_top": sc.Z_SW, "mat_top": 1, "mat_side": 1, "mat_bot": 1},
+            {"bounds": (ccx, x_sw_east, y_sw_south, ccy), "z_top": sc.Z_SW, "mat_top": 1, "mat_side": 1, "mat_bot": 1},
         ],
-        closed=True,
-        detail_tier="high",
+        base_z_top=sc.Z_SW,
+        base_z_bot=z_sw_bot,
+        bm=bm_sw,
     )
-    fp_sw_east.extrude_slab(bm_sw, z_sw_bot, sc.Z_SW, inset=0.0, mat_top=1, mat_bot=1, mat_side=1)
+
+    # Welded SE curved quarter-circle corner slab meeting the rectangular grid flush along X=ccx & Y=ccy!
+    n_arc = 18
+    corner_pts = [(ccx, ccy)]
+    for k in range(n_arc + 1):
+        a = (0.5 * math.pi) * (k / n_arc)
+        corner_pts.append((ccx + r_sw * math.cos(a), ccy + r_sw * math.sin(a)))
+    fp_sw_corner = arch.Footprint2D(corner_pts, closed=True, is_ccw=True)
+    arch.add_site_pavement_slab(bm_sw, fp_sw_corner, sc.Z_SW, z_bot=z_sw_bot, mat_top=1, mat_bot=1, mat_side=1)
+
+    # Remove the 2 internal opposing vertical seam faces along (X=ccx, Y in [ccy, y_sw_front]) and
+    # (Y=ccy, X in [ccx, x_sw_east]) and merge shared vertices into ONE monolithic 2-manifold sidewalk slab!
+    bm_sw.normal_update()
+    internal_seam_faces = []
+    for f in bm_sw.faces:
+        if abs(f.normal.z) > 0.2:
+            continue
+        c = f.calc_center_median()
+        if abs(c.x - ccx) < 1e-3 and (ccy + 0.01) < c.y < (y_sw_front - 0.01):
+            internal_seam_faces.append(f)
+        elif abs(c.y - ccy) < 1e-3 and (ccx + 0.01) < c.x < (x_sw_east - 0.01):
+            internal_seam_faces.append(f)
+    if internal_seam_faces:
+        bmesh.ops.delete(bm_sw, geom=internal_seam_faces, context="FACES")
+    bmesh.ops.remove_doubles(bm_sw, verts=list(bm_sw.verts), dist=1e-4)
 
     for bx in sc.BAY_CENTERS:
         qf.add_box_bounds(bm_sw, bx - 1.98, bx - 1.88, 3.70, 7.20, sc.Z_SW - 0.003, sc.Z_SW + 0.0035, mat_idx=2)
         qf.add_box_bounds(bm_sw, bx + 1.88, bx + 1.98, 3.70, 7.20, sc.Z_SW - 0.003, sc.Z_SW + 0.0035, mat_idx=2)
     qf.add_box_bounds(bm_sw, 12.10, 12.95, 5.10, 5.85, sc.Z_SW - 0.003, sc.Z_SW + 0.006, mat_idx=3, bevel=0.002)
 
-    ob_sw = sc.clean_finalize_part(bm_sw, "Street_SidewalksAndApron", col_street, mats=sw_mats, smooth=True, sharp_angle=35.0, asset_set="street")
+    ob_sw = sc.clean_finalize_part(
+        bm_sw, "Street_SidewalksAndApron", col_street, mats=sw_mats, smooth=True, sharp_angle=35.0,
+        triangulate=False, asset_set="street",
+    )
+    ob_sw["vf_arch_role"] = "site_ground"
     sc.tag_asset(ob_sw, part="Street_SidewalksAndApron", asset_set="street", detail_class="site_ground")
     objs.append(ob_sw)
 

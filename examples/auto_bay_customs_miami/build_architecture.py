@@ -91,8 +91,8 @@ def build_main_shell(
     m: dict,
     *,
     detail_tier: str = "high",
-) -> tuple[list[bpy.types.Object], dict[str, arch.OpeningRecord], list[dict]]:
-    """Build monolithic welded `AutoBay_Shell`, `AutoBay_Facade_Trim`, `AutoBay_Glazing`,
+) -> tuple[list[bpy.types.Object], dict[str, arch.OpeningRecord], list[dict], arch.WallShellBuilder]:
+    """Build monolithic welded `AutoBay_Shell`, `AutoBay_Facade_Trim`, `AutoBay_Glazing`, `AutoBay_EntryTransom`,
     usable hinged doors (`Showroom_EntryDoor`, `Rear_Workshop_Door`, `Rear_Showroom_Door`),
     canopy/marquee, rooftop skylights, and separate linked CAD HVAC units.
     """
@@ -110,10 +110,16 @@ def build_main_shell(
     z_wall_bot = (sc.Z_SW - 0.008) if sc.INCLUDE_ROADS else 0.000
 
     # ------------------------------------------------------------------
-    # 1. Monolithic Welded `AutoBay_Shell` (WallShellBuilder + Unified Roof + Swept Copings & Eyebrows)
-    #    Strictly <= 7 welded manifold islands (zero +-4 mm box-stacking, zero 37 cm parapet hole!)
+    # 1. Monolithic Welded `AutoBay_Shell` (WallShellBuilder + Welded Roof Bulkhead + Unified Roof Deck)
+    #    1 single welded manifold island (`keep_quads=True`, 0 ngons, 0 step-straddle, 0 cross-island overlap!)
     # ------------------------------------------------------------------
     fp = sc.get_building_footprint(tier)
+    wall_shell_mats = [
+        m["stucco_main"],    # 0 exterior & interior stucco
+        m["stucco_trim"],    # 1 opening reveals
+        m["concrete_base"],  # 2 wall footing underside
+        m["roof_membrane"],  # 3 welded waterproof roof deck
+    ]
     ws = arch.WallShellBuilder(
         fp,
         wall_t=wt,
@@ -123,14 +129,14 @@ def build_main_shell(
         mat_int=0,
         mat_reveal=1,
         mat_top=0,
-        mat_bot=5,
+        mat_bot=2,
     )
 
-    # Stepped parapet heights (welded vertical step-risers at X = SHOWROOM_SPLIT_X!)
-    ws.set_parapet_height(sc.SHOWROOM_SPLIT_X - x0, x1 - x0, sc.Z_PARAPET_SHOWROOM, wall_id="rear")
+    # Stepped parapet heights aligned STRICTLY with West face of partition/bulkhead (`X_step = WP_X1 = 3.46`)!
+    ws.set_parapet_height(sc.WP_X1 - x0, x1 - x0, sc.Z_PARAPET_SHOWROOM, wall_id="rear")
     ws.set_wall_height("east", sc.Z_PARAPET_SHOWROOM)
     ws.set_wall_height("corner_2", sc.Z_PARAPET_SHOWROOM)
-    ws.set_parapet_height(0.0, rcx - sc.SHOWROOM_SPLIT_X, sc.Z_PARAPET_SHOWROOM, wall_id="front")
+    ws.set_parapet_height(0.0, rcx - sc.WP_X1, sc.Z_PARAPET_SHOWROOM, wall_id="front")
 
     # (a) 3 Front Garage Service Bay Openings (wall "front", s_front = rcx - x)
     bay_openings: dict[str, arch.OpeningRecord] = {}
@@ -148,7 +154,7 @@ def build_main_shell(
     op_front_entry = ws.add_opening(
         "front", s_ed0, s_ed1, sc.Z_FLOOR_SHOWROOM, z_tr_bot, kind="door", name="Front_Entry_Door"
     )
-    ws.add_opening(
+    op_transom = ws.add_opening(
         "front", s_ed0, s_ed1, z_tr_bot + 0.08, sc.Z_SHOWROOM_CEIL - 0.04, kind="window", name="Front_Entry_Transom"
     )
 
@@ -159,7 +165,9 @@ def build_main_shell(
     s_glz_end = seg_front["s_start"] + (rcx - 6.24)
     z_g0 = sc.Z_FLOOR_SHOWROOM + 0.34
     z_g1 = sc.Z_SHOWROOM_CEIL - 0.04
-    ws.add_opening("perimeter", s_glz_start, s_glz_end, z_g0, z_g1, kind="window", name="Showroom_Panoramic_Glazing")
+    op_panoramic = ws.add_opening(
+        "perimeter", s_glz_start, s_glz_end, z_g0, z_g1, kind="window", name="Showroom_Panoramic_Glazing"
+    )
 
     # (d) BOTH Real Through-Wall Rear Steel Service Doors (walkable interior corridors!)
     op_rear_shop = ws.add_opening(
@@ -196,7 +204,24 @@ def build_main_shell(
         )
         vent_openings.append(op_v)
 
-    bm_shell = bmesh.new()
+    # (f) Roof Step-Divider Parapet Bulkhead Cross-Wall (`X = [3.46, 3.74]`, West face flush with X_step = 3.46!)
+    #     Physically boolean-welded into `AutoBay_Shell` via `ws.build_welded` -> 0 step-straddle, 0 T-junction overlap!
+    ws.add_cross_wall(
+        (sc.SHOWROOM_SPLIT_X, sc.WP_Y0),
+        (sc.SHOWROOM_SPLIT_X, sc.WP_Y1),
+        wall_t=0.28,
+        z_bot=sc.Z_ROOF_DECK - 0.04,
+        z_top=sc.Z_PARAPET_SHOWROOM,
+        wall_id="roof_bulkhead",
+        align_to_parapet_step=True,
+        seat_into_perimeter=True,
+        mat_ext=0,
+        mat_int=0,
+        mat_reveal=1,
+        mat_top=0,
+        mat_bot=0,
+    )
+
     shell_mats = [
         m["stucco_main"],    # 0
         m["stucco_trim"],    # 1
@@ -209,59 +234,41 @@ def build_main_shell(
         m["coral_paint"],    # 8
     ]
 
-    # Island 1: Monolithic welded all-quad perimeter walls
-    ws.build(bm_shell)
-
-    # Island 2: ONE unified curved-clipped waterproof roof deck slab (ZERO corner pinholes!)
+    # Unified curved-clipped waterproof roof deck slab welded cleanly into `AutoBay_Shell` via MANIFOLD UNION
+    bm_deck = bmesh.new()
     fp.extrude_slab(
-        bm_shell,
+        bm_deck,
         sc.Z_ROOF_DECK - 0.16,
         sc.Z_ROOF_DECK,
         inset=wt - 0.04,
-        mat_top=6,
-        mat_bot=6,
-        mat_side=6,
+        mat_top=3,
+        mat_bot=3,
+        mat_side=3,
     )
-
-    # Island 3: Roof step-divider parapet bulkhead wall at X = SHOWROOM_SPLIT_X
-    qf.add_box_bounds(
-        bm_shell,
-        sc.SHOWROOM_SPLIT_X - 0.15,
-        sc.SHOWROOM_SPLIT_X + 0.17,
-        y0 + wt - 0.04,
-        y1 - wt + 0.04,
-        sc.Z_ROOF_DECK - 0.04,
-        sc.Z_PARAPET_SHOWROOM,
-        mat_idx=0,
+    ob_deck_tmp = qf.finalize_part(
+        bm_deck, "__vf_autobay_roof_deck", col_arch, mats=wall_shell_mats, smooth=False, auto_uv=False, triangulate=False
     )
-
-    tx0, tx1 = 1.70, 5.45
-
-    # Islands 4 & 5: Seamless G1 Continuous Curved Streamline Moderne Eyebrows (ZERO straight-to-curve ledges!)
-    fp_eyebrow = arch.Footprint2D.from_corners(
-        [(x1, -5.85, 0.0), (x1, y1, sc.CORNER_RAD), (5.42, y1, 0.0)],
-        closed=False,
-        detail_tier=tier,
-    )
-    for ez_legacy, eth, proj in ((4.75, 0.20, 0.62), (6.36, 0.16, 0.44)):
-        ez = sc.z_abs(ez_legacy)
-        eb_prof = [
-            (-0.06, 0.000),
-            (proj - 0.016, 0.000),
-            (proj, 0.016),
-            (proj, eth - 0.016),
-            (proj - 0.016, eth),
-            (-0.06, eth),
-        ]
-        arch.sweep_profile_along_path(
-            bm_shell, fp_eyebrow, eb_prof, closed_path=False, up_lock="+Z", mat_idx=1, z_base=ez
+    try:
+        ob_shell = ws.build_welded(
+            col_arch,
+            "AutoBay_Shell",
+            mats=wall_shell_mats,
+            extra_union_obs=[ob_deck_tmp],
+            keep_quads=True,
+            sharp_angle=35.0,
+            detail_tier=tier,
+            asset_set="hero",
         )
+    finally:
+        deck_me = ob_deck_tmp.data
+        bpy.data.objects.remove(ob_deck_tmp, do_unlink=True)
+        if deck_me is not None and deck_me.users == 0:
+            bpy.data.meshes.remove(deck_me)
 
-    ob_shell = sc.clean_finalize_part(
-        bm_shell, "AutoBay_Shell", col_arch, mats=shell_mats, smooth=True, sharp_angle=35.0, asset_set="hero"
-    )
     sc.tag_asset(ob_shell, part="AutoBay_Shell", asset_set="hero", detail_class="arch_shell")
     objs.append(ob_shell)
+
+    tx0, tx1 = 1.70, 5.45
 
     # ------------------------------------------------------------------
     # 1B. Universal Stepped Parapet Coping w/ Watertight Vertical Return Step Flashing
@@ -308,7 +315,8 @@ def build_main_shell(
 
     # ------------------------------------------------------------------
     # 1D. Universal Flush-Grounded Base Plinth (`vflib.arch.add_plinth`)
-    #     Strictly anchored to `ground_z = Z_SW` (or `0.0000 m` when roads=False) -> ZERO floating gap!
+    #     Strictly anchored to `ground_z = Z_SW` (or `0.0000 m` when roads=False), closed-loop `s=0`
+    #     SW miter corner, and `margin=None` automatic `8 mm` exterior door-casing tuck (`0.0 mm` sliver)!
     # ------------------------------------------------------------------
     plinth_h = 0.30
     plinth_proj = 0.058
@@ -324,7 +332,9 @@ def build_main_shell(
         embed_below=0.006 if sc.INCLUDE_ROADS else 0.0,
         top_bevel=0.012,
         mat=m["concrete_base"],
-        margin=0.028,
+        margin=None,
+        casing_overlap=0.024,
+        embed_into_casing=0.008,
         asset_set="hero",
     )
     sc.tag_asset(ob_plinth, part="AutoBay_Base_Plinth", asset_set="hero", detail_class="arch_shell")
@@ -448,6 +458,26 @@ def build_main_shell(
         margin=0.025,
     )
 
+    # Seamless G1 Continuous Curved Streamline Moderne Eyebrows (ZERO straight-to-curve ledges!)
+    fp_eyebrow = arch.Footprint2D.from_corners(
+        [(x1, -5.85, 0.0), (x1, y1, sc.CORNER_RAD), (5.42, y1, 0.0)],
+        closed=False,
+        detail_tier=tier,
+    )
+    for ez_legacy, eth, proj in ((4.75, 0.20, 0.62), (6.36, 0.16, 0.44)):
+        ez = sc.z_abs(ez_legacy)
+        eb_prof = [
+            (-0.06, 0.000),
+            (proj - 0.016, 0.000),
+            (proj, 0.016),
+            (proj, eth - 0.016),
+            (proj - 0.016, eth),
+            (-0.06, eth),
+        ]
+        arch.sweep_profile_along_path(
+            bm_tr, fp_eyebrow, eb_prof, closed_path=False, up_lock="+Z", mat_idx=1, z_base=ez
+        )
+
     # Continuous swept teal nose accent stripes on both Streamline Moderne eyebrows (inset 12 mm at ends -> 0 ZF!)
     fp_eyebrow_stripe = arch.Footprint2D.from_corners(
         [(x1, -5.838, 0.0), (x1, y1, sc.CORNER_RAD), (5.432, y1, 0.0)],
@@ -467,9 +497,9 @@ def build_main_shell(
         )
 
     # Continuous swept stone window sill ledge wrapping East -> SE Curved Corner -> Front showroom glass!
-    # Stepped cleanly 10 mm above plinth top (`0.752`) & 4 mm below glazing sill (`0.812`) -> 0 B2B, 0 ZF!
+    # Extended cleanly past vertical curtain-wall jamb casings (`-5.62` .. `6.18`), stepped cleanly below sill -> 0 ZF!
     fp_sill = arch.Footprint2D.from_corners(
-        [(x1, -5.58, 0.0), (x1, y1, sc.CORNER_RAD), (6.22, y1, 0.0)],
+        [(x1, -5.62, 0.0), (x1, y1, sc.CORNER_RAD), (6.18, y1, 0.0)],
         closed=False,
         detail_tier=tier,
     )
@@ -596,89 +626,80 @@ def build_main_shell(
         sz = sc.z_abs(sz_leg)
         qf.add_box_bounds(bm_tr, tx0 - 0.06, tx1 + 0.06, y1 + 0.14, y1 + 0.34, sz, sz + 0.085, mat_idx=mi, bevel=0.006)
 
-    # Roof Bulkhead Top Coping Cap seated cleanly inside perimeter coping skirts (0 notch, 0 coplanar ZF!)
+    # Roof Bulkhead Top Coping Cap aligned to welded bulkhead `[WP_X1=3.46, SH_X0=3.74]`
+    # Tucks cleanly under rear perimeter coping inner drip & into front marquee tower back (0 notch, 0 coplanar ZF!)
     qf.add_box_bounds(
-        bm_tr, sc.SHOWROOM_SPLIT_X - 0.19, sc.SHOWROOM_SPLIT_X + 0.21,
-        y0 + wt + 0.044, y1 - wt - 0.044,
-        sc.Z_PARAPET_SHOWROOM - 0.020, sc.Z_PARAPET_SHOWROOM + 0.072, mat_idx=3, bevel=0.008,
+        bm_tr, sc.WP_X1 - 0.032, sc.SH_X0 + 0.036,
+        y0 + wt + 0.016, y1 - wt - 0.044,
+        sc.Z_PARAPET_SHOWROOM - 0.020, sc.Z_PARAPET_SHOWROOM + 0.072, mat_idx=3, bevel=0.006,
     )
 
     ob_trim = sc.clean_finalize_part(
-        bm_tr, "AutoBay_Facade_Trim", col_arch, mats=shell_mats, smooth=True, sharp_angle=35.0, asset_set="hero"
+        bm_tr, "AutoBay_Facade_Trim", col_arch, mats=shell_mats, smooth=True, sharp_angle=35.0,
+        triangulate=False, asset_set="hero",
     )
     sc.tag_asset(ob_trim, part="AutoBay_Facade_Trim", asset_set="hero", detail_class="secondary_prop")
     objs.append(ob_trim)
 
     # ------------------------------------------------------------------
-    # 3. Seamless Panoramic Showroom Curtain Wall Glazing & Entry Transom (`AutoBay_Glazing`)
-    #    ZERO merged doors — double doors are built separately via `vflib.doors`!
+    # 3. Universal Gap-Free Panoramic Showroom Curtain Wall & Front Entry Transom
+    #    (`vflib.arch.add_curtain_wall` + `vflib.arch.add_window_assembly` — 0.0 mm jamb gaps,
+    #    quad-clean WEIGHTED_NORMAL mullions w/ 0 bevel shading twist, full `vf_window_*` QA metadata!)
     # ------------------------------------------------------------------
-    bm_g = bmesh.new()
-    glz_mats = [
-        m["metal_black"],   # 0 anodized curtain wall frames & mullions
-        m["glass_clear"],   # 1 noise-free architectural thin glass
-    ]
-    ym = y1 - wt * 0.50
-    xm = x1 - wt * 0.50
     z_tr_bar = sc.Z_FLOOR_SHOWROOM + sc.FRONT_ENTRY_H + 0.04
-
-    # Continuous G1 CCW centerline path for panoramic glazing (East -5.56 -> Curved SE Corner -> Front 6.24)
-    # Pocketed 10 mm into masonry jambs (`-5.570`, `6.230`) so sill/head/transom end-caps have ZERO B2B with shell!
-    fp_glz_outer = arch.Footprint2D.from_corners(
-        [(x1, -5.570, 0.0), (x1, y1, sc.CORNER_RAD), (6.230, y1, 0.0)],
-        closed=False,
+    ob_glz = arch.add_curtain_wall(
+        col_arch,
+        op_panoramic,
+        "AutoBay_Glazing",
+        mats={"frame": m["metal_black"], "glass": m["glass_clear"]},
         detail_tier=tier,
-    )
-    fp_glz_mid = fp_glz_outer.offset(-wt * 0.50)
-
-    # Swept continuous anodized sill frame, head frame, mid transom rail & continuous thin glass pane!
-    # Embed sill & head 8 mm into `AutoBay_Shell` masonry reveal (0 B2B with shell & 0 ZF with stone sill!)
-    arch.sweep_profile_along_path(
-        bm_g, fp_glz_mid,
-        [(-wt * 0.50 - 0.014, -0.012), (wt * 0.50 + 0.014, -0.012), (wt * 0.50 + 0.014, 0.058), (-wt * 0.50 - 0.014, 0.058)],
-        closed_path=False, up_lock="+Z", mat_idx=0, z_base=z_g0 + 0.004,
-    )
-    arch.sweep_profile_along_path(
-        bm_g, fp_glz_mid,
-        [(-wt * 0.50 - 0.014, -0.064), (wt * 0.50 + 0.014, -0.064), (wt * 0.50 + 0.014, 0.012), (-wt * 0.50 - 0.014, 0.012)],
-        closed_path=False, up_lock="+Z", mat_idx=0, z_base=z_g1 - 0.004,
-    )
-    arch.sweep_profile_along_path(
-        bm_g, fp_glz_mid,
-        [(-0.060, -0.034), (0.060, -0.034), (0.060, 0.034), (-0.060, 0.034)],
-        closed_path=False, up_lock="+Z", mat_idx=0, z_base=z_tr_bar,
-    )
-    arch.sweep_profile_along_path(
-        bm_g, fp_glz_mid,
-        [(-0.008, z_g0 + 0.050), (0.008, z_g0 + 0.050), (0.008, z_g1 - 0.056), (-0.008, z_g1 - 0.056)],
-        closed_path=False, up_lock="+Z", mat_idx=1, z_base=0.0,
-    )
-
-    # Vertical anodized curtain-wall mullions (East, Curved SE Corner, Front; end mullions inset 6 mm from shell jamb -> 0 B2B!)
-    r_mid = sc.CORNER_RAD - wt * 0.50
-    for my in (-5.512, -4.18, -2.76, -1.34, 0.08, rcy):
-        qf.add_box_bounds(bm_g, xm - 0.072, xm + 0.072, my - 0.042, my + 0.042, z_g0 + 0.045, z_g1 - 0.052, mat_idx=0, bevel=0.004)
-    for ang_deg in (22.5, 45.0, 67.5):
-        a = math.radians(ang_deg)
-        mx_c, my_c = rcx + r_mid * math.cos(a), rcy + r_mid * math.sin(a)
-        qf.add_box(bm_g, (mx_c, my_c, 0.5 * (z_g0 + z_g1)), (0.145, 0.082, z_g1 - z_g0 - 0.095), mat_idx=0, rot_euler=(0.0, 0.0, a), bevel=0.004)
-    for mx in (rcx, 8.20, 7.16, 6.288):
-        qf.add_box_bounds(bm_g, mx - 0.042, mx + 0.042, ym - 0.072, ym + 0.072, z_g0 + 0.045, z_g1 - 0.052, mat_idx=0, bevel=0.004)
-
-    # Front Entry Door Transom Window Frame & Glazing (above `Front_Entry_Door`)
-    # Embedded cleanly 8 mm into masonry reveal with horizontal sill/head tucked inside jambs (0 ZF, 0 b2b!)
-    z_tr0 = z_tr_bot + 0.08
-    qf.add_box_bounds(bm_g, sc.FRONT_ENTRY_X0 - 0.008, sc.FRONT_ENTRY_X0 + 0.052, y1 - wt - 0.016, y1 + 0.016, z_tr0 - 0.008, z_g1 + 0.010, mat_idx=0, bevel=0.004)
-    qf.add_box_bounds(bm_g, sc.FRONT_ENTRY_X1 - 0.052, sc.FRONT_ENTRY_X1 + 0.008, y1 - wt - 0.016, y1 + 0.016, z_tr0 - 0.008, z_g1 + 0.010, mat_idx=0, bevel=0.004)
-    qf.add_box_bounds(bm_g, sc.FRONT_ENTRY_X0 + 0.044, sc.FRONT_ENTRY_X1 - 0.044, y1 - wt - 0.010, y1 + 0.010, z_tr0 - 0.010, z_tr0 + 0.048, mat_idx=0, bevel=0.004)
-    qf.add_box_bounds(bm_g, sc.FRONT_ENTRY_X0 + 0.044, sc.FRONT_ENTRY_X1 - 0.044, y1 - wt - 0.010, y1 + 0.010, z_g1 - 0.050, z_g1 + 0.012, mat_idx=0, bevel=0.004)
-    qf.add_box_bounds(bm_g, sc.FRONT_ENTRY_X0 + 0.046, sc.FRONT_ENTRY_X1 - 0.046, ym - 0.008, ym + 0.008, z_tr0 + 0.044, z_g1 - 0.046, mat_idx=1)
-
-    ob_glz = sc.clean_finalize_part(
-        bm_g, "AutoBay_Glazing", col_arch, mats=glz_mats, smooth=True, sharp_angle=35.0, asset_set="hero"
+        asset_set="hero",
+        frame_t=0.056,
+        frame_d=wt + 0.024,
+        wall_embed=0.020,
+        jamb_w=0.056,
+        mullion_w=0.064,
+        mullion_d=0.144,
+        mullion_spacing=1.28,
+        mullions_at_corners=True,
+        transom_z=z_tr_bar,
+        transom_h=0.068,
+        transom_d=0.120,
+        emit_casing=True,
+        casing_overlap=0.026,
+        casing_proj=0.020,
+        emit_sill_casing=False,  # Stone sill ledge below supports sill cleanly with 0 ZF!
+        glass_t=0.016,
+        glass_embed=0.014,
+        bevel=0.002,
     )
     sc.tag_asset(ob_glz, part="AutoBay_Glazing", asset_set="hero", detail_class="glazing")
     objs.append(ob_glz)
+
+    ob_transom = arch.add_window_assembly(
+        col_arch,
+        op_transom,
+        "AutoBay_EntryTransom",
+        mats={"frame": m["metal_black"], "glass": m["glass_clear"]},
+        detail_tier=tier,
+        asset_set="hero",
+        frame_t=0.048,
+        frame_d=wt + 0.020,
+        wall_embed=0.020,
+        emit_casing=True,
+        casing_overlap=0.024,
+        casing_proj=0.018,
+        emit_sill_casing=True,
+        mullion_cols=2,
+        mullion_rows=1,
+        mullion_w=0.044,
+        mullion_d=0.120,
+        glass_t=0.014,
+        glass_embed=0.012,
+        bevel=0.002,
+    )
+    sc.tag_asset(ob_transom, part="AutoBay_EntryTransom", asset_set="hero", detail_class="glazing")
+    objs.append(ob_transom)
 
     # ------------------------------------------------------------------
     # 4. Usable Hinged Entry & Rear Service Doors (`vflib.doors.build_hinged_door_assembly`)
@@ -861,7 +882,7 @@ def build_main_shell(
         )
         objs.append(ob_hvac)
 
-    return objs, bay_openings, hinges_all
+    return objs, bay_openings, hinges_all, ws
 
 
 def build_bay_rollup_doors(
@@ -927,11 +948,14 @@ def build_bay_rollup_doors(
 def build_interior_architecture(
     col_int: bpy.types.Collection,
     m: dict,
+    ws_shell: arch.WallShellBuilder,
     *,
     detail_tier: str = "high",
-) -> bpy.types.Object:
+) -> list[bpy.types.Object]:
     """Build epoxy workshop floor w/ CAD grates, CURVED-CLIPPED showroom terrazzo floor & ceiling soffit
-    (`Footprint2D.extrude_slab` -> ZERO SE corner poke-through!), roof trusses, glass divider & wainscoting.
+    (`Footprint2D.extrude_slab` -> ZERO SE corner poke-through, ZERO door sill strip!), ONE welded pierced
+    Shop<->Showroom structural partition wall + gap-free `Interior_Viewing_Window` (`add_window_assembly`),
+    roof trusses, and casing-tucked wainscoting & baseboards (`ws.add_interior_wainscot` / `add_interior_baseboard`).
     """
     tier = detail.resolve_detail_tier(detail_tier, high_poly=True)
     bm = bmesh.new()
@@ -943,18 +967,19 @@ def build_interior_architecture(
         m["terrazzo_border"],     # 4
         m["metal_black"],         # 5
         m["stucco_trim"],         # 6
-        m["glass_clear"],         # 7
-        m["metal_steel"],         # 8
-        m["cladding_dark"],       # 9
+        m["metal_steel"],         # 7
+        m["cladding_dark"],       # 8
     ]
 
+    x0, y0 = sc.BLDG_X0, sc.BLDG_Y0
     z_slab_bot = (sc.Z_SW - 0.014) if sc.INCLUDE_ROADS else 0.006
-    z_floor_top = sc.Z_FLOOR_SHOP - 0.003  # 3 mm commercial door threshold step -> ZERO door-casing B2B!
+    z_floor_top = sc.Z_FLOOR_SHOP - 0.002  # 2 mm below casing & wall sill, 2 mm above threshold bottom -> 0 B2B, 0 ZF!
     z_st0, z_st1 = z_floor_top - 0.003, z_floor_top + 0.003
 
-    # 1. Workshop Floor Slab + Bay Guide Stripes + CAD Floor Trench Grates
+    # 1. Workshop Floor Slab (extends 8 mm into rear/west inner walls -> strictly clear of 4 mm door casing back-embed
+    #    & 14 mm wainscot embed, ZERO pale stucco sill edge strip, ZERO Z-fighting!) + Bay Guide Stripes + CAD Grates
     qf.add_box_bounds(
-        bm, sc.WP_X0 + 0.008, sc.SHOWROOM_SPLIT_X - 0.004, sc.WP_Y0 + 0.010, sc.WP_Y1 - 0.010,
+        bm, sc.WP_X0 - 0.008, sc.SHOWROOM_SPLIT_X - 0.002, sc.WP_Y0 - 0.008, sc.WP_Y1 + 0.020,
         z_slab_bot, z_floor_top, mat_idx=0,
     )
     for bx in sc.BAY_CENTERS:
@@ -963,10 +988,11 @@ def build_interior_architecture(
         qf.add_box_bounds(bm, bx - 1.85, bx + 1.85, -8.40, -8.30, z_st0, z_st1 + 0.0005, mat_idx=1)
         qf.add_box_bounds(bm, bx - 2.02, bx + 2.02, 2.55, 2.68, z_st0, z_st1, mat_idx=2)
         z_grate = max(z_slab_bot + 0.002, z_floor_top - 0.023)
-        sc.import_cad_into_bmesh(bm, "floor_trench_grate.glb", (bx, 1.35, z_grate), mat_idx=8)
+        sc.import_cad_into_bmesh(bm, "floor_trench_grate.glb", (bx, 1.35, z_grate), mat_idx=7)
 
-    # 2. ONE Curved-Clipped VIP Showroom Terrazzo Floor Slab (ZERO SE corner poke-through, 0 door-sill B2B!)
-    fp_show = sc.get_showroom_inner_footprint(tier, embed=-0.010)
+    # 2. ONE Curved-Clipped VIP Showroom Terrazzo Floor Slab (embed=+8 mm cleanly clears 4 mm door casing back-embed
+    #    & meets Rear_Showroom_Door & Front_Entry_Door ADA thresholds -> ZERO stucco sill strip, ZERO ZF, ZERO poke-through!)
+    fp_show = sc.get_showroom_inner_footprint(tier, embed=0.008)
     fp_show.extrude_slab(
         bm, z_slab_bot, z_floor_top, inset=0.0, mat_top=3, mat_bot=3, mat_side=3
     )
@@ -976,33 +1002,81 @@ def build_interior_architecture(
     qf.add_box_bounds(bm, 4.35, 4.55, -8.996, 2.146, z_st0, z_st1, mat_idx=4)
     qf.add_box_bounds(bm, 9.65, 9.85, -8.996, 0.95, z_st0, z_st1, mat_idx=4)
 
-    # 3. Structural Partition Wall & Glass Viewing Window (Shop <-> Showroom at X = 3.60)
-    px = sc.SHOWROOM_SPLIT_X
-    qf.add_box_bounds(bm, px - 0.14, px + 0.14, sc.WP_Y0 - 0.03, -7.56, sc.Z_FLOOR_SHOP - 0.006, sc.Z_ROOF_DECK - 0.08, mat_idx=6)
-    qf.add_box_bounds(bm, px - 0.14, px + 0.14, 1.56, sc.WP_Y1 + 0.03, sc.Z_FLOOR_SHOP - 0.006, sc.Z_ROOF_DECK - 0.08, mat_idx=6)
-    qf.add_box_bounds(bm, px - 0.136, px + 0.136, -7.58, 1.58, sc.Z_FLOOR_SHOP - 0.004, sc.Z_FLOOR_SHOP + 0.98, mat_idx=6)
-    qf.add_box_bounds(bm, px - 0.136, px + 0.136, -7.58, 1.58, sc.Z_SHOWROOM_CEIL - 0.10, sc.Z_ROOF_DECK - 0.08, mat_idx=6)
-
+    # 3. ONE Monolithic All-Quad Structural Partition Wall (`X = [3.46, 3.74]`) docked flush against `AutoBay_Shell`
+    #    (4 mm embed < 12 mm penetration limit, 0 unwelded box overlap!) with real pierced `op_int_view` cutout!
+    y_p0 = sc.WP_Y0 - 0.004
+    y_p1 = sc.WP_Y1 + 0.004
+    fp_part = arch.Footprint2D([(sc.SH_X0, y_p0), (sc.SH_X0, y_p1)], closed=False, is_ccw=True)
+    ws_part = arch.WallShellBuilder(
+        fp_part,
+        wall_t=0.28,
+        z_bot=sc.Z_FLOOR_SHOP - 0.006,
+        z_top=sc.Z_ROOF_DECK - 0.156,  # Embeds 4 mm into welded roof deck underside (`Z_ROOF_DECK - 0.160`) -> 0 gap, 0 pen!
+        mat_ext=6,
+        mat_int=6,
+        mat_reveal=6,
+        mat_top=6,
+        mat_bot=6,
+    )
     z_vw0, z_vw1 = sc.Z_FLOOR_SHOP + 0.96, sc.Z_SHOWROOM_CEIL - 0.08
-    qf.add_box_bounds(bm, px - 0.16, px + 0.16, -7.59, 1.59, z_vw0 - 0.04, z_vw0 + 0.048, mat_idx=5, bevel=0.004)
-    qf.add_box_bounds(bm, px - 0.16, px + 0.16, -7.59, 1.59, z_vw1 - 0.055, z_vw1 + 0.04, mat_idx=5, bevel=0.004)
-    for vy in (-7.54, -5.75, -3.95, -2.15, -0.35, 1.54):
-        qf.add_box_bounds(bm, px - 0.078, px + 0.078, vy - 0.044, vy + 0.044, z_vw0 + 0.042, z_vw1 - 0.048, mat_idx=5, bevel=0.004)
-    qf.add_box_bounds(bm, px - 0.009, px + 0.009, -7.54, 1.54, z_vw0 + 0.044, z_vw1 - 0.050, mat_idx=7)
+    op_int_view = ws_part.add_opening(
+        0,
+        -7.56 - y_p0,
+        1.56 - y_p0,
+        z_vw0,
+        z_vw1,
+        kind="window",
+        name="Interior_Viewing_Window",
+    )
+    ws_part.build(bm)
+
+    # Standalone Gap-Free `Interior_Viewing_Window` (`vflib.arch.add_window_assembly` — 0.0 mm jamb gap, 0 bevel twist!)
+    ob_int_win = arch.add_window_assembly(
+        col_int,
+        op_int_view,
+        "Interior_Viewing_Window",
+        mats={"frame": m["metal_black"], "glass": m["glass_clear"]},
+        detail_tier=tier,
+        asset_set="int_arch",
+        frame_t=0.052,
+        frame_d=0.312,
+        wall_embed=0.020,
+        emit_casing=True,
+        casing_overlap=0.024,
+        casing_proj=0.018,
+        emit_sill_casing=True,
+        mullion_cols=5,
+        mullion_rows=1,
+        mullion_w=0.072,
+        mullion_d=0.156,
+        glass_t=0.016,
+        glass_embed=0.014,
+        bevel=0.002,
+    )
+    sc.tag_asset(ob_int_win, part="Interior_Viewing_Window", asset_set="int_arch", detail_class="glazing")
 
     # 4. ONE Curved-Clipped Flush Showroom Ceiling Soffit (ZERO SE corner poke-through!)
     fp_show.extrude_slab(
         bm, sc.Z_SHOWROOM_CEIL, sc.Z_SHOWROOM_CEIL + 0.22, inset=0.0, mat_top=6, mat_bot=6, mat_side=6
     )
 
-    # Showroom perimeter baseboard stopping cleanly BEFORE Rear Showroom Door (`24 mm` interior casing + 14 mm clear!)
-    qf.add_box_bounds(
-        bm, sc.SHOWROOM_SPLIT_X + 0.13, sc.REAR_SHOWROOM_DOOR_X - 0.5 * sc.REAR_DOOR_W - 0.038,
-        sc.SH_Y0 - 0.025, sc.SH_Y0 + 0.028, sc.Z_FLOOR_SHOWROOM - 0.004, sc.Z_FLOOR_SHOWROOM + 0.12, mat_idx=4,
-    )
-    qf.add_box_bounds(
-        bm, sc.SH_X1 - 0.028, sc.SH_X1 + 0.028, sc.SH_Y0 + 0.024, -5.56,
-        sc.Z_FLOOR_SHOWROOM - 0.004, sc.Z_FLOOR_SHOWROOM + 0.12, mat_idx=4,
+    # Showroom Rear & East Perimeter Baseboard via ONE continuous mitered `ws_shell.add_interior_baseboard`
+    # Miter-wraps cleanly around NE corner (0 box overlap!) & tucks 8 mm behind Rear_Showroom_Door casing (0.0 mm sliver!)
+    seg_rear_int = ws_shell.footprint.get_segment("rear")
+    seg_east_int = ws_shell.footprint.get_segment("east")
+    ws_shell.add_interior_baseboard(
+        bm,
+        z_bot=sc.Z_FLOOR_SHOWROOM - 0.009,
+        height=0.129,
+        wall_id=None,
+        s0=seg_rear_int["s_start"] + (sc.SH_X0 - x0) - 0.004,
+        s1=seg_east_int["s_start"] + (-5.56 - y0) + 0.004,
+        thickness=0.014,
+        top_bevel=0.004,
+        embed_wall=0.012,
+        casing_overlap=0.024,
+        embed_into_casing=0.008,
+        mat_idx=4,
     )
 
     # 5. Exposed Industrial Steel H-Columns & Open-Web Warren Roof Trusses
@@ -1021,23 +1095,52 @@ def build_interior_architecture(
             qf.add_cylinder(bm, (xa, ty, za), (xb, ty, zb), 0.024, segs=10, mat_idx=5)
         for col_x in (sc.WP_X0 + 0.095, sc.WP_X1 - 0.095):
             qf.add_box_bounds(bm, col_x - 0.088, col_x + 0.088, ty - 0.088, ty + 0.088, sc.Z_FLOOR_SHOP - 0.004, sc.Z_TRUSS_BOT + 0.02, mat_idx=5, bevel=0.004)
-            qf.add_box_bounds(bm, col_x - 0.14, col_x + 0.14, ty - 0.14, ty + 0.14, sc.Z_FLOOR_SHOP - 0.011, sc.Z_FLOOR_SHOP + 0.03, mat_idx=8)
+            qf.add_box_bounds(bm, col_x - 0.14, col_x + 0.14, ty - 0.14, ty + 0.14, sc.Z_FLOOR_SHOP - 0.011, sc.Z_FLOOR_SHOP + 0.03, mat_idx=7)
 
-    # Interior dark wainscoting band along workshop rear & west walls — BREAKING CLEANLY clear of Rear Workshop Door casing!
-    rd_x0 = sc.REAR_SHOP_DOOR_X - 0.5 * sc.REAR_DOOR_W - 0.038
-    rd_x1 = sc.REAR_SHOP_DOOR_X + 0.5 * sc.REAR_DOOR_W + 0.038
-    qf.add_box_bounds(bm, sc.WP_X0 + 0.038, rd_x0, sc.WP_Y0 - 0.006, sc.WP_Y0 + 0.032, sc.Z_FLOOR_SHOP - 0.007, sc.Z_FLOOR_SHOP + 1.24, mat_idx=9)
-    qf.add_box_bounds(bm, sc.WP_X0 + 0.046, rd_x0 - 0.008, sc.WP_Y0 + 0.010, sc.WP_Y0 + 0.048, sc.Z_FLOOR_SHOP + 1.22, sc.Z_FLOOR_SHOP + 1.27, mat_idx=1)
-    qf.add_box_bounds(bm, rd_x1, sc.WP_X1 - 0.015, sc.WP_Y0 - 0.006, sc.WP_Y0 + 0.032, sc.Z_FLOOR_SHOP - 0.007, sc.Z_FLOOR_SHOP + 1.24, mat_idx=9)
-    qf.add_box_bounds(bm, rd_x1 + 0.008, sc.WP_X1 - 0.024, sc.WP_Y0 + 0.010, sc.WP_Y0 + 0.048, sc.Z_FLOOR_SHOP + 1.22, sc.Z_FLOOR_SHOP + 1.27, mat_idx=1)
-    qf.add_box_bounds(bm, sc.WP_X0 - 0.006, sc.WP_X0 + 0.032, sc.WP_Y0 - 0.006, sc.WP_Y1 - 0.015, sc.Z_FLOOR_SHOP - 0.007, sc.Z_FLOOR_SHOP + 1.24, mat_idx=9)
-    qf.add_box_bounds(bm, sc.WP_X0 + 0.010, sc.WP_X0 + 0.048, sc.WP_Y0 + 0.038, sc.WP_Y1 - 0.024, sc.Z_FLOOR_SHOP + 1.22, sc.Z_FLOOR_SHOP + 1.27, mat_idx=1)
+    # 6. Workshop Rear & West Interior Wainscoting + Cyan Accent Cap via `ws_shell.add_interior_wainscot`
+    #    Panel (`12 mm`) & cyan cap (`16 mm`) tuck cleanly `8–11 mm` BEHIND `Rear_Workshop_Door` interior casing (`18 mm` proj)
+    #    -> ZERO bare stucco vertical slivers, ZERO NW corner box overlap, ZERO casing poke-through, ZERO Z-fighting!
+    ws_shell.add_interior_wainscot(
+        bm,
+        z_bot=sc.Z_FLOOR_SHOP - 0.007,
+        z_top=sc.Z_FLOOR_SHOP + 1.27,
+        wall_id="west",
+        s0=sc.WALL_T + 0.004,
+        s1=(sc.BLDG_Y1 - y0) - sc.WALL_T - 0.018,
+        thickness=0.012,
+        cap_height=0.050,
+        cap_thickness=0.016,
+        cap_bevel=0.004,
+        embed_wall=0.014,
+        casing_overlap=0.024,
+        embed_into_casing=0.008,
+        mat_panel=8,
+        mat_cap=1,
+    )
+    ws_shell.add_interior_wainscot(
+        bm,
+        z_bot=sc.Z_FLOOR_SHOP - 0.007,
+        z_top=sc.Z_FLOOR_SHOP + 1.27,
+        wall_id="rear",
+        s0=sc.WALL_T,
+        s1=(sc.WP_X1 - x0) + 0.004,
+        thickness=0.012,
+        cap_height=0.050,
+        cap_thickness=0.016,
+        cap_bevel=0.004,
+        embed_wall=0.014,
+        casing_overlap=0.024,
+        embed_into_casing=0.008,
+        mat_panel=8,
+        mat_cap=1,
+    )
 
     ob = sc.clean_finalize_part(
-        bm, "Interior_Architecture", col_int, mats=int_mats, smooth=True, sharp_angle=35.0, asset_set="int_arch"
+        bm, "Interior_Architecture", col_int, mats=int_mats, smooth=True, sharp_angle=35.0,
+        triangulate=False, asset_set="int_arch",
     )
     sc.tag_asset(ob, part="Interior_Architecture", asset_set="int_arch", detail_class="arch_shell")
-    return ob
+    return [ob, ob_int_win]
 
 
 def build_all_lighting_and_neon(col_light: bpy.types.Collection, m: dict) -> list[bpy.types.Object]:

@@ -1259,10 +1259,224 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         bake_skill = (REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-pbr-bake-lods" / "SKILL.md").read_text(
             encoding="utf-8"
         )
-        self.assertIn("ARMATURE", bake_skill)
-        self.assertIn("vertex groups", bake_skill)
-        self.assertIn("_Frame", bake_skill)
-        self.assertIn("_Glass", bake_skill)
+        for needle in (
+            "ARMATURE",
+            "vertex groups",
+            "_Frame",
+            "_Glass",
+            "weld_wall_solids",
+            "add_window_assembly",
+            "add_curtain_wall",
+            "audit_window_openings",
+            "triangulate_ngons_only=True",
+        ):
+            self.assertIn(needle, bake_skill)
+
+    def test_building_templates_use_welded_wall_shell_and_gap_free_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            for kind in ("building", "arch"):
+                sc_res = scaffold.scaffold_asset(kind, f"welded_scaf_{kind}", td)
+                sc_src = Path(sc_res["build_script"]).read_text(encoding="utf-8")
+
+                gen_dir = Path(td) / f"welded_gen_{kind}"
+                gen_res = generator.generate_parametric_scripts(
+                    gen_dir,
+                    slug=f"welded_gen_{kind}",
+                    title=f"Welded Gen {kind.title()}",
+                    kind=kind,
+                    prompt="Art Deco welded commercial building",
+                    length_m=14.0,
+                    references=[],
+                )
+                gen_src = Path(gen_res["build_script"]).read_text(encoding="utf-8")
+
+                for label, src in (("scaffold", sc_src), ("generator", gen_src)):
+                    for required in (
+                        "arch.Footprint2D.from_corners",
+                        "arch.WallShellBuilder",
+                        "ws.add_opening(",
+                        'kind="door"',
+                        'kind="window"',
+                        "fp.extrude_slab(",
+                        "doors.build_hinged_door_assembly",
+                        "arch.add_window_assembly",
+                        "arch.add_plinth",
+                        "arch.build_parapet_coping",
+                        "arch.finalize_hard_surface",
+                    ):
+                        self.assertIn(
+                            required,
+                            src,
+                            msg=f"{label} ({kind}) missing welded architecture call {required!r}",
+                        )
+                    # Must not regress to legacy stacked shell boxes!
+                    self.assertNotIn("add_box_bounds(bm_sh", src, msg=f"{label} ({kind}) regressed to stacked wall boxes")
+                    self.assertNotIn("box_stacking", src, msg=f"{label} ({kind}) regressed to box_stacking")
+
+    def test_universal_docs_codify_window_welding_wainscot_and_macro_gates(self) -> None:
+        docs_to_check = [
+            REPO_ROOT / "AGENTS.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "rules" / "AGENTS.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-3d-workflow" / "SKILL.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-architecture-environments" / "SKILL.md",
+            REPO_ROOT / "docs" / "AI_AGENT_PLAYBOOK.md",
+            REPO_ROOT / "docs" / "ARCHITECTURE.md",
+            REPO_ROOT / "README.md",
+        ]
+        for doc_path in docs_to_check:
+            txt = doc_path.read_text(encoding="utf-8")
+            for needle in (
+                "audit_window_openings",
+                "add_window_assembly",
+                "add_curtain_wall",
+                "add_cross_wall",
+                "build_welded",
+                "weld_wall_solids",
+                "add_interior_wainscot",
+                "add_interior_baseboard",
+                "MACRO: WINDOW-WALL JAMB SEAMS",
+                "MACRO: STEPPED PARAPET & BULKHEAD T-JUNCTION",
+            ):
+                self.assertIn(needle, txt, msg=f"Missing {needle!r} in {doc_path.relative_to(REPO_ROOT)}")
+
+        # Also confirm compose_sheet renders cleanly with the two new Section 4 macro tiles
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            tiles = {
+                key: {
+                    "path": str(_make_sample_png(d / f"t_{key}.png", (70, 90, 120), key)),
+                    "label": key.upper(),
+                    "projection": "PERSP",
+                }
+                for key in ("hero", "front", "side", "back", "top", "rear_34", "diag_wire", "diag_parts", "diag_normals", "diag_bottom")
+            }
+            arch_tiles = [
+                {
+                    "key": "elev_back",
+                    "section": "elevations",
+                    "label": "BACK (-Y) ELEVATION [MANDATORY]",
+                    "path": str(_make_sample_png(d / "elev_back.png", (120, 80, 70), "BACK")),
+                    "projection": "ORTHO",
+                },
+                {
+                    "key": "macro_window_jamb",
+                    "section": "macros",
+                    "label": "MACRO: WINDOW-WALL JAMB SEAMS",
+                    "path": str(_make_sample_png(d / "macro_win.png", (80, 110, 130), "WIN JAMB")),
+                    "projection": "PERSP",
+                },
+                {
+                    "key": "macro_parapet_t_junction",
+                    "section": "macros",
+                    "label": "MACRO: STEPPED PARAPET & BULKHEAD T-JUNCTION",
+                    "path": str(_make_sample_png(d / "macro_parapet.png", (110, 95, 85), "PARAPET T")),
+                    "projection": "PERSP",
+                },
+            ]
+            man_p = d / "render_manifest.json"
+            qa_p = d / "qa_report.json"
+            man_p.write_text(json.dumps({"asset_name": "WallWinTest", "tiles": tiles, "arch_audit_tiles": arch_tiles}), encoding="utf-8")
+            qa_p.write_text(json.dumps({"pass": True, "asset_name": "WallWinTest", "profile": "game", "detail_tier": "high", "renderer": "Cycles OPTIX", "total_tris": 42000, "object_count": 20, "size_m": [14.0, 10.0, 6.0], "ground_z": 0.0, "errors": [], "warnings": []}), encoding="utf-8")
+            rc = subprocess.call(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "engine" / "cad" / "compose_sheet.py"),
+                    "--manifest", str(man_p),
+                    "--qa-json", str(qa_p),
+                    "--out-material", str(d / "mat.png"),
+                    "--out-diagnostic", str(d / "diag.png"),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue((d / "contact_sheet_arch_audit.png").is_file())
+
+    def test_universal_docs_codify_wave3_monolithic_frames_plenum_miters_and_site_gates(self) -> None:
+        all_docs = [
+            REPO_ROOT / "AGENTS.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "rules" / "AGENTS.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-3d-workflow" / "SKILL.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-architecture-environments" / "SKILL.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-pbr-bake-lods" / "SKILL.md",
+            REPO_ROOT / "docs" / "AI_AGENT_PLAYBOOK.md",
+            REPO_ROOT / "docs" / "ARCHITECTURE.md",
+            REPO_ROOT / "README.md",
+        ]
+        for doc_path in all_docs:
+            txt = doc_path.read_text(encoding="utf-8")
+            for needle in (
+                "audit_frame_integrity",
+                "frame-audit",
+                "audit_site_ground_continuity",
+                "site-ground-audit",
+                "vf_vent_backed",
+                "plenum",
+                "vf_monolithic_frame=True",
+                "_emit_cell_grid_bmesh",
+                "s=0",
+                "build_watertight_pavement_regions",
+            ):
+                self.assertIn(needle, txt, msg=f"Missing Wave 3 contract {needle!r} in {doc_path.relative_to(REPO_ROOT)}")
+
+        arch_docs = [p for p in all_docs if p.parent.name != "velum-pbr-bake-lods"]
+        for doc_path in arch_docs:
+            txt = doc_path.read_text(encoding="utf-8")
+            for needle in (
+                "add_site_pavement_slab",
+                "margin=None",
+                "_audit_cladding_casing_gaps",
+                "_audit_plinth_corner_miters",
+            ):
+                self.assertIn(needle, txt, msg=f"Missing Wave 3 arch contract {needle!r} in {doc_path.relative_to(REPO_ROOT)}")
+
+    def test_wave3_arch_and_qa_exports_via_ast(self) -> None:
+        import ast
+
+        arch_path = REPO_ROOT / "engine" / "blender" / "vflib" / "arch.py"
+        arch_tree = ast.parse(arch_path.read_text(encoding="utf-8"), filename=str(arch_path))
+
+        top_funcs = {
+            node.name: node
+            for node in arch_tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        for fn_name in ("_emit_cell_grid_bmesh", "add_site_pavement_slab", "build_watertight_pavement_regions", "add_plinth"):
+            self.assertIn(fn_name, top_funcs, msg=f"arch.py missing function {fn_name!r}")
+
+        # Verify __all__ exports both watertight site pavement helpers cleanly
+        all_exports: set[str] = set()
+        for node in arch_tree.body:
+            if isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id == "__all__" and isinstance(node.value, (ast.List, ast.Tuple)):
+                        for elt in node.value.elts:
+                            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                                all_exports.add(elt.value)
+        self.assertIn("add_site_pavement_slab", all_exports)
+        self.assertIn("build_watertight_pavement_regions", all_exports)
+
+        # Verify add_plinth exposes casing_overlap, embed_into_casing, and margin=None default
+        plinth_fn = top_funcs["add_plinth"]
+        arg_names = [a.arg for a in plinth_fn.args.args] + [a.arg for a in plinth_fn.args.kwonlyargs]
+        for param in ("casing_overlap", "embed_into_casing", "margin"):
+            self.assertIn(param, arg_names, msg=f"arch.add_plinth missing parameter {param!r}")
+
+        # Verify integrity.py defines the Wave 3 audit gates & qa_check.py wires frame-audit + site-ground-audit
+        integ_path = REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py"
+        integ_tree = ast.parse(integ_path.read_text(encoding="utf-8"), filename=str(integ_path))
+        integ_funcs = {node.name for node in integ_tree.body if isinstance(node, ast.FunctionDef)}
+        for fn_name in (
+            "audit_frame_integrity",
+            "audit_site_ground_continuity",
+            "_audit_cladding_casing_gaps",
+            "_audit_plinth_corner_miters",
+        ):
+            self.assertIn(fn_name, integ_funcs, msg=f"integrity.py missing function {fn_name!r}")
+
+        qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
+        self.assertIn("audit_frame_integrity", qa_src)
+        self.assertIn("frame-audit", qa_src)
+        self.assertIn("audit_site_ground_continuity", qa_src)
+        self.assertIn("site-ground-audit", qa_src)
 
 
 if __name__ == "__main__":

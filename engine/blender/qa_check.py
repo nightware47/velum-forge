@@ -707,6 +707,14 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in door_viols:
         flag("arch", f"door-audit: {msg}")
 
+    window_viols = vf_integrity.audit_window_openings(obs)
+    for msg in window_viols:
+        flag("arch", f"window-audit: {msg}")
+
+    frame_viols = vf_integrity.audit_frame_integrity(obs)
+    for msg in frame_viols:
+        flag("arch", f"frame-audit: {msg}")
+
     trim_viols = vf_integrity.audit_trim_and_opening_clearances(obs)
     for msg in trim_viols:
         flag("arch", f"trim-clearance-audit: {msg}")
@@ -726,6 +734,10 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     wall_viols = vf_integrity.audit_wall_continuity(arch_wall_obs, all_objs=obs) if (arch_wall_obs or obs) else []
     for msg in wall_viols:
         flag("arch", f"wall-continuity: {msg}")
+
+    site_ground_viols = vf_integrity.audit_site_ground_continuity(obs, wall_objs=arch_wall_obs)
+    for msg in site_ground_viols:
+        flag("arch", f"site-ground-audit: {msg}")
 
     cad_crease_viols = vf_integrity.audit_cad_sharp_creases(obs)
     for msg in cad_crease_viols:
@@ -778,10 +790,13 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     }
     arch_audits = {
         "door_openings": door_viols,
+        "window_openings": window_viols,
+        "frame_integrity": frame_viols,
         "sectional_doors": sect_viols,
         "trim_and_openings": trim_viols,
         "pipe_and_lamp_joints": lamp_viols,
         "wall_continuity": wall_viols,
+        "site_ground_continuity": site_ground_viols,
         "cad_sharp_creases": cad_crease_viols,
     }
 

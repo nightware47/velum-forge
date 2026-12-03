@@ -506,6 +506,70 @@ def _parse_points_prop(raw) -> list:
     return out
 
 
+def _parse_points_2d_prop(raw) -> list:
+    """Parse a JSON list (or sequence) of `[x, y]` or `[x, y, z]` points into 2D `(x, y)` tuples."""
+    import json
+
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        try:
+            val = json.loads(raw)
+        except Exception:
+            return []
+    else:
+        val = raw
+    out = []
+    if isinstance(val, (list, tuple)):
+        for pt in val:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                try:
+                    out.append((float(pt[0]), float(pt[1])))
+                except Exception:
+                    continue
+    return out
+
+
+def _is_glass_material(mat) -> bool:
+    """Return True if Blender material `mat` represents architectural glass/glazing."""
+    if mat is None:
+        return False
+    low = mat.name.lower()
+    if any(ex in low for ex in ("frame", "mullion", "anodiz", "metal", "alum", "steel", "stucco", "concrete", "wood")):
+        return False
+    if "glass" in low or "glaz" in low:
+        return True
+    if mat.use_nodes and mat.node_tree is not None:
+        for node in mat.node_tree.nodes:
+            if node.type == "BSDF_PRINCIPLED":
+                tr = node.inputs.get("Transmission Weight") or node.inputs.get("Transmission")
+                if tr is not None and not tr.is_linked and float(tr.default_value) > 0.30:
+                    return True
+                al = node.inputs.get("Alpha")
+                if al is not None and not al.is_linked and float(al.default_value) < 0.75:
+                    return True
+    return False
+
+
+def _is_glass_face(ob: bpy.types.Object, f) -> bool:
+    if str(ob.get("sc_role") or "").strip().lower() == "glass":
+        return True
+    mi = f.material_index
+    if 0 <= mi < len(ob.material_slots):
+        return _is_glass_material(ob.material_slots[mi].material)
+    return False
+
+
+def _is_glass_island(ob: bpy.types.Object, bm: bmesh.types.BMesh, isl: dict) -> bool:
+    if str(ob.get("sc_role") or "").strip().lower() == "glass":
+        return True
+    faces = isl.get("faces") or []
+    if not faces:
+        return False
+    n_glass = sum(1 for fi in faces if _is_glass_face(ob, bm.faces[fi]))
+    return (n_glass / len(faces)) >= 0.50
+
+
 def _arch_role(ob: bpy.types.Object) -> str:
     return str(ob.get("vf_arch_role") or "").strip().lower()
 
@@ -802,6 +866,7 @@ def audit_door_openings(objs, wall_objs=None, tol: float = 0.006) -> list[str]:
                     return n[:-len(suf)]
             return n
 
+        frame_records: list[dict] = []
         for fob in frame_objs:
             bm_f = _world_bmesh(fob, dg=dg, evaluated=True)
             try:
@@ -852,6 +917,19 @@ def audit_door_openings(objs, wall_objs=None, tol: float = 0.006) -> list[str]:
             fu_c = 0.5 * (fu0 + fu1)
             fn_c = 0.5 * (fn0 + fn1)
             fz_c = 0.5 * (fz0 + fz1)
+            frame_records.append(
+                {
+                    "ob": fob,
+                    "u_dir": u_dir,
+                    "n_dir": n_dir,
+                    "fu0": fu0,
+                    "fu1": fu1,
+                    "fn0": fn0,
+                    "fn1": fn1,
+                    "fz0": fz0,
+                    "fz1": fz1,
+                }
+            )
 
             # Inner clear jamb span via exact horizontal BVH raycasts on `frame_ob` at the leaf's depth plane!
             # Works on all frame meshes even when vertical jambs have no mid-height loop cuts.
@@ -1206,8 +1284,1237 @@ def audit_door_openings(objs, wall_objs=None, tol: float = 0.006) -> list[str]:
                         )
             finally:
                 bm_g.free()
+        # ---- 4. Interior wall cladding / wainscot / baseboard casing sliver gap audit ----
+        if frame_records:
+            violations.extend(
+                _audit_cladding_casing_gaps(frame_records, meshes, dg, cached_bms=wall_bms)
+            )
     finally:
         for bm, _ in wall_bms.values():
+            bm.free()
+
+    return violations
+
+
+def _audit_cladding_casing_gaps(
+    frame_records: list[dict],
+    meshes: list[bpy.types.Object],
+    dg=None,
+    *,
+    cached_bms: dict | None = None,
+    min_gap: float = 0.0025,
+    max_gap: float = 0.045,
+) -> list[str]:
+    """Audit interior wall cladding / wainscot / baseboard / accent-strip runs beside door & window casings.
+
+    Flags a HARD QA ERROR if a wall-hugging cladding/wainscot/baseboard island stops `2.5 mm .. 45.0 mm`
+    short of the door/window frame outer casing edge (`fu0`, `fu1`), leaving a bare vertical wall sliver!
+    """
+    if not frame_records or not meshes:
+        return []
+    if dg is None:
+        dg = bpy.context.evaluated_depsgraph_get()
+
+    frame_ob_set = {fr["ob"] for fr in frame_records}
+    clad_objs: list[bpy.types.Object] = []
+    plinth_objs: list[bpy.types.Object] = []
+    for ob in meshes:
+        if ob in frame_ob_set:
+            continue
+        role = _arch_role(ob)
+        low = ob.name.lower()
+        if str(ob.get("vf_door_role") or "") or bool(ob.get("vf_door_leaf")) or bool(ob.get("vf_door_frame")):
+            continue
+        if str(ob.get("vf_bay_role") or ob.get("vf_bay_door_part") or "") or bool(ob.get("vf_bay_door")):
+            continue
+        if role == "plinth" or "plinth" in low:
+            plinth_objs.append(ob)
+            continue
+        if role in ("wall_lining", "wainscot", "baseboard", "cladding") or any(
+            k in low for k in ("interior", "wainscot", "cladding", "baseboard", "lining", "wall_trim")
+        ):
+            clad_objs.append(ob)
+
+    if not clad_objs and not plinth_objs:
+        return []
+
+    from mathutils import Vector
+
+    violations: list[str] = []
+    owned_bms: list[bmesh.types.BMesh] = []
+    clad_entries: list[tuple[bpy.types.Object, bmesh.types.BMesh, list[dict]]] = []
+    plinth_entries: list[tuple[bpy.types.Object, bmesh.types.BMesh, BVHTree | None, float, float]] = []
+    try:
+        for cob in clad_objs:
+            if cached_bms is not None and cob in cached_bms:
+                bm_c, c_isls = cached_bms[cob]
+            else:
+                bm_c = _world_bmesh(cob, dg=dg, evaluated=True)
+                _, c_isls = _connected_islands_data(bm_c)
+                owned_bms.append(bm_c)
+            if c_isls:
+                clad_entries.append((cob, bm_c, c_isls))
+
+        for pob in plinth_objs:
+            if cached_bms is not None and pob in cached_bms:
+                bm_p, p_isls = cached_bms[pob]
+            else:
+                bm_p = _world_bmesh(pob, dg=dg, evaluated=True)
+                _, p_isls = _connected_islands_data(bm_p)
+                owned_bms.append(bm_p)
+            if p_isls and len(bm_p.faces) > 0:
+                pz0 = min(isl["lo"].z for isl in p_isls)
+                pz1 = max(isl["hi"].z for isl in p_isls)
+                plinth_entries.append((pob, bm_p, BVHTree.FromBMesh(bm_p), float(pz0), float(pz1)))
+
+        for fr in frame_records:
+            fob = fr["ob"]
+            u_dir = fr["u_dir"]
+            n_dir = fr["n_dir"]
+            fu0, fu1 = float(fr["fu0"]), float(fr["fu1"])
+            fn0, fn1 = float(fr["fn0"]), float(fr["fn1"])
+            fz0, fz1 = float(fr["fz0"]), float(fr["fz1"])
+            reported_side: set[tuple[str, str, int]] = set()
+
+            for cob, bm_c, c_isls in clad_entries:
+                for isl in c_isls:
+                    dz = float(isl["dims"].z)
+                    if not (0.025 <= dz <= 3.50):
+                        continue
+                    z0, z1 = float(isl["lo"].z), float(isl["hi"].z)
+                    z_ov = min(z1, fz1) - max(z0, fz0)
+                    if z_ov < min(0.020, 0.45 * dz):
+                        continue
+                    if _is_glass_island(cob, bm_c, isl):
+                        continue
+                    # Project island vertices along frame's wall tangent (`u_dir`) and normal (`n_dir`)
+                    pts_i = [bm_c.verts[vi].co for vi in isl["verts"]]
+                    if not pts_i:
+                        continue
+                    us = [p.dot(u_dir) for p in pts_i]
+                    ns = [p.dot(n_dir) for p in pts_i]
+                    du0, du1 = min(us), max(us)
+                    dn0, dn1 = min(ns), max(ns)
+                    t_n = dn1 - dn0
+                    l_u = du1 - du0
+                    # Must be a thin wall-hugging cladding/wainscot/baseboard run along THIS wall face
+                    if t_n > 0.14 or l_u < 0.35:
+                        continue
+                    # Must lie flush on the same wall face as the door/window frame
+                    if dn1 < fn0 - 0.055 or dn0 > fn1 + 0.055:
+                        continue
+
+                    gap_l = fu0 - du1
+                    gap_r = du0 - fu1
+                    if min_gap < gap_l <= max_gap:
+                        rkey = (cob.name, "left", int(round(z0 * 5.0)))
+                        if rkey not in reported_side:
+                            reported_side.add(rkey)
+                            violations.append(
+                                f"{cob.name}: wall-to-casing cladding gap on left side of '{fob.name}' "
+                                f"({gap_l * 1000.0:.1f} mm sliver in 2.5..45.0 mm at z=[{z0:.2f},{z1:.2f}]m — "
+                                f"extend wainscot/baseboard/trim to embed under casing via add_interior_wainscot)"
+                            )
+                    if min_gap < gap_r <= max_gap:
+                        rkey = (cob.name, "right", int(round(z0 * 5.0)))
+                        if rkey not in reported_side:
+                            reported_side.add(rkey)
+                            violations.append(
+                                f"{cob.name}: wall-to-casing cladding gap on right side of '{fob.name}' "
+                                f"({gap_r * 1000.0:.1f} mm sliver in 2.5..45.0 mm at z=[{z0:.2f},{z1:.2f}]m — "
+                                f"extend wainscot/baseboard/trim to embed under casing via add_interior_wainscot)"
+                            )
+
+            # Exterior plinth-to-casing sliver gap audit (works on BOTH single-wall & corner-wrapped monolithic plinths!)
+            is_door_frame = (
+                str(fob.get("vf_door_role") or "").strip().lower() == "frame"
+                or bool(fob.get("vf_door_frame"))
+                or ("door" in fob.name.lower() and "frame" in fob.name.lower())
+            )
+            if plinth_entries and is_door_frame:
+                n_meta = _parse_vec3_prop(fob.get("vf_opening_normal"))
+                # Determine candidate exterior normal side(s) along `n_dir`
+                if n_meta is not None and n_meta.length > 0.5:
+                    n_out_sign = 1.0 if n_meta.dot(n_dir) >= 0.0 else -1.0
+                    ext_sides = [(n_out_sign, fn1 if n_out_sign > 0.0 else fn0)]
+                else:
+                    ext_sides = [(1.0, fn1), (-1.0, fn0)]
+
+                for pob, bm_p, bvh_p, pz0, pz1 in plinth_entries:
+                    if bvh_p is None:
+                        continue
+                    z_ov0 = max(pz0, fz0 - 0.04)
+                    z_ov1 = min(pz1, fz1)
+                    if z_ov1 - z_ov0 < 0.05:
+                        continue
+                    z_probes = [
+                        z_ov0 + 0.30 * (z_ov1 - z_ov0),
+                        z_ov0 + 0.50 * (z_ov1 - z_ov0),
+                        z_ov0 + 0.70 * (z_ov1 - z_ov0),
+                    ]
+                    proj_hint = float(pob.get("vf_plinth_projection") or 0.055)
+                    for side_lbl, edge_u, search_dir in (("left", fu0, -u_dir), ("right", fu1, u_dir)):
+                        rkey = (pob.name, side_lbl, int(round(pz0 * 5.0)))
+                        if rkey in reported_side:
+                            continue
+                        for n_sgn, fn_face in ext_sides:
+                            # Probe depth band on the exterior wall face (from slightly behind casing face out to plinth face)
+                            d_cands = [
+                                fn_face + n_sgn * off
+                                for off in (-0.014, -0.004, 0.006, 0.018, max(0.025, 0.55 * proj_hint))
+                            ]
+                            best_gap = math.inf
+                            any_valid_hit = False
+                            for zp in z_probes:
+                                for d_val in d_cands:
+                                    # Start 35 mm inside door casing so tucked plinths report gap <= 0 cleanly!
+                                    p_start = u_dir * edge_u - search_dir * 0.035 + n_dir * d_val + Vector((0.0, 0.0, zp))
+                                    loc, hit_n, _, dist = bvh_p.ray_cast(p_start, search_dir, 0.035 + max_gap + 0.015)
+                                    if loc is None or dist is None:
+                                        continue
+                                    # Confirm we hit the plinth end-cap (or penetrated plinth interior), not a grazing side
+                                    signed_gap = float(dist) - 0.035
+                                    if signed_gap < best_gap:
+                                        best_gap = signed_gap
+                                        any_valid_hit = True
+                            if any_valid_hit and min_gap < best_gap <= max_gap:
+                                # Confirm a real plinth run exists immediately past the hit along `search_dir` (not a perpendicular wall tip)
+                                p_confirm = (
+                                    u_dir * edge_u
+                                    + search_dir * (best_gap + 0.14)
+                                    + n_dir * (fn_face + n_sgn * 0.25)
+                                    + Vector((0.0, 0.0, z_probes[1]))
+                                )
+                                loc_c, _, _, _ = bvh_p.ray_cast(p_confirm, -n_dir * n_sgn, 0.35)
+                                if loc_c is not None:
+                                    reported_side.add(rkey)
+                                    violations.append(
+                                        f"{pob.name}: exterior plinth-to-door-casing gap on {side_lbl} side of '{fob.name}' "
+                                        f"({best_gap * 1000.0:.1f} mm bare exterior wall sliver in 2.5..45.0 mm at z=[{pz0:.2f},{pz1:.2f}]m — "
+                                        f"extend plinth flush into door casing edge)"
+                                    )
+                                    break
+    finally:
+        for bm in owned_bms:
+            bm.free()
+
+    return violations
+
+
+def _extract_glass_end_caps(bm: bmesh.types.BMesh, isl: dict) -> list[dict]:
+    """Extract vertical end-cap faces (left/right vertical perimeter edges) of any straight OR curved glass sheet."""
+    from mathutils import Vector
+
+    h = float(isl["dims"].z)
+    if h < 0.20:
+        return []
+    raw_caps: list[dict] = []
+    for fi in isl["faces"]:
+        f = bm.faces[fi]
+        if len(f.verts) < 3:
+            continue
+        fn = f.normal
+        if fn.length < 0.5 or abs(fn.z) > 0.30:
+            continue
+        n_xy = Vector((fn.x, fn.y, 0.0))
+        if n_xy.length < 0.5:
+            continue
+        n_xy.normalize()
+        t_xy = Vector((-n_xy.y, n_xy.x, 0.0))
+        fpts = [v.co for v in f.verts]
+        fz0 = min(p.z for p in fpts)
+        fz1 = max(p.z for p in fpts)
+        fh = fz1 - fz0
+        if fh < max(0.18, 0.25 * h):
+            continue
+        ts = [p.dot(t_xy) for p in fpts]
+        fw = max(ts) - min(ts)
+        # End-cap thickness of a glazing sheet is <= 60 mm
+        if fw > 0.065:
+            continue
+        fc = f.calc_center_median()
+        raw_caps.append(
+            {
+                "pos": fc.copy(),
+                "n_cap": n_xy,
+                "t_axis": t_xy,
+                "z0": fz0,
+                "z1": fz1,
+                "thickness": fw,
+            }
+        )
+
+    # Merge triangulated pairs belonging to the same physical end-cap edge
+    merged: list[dict] = []
+    for cap in raw_caps:
+        matched = False
+        for m in merged:
+            if (
+                m["n_cap"].dot(cap["n_cap"]) > 0.95
+                and math.hypot(m["pos"].x - cap["pos"].x, m["pos"].y - cap["pos"].y) < 0.08
+            ):
+                m["pos"] = (m["pos"] + cap["pos"]) * 0.5
+                m["z0"] = min(m["z0"], cap["z0"])
+                m["z1"] = max(m["z1"], cap["z1"])
+                m["thickness"] = max(m["thickness"], cap["thickness"])
+                matched = True
+                break
+        if not matched:
+            merged.append(cap)
+
+    if merged:
+        return merged
+
+    # Fallback for 0-thickness open glass sheets (no solid end-cap faces): use extreme vertices along major XY axis
+    pts = [bm.verts[vi].co for vi in isl["verts"]]
+    if len(pts) < 4:
+        return []
+    u_dir, n_dir = _principal_xy_axes(pts)
+    us = [p.dot(u_dir) for p in pts]
+    u0, u1 = min(us), max(us)
+    if (u1 - u0) < 0.20:
+        return []
+    ds = [p.dot(n_dir) for p in pts]
+    d_mid = 0.5 * (min(ds) + max(ds))
+    z0, z1 = float(isl["lo"].z), float(isl["hi"].z)
+    z_mid = 0.5 * (z0 + z1)
+    return [
+        {
+            "pos": u_dir * u0 + n_dir * d_mid + Vector((0.0, 0.0, z_mid)),
+            "n_cap": -u_dir,
+            "t_axis": n_dir,
+            "z0": z0,
+            "z1": z1,
+            "thickness": max(ds) - min(ds),
+        },
+        {
+            "pos": u_dir * u1 + n_dir * d_mid + Vector((0.0, 0.0, z_mid)),
+            "n_cap": u_dir,
+            "t_axis": n_dir,
+            "z0": z0,
+            "z1": z1,
+            "thickness": max(ds) - min(ds),
+        },
+    ]
+
+
+def audit_window_openings(objs, wall_objs=None, tol: float = 0.002) -> list[str]:
+    """Audit ALL architectural windows, transoms, interior partition windows & curved curtain walls.
+
+    Hard QA Error gates (both metadata-tagged `vf_window_*` AND untagged/legacy glazing meshes):
+    1. Frame/mullion-to-masonry-wall jamb, sill, and head perimeter gap `<= tol` (default `2.0 mm`)
+       probed across exterior/mid/interior slices against true raycasted wall-shell cutouts
+       (catches straight & curved storefront curtain-wall gaps like 6.0 mm jamb reveals immediately!).
+    2. Glazing glass pane perimeter containment: glass edges must sit seated inside/against a
+       frame/mullion (`<= 2.0 mm`), with zero unbacked glass edges or glass poking past outer frame bounds.
+    3. Interior partition viewing windows & transoms audited against partition masonry walls.
+    4. Interior wall cladding / wainscot / baseboard sliver gaps beside window casings (`2.5..45.0 mm`).
+    """
+    from mathutils import Vector
+
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    if not meshes:
+        return []
+
+    violations: list[str] = []
+
+    def _is_door_or_bay(ob: bpy.types.Object) -> bool:
+        d_role = str(ob.get("vf_door_role") or "").strip().lower()
+        b_role = str(ob.get("vf_bay_role") or ob.get("vf_bay_door_part") or "").strip().lower()
+        low = ob.name.lower()
+        return (
+            d_role in ("frame", "leaf")
+            or bool(ob.get("vf_door_frame"))
+            or bool(ob.get("vf_door_leaf"))
+            or b_role in ("frame", "glass", "track")
+            or ob.get("vf_bay_door_id") is not None
+            or bool(ob.get("vf_bay_door"))
+            or any(k in low for k in ("baydoor", "bay_door", "garage_door"))
+        )
+
+    non_win_excl = (
+        "table", "desk", "counter", "display", "pedestal", "cabinet", "shelf",
+        "lamp", "light", "bulb", "neon", "sign", "vehicle", "car", "lift",
+        "chair", "stool", "banquette", "umbrella", "wheel", "brake", "hvac",
+        "palm", "botanical", "hedge", "street", "road", "sidewalk",
+    )
+
+    door_leaf_aabbs: list[tuple[Vector, Vector]] = []
+    for ob in meshes:
+        if str(ob.get("vf_door_role") or "").strip().lower() == "leaf" or bool(ob.get("vf_door_leaf")):
+            corners = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
+            door_leaf_aabbs.append(
+                (
+                    Vector((min(c.x for c in corners), min(c.y for c in corners), min(c.z for c in corners))),
+                    Vector((max(c.x for c in corners), max(c.y for c in corners), max(c.z for c in corners))),
+                )
+            )
+
+    # Identify dedicated window/glazing objects & mixed interior architectural objects
+    window_objs: list[bpy.types.Object] = []
+    mixed_interior_objs: list[bpy.types.Object] = []
+    for ob in meshes:
+        if _is_door_or_bay(ob):
+            continue
+        low = ob.name.lower()
+        w_id = str(ob.get("vf_window_id") or "").strip()
+        w_role = str(ob.get("vf_window_role") or "").strip().lower()
+        cls = str(ob.get("vf_detail_class") or "").strip().lower()
+        if w_id or w_role in ("window", "curtain_wall"):
+            window_objs.append(ob)
+            continue
+        if any(ex in low for ex in non_win_excl):
+            continue
+        if cls == "glazing" or any(k in low for k in ("glaz", "window", "curtain", "storefront", "transom")):
+            window_objs.append(ob)
+            continue
+        if any(k in low for k in ("interior", "partition")):
+            mixed_interior_objs.append(ob)
+
+    window_set = set(window_objs)
+    if wall_objs is not None:
+        wall_cands = [o for o in wall_objs if o is not None and o.type == "MESH" and o not in window_set and not _is_door_or_bay(o)]
+    else:
+        wall_cands = [
+            o for o in meshes
+            if o not in window_set and not _is_door_or_bay(o) and _is_wall_shell_candidate(o)
+        ]
+
+    # Build combined structural wall BVH + combined window frame BVH
+    w_verts: list[Vector] = []
+    w_tris: list[tuple[int, int, int]] = []
+    w_tri_owner: list[str] = []
+
+    f_verts: list[Vector] = []
+    f_tris: list[tuple[int, int, int]] = []
+
+    bm_cache: dict[bpy.types.Object, tuple[bmesh.types.BMesh, list[dict]]] = {}
+
+    def _get_bm(ob: bpy.types.Object):
+        hit = bm_cache.get(ob)
+        if hit is not None:
+            return hit
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        _, isls = _connected_islands_data(bm)
+        bm_cache[ob] = (bm, isls)
+        return bm_cache[ob]
+
+    def _append_bm_faces(bm: bmesh.types.BMesh, face_indices: list[int], dst_v: list, dst_t: list, owner_list=None, owner_name=""):
+        v_map: dict[int, int] = {}
+        for fi in face_indices:
+            f = bm.faces[fi]
+            if len(f.verts) < 3:
+                continue
+            f_ids = []
+            for v in f.verts:
+                mapped = v_map.get(v.index)
+                if mapped is None:
+                    mapped = len(dst_v)
+                    v_map[v.index] = mapped
+                    dst_v.append(v.co.copy())
+                f_ids.append(mapped)
+            for k in range(1, len(f_ids) - 1):
+                dst_t.append((f_ids[0], f_ids[k], f_ids[k + 1]))
+                if owner_list is not None:
+                    owner_list.append(owner_name)
+
+    try:
+        # 1. Populate wall_bvh (structural walls only; inside mixed interior meshes, separate masonry walls from window mullions/glass!)
+        for wob in wall_cands:
+            bm_w, w_isls = _get_bm(wob)
+            low = wob.name.lower()
+            is_mixed = ("interior" in low or "partition" in low)
+            for isl in w_isls:
+                if _is_glass_island(wob, bm_w, isl):
+                    continue
+                d = isl["dims"]
+                if is_mixed:
+                    # Only structural partition wall masonry enters wall_bvh; mullions/frames go to frame_bvh!
+                    is_wall_isl = (min(d.x, d.y) >= 0.14 and d.z >= 0.60 and max(d.x, d.y) >= 0.80)
+                    if is_wall_isl:
+                        _append_bm_faces(bm_w, isl["faces"], w_verts, w_tris, w_tri_owner, wob.name)
+                    else:
+                        # Non-glass mullions / sill / head rails inside interior partition windows
+                        if max(d.x, d.y, d.z) >= 0.30 and min(d.x, d.y, d.z) <= 0.40:
+                            _append_bm_faces(bm_w, isl["faces"], f_verts, f_tris)
+                else:
+                    _append_bm_faces(bm_w, isl["faces"], w_verts, w_tris, w_tri_owner, wob.name)
+
+        # 2. Populate frame_bvh from dedicated window/glazing objects (all non-glass faces)
+        for gob in window_objs:
+            bm_g, g_isls = _get_bm(gob)
+            frame_faces = [f.index for f in bm_g.faces if not _is_glass_face(gob, f)]
+            if frame_faces:
+                _append_bm_faces(bm_g, frame_faces, f_verts, f_tris)
+
+        if not w_tris and not f_tris:
+            return []
+
+        wall_bvh = BVHTree.FromPolygons(w_verts, w_tris, epsilon=0.0) if w_tris else None
+        frame_bvh = BVHTree.FromPolygons(f_verts, f_tris, epsilon=0.0) if f_tris else None
+
+        def _ray_wall_jamb(p_inside_opening: Vector, dir_to_wall: Vector, max_d: float = 0.60):
+            """Cast from inside the opening toward the masonry jamb; return `(hit_pt, hit_n, owner)` or `(None, None, '')`."""
+            if wall_bvh is None:
+                return None, None, ""
+            cur = p_inside_opening.copy()
+            rem = max_d
+            for _ in range(6):
+                loc, hit_n, ti, dist = wall_bvh.ray_cast(cur, dir_to_wall, rem)
+                if loc is None or ti is None:
+                    return None, None, ""
+                # True jamb face is roughly vertical and opposes `dir_to_wall` (or is roughly perpendicular to opening run)
+                if hit_n is not None and abs(hit_n.z) < 0.45 and abs(hit_n.dot(dir_to_wall)) > 0.55:
+                    return loc.copy(), hit_n.copy(), w_tri_owner[ti]
+                step = dist + 1e-4
+                rem -= step
+                if rem <= 1e-4:
+                    break
+                cur = loc + dir_to_wall * 1e-4
+            return None, None, ""
+
+        def _measure_frame_jamb_gap(p_wall: Vector, t_in: Vector, n_wall: Vector, probe_zs: list[float], d_offsets=(0.0,)) -> tuple[float | None, bool]:
+            """Measure signed gap `(u_frame_outer - u_wall)` from masonry jamb `p_wall` inward along `+t_in` to `frame_bvh`.
+            Starts ray 0.14 m inside the masonry wall so frames embedded into the wall report negative/0 gap cleanly!
+            Returns `(worst_gap_m, missing_frame)`."""
+            if frame_bvh is None:
+                return None, True
+            worst_gap = -math.inf
+            any_hit = False
+            any_miss = False
+            u_wall = p_wall.dot(t_in)
+            for zp in probe_zs:
+                slice_gaps = []
+                for doff in d_offsets:
+                    p_base = Vector((p_wall.x, p_wall.y, zp)) + n_wall * doff
+                    p_start = p_base - t_in * 0.14
+                    loc_f, _, _, _ = frame_bvh.ray_cast(p_start, t_in, 0.42)
+                    if loc_f is not None:
+                        slice_gaps.append(loc_f.dot(t_in) - u_wall)
+                if slice_gaps:
+                    any_hit = True
+                    # Minimum gap across depth slices at this height (sealed if ANY full-depth receptor OR flange covers the seam)
+                    # Wait: check mid-plane (glass plane, d_offsets[0]) primarily so a front-only trim doesn't hide an interior gap,
+                    # while tolerating subtle edge bevels by checking `d_offsets[0]` (center of jamb)!
+                    g_here = slice_gaps[0]
+                    if g_here > worst_gap:
+                        worst_gap = g_here
+                else:
+                    any_miss = True
+            if not any_hit:
+                return None, True
+            if any_miss and worst_gap <= tol:
+                return None, True
+            return worst_gap, False
+
+        def _is_point_embedded_in_frame(pt: Vector, out_dir: Vector) -> tuple[bool, float]:
+            """Return `(is_seated_or_embedded, dist_to_frame)` for a glass edge point `pt` with outward normal `out_dir`."""
+            if frame_bvh is None:
+                return False, math.inf
+            loc_n, _, _, d_near = frame_bvh.find_nearest(pt)
+            if loc_n is not None and d_near is not None and d_near <= tol:
+                return True, float(d_near)
+            # Check if `pt` is strictly INSIDE a closed frame/mullion: ray outward hits inner surface of outer wall (`hit_n.dot(out_dir) > 0.35`)
+            loc_out, hit_n, _, d_out = frame_bvh.ray_cast(pt, out_dir, 0.12)
+            if loc_out is not None and hit_n is not None and hit_n.dot(out_dir) > 0.35:
+                return True, 0.0
+            # Also check perpendicular parity inside frame along `Z` / `out_dir`
+            loc_in, hit_nin, _, _ = frame_bvh.ray_cast(pt, -out_dir, 0.12)
+            if (
+                loc_out is not None and loc_in is not None
+                and hit_n is not None and hit_nin is not None
+                and hit_n.dot(out_dir) > 0.20 and hit_nin.dot(-out_dir) > 0.20
+            ):
+                return True, 0.0
+            return False, (float(d_near) if d_near is not None else math.inf)
+
+        reported_seams: set[tuple[str, int, int, int]] = set()
+        covered_aabbs: list[tuple[Vector, Vector]] = []
+        window_frame_records: list[dict] = []
+
+        def _report_seam(tag: str, pt: Vector, msg: str):
+            key = (tag, int(round(pt.x * 4.0)), int(round(pt.y * 4.0)), int(round(pt.z * 2.0)))
+            if key not in reported_seams:
+                reported_seams.add(key)
+                violations.append(msg)
+
+        # ---- Path A: Metadata-tagged Windows & Curtain Walls (`vf_window_id` / `vf_window_role`) ----
+        tagged_groups: dict[str, list[bpy.types.Object]] = {}
+        for ob in window_objs:
+            wid = str(ob.get("vf_window_id") or "").strip()
+            wrole = str(ob.get("vf_window_role") or "").strip().lower()
+            if wid or wrole in ("window", "curtain_wall"):
+                gkey = wid or ob.name
+                tagged_groups.setdefault(gkey, []).append(ob)
+
+        for wid, grp in tagged_groups.items():
+            primary = grp[0]
+            all_pts = []
+            for ob in grp:
+                bm_o, _ = _get_bm(ob)
+                all_pts.extend(v.co.copy() for v in bm_o.verts)
+            if len(all_pts) < 4:
+                continue
+            glo = Vector((min(p.x for p in all_pts), min(p.y for p in all_pts), min(p.z for p in all_pts)))
+            ghi = Vector((max(p.x for p in all_pts), max(p.y for p in all_pts), max(p.z for p in all_pts)))
+            covered_aabbs.append((glo, ghi))
+
+            oc_vec = _parse_vec3_prop(primary.get("vf_opening_center"))
+            u_meta = _parse_vec3_prop(primary.get("vf_opening_u_axis"))
+            n_meta = _parse_vec3_prop(primary.get("vf_opening_normal"))
+            ow_raw = primary.get("vf_opening_width")
+            oh_raw = primary.get("vf_opening_height")
+            wt_raw = primary.get("vf_wall_thickness")
+            arc_pts = _parse_points_2d_prop(primary.get("vf_window_arc_pts"))
+
+            if oc_vec is not None and oh_raw is not None:
+                z_sill = oc_vec.z - 0.5 * float(oh_raw)
+                z_head = oc_vec.z + 0.5 * float(oh_raw)
+            else:
+                z_sill, z_head = glo.z, ghi.z
+            h_win = max(z_head - z_sill, 0.15)
+            probe_zs = [z_sill + 0.25 * h_win, z_sill + 0.50 * h_win, z_sill + 0.75 * h_win]
+            wt_val = float(wt_raw) if (wt_raw is not None and float(wt_raw) > 0.05) else 0.20
+
+            if len(arc_pts) >= 2:
+                # Curved / multi-segment curtain wall
+                p0 = Vector((arc_pts[0][0], arc_pts[0][1], 0.5 * (z_sill + z_head)))
+                p1 = Vector((arc_pts[1][0], arc_pts[1][1], 0.5 * (z_sill + z_head)))
+                pn = Vector((arc_pts[-1][0], arc_pts[-1][1], 0.5 * (z_sill + z_head)))
+                pnm1 = Vector((arc_pts[-2][0], arc_pts[-2][1], 0.5 * (z_sill + z_head)))
+                t_start = Vector((p1.x - p0.x, p1.y - p0.y, 0.0))
+                t_end = Vector((pnm1.x - pn.x, pnm1.y - pn.y, 0.0))
+                if t_start.length > 1e-6 and t_end.length > 1e-6:
+                    t_start.normalize()
+                    t_end.normalize()
+                    for end_lbl, p_ref, t_in in (("start", p0, t_start), ("end", pn, t_end)):
+                        n_loc = Vector((-t_in.y, t_in.x, 0.0)).normalized()
+                        hit_w, _, w_owner = _ray_wall_jamb(p_ref + t_in * 0.25, -t_in, max_d=0.65)
+                        p_jamb = hit_w if hit_w is not None else p_ref
+                        gap_m, missing = _measure_frame_jamb_gap(p_jamb, t_in, n_loc, probe_zs, d_offsets=(0.0,))
+                        if missing:
+                            _report_seam(
+                                "jamb",
+                                p_jamb,
+                                f"{primary.name} [{wid}]: curtain-wall {end_lbl} jamb lacks frame/mullion backing "
+                                f"against wall opening '{w_owner}' at ({p_jamb.x:.2f}, {p_jamb.y:.2f})",
+                            )
+                        elif gap_m is not None and gap_m > tol:
+                            _report_seam(
+                                "jamb",
+                                p_jamb,
+                                f"{primary.name} [{wid}]: curtain-wall {end_lbl} jamb leaves {gap_m * 1000.0:.1f} mm "
+                                f"unsealed gap to masonry wall opening '{w_owner}' at ({p_jamb.x:.2f}, {p_jamb.y:.2f}) "
+                                f"(> {tol * 1000.0:.1f} mm max)",
+                            )
+                # Sill & head checks along midpoint of arc
+                mid_xy = arc_pts[len(arc_pts) // 2]
+                p_mid = Vector((mid_xy[0], mid_xy[1], 0.5 * (z_sill + z_head)))
+                if wall_bvh is not None and frame_bvh is not None:
+                    loc_s, _, _, _ = wall_bvh.ray_cast(p_mid, Vector((0.0, 0.0, -1.0)), h_win)
+                    if loc_s is not None and abs(loc_s.z - z_sill) <= 0.25:
+                        lf, _, _, _ = frame_bvh.ray_cast(Vector((p_mid.x, p_mid.y, loc_s.z - 0.12)), Vector((0.0, 0.0, 1.0)), 0.35)
+                        if lf is None or (lf.z - loc_s.z) > tol:
+                            g_s = ((lf.z - loc_s.z) * 1000.0) if lf is not None else 999.0
+                            _report_seam(
+                                "sill",
+                                loc_s,
+                                f"{primary.name} [{wid}]: curtain-wall sill leaves {g_s:.1f} mm unsealed gap "
+                                f"above masonry sill (z={loc_s.z:.3f}m > {tol * 1000.0:.1f} mm max)",
+                            )
+                    loc_h, _, _, _ = wall_bvh.ray_cast(p_mid, Vector((0.0, 0.0, 1.0)), h_win)
+                    if loc_h is not None and abs(loc_h.z - z_head) <= 0.25:
+                        lf, _, _, _ = frame_bvh.ray_cast(Vector((p_mid.x, p_mid.y, loc_h.z + 0.12)), Vector((0.0, 0.0, -1.0)), 0.35)
+                        if lf is None or (loc_h.z - lf.z) > tol:
+                            g_h = ((loc_h.z - lf.z) * 1000.0) if lf is not None else 999.0
+                            _report_seam(
+                                "head",
+                                loc_h,
+                                f"{primary.name} [{wid}]: curtain-wall header leaves {g_h:.1f} mm unsealed gap "
+                                f"below masonry lintel (z={loc_h.z:.3f}m > {tol * 1000.0:.1f} mm max)",
+                            )
+            else:
+                # Straight tagged window opening
+                if u_meta is not None and u_meta.length > 0.5:
+                    u_dir = Vector((u_meta.x, u_meta.y, 0.0)).normalized()
+                    if n_meta is not None and n_meta.length > 0.5:
+                        n_dir = Vector((n_meta.x, n_meta.y, 0.0)).normalized()
+                    else:
+                        n_dir = Vector((-u_dir.y, u_dir.x, 0.0)).normalized()
+                else:
+                    u_dir, n_dir = _principal_xy_axes(all_pts)
+
+                fus = [p.dot(u_dir) for p in all_pts]
+                fns = [p.dot(n_dir) for p in all_pts]
+                fu0, fu1 = min(fus), max(fus)
+                fn0, fn1 = min(fns), max(fns)
+                fu_c = oc_vec.dot(u_dir) if oc_vec is not None else 0.5 * (fu0 + fu1)
+                fn_c = oc_vec.dot(n_dir) if oc_vec is not None else 0.5 * (fn0 + fn1)
+                w_open = float(ow_raw) if (ow_raw is not None and float(ow_raw) > 0.1) else (fu1 - fu0)
+
+                window_frame_records.append(
+                    {
+                        "ob": primary,
+                        "u_dir": u_dir,
+                        "n_dir": n_dir,
+                        "fu0": fu0,
+                        "fu1": fu1,
+                        "fn0": fn0,
+                        "fn1": fn1,
+                        "fz0": glo.z,
+                        "fz1": ghi.z,
+                    }
+                )
+
+                # Probe left & right jambs across exterior/mid/interior slices
+                d_half = max(0.0, min(0.5 * wt_val - 0.03, 0.5 * (fn1 - fn0) - 0.02))
+                d_slices = (0.0, -d_half, d_half) if d_half > 0.015 else (0.0,)
+                for side_lbl, sign_u in (("left", -1.0), ("right", 1.0)):
+                    t_in = -u_dir * sign_u
+                    exp_u = fu_c + sign_u * 0.5 * w_open
+                    p_exp = u_dir * exp_u + n_dir * fn_c + Vector((0.0, 0.0, 0.5 * (z_sill + z_head)))
+                    # Find true wall cutout jamb via raycast from center of opening
+                    p_center = u_dir * fu_c + n_dir * fn_c + Vector((0.0, 0.0, 0.5 * (z_sill + z_head)))
+                    hit_w, _, w_owner = _ray_wall_jamb(p_center, u_dir * sign_u, max_d=max(w_open * 0.85, 1.5))
+                    if hit_w is not None and abs(hit_w.dot(u_dir) - exp_u) <= 0.35:
+                        p_jamb = hit_w
+                    else:
+                        p_jamb = p_exp
+                    gap_m, missing = _measure_frame_jamb_gap(p_jamb, t_in, n_dir, probe_zs, d_offsets=d_slices)
+                    if missing:
+                        _report_seam(
+                            "jamb",
+                            p_jamb,
+                            f"{primary.name} [{wid}]: window {side_lbl} jamb lacks frame/mullion against "
+                            f"masonry opening '{w_owner}' at ({p_jamb.x:.2f}, {p_jamb.y:.2f})",
+                        )
+                    elif gap_m is not None and gap_m > tol:
+                        _report_seam(
+                            "jamb",
+                            p_jamb,
+                            f"{primary.name} [{wid}]: window {side_lbl} jamb frame leaves {gap_m * 1000.0:.1f} mm "
+                            f"unsealed gap to masonry wall opening '{w_owner}' at ({p_jamb.x:.2f}, {p_jamb.y:.2f}) "
+                            f"(> {tol * 1000.0:.1f} mm max)",
+                        )
+                # Sill & head checks
+                p_mid = u_dir * fu_c + n_dir * fn_c + Vector((0.0, 0.0, 0.5 * (z_sill + z_head)))
+                if wall_bvh is not None and frame_bvh is not None:
+                    loc_s, _, _, _ = wall_bvh.ray_cast(p_mid, Vector((0.0, 0.0, -1.0)), h_win)
+                    z_s_ref = loc_s.z if (loc_s is not None and abs(loc_s.z - z_sill) <= 0.25) else z_sill
+                    lf_s, _, _, _ = frame_bvh.ray_cast(Vector((p_mid.x, p_mid.y, z_s_ref - 0.12)), Vector((0.0, 0.0, 1.0)), 0.35)
+                    if lf_s is None or (lf_s.z - z_s_ref) > tol:
+                        g_s = ((lf_s.z - z_s_ref) * 1000.0) if lf_s is not None else 999.0
+                        _report_seam(
+                            "sill",
+                            Vector((p_mid.x, p_mid.y, z_s_ref)),
+                            f"{primary.name} [{wid}]: window sill leaves {g_s:.1f} mm unsealed gap "
+                            f"above opening sill (z={z_s_ref:.3f}m > {tol * 1000.0:.1f} mm max)",
+                        )
+                    loc_h, _, _, _ = wall_bvh.ray_cast(p_mid, Vector((0.0, 0.0, 1.0)), h_win)
+                    z_h_ref = loc_h.z if (loc_h is not None and abs(loc_h.z - z_head) <= 0.25) else z_head
+                    lf_h, _, _, _ = frame_bvh.ray_cast(Vector((p_mid.x, p_mid.y, z_h_ref + 0.12)), Vector((0.0, 0.0, -1.0)), 0.35)
+                    if lf_h is None or (z_h_ref - lf_h.z) > tol:
+                        g_h = ((z_h_ref - lf_h.z) * 1000.0) if lf_h is not None else 999.0
+                        _report_seam(
+                            "head",
+                            Vector((p_mid.x, p_mid.y, z_h_ref)),
+                            f"{primary.name} [{wid}]: window header leaves {g_h:.1f} mm unsealed gap "
+                            f"below opening lintel (z={z_h_ref:.3f}m > {tol * 1000.0:.1f} mm max)",
+                        )
+
+        # ---- Path B: Universal Geometric Audit of ALL Glass Panes (Untagged/Legacy + Tagged Glass Containment!) ----
+        scan_glass_objs = list(window_objs) + [o for o in mixed_interior_objs if o not in window_set]
+        for gob in scan_glass_objs:
+            bm_g, g_isls = _get_bm(gob)
+            is_dedicated_win = gob in window_set
+            for isl in g_isls:
+                if not _is_glass_island(gob, bm_g, isl):
+                    continue
+                d = isl["dims"]
+                # Skip horizontal tabletops or tiny glass details
+                if d.z < 0.25 or max(d.x, d.y) < 0.25:
+                    continue
+                # Skip glass sitting inside hinged door leaves
+                if any(_aabb_overlap(isl["lo"], isl["hi"], dla, dlb, margin=0.02) for dla, dlb in door_leaf_aabbs):
+                    continue
+
+                caps = _extract_glass_end_caps(bm_g, isl)
+                if not caps:
+                    continue
+
+                z0_g, z1_g = float(isl["lo"].z), float(isl["hi"].z)
+                h_g = max(z1_g - z0_g, 0.20)
+                probe_zs = [z0_g + 0.25 * h_g, z0_g + 0.50 * h_g, z0_g + 0.75 * h_g]
+
+                # Check every vertical end-cap of this glass sheet (handles straight, curved, L-shaped, AND partition windows!)
+                has_wall_neighbor = False
+                for cap in caps:
+                    p_cap = cap["pos"]
+                    n_cap = cap["n_cap"]  # outward along glass run toward masonry wall jamb
+                    t_in = -n_cap         # inward from wall jamb into window opening
+                    n_wall = cap["t_axis"]
+
+                    # 1) Raycast from 0.22 m inside the glass pane along +n_cap to find true masonry wall jamb!
+                    hit_w, _, w_owner = _ray_wall_jamb(p_cap - n_cap * 0.22, n_cap, max_d=0.58)
+                    if hit_w is not None:
+                        has_wall_neighbor = True
+                        # Check frame/mullion gap to wall jamb at 3 heights
+                        gap_m, missing = _measure_frame_jamb_gap(hit_w, t_in, n_wall, probe_zs, d_offsets=(0.0,))
+                        if missing:
+                            _report_seam(
+                                "jamb",
+                                hit_w,
+                                f"{gob.name}: window/curtain-wall jamb at ({hit_w.x:.3f}, {hit_w.y:.3f}) lacks "
+                                f"vertical frame/mullion against masonry wall opening '{w_owner}'",
+                            )
+                        elif gap_m is not None and gap_m > tol:
+                            _report_seam(
+                                "jamb",
+                                hit_w,
+                                f"{gob.name}: window/curtain-wall vertical mullion leaves {gap_m * 1000.0:.1f} mm "
+                                f"unsealed gap to masonry wall jamb '{w_owner}' at ({hit_w.x:.3f}, {hit_w.y:.3f}) "
+                                f"(> {tol * 1000.0:.1f} mm max)",
+                            )
+
+                    # 2) Glass edge containment check: glass end-cap MUST be seated/embedded inside a frame/mullion (<= 2.0 mm)!
+                    if frame_bvh is not None and (is_dedicated_win or has_wall_neighbor):
+                        p_edge_mid = Vector((p_cap.x, p_cap.y, 0.5 * (z0_g + z1_g)))
+                        seated, d_edge = _is_point_embedded_in_frame(p_edge_mid, n_cap)
+                        if not seated and d_edge > tol:
+                            # Confirm it's near a window frame (within 0.35 m) so frameless interior railings don't false-hit
+                            if is_dedicated_win or d_edge <= 0.35:
+                                _report_seam(
+                                    "glass_edge",
+                                    p_edge_mid,
+                                    f"{gob.name}: glazing glass pane edge at ({p_edge_mid.x:.3f}, {p_edge_mid.y:.3f}, "
+                                    f"z=[{z0_g:.2f},{z1_g:.2f}]) is unbacked / pokes {d_edge * 1000.0:.1f} mm past "
+                                    f"frame/mullion bounds (> {tol * 1000.0:.1f} mm max)",
+                                )
+
+                # 3) Sill & Head checks on untagged glazing islands bounded by masonry wall cutouts
+                if wall_bvh is not None and frame_bvh is not None:
+                    # Pick an interior sample point along the glass pane (offset 0.25m inward from first end-cap)
+                    c0 = caps[0]
+                    p_samp = c0["pos"] - c0["n_cap"] * min(0.30, 0.25 * max(d.x, d.y))
+                    p_samp.z = 0.5 * (z0_g + z1_g)
+                    loc_s, hit_ns, _, _ = wall_bvh.ray_cast(p_samp, Vector((0.0, 0.0, -1.0)), h_g * 0.75 + 0.35)
+                    if loc_s is not None and hit_ns is not None and hit_ns.z > 0.75 and abs(loc_s.z - z0_g) <= 0.22:
+                        lf_s, _, _, _ = frame_bvh.ray_cast(Vector((p_samp.x, p_samp.y, loc_s.z - 0.12)), Vector((0.0, 0.0, 1.0)), 0.35)
+                        if lf_s is None or (lf_s.z - loc_s.z) > tol:
+                            g_s = ((lf_s.z - loc_s.z) * 1000.0) if lf_s is not None else 999.0
+                            _report_seam(
+                                "sill",
+                                loc_s,
+                                f"{gob.name}: window sill frame leaves {g_s:.1f} mm unsealed gap above masonry sill "
+                                f"at ({loc_s.x:.2f}, {loc_s.y:.2f}, z={loc_s.z:.3f}m > {tol * 1000.0:.1f} mm max)",
+                            )
+                    loc_h, hit_nh, _, _ = wall_bvh.ray_cast(p_samp, Vector((0.0, 0.0, 1.0)), h_g * 0.75 + 0.35)
+                    if loc_h is not None and hit_nh is not None and hit_nh.z < -0.75 and abs(loc_h.z - z1_g) <= 0.22:
+                        lf_h, _, _, _ = frame_bvh.ray_cast(Vector((p_samp.x, p_samp.y, loc_h.z + 0.12)), Vector((0.0, 0.0, -1.0)), 0.35)
+                        if lf_h is None or (loc_h.z - lf_h.z) > tol:
+                            g_h = ((loc_h.z - lf_h.z) * 1000.0) if lf_h is not None else 999.0
+                            _report_seam(
+                                "head",
+                                loc_h,
+                                f"{gob.name}: window head frame leaves {g_h:.1f} mm unsealed gap below masonry lintel "
+                                f"at ({loc_h.x:.2f}, {loc_h.y:.2f}, z={loc_h.z:.3f}m > {tol * 1000.0:.1f} mm max)",
+                            )
+
+        # ---- Check interior cladding / wainscot sliver gaps beside tagged straight window casings ----
+        if window_frame_records:
+            violations.extend(
+                _audit_cladding_casing_gaps(window_frame_records, meshes, dg, cached_bms=bm_cache)
+            )
+    finally:
+        for bm, _ in bm_cache.values():
+            bm.free()
+
+    return violations
+
+
+def _is_tiny_hardware_island(ob: bpy.types.Object, bm: bmesh.types.BMesh, isl: dict) -> bool:
+    """Return True for optional tiny lockstrike / hardware plates (`< 0.03 m`) tagged hardware."""
+    d = isl["dims"]
+    if max(float(d.x), float(d.y), float(d.z)) >= 0.030:
+        return False
+    if _arch_role(ob) == "hardware":
+        return True
+    faces = isl.get("faces") or []
+    if not faces:
+        return False
+    hw_kw = ("hardware", "strike", "latch", "lock", "hinge_pin")
+    for fi in faces:
+        mi = bm.faces[fi].material_index
+        if 0 <= mi < len(ob.material_slots):
+            mat = ob.material_slots[mi].material
+            if mat is not None and any(k in mat.name.lower() for k in hw_kw):
+                return True
+    return False
+
+
+def audit_frame_integrity(
+    objs,
+    wall_objs=None,
+    *,
+    allow_split_glass: bool = True,
+) -> list[str]:
+    """Audit monolithic hard-surface integrity of EVERY window, curtain wall, hinged door frame,
+    and architectural louver wall vent.
+
+    Hard QA Error gates:
+    A. Stacked-Box Frame Check:
+       - Non-glass structural frame geometry on every window, curtain wall, hinged door frame,
+         and louver wall vent MUST form 1 single monolithic welded island (excluding enclosed
+         glass panes when `allow_split_glass=True`, separately hinged door leaves, and optional
+         `< 30 mm` lockstrike plates tagged `vf_arch_role == "hardware"`).
+       - Flags `> 1` disconnected stacked bar islands as HARD QA ERROR.
+    B. Louver Vent Tunnel & Blade-to-Jamb / Wall-Seal Check:
+       - Casts BOTH straight front-to-back normal rays (`5x5`+ grid) AND angled rays along
+         `±blade_pitch` (`±25°`, `±32°`, `±40°`) through every louver vent clear opening:
+         flags any see-through hollow vent lacking recessed acoustic/weather plenum backing!
+       - Checks louver blade-to-jamb gaps (`> 2.5 mm`) and vent-to-wall perimeter gaps (`> 2.0 mm`).
+    """
+    from mathutils import Vector
+
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    if not meshes:
+        return []
+
+    violations: list[str] = []
+
+    def _is_bay_door(ob: bpy.types.Object) -> bool:
+        b_role = str(ob.get("vf_bay_role") or ob.get("vf_bay_door_part") or "").strip().lower()
+        low = ob.name.lower()
+        return (
+            b_role in ("frame", "glass", "track")
+            or ob.get("vf_bay_door_id") is not None
+            or bool(ob.get("vf_bay_door"))
+            or any(k in low for k in ("baydoor", "bay_door", "garage_door"))
+        )
+
+    def _is_door_leaf(ob: bpy.types.Object) -> bool:
+        d_role = str(ob.get("vf_door_role") or "").strip().lower()
+        return d_role == "leaf" or bool(ob.get("vf_door_leaf"))
+
+    non_win_excl = (
+        "table", "desk", "counter", "display", "pedestal", "cabinet", "shelf",
+        "lamp", "light", "bulb", "neon", "sign", "vehicle", "car", "lift",
+        "chair", "stool", "banquette", "umbrella", "wheel", "brake", "hvac",
+        "palm", "botanical", "hedge", "street", "road", "sidewalk",
+    )
+
+    door_frame_obs: list[bpy.types.Object] = []
+    window_obs: list[bpy.types.Object] = []
+    vent_obs: list[bpy.types.Object] = []
+
+    for ob in meshes:
+        if _is_bay_door(ob) or _is_door_leaf(ob):
+            continue
+        low = ob.name.lower()
+        role = _arch_role(ob)
+        d_role = str(ob.get("vf_door_role") or "").strip().lower()
+        w_role = str(ob.get("vf_window_role") or "").strip().lower()
+        w_id = str(ob.get("vf_window_id") or "").strip()
+        d_id = str(ob.get("vf_door_id") or "").strip()
+        cls = str(ob.get("vf_detail_class") or "").strip().lower()
+
+        if role in ("wall_vent", "louver_vent") or (
+            any(k in low for k in ("louvervent", "wallvent", "louver_vent", "wall_vent", "louvre_vent"))
+            and not any(ex in low for ex in ("hvac", "wheel", "brake", "trench", "grate"))
+        ):
+            vent_obs.append(ob)
+            continue
+
+        if (
+            d_role == "frame"
+            or bool(ob.get("vf_door_frame"))
+            or (d_id and "frame" in low)
+            or ("door" in low and "frame" in low)
+        ):
+            door_frame_obs.append(ob)
+            continue
+
+        if w_id or w_role in ("window", "curtain_wall"):
+            window_obs.append(ob)
+            continue
+
+        if not any(ex in low for ex in non_win_excl):
+            if cls == "glazing" or any(k in low for k in ("glaz", "window", "curtain", "storefront", "transom")):
+                window_obs.append(ob)
+
+    if not door_frame_obs and not window_obs and not vent_obs:
+        return []
+
+    target_set = set(door_frame_obs) | set(window_obs) | set(vent_obs)
+
+    # Optional wall BVH for louver vent wall-perimeter seal checks
+    wall_bvh = None
+    if vent_obs:
+        if wall_objs is not None:
+            wall_cands = [o for o in wall_objs if o is not None and o.type == "MESH" and o not in target_set]
+        else:
+            wall_cands = [o for o in meshes if o not in target_set and _is_wall_shell_candidate(o)]
+        w_verts: list[Vector] = []
+        w_tris: list[tuple[int, int, int]] = []
+        for wob in wall_cands:
+            bm_w = _world_bmesh(wob, dg=dg, evaluated=True)
+            try:
+                base = len(w_verts)
+                w_verts.extend(v.co.copy() for v in bm_w.verts)
+                for f in bm_w.faces:
+                    if len(f.verts) >= 3:
+                        v0 = base + f.verts[0].index
+                        for k in range(1, len(f.verts) - 1):
+                            w_tris.append((v0, base + f.verts[k].index, base + f.verts[k + 1].index))
+            finally:
+                bm_w.free()
+        if w_tris:
+            wall_bvh = BVHTree.FromPolygons(w_verts, w_tris, epsilon=0.0)
+
+    def _cluster_by_proximity(isls: list[dict], margin: float = 0.25) -> list[list[dict]]:
+        n = len(isls)
+        if n <= 1:
+            return [isls] if isls else []
+        parent = list(range(n))
+
+        def _find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i in range(n):
+            for j in range(i + 1, n):
+                if _aabb_overlap(isls[i]["lo"], isls[i]["hi"], isls[j]["lo"], isls[j]["hi"], margin=margin):
+                    ri, rj = _find(i), _find(j)
+                    if ri != rj:
+                        parent[ri] = rj
+        groups: dict[int, list[dict]] = {}
+        for i in range(n):
+            groups.setdefault(_find(i), []).append(isls[i])
+        return list(groups.values())
+
+    # ---- A. Monolithic Frame Check on Windows, Curtain Walls, Door Frames & Louver Vents ----
+    all_targets = (
+        [(ob, "door_frame", True) for ob in door_frame_obs]
+        + [(ob, "window", bool(str(ob.get("vf_window_id") or "").strip() or str(ob.get("vf_window_role") or "").strip())) for ob in window_obs]
+        + [(ob, "wall_vent", True) for ob in vent_obs]
+    )
+
+    for ob, kind, single_assembly in all_targets:
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            _, isls = _connected_islands_data(bm)
+            if not isls:
+                continue
+
+            if kind == "door_frame":
+                frame_isls = [isl for isl in isls if not _is_tiny_hardware_island(ob, bm, isl)]
+            elif allow_split_glass:
+                frame_isls = [
+                    isl for isl in isls
+                    if not _is_glass_island(ob, bm, isl) and not _is_tiny_hardware_island(ob, bm, isl)
+                ]
+            else:
+                frame_isls = [isl for isl in isls if not _is_tiny_hardware_island(ob, bm, isl)]
+
+            # Pure glass-only objects (`sc_role='glass'` with 0 frame islands) have nothing to flag here
+            if len(frame_isls) > 1:
+                if single_assembly:
+                    violations.append(
+                        f"{ob.name}: unwelded stacked-box frame ({len(frame_isls)} disconnected islands "
+                        f"instead of 1 monolithic hard-surface frame)"
+                    )
+                else:
+                    # Untagged glazing mesh may contain multiple distinct openings; cluster spatially
+                    # (including glass islands as bridges so jambs of one opening stay in one cluster)
+                    clusters = _cluster_by_proximity(isls, margin=0.20)
+                    frame_ids = {isl["id"] for isl in frame_isls}
+                    for cl in clusters:
+                        cl_frame = [isl for isl in cl if isl["id"] in frame_ids]
+                        if len(cl_frame) > 1:
+                            cx = sum(isl["center"].x for isl in cl_frame) / len(cl_frame)
+                            cy = sum(isl["center"].y for isl in cl_frame) / len(cl_frame)
+                            violations.append(
+                                f"{ob.name}: unwelded stacked-box frame at ({cx:.2f}, {cy:.2f}) "
+                                f"({len(cl_frame)} disconnected islands instead of 1 monolithic hard-surface frame)"
+                            )
+
+            # ---- B. Louver Vent Tunnel, Blade-to-Jamb & Perimeter Seal Checks ----
+            if kind == "wall_vent" and len(bm.verts) >= 8 and len(bm.faces) > 0:
+                pts = [v.co.copy() for v in bm.verts]
+                u_meta = _parse_vec3_prop(ob.get("vf_opening_u_axis"))
+                n_meta = _parse_vec3_prop(ob.get("vf_opening_normal"))
+                if u_meta is not None and u_meta.length > 0.5:
+                    u_dir = Vector((u_meta.x, u_meta.y, 0.0)).normalized()
+                    if n_meta is not None and n_meta.length > 0.5:
+                        n_dir = Vector((n_meta.x, n_meta.y, 0.0)).normalized()
+                    else:
+                        n_dir = Vector((-u_dir.y, u_dir.x, 0.0)).normalized()
+                else:
+                    u_dir, n_dir = _principal_xy_axes(pts)
+
+                us = [p.dot(u_dir) for p in pts]
+                ds = [p.dot(n_dir) for p in pts]
+                zs = [p.z for p in pts]
+                u0, u1 = min(us), max(us)
+                d0, d1 = min(ds), max(ds)
+                z0, z1 = min(zs), max(zs)
+                w = u1 - u0
+                depth = d1 - d0
+                h = z1 - z0
+                if w < 0.14 or h < 0.14 or depth < 0.02:
+                    continue
+
+                bvh_v = BVHTree.FromBMesh(bm)
+                u_c = 0.5 * (u0 + u1)
+                d_c = 0.5 * (d0 + d1)
+                z_c = 0.5 * (z0 + z1)
+
+                # Determine actual inner clear opening inset (strictly inside outer perimeter jamb/sill/head bars)
+                u_inset = min(max(0.065, 0.10 * w), 0.30 * w)
+                z_inset = min(max(0.065, 0.14 * h), 0.30 * h)
+                cu0, cu1 = u0 + u_inset, u1 - u_inset
+                cz0, cz1 = z0 + z_inset, z1 - z_inset
+
+                # (B1) Straight normal 5x9 grid AND angled ±blade_pitch rays through clear opening!
+                # A real louver vent with solid recessed acoustic/weather plenum blocks 100% of both!
+                straight_pass = 0
+                straight_total = 0
+                z_up = Vector((0.0, 0.0, 1.0))
+                ray_len = depth + 0.24
+                for ui in range(5):
+                    u_p = cu0 + (ui / 4.0) * (cu1 - cu0)
+                    for zi in range(9):
+                        z_p = cz0 + (zi / 8.0) * (cz1 - cz0)
+                        straight_total += 1
+                        p_start = u_dir * u_p + n_dir * (d1 + 0.12) + z_up * z_p
+                        loc, _, _, _ = bvh_v.ray_cast(p_start, -n_dir, ray_len)
+                        if loc is None:
+                            straight_pass += 1
+
+                angled_pass = 0
+                angled_total = 0
+                pitch_hint = ob.get("vf_vent_blade_pitch_deg")
+                angles_deg = (
+                    (float(pitch_hint), -float(pitch_hint), 32.0, -32.0)
+                    if pitch_hint is not None
+                    else (25.0, -25.0, 32.0, -32.0, 40.0, -40.0)
+                )
+                seen_ang = sorted({round(a, 1) for a in angles_deg})
+                span_n = depth + 0.12
+                for ang in seen_ang:
+                    rad = math.radians(ang)
+                    rdir = (-n_dir * math.cos(rad) + z_up * math.sin(rad)).normalized()
+                    dz_travel = (span_n / max(math.cos(rad), 0.25)) * math.sin(rad)
+                    for ui in range(5):
+                        u_p = cu0 + (ui / 4.0) * (cu1 - cu0)
+                        for zi in range(5):
+                            z_mid_p = cz0 + (zi / 4.0) * (cz1 - cz0)
+                            z_entry = z_mid_p - 0.5 * dz_travel
+                            z_exit = z_mid_p + 0.5 * dz_travel
+                            # Only test angled rays whose entry AND exit both stay strictly inside clear opening!
+                            if not (cz0 <= z_entry <= cz1 and cz0 <= z_exit <= cz1):
+                                continue
+                            angled_total += 1
+                            p_mid_ray = u_dir * u_p + n_dir * d_c + z_up * z_mid_p
+                            p_s = p_mid_ray - rdir * (0.5 * span_n / max(math.cos(rad), 0.25))
+                            loc, _, _, _ = bvh_v.ray_cast(p_s, rdir, span_n / max(math.cos(rad), 0.25) + 0.04)
+                            if loc is None:
+                                angled_pass += 1
+
+                if straight_pass > 0 or angled_pass > 0:
+                    violations.append(
+                        f"{ob.name}: see-through hollow louver vent lacking acoustic/weather plenum backing "
+                        f"({straight_pass}/{straight_total} straight normal rays and "
+                        f"{angled_pass}/{angled_total} angled rays passed cleanly through air)"
+                    )
+
+                # (B2) Blade-to-jamb horizontal gap check (`> 2.5 mm`)
+                # Measure inner clear jamb U coordinates by probing near the exterior/interior open throat
+                inner_u0_cands = []
+                inner_u1_cands = []
+                for f in bm.faces:
+                    if len(f.verts) < 3:
+                        continue
+                    fn = f.normal
+                    if fn.length < 0.5 or abs(fn.z) > 0.25:
+                        continue
+                    du_n = fn.dot(u_dir)
+                    if abs(du_n) < 0.85:
+                        continue
+                    fc = f.calc_center_median()
+                    if not (cz0 - 0.02 <= fc.z <= cz1 + 0.02):
+                        continue
+                    fu = fc.dot(u_dir)
+                    if du_n > 0.85 and (u0 + 0.015) < fu < (u_c - 0.04):
+                        inner_u0_cands.append(fu)
+                    elif du_n < -0.85 and (u_c + 0.04) < fu < (u1 - 0.015):
+                        inner_u1_cands.append(fu)
+
+                if inner_u0_cands and inner_u1_cands:
+                    inner_u0 = max(inner_u0_cands)
+                    inner_u1 = min(inner_u1_cands)
+                    if inner_u1 > inner_u0 + 0.08:
+                        # Collect slanted louver blade face U bounds inside `[cz0, cz1]`
+                        blade_us = []
+                        for f in bm.faces:
+                            if len(f.verts) < 3:
+                                continue
+                            fn = f.normal
+                            if fn.length < 0.5:
+                                continue
+                            # Slanted louver blades have pitched normals (`0.18 < |n.z| < 0.94`) & minimal U component
+                            if 0.18 < abs(fn.z) < 0.94 and abs(fn.dot(u_dir)) < 0.25:
+                                fc = f.calc_center_median()
+                                if cz0 - 0.02 <= fc.z <= cz1 + 0.02 and inner_u0 - 0.04 <= fc.dot(u_dir) <= inner_u1 + 0.04:
+                                    blade_us.extend(v.co.dot(u_dir) for v in f.verts)
+                        if blade_us:
+                            bu0, bu1 = min(blade_us), max(blade_us)
+                            gap_bl = max(bu0 - inner_u0, inner_u1 - bu1)
+                            if gap_bl > 0.0025:
+                                violations.append(
+                                    f"{ob.name}: louver blade-to-jamb gap of {gap_bl * 1000.0:.1f} mm (> 2.5 mm max; "
+                                    f"blades_u=[{bu0:.3f},{bu1:.3f}] vs inner_jamb=[{inner_u0:.3f},{inner_u1:.3f}])"
+                                )
+
+                # (B3) Vent-to-wall perimeter cutout seal check (`<= 2.0 mm`)
+                if wall_bvh is not None:
+                    p_mid = u_dir * u_c + n_dir * d_c + z_up * z_c
+                    max_r = max(w, h) * 1.2 + 0.4
+                    for side_lbl, r_vec, bound_val, is_max in (
+                        ("left", -u_dir, u0, False),
+                        ("right", u_dir, u1, True),
+                    ):
+                        loc_w, hn_w, _, _ = wall_bvh.ray_cast(p_mid, r_vec, max_r)
+                        if loc_w is not None and hn_w is not None and abs(hn_w.z) < 0.45 and abs(hn_w.dot(r_vec)) > 0.65:
+                            wu = loc_w.dot(u_dir)
+                            if abs(wu - bound_val) <= 0.20:
+                                gap_w = (bound_val - wu) if not is_max else (wu - bound_val)
+                                if gap_w > 0.002:
+                                    violations.append(
+                                        f"{ob.name}: louver vent {side_lbl} perimeter leaves {gap_w * 1000.0:.1f} mm "
+                                        f"exposed wall cutout gap (> 2.0 mm max)"
+                                    )
+                    for side_lbl, r_vec, bound_val, is_max in (
+                        ("sill", -z_up, z0, False),
+                        ("head", z_up, z1, True),
+                    ):
+                        loc_w, hn_w, _, _ = wall_bvh.ray_cast(p_mid, r_vec, max_r)
+                        if loc_w is not None and hn_w is not None and abs(hn_w.z) > 0.70:
+                            wz = loc_w.z
+                            if abs(wz - bound_val) <= 0.20:
+                                gap_w = (bound_val - wz) if not is_max else (wz - bound_val)
+                                if gap_w > 0.002:
+                                    violations.append(
+                                        f"{ob.name}: louver vent {side_lbl} perimeter leaves {gap_w * 1000.0:.1f} mm "
+                                        f"exposed wall cutout gap (> 2.0 mm max)"
+                                    )
+        finally:
             bm.free()
 
     return violations
@@ -2536,6 +3843,7 @@ def audit_wall_continuity(wall_objs, parapet_tol: float = 0.02, interior_objs=No
 
     ext_bms = {}
     int_bms = {}
+    main_shell_obs: set[bpy.types.Object] = set()
     try:
         # ---- Gather exterior wall shells & check island count ----
         shell_verts: list[Vector] = []
@@ -2581,6 +3889,7 @@ def audit_wall_continuity(wall_objs, parapet_tol: float = 0.02, interior_objs=No
 
             # Add exterior shell faces to parapet BVH (main shell objects) & vertical wall BVH (shells + glazing)
             if is_main_shell:
+                main_shell_obs.add(ob)
                 base = len(shell_verts)
                 shell_verts.extend(v.co.copy() for v in bm.verts)
                 for isl in isls:
@@ -2937,6 +4246,29 @@ def audit_wall_continuity(wall_objs, parapet_tol: float = 0.02, interior_objs=No
                         f"gap={(isl['lo'].z - exp_gz) * 1000.0:.1f}mm)"
                     )
 
+            # (4a-2) Missing Outer-Corner Miter Wedge Checks on Plinths & Horizontal Belt-Course Trims!
+            if shell_bvh is not None and main_shell_obs:
+                corner_trim_obs: list[bpy.types.Object] = []
+                seen_ct: set[bpy.types.Object] = set()
+                for ob_c in plinth_obs + facade_trim_obs:
+                    if ob_c in seen_ct:
+                        continue
+                    role_c = _arch_role(ob_c)
+                    low_c = ob_c.name.lower()
+                    if (
+                        role_c in ("plinth", "trim_belt")
+                        or "plinth" in low_c
+                        or any(k in low_c for k in ("belt_course", "beltcourse", "horizontal_trim"))
+                    ):
+                        seen_ct.add(ob_c)
+                        corner_trim_obs.append(ob_c)
+                if corner_trim_obs:
+                    shell_entries_c = [(ob, ext_bms[ob][0]) for ob in main_shell_obs if ob in ext_bms]
+                    trim_entries_c = [(ob, _get_arch_bm(ob)[0], _get_arch_bm(ob)[1]) for ob in corner_trim_obs]
+                    violations.extend(
+                        _audit_plinth_corner_miters(shell_entries_c, shell_bvh, trim_entries_c)
+                    )
+
             # (4b) Cantilevered / Floating Pilaster Checks (tagged + fallback facade trim pilasters!)
             def _check_pilaster_island(owner_ob: bpy.types.Object, isl: dict) -> str | None:
                 if owner_ob.get("vf_ground_z") is not None:
@@ -3149,6 +4481,203 @@ def audit_wall_continuity(wall_objs, parapet_tol: float = 0.02, interior_objs=No
                                 f"(step={dz_step:.3f}m at ({jx:.2f}, {jy:.2f}, z={z_mid_step:.2f}m) — "
                                 f"missing vertical riser support / return coping flashing)"
                             )
+
+            # ---- 5. Unwelded Overlapping Structural Walls / T-Junctions & Stepped Parapet Bulkhead Straddling ----
+            # Collect structural masonry wall / bulkhead / partition islands ONLY
+            # (`thickness >= 0.14 m`, `height >= 0.85 m`, `length >= 1.20 m`, non-glass)
+            # -> excludes roof/floor slabs (`d.z < 0.85`), thin wainscot/trim (`t < 0.14`), columns, furniture, & truss pins!
+            for iob in int_objs:
+                if iob not in int_bms:
+                    bm_i = _world_bmesh(iob, dg=dg, evaluated=True)
+                    _, i_isls = _connected_islands_data(bm_i)
+                    int_bms[iob] = (bm_i, i_isls)
+
+            struct_wall_isls: list[dict] = []
+            seen_struct_obs: set[bpy.types.Object] = set()
+            for ob_src, (bm_src, isls_src), is_ext_shell in (
+                [(ob, ext_bms[ob], True) for ob in ext_bms if ob in main_shell_obs]
+                + [(ob, int_bms[ob], False) for ob in int_bms]
+            ):
+                if ob_src in seen_struct_obs:
+                    continue
+                seen_struct_obs.add(ob_src)
+                low_s = ob_src.name.lower()
+                if any(ex in low_s for ex in ("sidewalk", "road", "apron", "curb", "canopy", "marquee", "glaz", "window", "door")):
+                    continue
+                for isl in isls_src:
+                    d = isl["dims"]
+                    if min(d.x, d.y) < 0.14 or d.z < 0.85 or max(d.x, d.y) < 1.20:
+                        continue
+                    if _is_glass_island(ob_src, bm_src, isl):
+                        continue
+                    bvh_w = _bvh_from_island(bm_src, isl["faces"])
+                    if bvh_w is None:
+                        continue
+                    struct_wall_isls.append(
+                        {
+                            "ob": ob_src,
+                            "bm": bm_src,
+                            "isl": isl,
+                            "bvh": bvh_w,
+                            "is_ext_shell": is_ext_shell,
+                            "vol": float(d.x * d.y * d.z),
+                        }
+                    )
+
+            def _shrunk_island_bvh(bm_s: bmesh.types.BMesh, isl_s: dict, shrink: float) -> BVHTree | None:
+                lo_s, hi_s, d_s = isl_s["lo"], isl_s["hi"], isl_s["dims"]
+                sx = min(shrink, 0.35 * d_s.x)
+                sy = min(shrink, 0.35 * d_s.y)
+                sz = min(shrink, 0.35 * d_s.z)
+                v_map: dict[int, int] = {}
+                s_verts: list[Vector] = []
+                s_tris: list[tuple[int, int, int]] = []
+                is_slab_like = min(d_s.x, d_s.y) <= 0.90
+                for fi in isl_s["faces"]:
+                    f = bm_s.faces[fi]
+                    if len(f.verts) < 3:
+                        continue
+                    f_ids = []
+                    for v in f.verts:
+                        mapped = v_map.get(v.index)
+                        if mapped is None:
+                            mapped = len(s_verts)
+                            v_map[v.index] = mapped
+                            p = v.co
+                            if is_slab_like:
+                                nx = max(lo_s.x + sx, min(hi_s.x - sx, p.x))
+                                ny = max(lo_s.y + sy, min(hi_s.y - sy, p.y))
+                                nz = max(lo_s.z + sz, min(hi_s.z - sz, p.z))
+                                s_verts.append(Vector((nx, ny, nz)))
+                            else:
+                                vn = v.normal
+                                s_verts.append(p - vn * shrink if vn.length > 0.5 else p.copy())
+                        f_ids.append(mapped)
+                    for k in range(1, len(f_ids) - 1):
+                        s_tris.append((f_ids[0], f_ids[k], f_ids[k + 1]))
+                if not s_tris:
+                    return None
+                return BVHTree.FromPolygons(s_verts, s_tris, epsilon=0.0)
+
+            # (5a) Cross-island & inter-object unwelded structural wall BVH overlaps
+            for i in range(len(struct_wall_isls)):
+                ea = struct_wall_isls[i]
+                ia = ea["isl"]
+                for j in range(i + 1, len(struct_wall_isls)):
+                    eb = struct_wall_isls[j]
+                    ib = eb["isl"]
+                    same_ob = ea["ob"] == eb["ob"]
+                    min_pen = 0.015 if same_ob else 0.012
+                    ov_x = min(ia["hi"].x, ib["hi"].x) - max(ia["lo"].x, ib["lo"].x)
+                    ov_y = min(ia["hi"].y, ib["hi"].y) - max(ia["lo"].y, ib["lo"].y)
+                    ov_z = min(ia["hi"].z, ib["hi"].z) - max(ia["lo"].z, ib["lo"].z)
+                    if ov_x <= min_pen or ov_y <= min_pen or ov_z <= max(min_pen, 0.05):
+                        continue
+                    raw_pairs = ea["bvh"].overlap(eb["bvh"])
+                    if len(raw_pairs) < 4:
+                        continue
+                    # Shrink the smaller-volume wall island by `min_pen` to verify true 3D penetration depth > min_pen!
+                    small, large = (ea, eb) if ea["vol"] <= eb["vol"] else (eb, ea)
+                    bvh_shr = _shrunk_island_bvh(small["bm"], small["isl"], min_pen)
+                    if bvh_shr is None or not bvh_shr.overlap(large["bvh"]):
+                        continue
+                    # Estimate penetration depth in mm for crisp diagnostic output
+                    est_pen_mm = min_pen * 1000.0
+                    for probe_d in (0.020, 0.025, 0.030, 0.035, 0.045, 0.060):
+                        if probe_d <= min_pen:
+                            continue
+                        bvh_p = _shrunk_island_bvh(small["bm"], small["isl"], probe_d)
+                        if bvh_p is not None and bvh_p.overlap(large["bvh"]):
+                            est_pen_mm = probe_d * 1000.0
+                        else:
+                            break
+                    if same_ob:
+                        violations.append(
+                            f"{ea['ob'].name}: unwelded overlapping structural wall/bulkhead islands "
+                            f"(island {ia['id']} <-> island {ib['id']}, >= {est_pen_mm:.0f} mm penetration "
+                            f"across {len(raw_pairs)} tri pairs — weld via WallShellBuilder.add_cross_wall / weld_wall_solids)"
+                        )
+                    else:
+                        violations.append(
+                            f"{ea['ob'].name} <-> {eb['ob'].name}: unwelded structural wall/partition T-junction "
+                            f"overlap (island {ia['id']} <-> island {ib['id']}, >= {est_pen_mm:.0f} mm penetration "
+                            f"across {len(raw_pairs)} tri pairs — weld or terminate flush at interior wall face)"
+                        )
+
+            # (5b) Stepped Parapet Bulkhead / Cross-Wall Step-Straddling Audit
+            if shell_bvh is not None and bldg_h >= 2.50:
+                parapet_steps = _detect_parapet_steps_geom(
+                    [(ob, ext_bms[ob][0], ext_bms[ob][1]) for ob in ext_bms if ob in main_shell_obs],
+                    shell_bvh,
+                    z_bldg_min,
+                    bldg_h,
+                    bldg_cx,
+                    bldg_cy,
+                )
+                reported_straddle: set[tuple[int, int]] = set()
+                for st in parapet_steps:
+                    p_st = st["pos"]
+                    n_low = st["n_low"]
+                    t_wall = st["t_wall"]
+                    inward_t = st["inward_t"]
+                    z_lo_s = st["z_low"]
+                    z_hi_s = st["z_high"]
+                    st_t0, st_t1 = st["t_min"], st["t_max"]
+                    step_u = p_st.dot(n_low)
+                    st_key = (int(round(p_st.x * 2.0)), int(round(p_st.y * 2.0)))
+
+                    # (5b-1) Check separate orthogonal structural wall / bulkhead islands straddling this parapet step
+                    for ew in struct_wall_isls:
+                        w_isl = ew["isl"]
+                        if ew["ob"].name == st["ob_name"] and w_isl["id"] == st["island_id"]:
+                            continue
+                        if w_isl["hi"].z <= z_lo_s + 0.04:
+                            continue
+                        w_pts = [ew["bm"].verts[vi].co for vi in w_isl["verts"]]
+                        if not w_pts:
+                            continue
+                        w_ts = [p.dot(t_wall) for p in w_pts]
+                        wt0, wt1 = min(w_ts), max(w_ts)
+                        # Must meet or overlap the stepped parapet wall along `t_wall` (within 0.65 m)
+                        if wt1 < st_t0 - 0.65 or wt0 > st_t1 + 0.65:
+                            continue
+                        hi_pts = [p for p in w_pts if p.z > z_lo_s + 0.04] or w_pts
+                        us_hi = [p.dot(n_low) for p in hi_pts]
+                        low_prot = max(us_hi) - step_u
+                        high_ext = step_u - min(us_hi)
+                        if low_prot > 0.012 and high_ext > 0.012:
+                            reported_straddle.add(st_key)
+                            violations.append(
+                                f"{ew['ob'].name}: roof bulkhead / cross-wall (island {w_isl['id']}) straddles "
+                                f"stepped parapet transition at ({p_st.x:.2f}, {p_st.y:.2f}, z={z_lo_s:.2f}->{z_hi_s:.2f}m), "
+                                f"protruding {low_prot * 1000.0:.1f} mm past step plane onto low side (> 12.0 mm max — "
+                                f"align bulkhead outer face flush with parapet step plane)"
+                            )
+
+                    # (5b-2) Also detect WELDED bulkhead corner stubs straddling the step plane right behind the parapet!
+                    if st_key not in reported_straddle:
+                        z_mid_s = 0.5 * (z_lo_s + z_hi_s)
+                        t_inner = st["t_inner"]
+                        for d_in in (0.10, 0.24):
+                            p_probe_t = inward_t * (t_inner + d_in)
+                            # Cast from 0.45 m into the low-side open roof air toward `-n_low` (high side)
+                            p_low_air = n_low * (step_u + 0.45) + p_probe_t + Vector((0.0, 0.0, z_mid_s))
+                            loc_l, hit_nl, _, _ = shell_bvh.ray_cast(p_low_air, -n_low, 0.44)
+                            if loc_l is not None:
+                                prot = loc_l.dot(n_low) - step_u
+                                if 0.012 < prot < 0.40:
+                                    # Confirm solid bulkhead also extends onto the high side (`u < step_u - 0.012`)
+                                    p_hi_air = n_low * (step_u - 0.45) + p_probe_t + Vector((0.0, 0.0, z_mid_s))
+                                    loc_h, _, _, _ = shell_bvh.ray_cast(p_hi_air, n_low, 0.44)
+                                    if loc_h is not None and (step_u - loc_h.dot(n_low)) > 0.012:
+                                        reported_straddle.add(st_key)
+                                        violations.append(
+                                            f"{st['ob_name']}: bulkhead / cross-wall straddles stepped parapet "
+                                            f"transition at ({p_st.x:.2f}, {p_st.y:.2f}, z={z_lo_s:.2f}->{z_hi_s:.2f}m), "
+                                            f"leaving a {prot * 1000.0:.1f} mm protruding corner stub on low side "
+                                            f"(> 12.0 mm max — align bulkhead side face flush with step plane)"
+                                        )
+                                        break
         finally:
             for bm, _ in extra_bms.values():
                 bm.free()
@@ -3157,6 +4686,783 @@ def audit_wall_continuity(wall_objs, parapet_tol: float = 0.02, interior_objs=No
             bm.free()
         for bm, _ in int_bms.values():
             bm.free()
+
+    return violations
+
+
+def _detect_parapet_steps_geom(
+    shell_entries: list[tuple[bpy.types.Object, bmesh.types.BMesh, list[dict]]],
+    shell_bvh: BVHTree,
+    z_bldg_min: float,
+    bldg_h: float,
+    bldg_cx: float,
+    bldg_cy: float,
+) -> list[dict]:
+    """Detect physical stepped parapet height transitions (`dz > 0.05 m`) directly from exterior wall shell riser faces."""
+    from mathutils import Vector
+
+    if shell_bvh is None or bldg_h < 2.0:
+        return []
+    z_thresh = z_bldg_min + 0.65 * bldg_h
+    steps: list[dict] = []
+
+    for ob, bm, isls in shell_entries:
+        for isl in isls:
+            if isl["hi"].z < z_thresh:
+                continue
+            for fi in isl["faces"]:
+                f = bm.faces[fi]
+                if len(f.verts) < 3:
+                    continue
+                fn = f.normal
+                if fn.length < 0.5 or abs(fn.z) > 0.20:
+                    continue
+                fpts = [v.co for v in f.verts]
+                fz0 = min(p.z for p in fpts)
+                fz1 = max(p.z for p in fpts)
+                dz_f = fz1 - fz0
+                if not (0.05 < dz_f < 2.50) or fz1 < z_thresh:
+                    continue
+                n_low = Vector((fn.x, fn.y, 0.0)).normalized()
+                t_wall = Vector((-n_low.y, n_low.x, 0.0)).normalized()
+                ts = [p.dot(t_wall) for p in fpts]
+                t_min, t_max = min(ts), max(ts)
+                w_f = t_max - t_min
+                if not (0.12 <= w_f <= 0.85):
+                    continue
+                fc = f.calc_center_median()
+                # Verify real stepped parapet: lower parapet top face on `+n_low` side AND higher top face on `-n_low` side
+                p_low_top = Vector((fc.x, fc.y, fz1 + 0.25)) + n_low * 0.14
+                p_hi_top = Vector((fc.x, fc.y, fz1 + 0.25)) - n_low * 0.14
+                loc_lo, hn_lo, _, _ = shell_bvh.ray_cast(p_low_top, Vector((0.0, 0.0, -1.0)), dz_f + 0.45)
+                loc_hi, hn_hi, _, _ = shell_bvh.ray_cast(p_hi_top, Vector((0.0, 0.0, -1.0)), 0.45)
+                if (
+                    loc_lo is None or hn_lo is None or hn_lo.z < 0.85 or abs(loc_lo.z - fz0) > 0.08
+                    or loc_hi is None or hn_hi is None or hn_hi.z < 0.85 or abs(loc_hi.z - fz1) > 0.08
+                ):
+                    continue
+                # Deduplicate triangulated pairs belonging to the same riser face
+                dup = False
+                for ex in steps:
+                    if (
+                        ex["n_low"].dot(n_low) > 0.95
+                        and math.hypot(ex["pos"].x - fc.x, ex["pos"].y - fc.y) < 0.45
+                    ):
+                        ex["z_low"] = min(ex["z_low"], fz0)
+                        ex["z_high"] = max(ex["z_high"], fz1)
+                        ex["t_min"] = min(ex["t_min"], t_min)
+                        ex["t_max"] = max(ex["t_max"], t_max)
+                        dup = True
+                        break
+                if dup:
+                    continue
+                to_center = Vector((bldg_cx - fc.x, bldg_cy - fc.y, 0.0))
+                inward_t = t_wall if to_center.dot(t_wall) >= 0.0 else -t_wall
+                in_projs = [p.dot(inward_t) for p in fpts]
+                steps.append(
+                    {
+                        "ob_name": ob.name,
+                        "island_id": isl["id"],
+                        "pos": Vector((fc.x, fc.y, 0.5 * (fz0 + fz1))),
+                        "n_low": n_low,
+                        "t_wall": t_wall,
+                        "inward_t": inward_t,
+                        "t_min": t_min,
+                        "t_max": t_max,
+                        "t_inner": max(in_projs),
+                        "z_low": fz0,
+                        "z_high": fz1,
+                    }
+                )
+    return steps
+
+
+def _audit_plinth_corner_miters(
+    shell_entries: list[tuple[bpy.types.Object, bmesh.types.BMesh]],
+    shell_bvh: BVHTree,
+    trim_entries: list[tuple[bpy.types.Object, bmesh.types.BMesh, list[dict]]],
+) -> list[str]:
+    """Detect missing outer-corner miter wedges on plinths & horizontal belt-course trims at sharp
+    exterior wall corners (where two adjacent wall runs stop flat within `1..15 mm` of the corner
+    edge leaving an exposed triangular/square `proj x proj` corner notch).
+    """
+    from mathutils import Vector
+
+    if not shell_entries or shell_bvh is None or not trim_entries:
+        return []
+
+    def _extract_sharp_outer_corners(z_lo: float, z_hi: float) -> list[dict]:
+        """Extract sharp convex outer wall corners (45..135 deg) from exterior wall shells at `[z_lo, z_hi]`."""
+        z_mid = 0.5 * (z_lo + z_hi)
+        wall_segs: list[dict] = []
+        plane_runs: dict[tuple[int, int, int], list[tuple[float, float, float, Vector]]] = {}
+        for _, bm_w in shell_entries:
+            for f in bm_w.faces:
+                if len(f.verts) < 3:
+                    continue
+                fn = f.normal
+                if fn.length < 0.5 or abs(fn.z) > 0.20:
+                    continue
+                fpts = [v.co for v in f.verts]
+                if min(p.z for p in fpts) > z_mid + 0.04 or max(p.z for p in fpts) < z_mid - 0.04:
+                    continue
+                n_xy = Vector((fn.x, fn.y, 0.0))
+                if n_xy.length < 0.5:
+                    continue
+                n_xy.normalize()
+                t_xy = Vector((-n_xy.y, n_xy.x, 0.0))
+                d_pl = sum(p.dot(n_xy) for p in fpts) / len(fpts)
+                ts = [p.dot(t_xy) for p in fpts]
+                t0, t1 = min(ts), max(ts)
+                if (t1 - t0) < 0.04:
+                    continue
+                key = (int(round(n_xy.x * 40.0)), int(round(n_xy.y * 40.0)), int(round(d_pl * 40.0)))
+                plane_runs.setdefault(key, []).append((t0, t1, d_pl, n_xy))
+
+        for items in plane_runs.values():
+            n_xy = sum((it[3] for it in items), Vector((0.0, 0.0, 0.0))).normalized()
+            t_xy = Vector((-n_xy.y, n_xy.x, 0.0))
+            d_pl = sum(it[2] for it in items) / len(items)
+            ivs = sorted((it[0], it[1]) for it in items)
+            merged: list[list[float]] = []
+            for a, b in ivs:
+                if not merged or a > merged[-1][1] + 0.04:
+                    merged.append([a, b])
+                else:
+                    merged[-1][1] = max(merged[-1][1], b)
+            for a, b in merged:
+                if (b - a) < 0.45:
+                    continue
+                pa = n_xy * d_pl + t_xy * a
+                pb = n_xy * d_pl + t_xy * b
+                wall_segs.append({"pa": pa, "pb": pb, "n": n_xy, "d": d_pl, "len": b - a})
+
+        corners: list[dict] = []
+        seen_c: set[tuple[int, int]] = set()
+        for i in range(len(wall_segs)):
+            sa = wall_segs[i]
+            na = sa["n"]
+            for j in range(i + 1, len(wall_segs)):
+                sb = wall_segs[j]
+                nb = sb["n"]
+                dot_n = float(na.dot(nb))
+                # Sharp corner between 45 and 135 degrees (excludes collinear walls & smooth filleted arcs!)
+                if not (-0.72 <= dot_n <= 0.72):
+                    continue
+                det = na.x * nb.y - na.y * nb.x
+                if abs(det) < 0.25:
+                    continue
+                cx = (sa["d"] * nb.y - na.y * sb["d"]) / det
+                cy = (na.x * sb["d"] - sa["d"] * nb.x) / det
+                pc = Vector((cx, cy, 0.0))
+
+                da_a = (sa["pa"] - pc).length
+                da_b = (sa["pb"] - pc).length
+                db_a = (sb["pa"] - pc).length
+                db_b = (sb["pb"] - pc).length
+                if min(da_a, da_b) > 0.045 or min(db_a, db_b) > 0.045:
+                    continue
+
+                ta = (sa["pb"] - sa["pa"]).normalized() if da_a <= da_b else (sa["pa"] - sa["pb"]).normalized()
+                tb = (sb["pb"] - sb["pa"]).normalized() if db_a <= db_b else (sb["pa"] - sb["pb"]).normalized()
+                # Convex outer corner test: each wall runs BEHIND the other wall's outward normal plane!
+                if ta.dot(nb) > -0.25 or tb.dot(na) > -0.25:
+                    continue
+
+                # Confirm outward corner bisector points into open exterior air (not interior room)
+                n_bis = (na + nb)
+                if n_bis.length < 1e-6:
+                    continue
+                n_bis.normalize()
+                p_air_start = Vector((cx, cy, z_mid)) + n_bis * 0.04
+                loc_air, _, _, d_air = shell_bvh.ray_cast(p_air_start, n_bis, 0.30)
+                if loc_air is not None and d_air is not None and d_air < 0.25:
+                    continue
+
+                ckey = (int(round(cx * 5.0)), int(round(cy * 5.0)))
+                if ckey in seen_c:
+                    continue
+                seen_c.add(ckey)
+                corners.append(
+                    {
+                        "pos": Vector((cx, cy, 0.0)),
+                        "na": na,
+                        "ta": ta,
+                        "nb": nb,
+                        "tb": tb,
+                        "det": det,
+                    }
+                )
+        return corners
+
+    violations: list[str] = []
+    for tob, bm_t, t_isls in trim_entries:
+        if not t_isls or len(bm_t.faces) == 0:
+            continue
+        bvh_t = BVHTree.FromBMesh(bm_t)
+        # Cluster trim islands into horizontal Z bands (handles both single plinth & multi-belt trim objects)
+        z_bands: list[list[float]] = []
+        for isl in t_isls:
+            dz = float(isl["dims"].z)
+            if not (0.025 <= dz <= 1.20):
+                continue
+            if max(float(isl["dims"].x), float(isl["dims"].y)) < 0.40:
+                continue
+            zl, zh = float(isl["lo"].z), float(isl["hi"].z)
+            merged = False
+            for zb in z_bands:
+                if zl <= zb[1] + 0.04 and zh >= zb[0] - 0.04:
+                    zb[0] = min(zb[0], zl)
+                    zb[1] = max(zb[1], zh)
+                    merged = True
+                    break
+            if not merged:
+                z_bands.append([zl, zh])
+
+        reported_corners: set[tuple[int, int, int]] = set()
+        for z_lo, z_hi in z_bands:
+            z_mid = 0.5 * (z_lo + z_hi)
+            corners = _extract_sharp_outer_corners(z_lo, z_hi)
+            for cinfo in corners:
+                pc = cinfo["pos"]
+                na, ta = cinfo["na"], cinfo["ta"]
+                nb, tb = cinfo["nb"], cinfo["tb"]
+                det = cinfo["det"]
+
+                # Measure projection of plinth/belt on BOTH adjacent walls away from corner (0.10m & 0.24m)
+                def _measure_proj(n_w: Vector, t_w: Vector) -> float | None:
+                    projs = []
+                    for d_along in (0.10, 0.24):
+                        p_s = Vector((pc.x, pc.y, z_mid)) + t_w * d_along + n_w * 0.35
+                        loc, _, _, _ = bvh_t.ray_cast(p_s, -n_w, 0.37)
+                        if loc is not None:
+                            pr = (loc - Vector((pc.x, pc.y, z_mid))).dot(n_w)
+                            if 0.012 <= pr <= 0.35:
+                                projs.append(float(pr))
+                    return min(projs) if len(projs) == 2 else None
+
+                proj_a = _measure_proj(na, ta)
+                proj_b = _measure_proj(nb, tb)
+                if proj_a is None or proj_b is None:
+                    continue
+
+                proj = min(proj_a, proj_b)
+                # Confirm BOTH runs actually reach near the corner (`<= 18 mm` from corner line — skips doors/openings!)
+                near_a_pt = Vector((pc.x, pc.y, z_mid)) + ta * 0.018 + na * 0.35
+                near_b_pt = Vector((pc.x, pc.y, z_mid)) + tb * 0.018 + nb * 0.35
+                loc_na, _, _, _ = bvh_t.ray_cast(near_a_pt, -na, 0.37)
+                loc_nb, _, _, _ = bvh_t.ray_cast(near_b_pt, -nb, 0.37)
+                if loc_na is None or loc_nb is None:
+                    continue
+                if (loc_na - Vector((pc.x, pc.y, z_mid))).dot(na) < 0.010:
+                    continue
+                if (loc_nb - Vector((pc.x, pc.y, z_mid))).dot(nb) < 0.010:
+                    continue
+
+                # Compute exact miter corner offset solving `v_m · na = proj` and `v_m · nb = proj`
+                vx = (proj * nb.y - na.y * proj) / det
+                vy = (na.x * proj - proj * nb.x) / det
+                v_miter = Vector((vx, vy, 0.0))
+
+                # Probe outer corner wedge interior at 0.35 and 0.60 of miter offset
+                # (a mitered OR 45-deg chamfered corner hits solid trim at 0.35; a flat-stopped notch hits AIR at both!)
+                hit_corner = False
+                for frac in (0.35, 0.60):
+                    pt_c = pc + v_miter * frac
+                    loc_dn, _, _, _ = bvh_t.ray_cast(
+                        Vector((pt_c.x, pt_c.y, z_hi + 0.08)),
+                        Vector((0.0, 0.0, -1.0)),
+                        (z_hi - z_lo) + 0.12,
+                    )
+                    if loc_dn is not None and loc_dn.z >= z_lo + 0.15 * (z_hi - z_lo):
+                        hit_corner = True
+                        break
+
+                if not hit_corner:
+                    rkey = (int(round(pc.x * 5.0)), int(round(pc.y * 5.0)), int(round(z_mid * 5.0)))
+                    if rkey not in reported_corners:
+                        reported_corners.add(rkey)
+                        violations.append(
+                            f"{tob.name}: missing outer-corner miter wedge at sharp wall corner "
+                            f"({pc.x:.2f}, {pc.y:.2f}, z=[{z_lo:.2f},{z_hi:.2f}]m, proj={proj * 1000.0:.0f}mm — "
+                            f"both adjacent plinth/trim runs stop flat leaving an exposed corner notch; "
+                            f"wrap closed sweep cleanly across s=0)"
+                        )
+
+    return violations
+
+
+def audit_site_ground_continuity(objs, wall_objs=None) -> list[str]:
+    """Audit site pavement, road, curb, sidewalk & apron continuity (when site meshes exist).
+
+    No-op on building-only scenes (`include_roads=False` with ZERO site meshes).
+    Hard QA Error gates:
+    1. Narrow linear seam cracks / trenches (`1.5 .. 35.0 mm`): detects axis-aligned slab edges
+       separated by `1.5 .. 35 mm` where midpoint probes fall into a sudden vertical drop (`>= 8 mm`
+       below BOTH adjacent sides) OR hit void air while both adjacent sides hit `site_ground`.
+    2. Enclosed site pavement pits / holes (`0.06 m` XY grid): detects interior void holes OR
+       abrupt sunken pits (`>= 45 mm` below ALL 4 cardinal rims within `<= 1.2 m` with abrupt rim
+       step-downs), cleanly ignoring smooth sloped ramps, continuous road-to-curb edges, L-shaped
+       outer road boundaries, and building interiors.
+    """
+    import numpy as np
+    from mathutils import Vector
+
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    if not meshes:
+        return []
+
+    site_excl = (
+        "wall", "shell", "roof", "parapet", "plinth", "pilaster", "canopy", "marquee",
+        "awning", "door", "window", "glaz", "curtain", "vent", "louver", "hvac", "sign",
+        "lamp", "light", "pole", "bulb", "neon", "bollard", "hydrant", "palm", "tree",
+        "hedge", "botanical", "plant", "chair", "table", "stool", "bench", "vehicle",
+        "car", "lift", "wheel", "brake", "umbrella", "trash", "bin",
+    )
+    site_kw = ("roadandcurbs", "sidewalksandapron", "sidewalk", "apron", "pavement", "road", "ground_slab", "plaza")
+
+    site_objs: list[bpy.types.Object] = []
+    for ob in meshes:
+        role = _arch_role(ob)
+        cls = str(ob.get("vf_detail_class") or "").strip().lower()
+        low = ob.name.lower()
+        if role == "site_ground" or cls == "site_ground":
+            site_objs.append(ob)
+            continue
+        if any(k in low for k in site_kw) and not any(ex in low for ex in site_excl):
+            site_objs.append(ob)
+
+    if not site_objs:
+        return []
+
+    site_set = set(site_objs)
+    if wall_objs is not None:
+        bldg_cands = [o for o in wall_objs if o is not None and o.type == "MESH" and o not in site_set]
+    else:
+        bldg_cands = []
+    bldg_cand_set = set(bldg_cands)
+    # Also include interior floor slabs & architectural wall shells as valid building-interior solid mask
+    for ob in meshes:
+        if ob in site_set or ob in bldg_cand_set:
+            continue
+        low = ob.name.lower()
+        if any(ex in low for ex in ("canopy", "marquee", "awning", "patio", "balcony", "eyebrow", "breeze", "sign")):
+            continue
+        if _is_wall_shell_candidate(ob) or any(k in low for k in ("interior", "floor_slab", "_floor")):
+            bldg_cands.append(ob)
+            bldg_cand_set.add(ob)
+
+    # 1. Build unified world-space BVH of all `site_ground` meshes (+ building floor/wall-base solid mask)
+    u_verts: list[Vector] = []
+    u_tris: list[tuple[int, int, int]] = []
+    u_is_bldg: list[bool] = []
+    site_x_edges: list[float] = []
+    site_y_edges: list[float] = []
+    site_xs: list[float] = []
+    site_ys: list[float] = []
+    site_zs: list[float] = []
+
+    for sob in site_objs:
+        bm = _world_bmesh(sob, dg=dg, evaluated=True)
+        try:
+            # Triangulate concave n-gons properly before building BVH so pierced holes never get bridged by fan-triangulation!
+            ngons = [f for f in bm.faces if len(f.verts) > 4]
+            if ngons:
+                bmesh.ops.triangulate(bm, faces=ngons)
+                bm.verts.ensure_lookup_table()
+                bm.edges.ensure_lookup_table()
+                bm.faces.ensure_lookup_table()
+                bm.normal_update()
+            base = len(u_verts)
+            for v in bm.verts:
+                u_verts.append(v.co.copy())
+                site_xs.append(float(v.co.x))
+                site_ys.append(float(v.co.y))
+                site_zs.append(float(v.co.z))
+            for f in bm.faces:
+                if len(f.verts) < 3:
+                    continue
+                fn = f.normal
+                if fn.length > 0.5 and abs(fn.z) < 0.35:
+                    if abs(fn.x) > 0.90:
+                        site_x_edges.append(float(f.calc_center_median().x))
+                    elif abs(fn.y) > 0.90:
+                        site_y_edges.append(float(f.calc_center_median().y))
+                v0 = base + f.verts[0].index
+                for k in range(1, len(f.verts) - 1):
+                    u_tris.append((v0, base + f.verts[k].index, base + f.verts[k + 1].index))
+                    u_is_bldg.append(False)
+            for e in bm.edges:
+                if len(e.link_faces) == 1:
+                    p0, p1 = e.verts[0].co, e.verts[1].co
+                    dx, dy = abs(p1.x - p0.x), abs(p1.y - p0.y)
+                    if dx < 1e-3 and dy > 0.05:
+                        site_x_edges.append(0.5 * (float(p0.x) + float(p1.x)))
+                    elif dy < 1e-3 and dx > 0.05:
+                        site_y_edges.append(0.5 * (float(p0.y) + float(p1.y)))
+        finally:
+            bm.free()
+
+    if not u_tris or not site_xs:
+        return []
+
+    sx0, sx1 = min(site_xs), max(site_xs)
+    sy0, sy1 = min(site_ys), max(site_ys)
+    sz0, sz1 = min(site_zs), max(site_zs)
+    span_x = sx1 - sx0
+    span_y = sy1 - sy0
+    if span_x < 0.5 or span_y < 0.5:
+        return []
+
+    # Add building floor slabs & ground-level wall footprints (`z <= sz1 + 0.65`) to unified BVH as valid solid mask!
+    bldg_z_cap = sz1 + 0.65
+    bldg_mask_verts: list[Vector] = []
+    bldg_mask_tris: list[tuple[int, int, int]] = []
+    for bob in bldg_cands:
+        bm = _world_bmesh(bob, dg=dg, evaluated=True)
+        try:
+            ngons = [f for f in bm.faces if len(f.verts) > 4]
+            if ngons:
+                bmesh.ops.triangulate(bm, faces=ngons)
+                bm.verts.ensure_lookup_table()
+                bm.faces.ensure_lookup_table()
+                bm.normal_update()
+            v_map_u: dict[int, int] = {}
+            v_map_b: dict[int, int] = {}
+            for f in bm.faces:
+                if len(f.verts) < 3:
+                    continue
+                fzs = [v.co.z for v in f.verts]
+                if min(fzs) > bldg_z_cap or max(fzs) < sz0 - 0.50:
+                    continue
+                # Include horizontal floor/slab faces & low wall footprints (avoid roof/canopy overhangs!)
+                if max(fzs) > bldg_z_cap + 0.15 and abs(f.normal.z) < 0.50:
+                    continue
+                u_ids = []
+                b_ids = []
+                for v in f.verts:
+                    vi = v.index
+                    mu = v_map_u.get(vi)
+                    if mu is None:
+                        mu = len(u_verts)
+                        v_map_u[vi] = mu
+                        u_verts.append(v.co.copy())
+                    u_ids.append(mu)
+                    mb = v_map_b.get(vi)
+                    if mb is None:
+                        mb = len(bldg_mask_verts)
+                        v_map_b[vi] = mb
+                        bldg_mask_verts.append(v.co.copy())
+                    b_ids.append(mb)
+                for k in range(1, len(u_ids) - 1):
+                    u_tris.append((u_ids[0], u_ids[k], u_ids[k + 1]))
+                    u_is_bldg.append(True)
+                    bldg_mask_tris.append((b_ids[0], b_ids[k], b_ids[k + 1]))
+        finally:
+            bm.free()
+
+    unified_bvh = BVHTree.FromPolygons(u_verts, u_tris, epsilon=0.0)
+    bldg_bvh = BVHTree.FromPolygons(bldg_mask_verts, bldg_mask_tris, epsilon=0.0) if bldg_mask_tris else None
+
+    z_cast_top = sz1 + 0.80
+    z_cast_dist = (z_cast_top - sz0) + 1.00
+    down_vec = Vector((0.0, 0.0, -1.0))
+
+    def _sample_surface(x: float, y: float) -> tuple[float | None, bool, float]:
+        """Return `(z_hit, is_bldg_hit, normal_z)` at `(x, y)` on `unified_bvh`."""
+        loc, hit_n, ti, _ = unified_bvh.ray_cast(Vector((x, y, z_cast_top)), down_vec, z_cast_dist)
+        if loc is None or ti is None:
+            return None, False, 0.0
+        nz = float(hit_n.z) if hit_n is not None else 1.0
+        return float(loc.z), bool(u_is_bldg[ti]), nz
+
+    def _cluster_coords(vals: list[float], eps: float = 0.0008) -> list[float]:
+        if not vals:
+            return []
+        sv = sorted(vals)
+        out: list[float] = []
+        acc = sv[0]
+        cnt = 1
+        prev = sv[0]
+        for v in sv[1:]:
+            if v - prev <= eps:
+                acc += v
+                cnt += 1
+            else:
+                out.append(acc / cnt)
+                acc = v
+                cnt = 1
+            prev = v
+        out.append(acc / cnt)
+        return out
+
+    violations: list[str] = []
+
+    # ---- Pass 1: Narrow Linear Seam Cracks / Trenches (1.5 .. 35.0 mm) ----
+    cx_list = _cluster_coords(site_x_edges if site_x_edges else site_xs)
+    cy_list = _cluster_coords(site_y_edges if site_y_edges else site_ys)
+    reported_x_seams: list[tuple[float, float]] = []
+    reported_y_seams: list[tuple[float, float]] = []
+
+    for axis_name, coords, t_min, t_max, rep_list in (
+        ("X", cx_list, sy0, sy1, reported_x_seams),
+        ("Y", cy_list, sx0, sx1, reported_y_seams),
+    ):
+        # Collect raw failing narrow seam intervals first so adjacent slivers of one gap merge cleanly
+        raw_hits: list[dict] = []
+        n_probes = max(24, min(160, int(round((t_max - t_min) / 0.35))))
+        for a, b in zip(coords, coords[1:]):
+            w = b - a
+            if not (0.0015 <= w <= 0.035):
+                continue
+            mid = 0.5 * (a + b)
+            off_near = max(0.05, 0.5 * w + 0.025)
+            off_wide = max(0.15, 0.5 * w + 0.06)
+            fail_ts: list[float] = []
+            max_drop = 0.0
+            has_void = False
+            for pi in range(n_probes):
+                t = t_min + ((pi + 0.5) / n_probes) * (t_max - t_min)
+                if axis_name == "X":
+                    px, py = mid, t
+                    lx, ly, rx, ry = mid - off_near, t, mid + off_near, t
+                    wlx, wly, wrx, wry = mid - off_wide, t, mid + off_wide, t
+                else:
+                    px, py = t, mid
+                    lx, ly, rx, ry = t, mid - off_near, t, mid + off_near
+                    wlx, wly, wrx, wry = t, mid - off_wide, t, mid + off_wide
+
+                zm, b_m, _ = _sample_surface(px, py)
+                if b_m:
+                    continue  # Covered cleanly by interior building floor/wall mask
+                zl, _, nzl = _sample_surface(lx, ly)
+                zr, _, nzr = _sample_surface(rx, ry)
+
+                is_crack = False
+                if zm is None:
+                    # Void crack if BOTH sides at +-off_wide hit solid ground
+                    zwl, _, _ = _sample_surface(wlx, wly)
+                    zwr, _, _ = _sample_surface(wrx, wry)
+                    if zwl is not None and zwr is not None:
+                        is_crack = True
+                        has_void = True
+                elif zl is not None and zr is not None and nzl > 0.70 and nzr > 0.70:
+                    drop = min(zl, zr) - zm
+                    if drop >= 0.008:
+                        is_crack = True
+                        if drop > max_drop:
+                            max_drop = drop
+
+                if is_crack:
+                    fail_ts.append(t)
+
+            if len(fail_ts) >= 2:
+                raw_hits.append(
+                    {
+                        "a": a,
+                        "b": b,
+                        "t0": min(fail_ts),
+                        "t1": max(fail_ts),
+                        "count": len(fail_ts),
+                        "max_drop": max_drop,
+                        "has_void": has_void,
+                    }
+                )
+
+        # Merge adjacent/overlapping seam intervals within 25 mm on the same axis & overlapping transverse span
+        merged_hits: list[dict] = []
+        for h in raw_hits:
+            merged = False
+            for m in merged_hits:
+                if h["a"] <= m["b"] + 0.025 and h["t0"] <= m["t1"] + 0.50 and h["t1"] >= m["t0"] - 0.50:
+                    m["b"] = max(m["b"], h["b"])
+                    m["t0"] = min(m["t0"], h["t0"])
+                    m["t1"] = max(m["t1"], h["t1"])
+                    m["count"] = max(m["count"], h["count"])
+                    m["max_drop"] = max(m["max_drop"], h["max_drop"])
+                    m["has_void"] = m["has_void"] or h["has_void"]
+                    merged = True
+                    break
+            if not merged:
+                merged_hits.append(dict(h))
+
+        for m in merged_hits:
+            w_mm = (m["b"] - m["a"]) * 1000.0
+            mid_v = 0.5 * (m["a"] + m["b"])
+            rep_list.append((m["a"], m["b"]))
+            other_axis = "Y" if axis_name == "X" else "X"
+            desc = "open void" if m["has_void"] else f"{m['max_drop'] * 1000.0:.0f} mm vertical drop"
+            violations.append(
+                f"site pavement seam crack/trench of {w_mm:.1f} mm at {axis_name}={mid_v:.3f}m "
+                f"({axis_name}=[{m['a']:.3f}..{m['b']:.3f}], {other_axis}=[{m['t0']:.2f}..{m['t1']:.2f}], {desc})"
+            )
+
+    # ---- Pass 2: Enclosed Site Pavement Pit / Hole Grid Scan (`0.06 m` XY grid) ----
+    step = max(0.06, max(span_x, span_y) / 650.0)
+    nx = max(3, int(math.floor(span_x / step)))
+    ny = max(3, int(math.floor(span_y / step)))
+    xs_g = sx0 + (np.arange(nx, dtype=np.float64) + 0.5) * (span_x / nx)
+    ys_g = sy0 + (np.arange(ny, dtype=np.float64) + 0.5) * (span_y / ny)
+    dx_g = span_x / nx
+    dy_g = span_y / ny
+
+    z_grid = np.full((nx, ny), np.nan, dtype=np.float64)
+    bldg_grid = np.zeros((nx, ny), dtype=bool)
+    for ix in range(nx):
+        px = float(xs_g[ix])
+        for iy in range(ny):
+            py = float(ys_g[iy])
+            zh, is_b, _ = _sample_surface(px, py)
+            if zh is not None:
+                z_grid[ix, iy] = zh
+                bldg_grid[ix, iy] = is_b
+
+    r_far_x = max(2, int(math.ceil(1.20 / dx_g)))
+    r_far_y = max(2, int(math.ceil(1.20 / dy_g)))
+    r_near_x = max(1, int(math.ceil(0.35 / dx_g)))
+    r_near_y = max(1, int(math.ceil(0.35 / dy_g)))
+
+    def _dir_max_finite(arr: np.ndarray, radius: int, axis: int, direction: int) -> tuple[np.ndarray, np.ndarray]:
+        """Compute `(max_val, any_valid)` strictly within `1..radius` cells along `axis` in `direction` (+1 or -1)."""
+        out_max = np.full_like(arr, -np.inf)
+        out_any = np.zeros(arr.shape, dtype=bool)
+        fin = np.isfinite(arr)
+        n_dim = arr.shape[axis]
+        lim = min(radius, n_dim - 1)
+        for k in range(1, lim + 1):
+            if axis == 0:
+                if direction > 0:
+                    sl_dst = (slice(0, n_dim - k), slice(None))
+                    sl_src = (slice(k, n_dim), slice(None))
+                else:
+                    sl_dst = (slice(k, n_dim), slice(None))
+                    sl_src = (slice(0, n_dim - k), slice(None))
+            else:
+                if direction > 0:
+                    sl_dst = (slice(None), slice(0, n_dim - k))
+                    sl_src = (slice(None), slice(k, n_dim))
+                else:
+                    sl_dst = (slice(None), slice(k, n_dim))
+                    sl_src = (slice(None), slice(0, n_dim - k))
+            src_f = fin[sl_src]
+            out_any[sl_dst] |= src_f
+            src_v = np.where(src_f, arr[sl_src], -np.inf)
+            out_max[sl_dst] = np.maximum(out_max[sl_dst], src_v)
+        return out_max, out_any
+
+    max_px_far, any_px_far = _dir_max_finite(z_grid, r_far_x, 0, +1)
+    max_nx_far, any_nx_far = _dir_max_finite(z_grid, r_far_x, 0, -1)
+    max_py_far, any_py_far = _dir_max_finite(z_grid, r_far_y, 1, +1)
+    max_ny_far, any_ny_far = _dir_max_finite(z_grid, r_far_y, 1, -1)
+
+    max_px_near, _ = _dir_max_finite(z_grid, r_near_x, 0, +1)
+    max_nx_near, _ = _dir_max_finite(z_grid, r_near_x, 0, -1)
+    max_py_near, _ = _dir_max_finite(z_grid, r_near_y, 1, +1)
+    max_ny_near, _ = _dir_max_finite(z_grid, r_near_y, 1, -1)
+
+    # Condition A: Enclosed void pit (NaN cell surrounded in all 4 cardinal directions within <= 1.2 m)
+    void_mask = (~np.isfinite(z_grid)) & any_px_far & any_nx_far & any_py_far & any_ny_far
+
+    # Condition B: Enclosed sunken pit (>= 45 mm below all 4 cardinal rims within <= 1.2 m,
+    # and on narrow sides within <= 0.35 m; verify abrupt rim step so smooth ramps/curbs never false-hit!)
+    valid_ext = np.isfinite(z_grid) & (~bldg_grid)
+    thresh = z_grid + 0.045
+    enclosed_4_far = (
+        valid_ext
+        & (max_px_far >= thresh)
+        & (max_nx_far >= thresh)
+        & (max_py_far >= thresh)
+        & (max_ny_far >= thresh)
+    )
+    narrow_pair = (
+        ((max_px_near >= thresh) & (max_nx_near >= thresh))
+        | ((max_py_near >= thresh) & (max_ny_near >= thresh))
+    )
+    cand_sunken = enclosed_4_far & narrow_pair
+
+    # Confirm abrupt rim transitions on candidate sunken cells (reject smooth bowls/ramps!)
+    sunken_mask = np.zeros((nx, ny), dtype=bool)
+    cand_coords = np.argwhere(cand_sunken)
+    abrupt_span_x = max(2, int(math.ceil(0.18 / dx_g)))
+    abrupt_span_y = max(2, int(math.ceil(0.18 / dy_g)))
+    for ix_i, iy_i in cand_coords:
+        ix, iy = int(ix_i), int(iy_i)
+        z0 = float(z_grid[ix, iy])
+        abrupt_dirs = 0
+        for d_ax, d_sgn, r_lim, ab_span in (
+            (0, +1, r_far_x, abrupt_span_x),
+            (0, -1, r_far_x, abrupt_span_x),
+            (1, +1, r_far_y, abrupt_span_y),
+            (1, -1, r_far_y, abrupt_span_y),
+        ):
+            for k in range(1, r_lim + 1):
+                jx = ix + (d_sgn * k if d_ax == 0 else 0)
+                jy = iy + (d_sgn * k if d_ax == 1 else 0)
+                if not (0 <= jx < nx and 0 <= jy < ny):
+                    break
+                zv = z_grid[jx, jy]
+                if np.isfinite(zv) and zv >= z0 + 0.045:
+                    # Check local jump across <= 0.18 m right before this rim
+                    k_prev = max(0, k - ab_span)
+                    px_i = ix + (d_sgn * k_prev if d_ax == 0 else 0)
+                    py_i = iy + (d_sgn * k_prev if d_ax == 1 else 0)
+                    zp = z_grid[px_i, py_i]
+                    if np.isfinite(zp) and (zv - zp) >= 0.035:
+                        abrupt_dirs += 1
+                    break
+        if abrupt_dirs >= 3:
+            sunken_mask[ix, iy] = True
+
+    # Mask out cells that sit directly on an already-reported Pass 1 narrow linear seam crack
+    seam_mask = np.zeros((nx, ny), dtype=bool)
+    for a, b in reported_x_seams:
+        seam_mask[(xs_g >= a - dx_g) & (xs_g <= b + dx_g), :] = True
+    for a, b in reported_y_seams:
+        seam_mask[:, (ys_g >= a - dy_g) & (ys_g <= b + dy_g)] = True
+
+    pit_mask = (void_mask | sunken_mask) & (~seam_mask)
+    if np.any(pit_mask):
+        visited = np.zeros((nx, ny), dtype=bool)
+        pit_indices = np.argwhere(pit_mask)
+        for ix_i, iy_i in pit_indices:
+            ix0, iy0 = int(ix_i), int(iy_i)
+            if visited[ix0, iy0]:
+                continue
+            stack = [(ix0, iy0)]
+            visited[ix0, iy0] = True
+            comp: list[tuple[int, int]] = []
+            while stack:
+                cx_i, cy_i = stack.pop()
+                comp.append((cx_i, cy_i))
+                for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    nx_i, ny_i = cx_i + ox, cy_i + oy
+                    if 0 <= nx_i < nx and 0 <= ny_i < ny and pit_mask[nx_i, ny_i] and not visited[nx_i, ny_i]:
+                        visited[nx_i, ny_i] = True
+                        stack.append((nx_i, ny_i))
+            # Filter single-cell numerical grazing noise (`>= 4` cells ~ >= 0.014 m^2, or >= 2 void cells)
+            has_void_comp = any(void_mask[ci, cj] for ci, cj in comp)
+            if len(comp) < (2 if has_void_comp else 4):
+                continue
+            cxs = [float(xs_g[ci]) for ci, _ in comp]
+            cys = [float(ys_g[cj]) for _, cj in comp]
+            px0, px1 = min(cxs) - 0.5 * dx_g, max(cxs) + 0.5 * dx_g
+            py0, py1 = min(cys) - 0.5 * dy_g, max(cys) + 0.5 * dy_g
+            pcx, pcy = 0.5 * (px0 + px1), 0.5 * (py0 + py1)
+            if has_void_comp:
+                detail_str = "open void pit"
+            else:
+                z_pit_min = min(float(z_grid[ci, cj]) for ci, cj in comp if np.isfinite(z_grid[ci, cj]))
+                rim_max = max(
+                    float(min(max_px_far[ci, cj], max_nx_far[ci, cj], max_py_far[ci, cj], max_ny_far[ci, cj]))
+                    for ci, cj in comp
+                )
+                detail_str = f"drop={(rim_max - z_pit_min) * 1000.0:.0f} mm"
+            violations.append(
+                f"enclosed site pavement pit/hole near ({pcx:.2f}, {pcy:.2f}) "
+                f"(X=[{px0:.2f}..{px1:.2f}], Y=[{py0:.2f}..{py1:.2f}], {detail_str})"
+            )
 
     return violations
 

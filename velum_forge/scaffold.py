@@ -130,7 +130,7 @@ THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if "{bl_engine}" not in sys.path:
     sys.path.insert(0, "{bl_engine}")
 
-from vflib import core, gameready, integrity, mats, quadflow, refs  # noqa: E402
+from vflib import arch, core, detail, doors, gameready, integrity, mats, quadflow, refs  # noqa: E402
 
 # Opt-In Site Feature Defaults & Multi-Datum Elevations (meters, +Y forward, +Z up)
 INCLUDE_BOTANICS = {bot_on}
@@ -161,9 +161,12 @@ def build_all(
 ) -> tuple[bpy.types.Collection, list[bpy.types.Object]]:
     if clear_scene:
         clear_scene_and_setup_units()
+    tier = detail.resolve_detail_tier(DETAIL_TIER)
     z_sw = 0.152 if include_roads else 0.000
     z_floor_int = z_sw + 0.025
     z_ceiling_int = z_sw + 3.600
+    z_parapet = z_ceiling_int + 0.720
+    wall_t = 0.300
 
     root_col = core.fresh_collection(collection_name)
     col_arch = quadflow.sub_collection("Architecture_Shell", root_col)
@@ -173,6 +176,10 @@ def build_all(
     col_bot = quadflow.sub_collection("Botanicals", root_col) if include_botanics else None
 
     m_stucco = mats.pbr("{pascal}_Stucco", color="#F5EFE6", roughness=0.72)
+    m_trim = mats.pbr("{pascal}_Trim", color="#E7DFD3", roughness=0.64)
+    m_plinth = mats.pbr("{pascal}_Plinth", color="#8B857C", roughness=0.78)
+    m_metal = mats.pbr("{pascal}_MetalFrame", color="#22262C", roughness=0.32, metallic=0.82)
+    m_glass = mats.pbr("{pascal}_Glass", color="#CFE4F2", roughness=0.06, metallic=0.05)
     m_sw = mats.pbr("{pascal}_Sidewalk", color="#C7B9AD", roughness=0.82)
     m_wood = mats.pbr("{pascal}_Wood", color="#5C3A21", roughness=0.45)
     m_weave = mats.pbr("{pascal}_Weave", color="#B3844D", roughness=0.55)
@@ -191,14 +198,70 @@ def build_all(
         sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
         meshes.append(sw_ob)
 
+    # Monolithic welded hard-surface wall shell (`Footprint2D` + `WallShellBuilder` with real through-wall openings)
+    z_base = (z_sw - 0.010) if include_roads else 0.000
+    fp = arch.Footprint2D.from_corners(
+        [(-4.5, -4.5, 0.0), (4.5, -4.5, 0.0), (4.5, -0.2, 0.0), (-4.5, -0.2, 0.0)],
+        closed=True,
+        detail_tier=tier,
+        wall_ids=["rear", "east", "front", "west"],
+    )
+    ws = arch.WallShellBuilder(
+        fp,
+        wall_t=wall_t,
+        z_bot=z_base,
+        z_top=z_parapet,
+        mat_ext=0,
+        mat_int=0,
+        mat_reveal=1,
+        mat_top=0,
+        mat_bot=0,
+    )
+    op_entry = ws.add_opening("front", 3.65, 5.35, z_floor_int, z_floor_int + 2.25, kind="door", name="Front_Entry_Door")
+    op_win_e = ws.add_opening("front", 0.95, 3.15, z_floor_int + 0.55, z_floor_int + 2.45, kind="window", name="Front_Storefront_Window_E")
+    op_win_w = ws.add_opening("front", 5.85, 8.05, z_floor_int + 0.55, z_floor_int + 2.45, kind="window", name="Front_Storefront_Window_W")
+
     bm_sh = bmesh.new()
-    z_base = (z_sw - 0.002) if include_roads else 0.000
-    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -0.2, z_base, z_floor_int, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -4.1, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -4.5, -4.1, -4.095, -0.2, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, 4.1, 4.5, -4.095, -0.2, z_floor_int - 0.003, z_ceiling_int + 0.003, mat_idx=0)
-    quadflow.add_box_bounds(bm_sh, -4.52, 4.52, -4.52, -0.18, z_ceiling_int, z_sw + 4.4, mat_idx=0)
-    sh_ob = quadflow.finalize_part(bm_sh, "Building_Shell", col_arch, mats=[m_stucco], smooth=False, asset_set="facade")
+    ws.build(bm_sh)
+    fp.extrude_slab(bm_sh, z_base + 0.004, z_floor_int, inset=wall_t - 0.04, mat_top=1, mat_bot=1, mat_side=1)
+    fp.extrude_slab(bm_sh, z_ceiling_int, z_ceiling_int + 0.24, inset=wall_t - 0.04, mat_top=1, mat_bot=1, mat_side=1)
+    sh_ob = quadflow.finalize_part(
+        bm_sh, "Building_Shell", col_arch, mats=[m_stucco, m_trim],
+        smooth=True, sharp_angle=35.0, triangulate=False, asset_set="facade",
+    )
+    arch.finalize_hard_surface(sh_ob, bevel_width=0.0, sharp_angle_deg=35.0, detail_tier=tier, triangulate=False, triangulate_ngons_only=True)
+    sh_ob["vf_arch_role"] = "wall_shell"
+    sh_ob["vf_detail_class"] = "arch_shell"
+
+    # Usable hinged front entry door, gap-free storefront windows, grounded base plinth & parapet coping
+    door_res = doors.build_hinged_door_assembly(
+        col_arch,
+        op_entry,
+        "Front_Entry_Door",
+        style="glazed",
+        double=True,
+        swing_dir=1,
+        mats={{"frame": m_metal, "leaf": m_metal, "glass": m_glass, "hardware": m_brass}},
+        detail_tier=tier,
+        animate=True,
+        asset_set="facade",
+    )
+    win_e_ob = arch.add_window_assembly(
+        col_arch, op_win_e, "Front_Storefront_Window_E",
+        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade",
+    )
+    win_w_ob = arch.add_window_assembly(
+        col_arch, op_win_w, "Front_Storefront_Window_W",
+        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade",
+    )
+    plinth_ob = arch.add_plinth(
+        col_arch, ws, "Base_Plinth",
+        ground_z=z_sw, height=0.32, projection=0.055, embed_wall=0.020,
+        embed_below=(0.010 if include_roads else 0.0), mat=m_plinth, margin=0.028, asset_set="facade",
+    )
+    coping_ob, _cop_info = arch.build_parapet_coping(
+        col_arch, ws, "Parapet_Coping", mat=m_metal, asset_set="facade",
+    )
 
     # Separate sculpted interior banquette (NEVER merged into walls/windows!)
     bm_banq = bmesh.new()
@@ -218,7 +281,7 @@ def build_all(
     quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2)
     chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_Mesh", mats=[m_wood, m_weave, m_brass])
 
-    meshes.extend([sh_ob, banq_ob, pend_ob, bulb_ob])
+    meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], win_e_ob, win_w_ob, plinth_ob, coping_ob, banq_ob, pend_ob, bulb_ob])
     z_patio_seat = (z_sw + 0.0014) if include_roads else 0.0000
     for i, x in enumerate((-2.2, 0.0, 2.2), 1):
         meshes.append(quadflow.spawn_instance(f"Bistro_Table_{{i}}", tbl_mesh, col_patio, loc=(x, 2.0, z_patio_seat), asset_set="patio_tables"))

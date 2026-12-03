@@ -237,14 +237,19 @@ def clean_finalize_mesh(
     sharp_angle: float = 35.0,
     auto_uv: bool = True,
     preserve_uvs: bool = False,
+    triangulate: bool = True,
     weld_tol: float = 2e-5,
     dissolve_degen: bool = True,
 ) -> bpy.types.Mesh:
     _sanitize_bmesh(bm, weld_tol=weld_tol, dissolve_degen=dissolve_degen)
+    if not triangulate:
+        ngons = [f for f in bm.faces if len(f.verts) > 4]
+        if ngons:
+            bmesh.ops.triangulate(bm, faces=ngons, quad_method="FIXED", ngon_method="BEAUTY")
     pruned = _prune_unused_mats(bm, mats)
     return qf.finalize_mesh_data(
         bm, name, mats=pruned, smooth=smooth, sharp_angle=sharp_angle,
-        auto_uv=auto_uv, preserve_uvs=preserve_uvs, triangulate=True, weld_tol=0.0,
+        auto_uv=auto_uv, preserve_uvs=preserve_uvs, triangulate=triangulate, weld_tol=0.0,
     )
 
 
@@ -258,15 +263,20 @@ def clean_finalize_part(
     sharp_angle: float = 35.0,
     auto_uv: bool = True,
     preserve_uvs: bool = False,
+    triangulate: bool = True,
     asset_set: str | None = None,
     weld_tol: float = 2e-5,
     dissolve_degen: bool = True,
 ) -> bpy.types.Object:
     _sanitize_bmesh(bm, weld_tol=weld_tol, dissolve_degen=dissolve_degen)
+    if not triangulate:
+        ngons = [f for f in bm.faces if len(f.verts) > 4]
+        if ngons:
+            bmesh.ops.triangulate(bm, faces=ngons, quad_method="FIXED", ngon_method="BEAUTY")
     pruned = _prune_unused_mats(bm, mats)
     return qf.finalize_part(
         bm, name, col, mats=pruned, smooth=smooth, sharp_angle=sharp_angle,
-        auto_uv=auto_uv, preserve_uvs=preserve_uvs, triangulate=True, weld_tol=0.0, asset_set=asset_set,
+        auto_uv=auto_uv, preserve_uvs=preserve_uvs, triangulate=triangulate, weld_tol=0.0, asset_set=asset_set,
     )
 
 

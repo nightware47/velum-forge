@@ -520,7 +520,8 @@ def build_workshop_equipment(
     ww_mats = [m["cladding_dark"], m["metal_black"], m["metal_brass"], m["lift_cyan"], m["metal_chrome"]]
     wx0, wx1 = -6.95, -3.45
     wy_b = sc.WP_Y0 + 0.032
-    _add_rbox_bounds(bm_ww, wx0, wx1, wy_b - 0.015, wy_b + 0.082, zf + 0.90, zf + 3.45, mat_idx=0, bevel=0.010, segs=bsegs)
+    # Anchor back panel solidly 8 mm into rear masonry wall (`sc.WP_Y0 - 0.008`) -> 0 floating gap!
+    _add_rbox_bounds(bm_ww, wx0, wx1, sc.WP_Y0 - 0.008, wy_b + 0.082, zf + 0.90, zf + 3.45, mat_idx=0, bevel=0.010, segs=bsegs)
     _add_rbox_bounds(bm_ww, wx0 - 0.04, wx1 + 0.04, wy_b - 0.012, wy_b + 0.120, zf + 3.41, zf + 3.54, mat_idx=3, bevel=0.008, segs=bsegs)
     _add_rbox_bounds(bm_ww, wx0 - 0.04, wx1 + 0.04, wy_b - 0.012, wy_b + 0.110, zf + 0.84, zf + 0.915, mat_idx=2, bevel=0.007, segs=bsegs)
     for sy_i in range(15):

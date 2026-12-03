@@ -196,8 +196,9 @@ def build_drilled_brake_rotor():
     # Cut true rotor channel slot inside caliper (leaves outer bridge at Y > 0.210 connecting front & rear jaws!)
     rotor_slot = Pos(0.0, 0.0, z_mid) * Cylinder(radius=r_disc + 0.004, height=t_disc + 0.008)  # Z = 0.007 .. 0.049
     caliper = caliper - rotor_slot
-    # Rear radial mounting bracket arm (`Z = 0.000 .. 0.0065` -> 4.5 mm clear behind rotor disc, connects to CenterHat!)
-    cal_arm = Pos(0.0, 0.125, 0.00325) * Box(0.044, 0.120, 0.0065)
+    # Rear radial mounting bracket arm (`Z = 0.000 .. 0.0040` -> 2.0 mm clear below CenterHat Z=0.006 & 7.0 mm clear
+    # behind RotorDisc Z=0.011; vertical `cal_post` Z=0..0.018 connects solidly into CenterHat with 0 ZF at any rotation!)
+    cal_arm = Pos(0.0, 0.125, 0.0020) * Box(0.044, 0.120, 0.0040)
     cal_post = Pos(0.0, 0.075, 0.009) * Cylinder(radius=0.014, height=0.018)
     caliper = (caliper + cal_arm + cal_post) - Pos(0, 0, -0.20) * Box(1.0, 1.0, 0.4)
 

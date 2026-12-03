@@ -44,7 +44,7 @@ if "--compose-sheets" not in sys.argv:
             sys.path.insert(0, _p)
 
     import cad_bridge  # noqa: E402
-    from vflib import bake, core, doors, export as vf_export, gameready  # noqa: E402
+    from vflib import arch, bake, core, doors, export as vf_export, gameready  # noqa: E402
     import build_auto_bay_customs_miami as builder  # noqa: E402
     import render_macro_qa as macro_qa  # noqa: E402
     import scene_constants as sc_const  # noqa: E402
@@ -480,11 +480,15 @@ def _prepare_street_uvs(reps: list[bpy.types.Object]) -> None:
                     if (max(fus) - min(fus)) < 0.01 and (max(fvs) - min(fvs)) < 0.01:
                         continue
                     if mat.name == "AB_Road_Blvd":
+                        c_x = sum(l.vert.co.x for l in f.loops) / max(1, len(f.loops))
+                        u_off = 0.015 if c_x < 0.0 else 0.254
                         for l in f.loops:
-                            l[uv_m].uv = (0.015 + l[uv_g].uv.x * 0.468, 0.305 + l[uv_g].uv.y * 0.315)
+                            l[uv_m].uv = (u_off + l[uv_g].uv.x * 0.228, 0.305 + l[uv_g].uv.y * 0.315)
                     elif mat.name == "AB_Road_Side":
+                        c_y = sum(l.vert.co.y for l in f.loops) / max(1, len(f.loops))
+                        u_off = 0.015 if c_y >= 1.0 else 0.254
                         for l in f.loops:
-                            l[uv_m].uv = (0.015 + l[uv_g].uv.x * 0.468, 0.640 + l[uv_g].uv.y * 0.345)
+                            l[uv_m].uv = (u_off + l[uv_g].uv.x * 0.228, 0.640 + l[uv_g].uv.y * 0.345)
                 bm.to_mesh(me)
             bm.free()
             me.update()
@@ -652,8 +656,13 @@ def _prepare_shared_atlas_uvs(objs: list[bpy.types.Object], atlas_name: str) -> 
         # Partition bay-door frames & tracks cleanly without disturbing Armature bone weights!
         _prepare_dedicated_single_set_uvs(reps, reweld=False)
         return
-    if atlas_name in ("signage", "hero", "int_arch", "shop_props", "showroom_counter"):
+    if atlas_name in ("signage", "int_arch", "shop_props", "showroom_counter"):
         _prepare_continuous_graphic_atlas_uvs(reps)
+        return
+    if atlas_name == "hero":
+        # Give each architectural mesh (shell, trim, glazing, monolithic frames & vents) its own dedicated
+        # non-overlapping tile -> 0.0% UV overlap & crisp 2K texel density on doors/vents/mullions!
+        _prepare_dedicated_single_set_uvs(reps, reweld=True)
         return
     _prepare_dedicated_single_set_uvs(reps, reweld=(atlas_name != "patio_umbrellas"))
 
@@ -1126,8 +1135,12 @@ def main() -> int:
     core.log(f"[Atlas] Resolved {len(atlas_groups)} dedicated 2K texture sets across {len(meshes)} meshes + {len(armatures)} armatures!")
     for aname, grp_objs in atlas_groups.items():
         _prepare_shared_atlas_uvs(grp_objs, aname)
-        # Re-apply B-Rep planar split-normal hygiene to CAD meshes after UV packing (preserves UVs & eliminates star shading!)
+        # Re-apply B-Rep planar split-normal hygiene to CAD meshes & crisp quad-preserving WEIGHTED_NORMAL to
+        # architectural shells/windows/curtain-walls after UV packing (preserves UVs, linked datablocks & shading!)
         for rep_ob in _unique_mesh_reps(grp_objs):
+            old_me = rep_ob.data
+            old_me_name = old_me.name if old_me is not None else ""
+            siblings = [o for o in grp_objs if o.data == old_me]
             if rep_ob.get("vf_cad_source") and not _is_skinned_mesh(rep_ob):
                 cad_bridge.apply_cad_shading_hygiene(
                     rep_ob,
@@ -1135,6 +1148,31 @@ def main() -> int:
                     planar_crease_deg=8.0,
                     use_weighted_normals=True,
                 )
+            elif (
+                (
+                    rep_ob.get("vf_window_role")
+                    or rep_ob.get("vf_monolithic_frame")
+                    or rep_ob.get("vf_arch_role") in ("wall_shell", "wall_vent", "plinth")
+                )
+                and not _is_skinned_mesh(rep_ob)
+            ):
+                arch.finalize_hard_surface(
+                    rep_ob,
+                    bevel_width=0.0,
+                    sharp_angle_deg=32.0 if (rep_ob.get("vf_window_role") or rep_ob.get("vf_monolithic_frame")) else 35.0,
+                    keep_quads=True,
+                    weld_tol=0.0,
+                )
+            new_me = rep_ob.data
+            for sib in siblings:
+                if sib.data != new_me:
+                    sib.data = new_me
+            if old_me_name and new_me is not None and new_me.name != old_me_name:
+                stale = bpy.data.meshes.get(old_me_name)
+                if stale is not None and stale != new_me and stale.users == 0:
+                    bpy.data.meshes.remove(stale)
+                if bpy.data.meshes.get(old_me_name) is None:
+                    new_me.name = old_me_name
     skin_issues = bake.verify_skinned_meshes_intact(meshes)
     if skin_issues:
         raise RuntimeError(f"Skinned mesh integrity failed after UV packing: {skin_issues}")
@@ -1275,8 +1313,10 @@ def main() -> int:
                 "AutoBay_Shell",
                 "AutoBay_Facade_Trim",
                 "AutoBay_Glazing",
+                "AutoBay_EntryTransom",
                 "AutoBay_Canopy_And_Marquee",
                 "Interior_Architecture",
+                "Interior_Viewing_Window",
                 "Street_RoadAndCurbs",
                 "Street_SidewalksAndApron",
             },

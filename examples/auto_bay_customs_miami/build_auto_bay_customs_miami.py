@@ -119,7 +119,7 @@ def build_all(
         meshes.extend(build_street_and_nature.build_road_and_sidewalks(col_street, m))
 
     # 2. Monolithic Welded Architecture, Panoramic Curved Glazing, Usable Hinged Doors, Animated Bay Doors & Rooftop
-    arch_objs, bay_openings, door_hinges = build_architecture.build_main_shell(col_arch, m, detail_tier=tier.name)
+    arch_objs, bay_openings, door_hinges, ws_shell = build_architecture.build_main_shell(col_arch, m, detail_tier=tier.name)
     meshes.extend(arch_objs)
 
     bay_meshes, bay_arms, bay_metas = build_architecture.build_bay_rollup_doors(
@@ -128,7 +128,7 @@ def build_all(
     meshes.extend(bay_meshes)
     armatures.extend(bay_arms)
 
-    meshes.append(build_architecture.build_interior_architecture(col_int, m, detail_tier=tier.name))
+    meshes.extend(build_architecture.build_interior_architecture(col_int, m, ws_shell, detail_tier=tier.name))
     meshes.extend(build_architecture.build_all_lighting_and_neon(col_light, m))
 
     # 3. Opt-In VIP Outdoor Patio (Flush Welded Breeze-Block Screen, Linked Parisian Furniture & Vented Umbrellas)

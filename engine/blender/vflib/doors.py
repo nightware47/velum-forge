@@ -180,78 +180,92 @@ def build_hinged_door_assembly(
     y_leaf_center = (0.5 * wall_t - 0.5 * leaf_t - 0.006) if outswing else (-0.5 * wall_t + 0.5 * leaf_t + 0.006)
     y_hinge_pin = (y_leaf_center + 0.5 * leaf_t) if outswing else (y_leaf_center - 0.5 * leaf_t)
 
-    # 1. Stationary Frame (jambs, header, exterior & interior >= 18 mm casing trim flanges, stop rabbet, ADA threshold)
-    #    Every embed & architectural reveal step is >= 4.0 mm so even 35m+ buildings have ZERO z-fighting or back-to-back!
+    # 1. Monolithic Shared-Vertex Stationary Frame (jambs, header, ext/int >= 24 mm casing flanges,
+    #    internal stop rabbet, and full-wall-depth ADA threshold unified into 1 pure-quad watertight island!)
     bm_fr = bmesh.new()
     hw_open = 0.5 * w_open
-    wall_embed = 0.010
+    hcw = 0.5 * clear_w
+    wall_embed = 0.014
+    stop_w = 0.012
     # Stop rabbet sits 4.0 mm clear of closed door leaf face (tight weatherstrip shadow line, ZERO Frame<->Leaf back-to-back!)
     stop_y0 = (y_leaf_center - 0.5 * leaf_t - 0.024) if outswing else (y_leaf_center + 0.5 * leaf_t + 0.004)
+    stop_y0 = max(-0.5 * wall_t + 0.008, min(0.5 * wall_t - 0.028, stop_y0))
     stop_y1 = stop_y0 + 0.020
 
-    # Left & Right vertical jamb throats (embed 10 mm into wall reveal & 10 mm above header; bottom cleanly inside threshold)
+    # Low-profile ADA floor threshold extending +4 mm proud of BOTH exterior & interior wall faces
+    # (6 mm inset from jamb throat `0.5*frame_d`, 14 mm behind casing outer face -> ZERO ZF & ZERO raw stucco sill strip!)
     thresh_z0 = -0.004 if opening.z_sill > 0.004 else 0.000
-    for sx in (-1.0, 1.0):
-        x0 = (hw_open - frame_t) if sx > 0 else (-hw_open - wall_embed)
-        x1 = (hw_open + wall_embed) if sx > 0 else (-hw_open + frame_t)
-        quadflow.add_box_bounds(
-            bm_fr, x0, x1, -0.5 * frame_d, 0.5 * frame_d, 0.004, h_open + 0.010, mat_idx=0, bevel=0.002
-        )
-        # Vertical door-stop rabbet: embedded 6 mm into jamb (distinct from header 18mm / head_stop 12mm / threshold 15mm!)
-        vx0 = (hw_open - frame_t - 0.012) if sx > 0 else (-hw_open + frame_t - 0.006)
-        vx1 = (hw_open - frame_t + 0.006) if sx > 0 else (-hw_open + frame_t + 0.012)
-        quadflow.add_box_bounds(
-            bm_fr, vx0, vx1, stop_y0 + 0.004, stop_y1 - 0.004, 0.012, clear_h - 0.006, mat_idx=0, bevel=0.001
-        )
+    thresh_z1 = 0.008
+    thresh_hy = max(0.03, 0.5 * wall_t + 0.004)
 
-    # Exterior & interior perimeter casing trim flanges overlapping masonry cutout >= 24 mm on BOTH sides!
-    # Completely frames & conceals raw wall cutout edges on +Y, -Y, +X, -X, and angled walls with zero z-fighting.
-    for sy_face in (1.0, -1.0):
-        y_wall = sy_face * (0.5 * wall_t)
-        cy0 = (y_wall - 0.004) if sy_face > 0 else (y_wall - casing_proj)
-        cy1 = (y_wall + casing_proj) if sy_face > 0 else (y_wall + 0.004)
-        for sx in (-1.0, 1.0):
-            cx0 = (hw_open - frame_t + 0.004) if sx > 0 else (-hw_open - casing_lap)
-            cx1 = (hw_open + casing_lap) if sx > 0 else (-hw_open + frame_t - 0.004)
-            quadflow.add_box_bounds(
-                bm_fr, cx0, cx1, cy0, cy1, 0.000, h_open + casing_lap, mat_idx=0, bevel=0.002
-            )
-        # Top casing header bar tucked cleanly between outer casing jamb edges (inset 2 mm in Y -> 0 coplanar!)
-        quadflow.add_box_bounds(
-            bm_fr,
-            -(hw_open - frame_t + 0.008), hw_open - frame_t + 0.008,
-            cy0 + 0.002, cy1 - 0.002,
-            clear_h + 0.004, h_open + casing_lap - 0.002,
-            mat_idx=0, bevel=0.002,
-        )
+    y_w_half = 0.5 * wall_t
+    y_cas_in = max(max(abs(stop_y0), abs(stop_y1)) + 0.002, y_w_half - 0.004)
+    y_fd_half = max(0.5 * frame_d, thresh_hy + 0.004)
+    y_cas_half = max(y_w_half + casing_proj, y_fd_half + 0.006)
 
-    # Top header transom bar (embeds 18 mm into both jambs, inset 4 mm in Y, top 5 mm below jamb top & 5 mm above wall head!)
-    quadflow.add_box_bounds(
-        bm_fr,
-        -(hw_open - frame_t + 0.018), hw_open - frame_t + 0.018,
-        -0.5 * frame_d + 0.004, 0.5 * frame_d - 0.004,
-        clear_h, h_open + 0.005,
-        mat_idx=0, bevel=0.002,
-    )
-    # Top head stop rabbet (embeds 12 mm into header & jambs, full 20 mm Y depth -> 4 mm step past vertical stops!)
-    quadflow.add_box_bounds(
-        bm_fr,
-        -(0.5 * clear_w + 0.012), 0.5 * clear_w + 0.012,
+    fr_xs_raw = [
+        -hw_open - casing_lap, -hw_open - wall_embed,
+        -hcw, -hcw + stop_w, hcw - stop_w, hcw,
+        hw_open + wall_embed, hw_open + casing_lap,
+    ]
+    if thresh_z0 >= -1e-4:
+        fr_xs_raw.extend((-hw_open, hw_open))
+    fr_xs = arch._dedupe_sorted_ticks(fr_xs_raw)
+    fr_ys = arch._dedupe_sorted_ticks([
+        -y_cas_half, -y_fd_half, -thresh_hy, -y_w_half, -y_cas_in,
         stop_y0, stop_y1,
-        clear_h - 0.012, clear_h + 0.008,
-        mat_idx=0, bevel=0.001,
-    )
-    # Low-profile ADA beveled aluminum floor threshold (recessed 8 mm inside wall faces -> ZERO wall-face z-fight!)
-    thresh_hy = max(0.03, 0.5 * wall_t - 0.008)
-    quadflow.add_box_bounds(
-        bm_fr,
-        -(0.5 * clear_w + 0.015), 0.5 * clear_w + 0.015,
-        -thresh_hy, thresh_hy,
-        thresh_z0, 0.008,
-        mat_idx=0, bevel=0.002,
-    )
+        y_cas_in, y_w_half, thresh_hy, y_fd_half, y_cas_half,
+    ])
+    z_embed_bot = thresh_z0 if thresh_z0 < -1e-4 else 0.004
+    fr_zs = arch._dedupe_sorted_ticks([
+        thresh_z0, 0.0, z_embed_bot, thresh_z1, clear_h - stop_w, clear_h,
+        h_open + wall_embed, h_open + casing_lap,
+    ])
+
+    nx_f, ny_f, nz_f = len(fr_xs) - 1, len(fr_ys) - 1, len(fr_zs) - 1
+    fr_cells: dict[tuple[int, int, int], int] = {}
+    for ix in range(nx_f):
+        xc = 0.5 * (fr_xs[ix] + fr_xs[ix + 1])
+        in_clear_x = (-hcw <= xc <= hcw)
+        in_stop_hole_x = (-hcw + stop_w <= xc <= hcw - stop_w)
+        in_thr_x = (-hw_open - wall_embed <= xc <= hw_open + wall_embed)
+        in_cas_x = (-hw_open - casing_lap <= xc <= hw_open + casing_lap)
+        in_wall_x = (abs(xc) > hw_open)
+        for iy in range(ny_f):
+            yc = 0.5 * (fr_ys[iy] + fr_ys[iy + 1])
+            in_thr_y = (-y_fd_half <= yc <= y_fd_half)
+            in_cas_y = (y_cas_in <= yc <= y_cas_half) or (-y_cas_half <= yc <= -y_cas_in)
+            in_stop_y = (stop_y0 <= yc <= stop_y1)
+            in_ada_y = (-thresh_hy <= yc <= thresh_hy)
+            in_wall_y = (-y_w_half <= yc <= y_w_half)
+            # When z_sill == 0.0, lift the hidden inside-wall bottom by 4 mm so frame underside
+            # NEVER coplanarly z-fights with WallShellBuilder's bottom cap at z_bot == 0.0!
+            # When z_sill > 0.004, entire frame bottom embeds 4 mm below z_sill (thresh_z0 = -0.004).
+            z_lo_cell = z_embed_bot if (in_wall_x and in_wall_y) else thresh_z0
+            for iz in range(nz_f):
+                zc = 0.5 * (fr_zs[iz] + fr_zs[iz + 1])
+                in_clear = in_clear_x and (zc <= clear_h)
+                solid = False
+                # A. Jambs & header throat (embeds 14 mm into masonry, meets threshold cleanly)
+                if in_thr_x and in_thr_y and (z_lo_cell <= zc <= h_open + wall_embed) and not in_clear:
+                    solid = True
+                # B. Exterior & interior casing flanges (24 mm masonry overlap, 18 mm proud on both faces)
+                elif in_cas_x and in_cas_y and (z_lo_cell <= zc <= h_open + casing_lap) and not in_clear:
+                    solid = True
+                # C. Internal stop rabbet (continuous jambs + header stop, welded into throat & seated atop threshold)
+                elif in_clear_x and in_stop_y and (thresh_z1 <= zc <= clear_h):
+                    if not (in_stop_hole_x and zc <= clear_h - stop_w):
+                        solid = True
+                # D. Full-wall-depth ADA threshold (+4 mm proud of both wall faces, welded into left/right jambs!)
+                elif in_clear_x and in_ada_y and (thresh_z0 <= zc <= thresh_z1):
+                    solid = True
+                if solid:
+                    fr_cells[(ix, iy, iz)] = 0
+
+    arch._emit_cell_grid_bmesh(bm_fr, fr_xs, fr_ys, fr_zs, fr_cells)
 
     bmesh.ops.transform(bm_fr, matrix=xf_opening, verts=list(bm_fr.verts))
+    quadflow.ensure_all_islands_outward(bm_fr)
     frame_ob = quadflow.finalize_part(
         bm_fr,
         f"{name}_Frame",
@@ -260,8 +274,18 @@ def build_hinged_door_assembly(
         smooth=True,
         sharp_angle=35.0,
         auto_uv=True,
+        triangulate=False,
         asset_set=asset_set,
     )
+    arch.finalize_hard_surface(
+        frame_ob,
+        bevel_width=0.0,
+        sharp_angle_deg=35.0,
+        detail_tier=detail_tier,
+        triangulate=False,
+        triangulate_ngons_only=True,
+    )
+    opening.meta["casing_overlap"] = float(casing_lap)
     _op_center_list = [round(float(c), 5) for c in opening.center]
     _op_u_list = [round(float(c), 5) for c in opening.u_axis]
     _op_n_list = [round(float(c), 5) for c in opening.normal_out]
@@ -284,6 +308,7 @@ def build_hinged_door_assembly(
     _tag_hinged_door_meta(frame_ob, "frame")
     frame_ob["vf_detail_class"] = "arch_shell"
     frame_ob["vf_door_frame"] = True
+    frame_ob["vf_monolithic_frame"] = True
 
     # 2. Build 1 or 2 Separate Swinging Leaf Objects (Object Origin == exact vertical hinge pin!)
     leaf_h = max(1.40, clear_h - reveal - undercut)
