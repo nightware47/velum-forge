@@ -3172,11 +3172,7 @@ def verify_shell_integrity(meshes: list[bpy.types.Object]) -> None:
 
 
 def build_all() -> tuple[bpy.types.Collection, list[bpy.types.Object]]:
-    core.ensure_object_mode()
-    for name in ("Cube", "Light", "Camera"):
-        ob = bpy.data.objects.get(name)
-        if ob is not None:
-            bpy.data.objects.remove(ob, do_unlink=True)
+    core.reset_scene_with_project_layout()
 
     col = core.fresh_collection(COLL_NAME)
     m = create_materials()

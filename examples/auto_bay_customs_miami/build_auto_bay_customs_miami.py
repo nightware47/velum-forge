@@ -57,15 +57,7 @@ def _parse_env_bool(key: str, default: bool) -> bool:
 
 
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        d = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(d)
-    for col in list(bpy.data.collections):
-        bpy.data.collections.remove(col)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def build_all(
@@ -219,7 +211,6 @@ def main() -> int:
     col, meshes = build_all(clear_scene=True)
     blend_path = os.path.join(THIS_DIR, "auto_bay_customs_miami.blend")
     glb_path = os.path.join(THIS_DIR, "auto_bay_customs_miami.glb")
-    bpy.ops.wm.save_as_mainfile(filepath=blend_path)
     export_objs = list(meshes) + [o for o in col.all_objects if o.type == "ARMATURE"]
     vf_export.export_animated_glb(glb_path, export_objs, export_animations=True, export_skins=True)
     # Restore showcase resting poses after glTF NLA sampling (Bay03=0.50 elbow bend, Bay02=1.00, Bay01=1.00)!
@@ -227,7 +218,9 @@ def main() -> int:
         arm = bpy.data.objects.get(f"{bname}_Armature")
         if arm is not None:
             doors.pose_sectional_bay_door(arm, open_frac)
-    core.log(f"Saved {blend_path} & {glb_path}")
+    core.scale_scene_uniform(core.ARCH_SCALE)
+    bpy.ops.wm.save_as_mainfile(filepath=blend_path)
+    core.log(f"Saved {blend_path} ({core.ARCH_SCALE}x arch scale) & {glb_path} (1:1m)")
     return 0
 
 

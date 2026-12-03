@@ -646,13 +646,7 @@ def build_material_library(palette: dict | None = None, prefix: str = "Mem_") ->
 # Scene & Mesh Utilities
 # ---------------------------------------------------------------------------
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        d = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(d)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def _unwrap_clean(ob: bpy.types.Object) -> None:

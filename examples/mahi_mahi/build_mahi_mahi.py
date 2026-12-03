@@ -884,14 +884,7 @@ def verify_fish_integrity(meshes: list[bpy.types.Object]) -> None:
 # 6. Roblox `FishingService` / `BoatService` Attachment Sockets
 # ---------------------------------------------------------------------------
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        data = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(data)
-    sc = bpy.context.scene
-    sc.unit_settings.system = "METRIC"
-    sc.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def add_sockets(col: bpy.types.Collection, z_shift: float, bull_crest: float = 1.0) -> list[bpy.types.Object]:
@@ -919,8 +912,7 @@ def build_all(
     if clear_scene:
         clear_scene_and_setup_units()
     else:
-        bpy.context.scene.unit_settings.system = "METRIC"
-        bpy.context.scene.unit_settings.scale_length = 1.0
+        core.apply_project_units(bpy.context.scene)
     col = core.fresh_collection(collection_name)
     m = mat_dict or build_default_materials()
 

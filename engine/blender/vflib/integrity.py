@@ -1640,6 +1640,7 @@ def audit_window_openings(objs, wall_objs=None, tol: float = 0.002) -> list[str]
         "lamp", "light", "bulb", "neon", "sign", "vehicle", "car", "lift",
         "chair", "stool", "banquette", "umbrella", "wheel", "brake", "hvac",
         "palm", "botanical", "hedge", "street", "road", "sidewalk",
+        "awning", "canopy", "marquee",
     )
 
     door_leaf_aabbs: list[tuple[Vector, Vector]] = []
@@ -2300,6 +2301,7 @@ def audit_frame_integrity(
         "lamp", "light", "bulb", "neon", "sign", "vehicle", "car", "lift",
         "chair", "stool", "banquette", "umbrella", "wheel", "brake", "hvac",
         "palm", "botanical", "hedge", "street", "road", "sidewalk",
+        "awning", "canopy", "marquee",
     )
 
     door_frame_obs: list[bpy.types.Object] = []

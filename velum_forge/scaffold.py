@@ -144,13 +144,7 @@ Z_CEILING_INT = Z_SW + 3.600  # True ceiling soffit underside (zero upward lamp 
 
 
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        data = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(data)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def build_all(
@@ -318,8 +312,9 @@ def build_all(
 
 def main() -> int:
     _col, meshes = build_all()
+    core.scale_scene_uniform(core.ARCH_SCALE)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}.blend"))
-    core.log(f"Built {pascal} ({{sum(len(o.data.polygons) for o in meshes)}} tris)")
+    core.log(f"Built {pascal} ({{sum(len(o.data.polygons) for o in meshes)}} tris, arch_scale={{core.ARCH_SCALE}}x)")
     return 0
 
 
@@ -406,10 +401,12 @@ def main() -> int:
         os.path.join(THIS_DIR, "roblox"),
         specs,
         source_collection=col,
+        spm=core.ARCH_STUDS_PER_METER,
         prebaked_texture_sets=tex_sets,
         prebaked_materials_by_set=mats_by_set,
         max_tris=300000,
     )
+    core.scale_scene_uniform(core.ARCH_SCALE)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_variants_lods.blend"))
     rep = {{
         "ok": True,
@@ -462,13 +459,7 @@ from vflib import core, gameready, integrity, mats  # noqa: E402
 
 
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        data = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(data)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def _unwrap_clean(ob: bpy.types.Object) -> None:

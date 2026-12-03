@@ -1367,18 +1367,15 @@ def main() -> int:
     if skin_issues_final:
         raise RuntimeError(f"Skinned mesh integrity failed before master save: {skin_issues_final}")
 
-    # Save CLEAN Master `.blend` (ZERO `_src` object suffixes!!) & animated `.glb` BEFORE `export_roblox`!
+    # Export 1:1m master GLB and 4.0-studs/m Roblox bundle first, then scale scene 4x for Master .blend
     master_blend = os.path.join(THIS_DIR, "auto_bay_customs_miami.blend")
     master_glb = os.path.join(THIS_DIR, "auto_bay_customs_miami.glb")
-    bpy.ops.wm.save_as_mainfile(filepath=master_blend)
     shutil.copy2(glb_lod0, master_glb)
 
     out_desktop = os.path.join(core.DESIGN_OUTPUT_DIR, "AutoBayCustomsMiami")
     os.makedirs(out_desktop, exist_ok=True)
-    shutil.copy2(master_blend, os.path.join(out_desktop, "auto_bay_customs_miami.blend"))
     shutil.copy2(master_glb, os.path.join(out_desktop, "auto_bay_customs_miami.glb"))
     shutil.copy2(os.path.join(RENDERS_DIR, "blender-render-check.png"), os.path.join(out_desktop, "blender-render-check.png"))
-    core.log(f"[Save] Clean master .blend & animated .glb saved (ZERO _src suffixes) -> {master_blend} & {out_desktop}")
 
     # Roblox Studio Bundle preserving ALL baked PBR sets, separate `Neon` bulbs, usable door `hinges`, & animated `bay_doors`!
     rbx_tex_dir = os.path.join(RBX_DIR, "textures")
@@ -1460,6 +1457,7 @@ def main() -> int:
         source_collection=col,
         primary=dict(name="AutoBayRoot", center=(lo + hi) * 0.5, size=(hi - lo)),
         reference="AutoBay_Shell",
+        spm=core.ARCH_STUDS_PER_METER,
         hinges=door_hinges,
         bay_doors=bay_metas,
         export_animations=True,
@@ -1473,6 +1471,15 @@ def main() -> int:
         max_tris=1_500_000,
         extra_manifest={"atlases": rbx_tex_manifest, "lods": lod_summary},
     )
+
+    # Apply 4x Project Americas architecture scale + verify skinned rigs, then save Master `.blend`!
+    core.scale_scene_uniform(core.ARCH_SCALE, scene=sc)
+    skin_issues_scaled = bake.verify_skinned_meshes_intact(lod0_objs)
+    if skin_issues_scaled:
+        raise RuntimeError(f"Skinned mesh integrity failed after 4x scaling: {skin_issues_scaled}")
+    bpy.ops.wm.save_as_mainfile(filepath=master_blend)
+    shutil.copy2(master_blend, os.path.join(out_desktop, "auto_bay_customs_miami.blend"))
+    core.log(f"[Save] Clean 4x master .blend & 1:1m .glb saved (ZERO _src suffixes) -> {master_blend} & {out_desktop}")
     report["roblox"] = {
         "fbx": "roblox/AutoBayCustomsMiami.fbx",
         "glb": "roblox/AutoBayCustomsMiami.glb",

@@ -477,13 +477,7 @@ TAIL_Y = -LOA * 0.52
 
 
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        d = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(d)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def _unwrap_clean(ob: bpy.types.Object) -> None:
@@ -738,13 +732,7 @@ Z_CEILING_INT = Z_SW + H_EXT * 0.62  # True ceiling underside (zero upward lamp 
 
 
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        d = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(d)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def _clear_obstacles(xy: tuple[float, float], r_item: float, obstacles: list[tuple[float, float, float]], margin: float = 0.12) -> bool:
@@ -969,8 +957,9 @@ def build_all(
 
 def main() -> int:
     _, meshes = build_all()
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}.blend"))
     bpy.ops.export_scene.gltf(filepath=os.path.join(THIS_DIR, "{slug}.glb"), export_format="GLB", export_apply=True)
+    core.scale_scene_uniform(core.ARCH_SCALE)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}.blend"))
     return 0
 
 
@@ -1100,7 +1089,8 @@ def main() -> int:
     ]
     export.export_roblox(
         "{pascal}", os.path.join(THIS_DIR, "roblox"), specs,
-        source_collection=col, prebaked_texture_sets=flagship_tex_sets,
+        source_collection=col, spm=core.ARCH_STUDS_PER_METER,
+        prebaked_texture_sets=flagship_tex_sets,
         prebaked_materials_by_set=flagship_mats_by_set, max_tris={2_000_000 if hp_on else 300000},
     )
 
@@ -1131,6 +1121,7 @@ def main() -> int:
     core.clear_collection(st)
     bpy.data.collections.remove(st)
 
+    core.scale_scene_uniform(core.ARCH_SCALE)
     master_blend = os.path.join(THIS_DIR, "{slug}_variants_lods.blend")
     bpy.ops.wm.save_as_mainfile(filepath=master_blend)
     rep = {{
@@ -1191,13 +1182,7 @@ HEIGHT = LOA * {height_ratio}
 
 
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        d = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(d)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def _unwrap_clean(ob: bpy.types.Object) -> None:
@@ -1441,6 +1426,7 @@ def main() -> int:
     core.clear_collection(st)
     bpy.data.collections.remove(st)
 
+    core.scale_scene_uniform(core.ARCH_SCALE)
     master_blend = os.path.join(THIS_DIR, "{slug}_variants_lods.blend")
     bpy.ops.wm.save_as_mainfile(filepath=master_blend)
     os.makedirs(core.DESIGN_OUTPUT_DIR, exist_ok=True)

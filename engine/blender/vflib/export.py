@@ -142,6 +142,11 @@ def export_animated_glb(
     core.ensure_object_mode()
     os.makedirs(os.path.dirname(os.path.abspath(out_glb)), exist_ok=True)
     sc = bpy.context.scene
+    sc_scale = core.get_scene_scale(sc)
+    normalized = False
+    if abs(sc_scale - 1.0) > 1e-4:
+        core.scale_scene_uniform(1.0 / sc_scale, scene=sc)
+        normalized = True
     saved_frame = sc.frame_current
     saved_subframe = sc.frame_subframe
     objs = [o for o in objects if o is not None]
@@ -164,27 +169,43 @@ def export_animated_glb(
         kwargs["export_animation_mode"] = "NLA_TRACKS"
         kwargs["export_nla_strips"] = bool(export_nla_strips)
     try:
-        bpy.ops.export_scene.gltf(**kwargs)
-    except TypeError:
-        # Fallback if a specific Blender build omits an optional kwarg
-        kwargs.pop("export_nla_strips", None)
-        bpy.ops.export_scene.gltf(**kwargs)
+        try:
+            bpy.ops.export_scene.gltf(**kwargs)
+        except TypeError:
+            # Fallback if a specific Blender build omits an optional kwarg
+            kwargs.pop("export_nla_strips", None)
+            bpy.ops.export_scene.gltf(**kwargs)
     finally:
         for o in objs:
             o.select_set(False)
         sc.frame_set(saved_frame, subframe=saved_subframe)
         bpy.context.view_layer.update()
+        if normalized:
+            core.scale_scene_uniform(sc_scale, scene=sc)
     return str(out_glb)
 
 
 def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary=None, hinges=(),
-                  attributes=None, tags=(), reference=None, spm=core.STUDS_PER_METER, palette_size=256,
+                  attributes=None, tags=(), reference=None, spm=None, palette_size=256,
                   keep=False, fbx_name=None, prebaked_material=None, prebaked_textures=None,
                   prebaked_texture_sets=None, prebaked_materials_by_set=None,
                   max_tris=gameready.ROBLOX_MAX_TRIS_PER_MESH, extra_manifest=None,
-                  bay_doors=None, export_animations=False, export_glb=False):
+                  bay_doors=None, export_animations=False, export_glb=False,
+                  target_studs_per_meter=None):
     import shutil
     core.ensure_object_mode()
+    sc_scale = core.get_scene_scale()
+    desired_spm = (
+        float(target_studs_per_meter)
+        if target_studs_per_meter is not None
+        else (core.ARCH_STUDS_PER_METER if abs(sc_scale - core.ARCH_SCALE) < 0.05 else core.STUDS_PER_METER)
+    )
+    if spm is None:
+        eff_spm = desired_spm / sc_scale
+        manifest_spm = desired_spm
+    else:
+        eff_spm = float(spm)
+        manifest_spm = round(eff_spm * sc_scale, 4)
     os.makedirs(out_dir, exist_ok=True)
     tex_dir = os.path.join(out_dir, "textures")
     os.makedirs(tex_dir, exist_ok=True)
@@ -203,8 +224,8 @@ def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary
             arm_dup = src_arm.copy()
             arm_dup.data = src_arm.data.copy()
             arm_dup.name = f"{src_arm.name}_exp"
-            arm_dup.location = src_arm.location * spm
-            arm_dup.scale = Vector((spm, spm, spm))
+            arm_dup.location = src_arm.location * eff_spm
+            arm_dup.scale = Vector((eff_spm, eff_spm, eff_spm))
             exp_col.objects.link(arm_dup)
             cloned_arm_map[src_arm] = arm_dup
             export_armatures.append(arm_dup)
@@ -246,7 +267,7 @@ def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary
                 baked = [gameready.bake_object(o, f"__{spec['name']}_{i}", exp_col) for i, o in enumerate(srcs)]
                 ob = gameready.join(baked, spec["name"])
                 gameready.collapse_materials(ob)
-                gameready.scale_mesh(ob, spm)
+                gameready.scale_mesh(ob, eff_spm)
             first = ob.data.materials[0] if ob.data.materials else None
             color = spec.get("color") or (palette.game_values(first)[0] if first else (1, 1, 1))
             built.append((spec, ob, color))
@@ -383,22 +404,22 @@ def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary
         if source_collection is not None:
             for ob in source_collection.all_objects:
                 if "sc_socket" in ob:
-                    s = dict(name=ob["sc_socket"], **_frame(ob, spm))
+                    s = dict(name=ob["sc_socket"], **_frame(ob, eff_spm))
                     for key in ("parent_part", "emitter", "hinge_only"):
                         if ("sc_" + key) in ob:
                             s["parent" if key == "parent_part" else key] = ob["sc_" + key]
                     sockets.append(s)
                 elif "sc_seat" in ob:
                     seats.append(dict(name=ob["sc_seat"], driver=bool(ob.get("sc_driver", False)),
-                                      size=list(ob.get("sc_size_studs", (2, 1, 2))), **_frame(ob, spm)))
+                                      size=list(ob.get("sc_size_studs", (2, 1, 2))), **_frame(ob, eff_spm)))
         sockets.sort(key=lambda s: s["name"])
         seats.sort(key=lambda s: (not s["driver"], s["name"]))
 
-        bay_doors_manifest = _collect_bay_door_metadata(source_collection, bay_doors, spm)
+        bay_doors_manifest = _collect_bay_door_metadata(source_collection, bay_doors, eff_spm)
 
         prim = None
         if primary:
-            c, sz = Vector(primary["center"]) * spm, Vector(primary["size"]) * spm
+            c, sz = Vector(primary["center"]) * eff_spm, Vector(primary["size"]) * eff_spm
             prim = dict(name=primary.get("name", "Primary"), position=to_roblox(c), look=[0, 0, -1], up=[0, 1, 0],
                         size=[round(sz.x, 3), round(sz.z, 3), round(sz.y, 3)])
 
@@ -406,7 +427,7 @@ def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary
             schemaVersion=1,
             asset=asset_name,
             generator="tools/blender/sclib",
-            studsPerMeter=spm,
+            studsPerMeter=manifest_spm,
             axes="Blender +X/+Y/+Z -> Roblox +X/-Z/+Y (Blender +Y = Roblox LookVector)",
             fbx=os.path.basename(fbx_path),
             glb=os.path.basename(glb_path) if glb_path else None,

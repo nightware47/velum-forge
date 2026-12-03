@@ -76,6 +76,9 @@ Never merge swinging doors into static glazing or fake half-open garage doors wi
 
 ## 3. Datum Grounding, Obstacle Clearances & Window/Ceiling Integrity
 
+- **Project Americas Units, Workspaces & `4x` Architecture `.blend` Export:**
+  - Initialize via `vflib.core.reset_scene_with_project_layout()` so every `.blend` uses the 11 Project Americas workspaces (`Layout`, `Modeling`, `Shading`, `UV Editing`, etc.) + `Metric / 0.1 / Centimeters / Separate Units=False`.
+  - Construct, run `vforge qa`, bake PBR atlases, and export `1:1 m` `.glb` strictly in canonical `1.0 unit = 1.0 m`, then call `core.scale_scene_uniform(core.ARCH_SCALE)` (`4.0x` applied cleanly to meshes, armature bones, `.location` keyframes, and door metadata, `scale=(1,1,1)`, `4.0` studs/m for Roblox `Export Scale = 0.1`) BEFORE saving `.blend` (`qa_pipeline.py` & `export_roblox` automatically handle `vf_scene_scale`).
 - **Datum Strategy:**
   - When `include_roads=False`: `Z_FLOOR_EXT = 0.000` (walls/plinths rest strictly flush at `Z = 0.0000 m`), `Z_FLOOR_INT` (e.g. `0.000` or raised interior threshold), and explicit `Z_CEILING_INT` / `Z_ROOF` / `Z_PARAPET` datums.
   - When `include_roads=True`: define explicit `Z_ROAD = 0.000`, `Z_SW` (e.g. `0.152 m`), `Z_FLOOR_INT`, and `Z_CEILING_INT`.

@@ -1568,6 +1568,16 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         _import_asset(os.path.abspath(args.input))
 
     _ensure_object_mode()
+    raw_blend_scale = 1.0
+    try:
+        from vflib import core as _vf_core
+
+        raw_blend_scale = float(_vf_core.get_scene_scale(bpy.context.scene))
+        if abs(raw_blend_scale - 1.0) > 1e-3:
+            _vf_core.scale_scene_uniform(1.0 / raw_blend_scale, scene=bpy.context.scene)
+    except Exception:
+        raw_blend_scale = float(bpy.context.scene.get("vf_scene_scale", 1.0) or 1.0)
+
     targets = _select_targets(args.collection, args.objects)
     if not targets:
         raise RuntimeError("No target MESH objects found to inspect and render.")
@@ -1618,6 +1628,7 @@ def run_pipeline(args: argparse.Namespace) -> dict:
     qa.update(metrics)
     qa["asset_name"] = asset_name
     qa["profile"] = resolved_profile
+    qa["blend_scene_scale"] = round(raw_blend_scale, 4)
     qa["max_tris"] = resolved_max_tris
     qa["high_poly_uncapped"] = is_high_poly
     qa["detail_tier"] = qa.get("detail_tier") or resolved_detail_tier

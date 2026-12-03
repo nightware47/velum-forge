@@ -1646,6 +1646,66 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
             ):
                 self.assertIn(needle, dtxt, msg=f"Missing Wave 4 doc contract {needle!r} in {doc_path.relative_to(REPO_ROOT)}")
 
+    def test_project_americas_workspaces_units_and_4x_arch_scale_contracts(self) -> None:
+        tpl_path = REPO_ROOT / "engine" / "blender" / "templates" / "americas_workspace.blend"
+        self.assertTrue(tpl_path.is_file(), msg="Missing tracked americas_workspace.blend template")
+        self.assertLess(tpl_path.stat().st_size, 1_000_000, msg="Workspace template should stay lightweight (< 1 MB)")
+
+        core_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "core.py").read_text(encoding="utf-8")
+        for sym in (
+            "ARCH_SCALE = 4.0",
+            "ARCH_STUDS_PER_METER = 4.0",
+            "PROJECT_UNIT_SCALE = 0.1",
+            'PROJECT_LENGTH_UNIT = "CENTIMETERS"',
+            "def apply_project_units(",
+            "def get_scene_scale(",
+            "def reset_scene_with_project_layout(",
+            "def scale_scene_uniform(",
+            "def migrate_blend_to_project_layout(",
+        ):
+            self.assertIn(sym, core_src, msg=f"vflib/core.py missing {sym!r}")
+
+        export_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "export.py").read_text(encoding="utf-8")
+        self.assertIn("core.get_scene_scale", export_src, msg="export.py must respect vf_scene_scale")
+        self.assertIn("target_studs_per_meter", export_src, msg="export_roblox must support target_studs_per_meter")
+
+        qa_src = (REPO_ROOT / "engine" / "blender" / "qa_pipeline.py").read_text(encoding="utf-8")
+        self.assertIn("get_scene_scale", qa_src, msg="qa_pipeline.py must normalize scaled .blend scenes before QA")
+        self.assertIn("scale_scene_uniform(1.0 / raw_blend_scale", qa_src)
+
+        with tempfile.TemporaryDirectory() as td:
+            sc_b = Path(scaffold.scaffold_asset("building", "arch_scaf", td)["build_script"]).read_text(encoding="utf-8")
+            sc_f = Path(scaffold.scaffold_asset("fish", "fish_scaf", td)["build_script"]).read_text(encoding="utf-8")
+            gen_b = Path(
+                generator.generate_parametric_scripts(
+                    Path(td) / "arch_gen",
+                    slug="arch_gen",
+                    title="Arch Gen",
+                    kind="building",
+                    prompt="Modern shop",
+                    length_m=14.0,
+                    references=[],
+                )["build_script"]
+            ).read_text(encoding="utf-8")
+            gen_f = Path(
+                generator.generate_parametric_scripts(
+                    Path(td) / "fish_gen",
+                    slug="fish_gen",
+                    title="Fish Gen",
+                    kind="fish",
+                    prompt="Reef snapper",
+                    length_m=0.8,
+                    references=[],
+                )["build_script"]
+            ).read_text(encoding="utf-8")
+
+            for lbl, src_txt in (("scaffold_arch", sc_b), ("scaffold_fish", sc_f), ("gen_arch", gen_b), ("gen_fish", gen_f)):
+                self.assertIn("core.reset_scene_with_project_layout()", src_txt, msg=f"{lbl} must initialize with Project Americas layout")
+            for lbl, src_txt in (("scaffold_arch", sc_b), ("gen_arch", gen_b)):
+                self.assertIn("core.scale_scene_uniform(core.ARCH_SCALE)", src_txt, msg=f"{lbl} must apply 4x scale before .blend save")
+            for lbl, src_txt in (("scaffold_fish", sc_f), ("gen_fish", gen_f)):
+                self.assertNotIn("scale_scene_uniform(core.ARCH_SCALE)", src_txt, msg=f"{lbl} must NOT apply 4x architecture scaling")
+
 
 if __name__ == "__main__":
     import urllib.parse

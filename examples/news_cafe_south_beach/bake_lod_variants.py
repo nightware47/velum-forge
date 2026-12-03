@@ -1414,18 +1414,15 @@ def main() -> int:
     core.clear_collection(st_col)
     bpy.data.collections.remove(st_col)
 
-    # Save CLEAN Master `.blend` (ZERO `_src` object suffixes!!) & sync to Desktop BEFORE `export_roblox` mutates names!
+    # Export 1:1m master GLB and 4.0-studs/m Roblox bundle first, then scale scene 4x for Master `.blend`!
     master_blend = os.path.join(THIS_DIR, "news_cafe_south_beach.blend")
     master_glb = os.path.join(THIS_DIR, "news_cafe_south_beach.glb")
-    bpy.ops.wm.save_as_mainfile(filepath=master_blend)
     shutil.copy2(glb_lod0, master_glb)
 
     out_desktop = os.path.join(core.DESIGN_OUTPUT_DIR, "NewsCafeSouthBeach")
     os.makedirs(out_desktop, exist_ok=True)
-    shutil.copy2(master_blend, os.path.join(out_desktop, "news_cafe_south_beach.blend"))
     shutil.copy2(master_glb, os.path.join(out_desktop, "news_cafe_south_beach.glb"))
     shutil.copy2(os.path.join(RENDERS_DIR, "blender-render-check.png"), os.path.join(out_desktop, "blender-render-check.png"))
-    core.log(f"[Save] Clean master .blend & .glb saved (ZERO _src suffixes) -> {master_blend} & {out_desktop}")
 
     # Roblox Studio Bundle preserving ALL 19 2K baked PBR texture sets!
     rbx_tex_dir = os.path.join(RBX_DIR, "textures")
@@ -1490,6 +1487,7 @@ def main() -> int:
         source_collection=col,
         primary=dict(name="NewsCafeRoot", center=(lo + hi) * 0.5, size=(hi - lo)),
         reference="NewsCafe_Shell",
+        spm=core.ARCH_STUDS_PER_METER,
         attributes={"address": "800 Ocean Dr, Miami Beach, FL 33139", "architecturalStyle": "MiMo / Art Deco"},
         tags=["Architecture", "SouthBeach", "NewsCafe", "VelumForge"],
         prebaked_material=hero_mat,
@@ -1499,6 +1497,11 @@ def main() -> int:
         max_tris=300000,
         extra_manifest={"atlases": rbx_tex_manifest, "lods": lod_summary},
     )
+
+    core.scale_scene_uniform(core.ARCH_SCALE, scene=sc)
+    bpy.ops.wm.save_as_mainfile(filepath=master_blend)
+    shutil.copy2(master_blend, os.path.join(out_desktop, "news_cafe_south_beach.blend"))
+    core.log(f"[Save] Clean 4x master .blend & 1:1m .glb saved (ZERO _src suffixes) -> {master_blend} & {out_desktop}")
     report["roblox"] = {
         "fbx": "roblox/NewsCafeSouthBeach.fbx",
         "manifest": "roblox/NewsCafeSouthBeach.manifest.json",
