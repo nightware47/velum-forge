@@ -695,7 +695,7 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     resolved_tier = str(det_res.get("tier") or detail_tier or "standard")
     for ob_name, d_metrics in (det_res.get("objects") or {}).items():
         if ob_name in per:
-            for k in ("detail_class", "area_m2", "tris_per_m2", "rho_norm", "r_razor", "n_eff", "f_ortho_obb", "intra_mesh_spread"):
+            for k in ("detail_class", "area_m2", "tris_per_m2", "rho_norm", "r_razor", "n_eff", "max_ring_segs", "f_ortho_obb", "intra_mesh_spread"):
                 if k in d_metrics:
                     per[ob_name][k] = d_metrics[k]
     for msg in det_res.get("errors") or []:

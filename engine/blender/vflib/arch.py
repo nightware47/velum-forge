@@ -275,7 +275,7 @@ class Footprint2D:
         *,
         closed: bool = True,
         arc_segs: int | None = None,
-        detail_tier: str | dict[str, Any] = "standard",
+        detail_tier: str | dict[str, Any] | None = None,
         wall_ids: Sequence[str] | None = None,
     ) -> "Footprint2D":
         """Build a Footprint2D from corners `[(x, y, fillet_r), ...]` (or `(x, y)` / `(x, y, r, wall_id)`).
@@ -283,7 +283,7 @@ class Footprint2D:
         Each corner with `fillet_r > 0` is replaced by an exact G1 tangent circular arc sharing
         exact endpoints with adjacent straight runs (zero stepped joints).
         """
-        tier = detail.resolve_detail_tier(detail_tier)
+        tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
         base_arc_segs = int(arc_segs) if arc_segs is not None else int(tier.arch_fillet_segs)
 
         parsed: list[tuple[float, float, float, str | None]] = []
@@ -3169,7 +3169,7 @@ def build_streetlight_fixture(
     arm_yaw: float = 0.0,
     mat_pole: bpy.types.Material | None = None,
     mat_lens: bpy.types.Material | None = None,
-    detail_tier: str | dict[str, Any] = "standard",
+    detail_tier: str | dict[str, Any] | None = None,
     *,
     pole_r_bot: float = 0.095,
     pole_r_top: float = 0.062,
@@ -3186,11 +3186,11 @@ def build_streetlight_fixture(
         cobra-head LED diffuser (`arm_max_x <= lens_min_x - 0.07 m`, `arm_min_z >= housing_bot_z + 0.015 m`).
       - Returns `(fixture_ob, lens_ob)` with `lens_ob['sc_role'] = 'neon'` and `lens_ob['vf_is_bulb'] = True`.
     """
-    tier = detail.resolve_detail_tier(detail_tier)
-    pole_segs = max(8, int(tier.hero_segs))
-    tube_segs = max(int(tier.min_n_eff), int(tier.tube_segs))
-    substeps = max(2, int(tier.substeps))
-    bev_segs = max(1, int(tier.bevel_segs))
+    tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    pole_segs = tier.resolve_segs("hero")
+    tube_segs = tier.resolve_segs("tube")
+    substeps = tier.resolve_segs("substeps")
+    bev_segs = tier.resolve_segs("bevel")
 
     ph = max(2.5, float(pole_h))
     reach = max(0.6, float(arm_reach))
@@ -4429,7 +4429,7 @@ def add_rooftop_hvac_bmesh(
     height: float = 0.92,
     fan_count: int = 2,
     yaw_rad: float = 0.0,
-    detail_tier: str | dict[str, Any] = "standard",
+    detail_tier: str | dict[str, Any] | None = None,
     mat_cabinet: int = 0,
     mat_dark: int = 1,
     mat_blade: int = 2,
@@ -4443,17 +4443,17 @@ def add_rooftop_hvac_bmesh(
       - Separate central fan motor hub with large radial clearance (`>= 120 mm >> 5 mm`),
         5 pitched 3D axial fan blades, concentric wire guard rings + cross struts, and side coil louvers.
     """
-    tier = detail.resolve_detail_tier(detail_tier)
-    cyl_segs = max(8, int(tier.hero_segs))
-    # Round ring segments to multiple of 4 for exact bay deck welding
-    ring_segs = max(8, int(round(cyl_segs / 4.0)) * 4)
-    minor_segs = max(6, int(tier.tube_segs) // 2)
-    b_segs = max(1, int(tier.bevel_segs))
+    tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    cyl_segs = tier.resolve_segs("hero")
+    # Round ring segments to multiple of 4 (never exceeding cyl_segs) for exact bay deck welding
+    ring_segs = max(8, (cyl_segs // 4) * 4)
+    minor_segs = min(cyl_segs, max(6, int(tier.tube_segs) // 2))
+    b_segs = tier.resolve_segs("bevel")
     is_low = cyl_segs <= 8
     is_std = cyl_segs <= 16
-    guard_major = 10 if is_low else (12 if is_std else min(20, cyl_segs))
+    guard_major = min(cyl_segs, 8 if is_low else (12 if is_std else min(20, cyl_segs)))
     guard_minor = 5 if (is_low or is_std) else 6
-    motor_segs = 8 if is_low else min(20, cyl_segs)
+    motor_segs = min(cyl_segs, 8 if is_low else min(20, cyl_segs))
     detail_b_segs = 1 if (is_low or is_std) else b_segs
 
     L = max(0.70, float(width))
@@ -4560,6 +4560,7 @@ def add_rooftop_hvac_bmesh(
             height=shroud_h + 0.004,
             segs=ring_segs,
             bevel=0.004,
+            bevel_segments=detail_b_segs,
             mat_idx=mat_dark,
         )
         # Separate central cylindrical fan motor hub (revolved stepped body seated on well floor)
@@ -4714,7 +4715,7 @@ def add_rooftop_hvac_unit(
     ground_z: float | None = None,
     yaw_rad: float = 0.0,
     mats: Sequence[bpy.types.Material | None] | dict[str, Any] | None = None,
-    detail_tier: str | dict[str, Any] = "standard",
+    detail_tier: str | dict[str, Any] | None = None,
     asset_set: str = "rooftop_hvac",
 ) -> bpy.types.Object:
     """Create a standalone zero-Z-fighting parametric rooftop HVAC unit (`vf_arch_role='rooftop_hvac'`)."""
@@ -6450,7 +6451,7 @@ def finalize_hard_surface(
     bevel_segs: int | None = None,
     sharp_angle_deg: float = 35.0,
     *,
-    detail_tier: str | dict[str, Any] = "standard",
+    detail_tier: str | dict[str, Any] | None = None,
     triangulate: bool = False,
     triangulate_ngons_only: bool = True,
     keep_quads: bool | None = None,
@@ -6468,7 +6469,7 @@ def finalize_hard_surface(
         triangulate = not bool(keep_quads)
         triangulate_ngons_only = bool(keep_quads)
 
-    tier = detail.resolve_detail_tier(detail_tier)
+    tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
     b_segs = int(bevel_segs) if bevel_segs is not None else int(tier.bevel_segs)
     sharp_rad = math.radians(float(sharp_angle_deg))
 

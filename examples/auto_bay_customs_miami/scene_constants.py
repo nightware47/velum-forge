@@ -37,7 +37,7 @@ TEX_SRC_DIR = os.path.join(THIS_DIR, "textures_src")
 # ---------------------------------------------------------------------------
 INCLUDE_ROADS: bool = True
 INCLUDE_BOTANICS: bool = True
-DETAIL_TIER_NAME: str = "high"
+DETAIL_TIER_NAME: str = "standard"
 
 Z_BASE = 0.000
 Z_ROAD = 0.300
@@ -127,7 +127,7 @@ def configure_site_mode(
     *,
     include_roads: bool = True,
     include_botanics: bool = True,
-    detail_tier: str = "high",
+    detail_tier: str = "standard",
 ) -> detail.DetailTierSpec:
     """Update module-level datums cleanly for `include_roads=True` (diorama) vs `False` (flush Z=0 walls)."""
     global INCLUDE_ROADS, INCLUDE_BOTANICS, DETAIL_TIER_NAME
@@ -137,7 +137,7 @@ def configure_site_mode(
 
     INCLUDE_ROADS = bool(include_roads)
     INCLUDE_BOTANICS = bool(include_botanics)
-    tier = detail.resolve_detail_tier(detail_tier, high_poly=True)
+    tier = detail.set_active_tier(detail_tier, high_poly=True)
     DETAIL_TIER_NAME = str(tier.name)
 
     Z_BASE = 0.000

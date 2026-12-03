@@ -266,11 +266,12 @@ def build_road_and_sidewalks(col_street: bpy.types.Collection, m: dict) -> list[
     return objs
 
 
-def _build_patio_umbrella_mesh(m: dict, detail_tier: str = "high") -> bpy.types.Mesh:
-    """High-detail Architectural Vented Miami-Teal Patio Umbrella (Z_min=0.000, 36-seg revolved base, crank-lift & scalloped canopy)."""
-    tier = detail.resolve_detail_tier(detail_tier, high_poly=True)
-    hsegs = max(36, int(tier.hero_segs))
-    rsegs = max(24, int(tier.min_n_eff))
+def _build_patio_umbrella_mesh(m: dict, detail_tier: str | None = None) -> bpy.types.Mesh:
+    """Tier-calibrated Architectural Vented Miami-Teal Patio Umbrella (Z_min=0.000, revolved base, crank-lift & scalloped canopy)."""
+    tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    hsegs = tier.resolve_segs("hero")
+    rsegs = tier.resolve_segs("tube")
+    bsegs = tier.resolve_segs("bevel")
     bm = bmesh.new()
     um_mats = [m["metal_black"], m["wood_walnut"], m["umbrella_teal"], m["metal_brass"]]
 
@@ -293,13 +294,13 @@ def _build_patio_umbrella_mesh(m: dict, detail_tier: str = "high") -> bpy.types.
     qf.add_cylinder(bm, (0.0, 0.0, 0.33), (0.0, 0.0, 2.76), 0.027, 0.025, segs=hsegs, mat_idx=1)
     # Crank-lift housing at Z=1.18 m
     qf.add_cylinder(bm, (0.0, 0.0, 1.09), (0.0, 0.0, 1.27), 0.038, 0.038, segs=hsegs, mat_idx=0)
-    qf.add_box(bm, (0.046, 0.0, 1.18), (0.062, 0.052, 0.135), mat_idx=0, bevel=0.008)
+    qf.add_box(bm, (0.046, 0.0, 1.18), (0.062, 0.052, 0.135), mat_idx=0, bevel=0.008, bevel_segments=bsegs)
     crank_pts = [(0.070, 0.0, 1.18), (0.115, 0.0, 1.18), (0.115, 0.095, 1.14), (0.165, 0.095, 1.14)]
     qf.add_spline_tube(bm, crank_pts, 0.008, segs=rsegs, mat_idx=3, fillet_radius=0.018, fillet_arc_segs=4)
     qf.add_cylinder(bm, (0.135, 0.095, 1.14), (0.195, 0.095, 1.14), 0.013, 0.012, segs=rsegs, mat_idx=0)
     # Brass pole mid-coupler, runner hub, crown notch & turned top finial (inner bore 0.012 strictly inside pole!)
     for z_ring, r_o, h_r in ((1.62, 0.034, 0.045), (2.06, 0.052, 0.110), (2.58, 0.050, 0.070)):
-        qf.add_revolved_ring(bm, (0.0, 0.0, z_ring), 0.012, r_o, h_r, segs=hsegs, bevel=0.005, mat_idx=3)
+        qf.add_revolved_ring(bm, (0.0, 0.0, z_ring), 0.012, r_o, h_r, segs=hsegs, bevel=0.005, bevel_segments=bsegs, mat_idx=3)
     finial_prof = [
         (0.0, 2.72), (0.044, 2.72), (0.048, 2.745), (0.024, 2.775),
         (0.046, 2.815), (0.034, 2.850), (0.012, 2.885), (0.0, 2.900),
@@ -321,9 +322,9 @@ def _build_patio_umbrella_mesh(m: dict, detail_tier: str = "high") -> bpy.types.
         # Brass ferrule tip at each rib end
         qf.add_cylinder(bm, (rx * 0.96, ry * 0.96, z_rim - 0.028), (rx * 1.015, ry * 1.015, z_rim - 0.050), 0.013, 0.011, segs=rsegs, mat_idx=3)
 
-    # 4. Sculpted Thick Curved Double-Tier Vented Octagonal Canopy (8x5 = 40 circumferential x 8 radial!)
-    n_circ = 40
-    n_rad = 8
+    # 4. Sculpted Thick Curved Double-Tier Vented Octagonal Canopy (multiple of 8 bounded by tier.hero_segs!)
+    n_circ = max(8, (hsegs // 8) * 8)
+    n_rad = max(4, hsegs // 4)
     thick = 0.016
 
     def _add_canopy_tier(r0: float, r1: float, z_top_t: float, z_bot_t: float, add_valance: bool):
@@ -458,9 +459,11 @@ def build_patio_breeze_and_furniture(
         qf.add_parisian_bistro_table, bm_tb, (0.0, 0.0, 0.0),
         top_radius=0.36, height=0.745, mat_iron=0, mat_marble=1, mat_brass=2, detail_tier=detail_tier,
     )
+    tier_p = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    hsegs_p = tier_p.resolve_segs("hero")
     for cx_e, cy_e in ((-0.14, 0.08), (0.14, -0.09)):
-        qf.add_cylinder(bm_tb, (cx_e, cy_e, 0.743), (cx_e, cy_e, 0.753), 0.064, 0.052, segs=28, mat_idx=1)
-        qf.add_cylinder(bm_tb, (cx_e, cy_e, 0.750), (cx_e, cy_e, 0.812), 0.028, 0.036, segs=28, mat_idx=1)
+        qf.add_cylinder(bm_tb, (cx_e, cy_e, 0.743), (cx_e, cy_e, 0.753), 0.064, 0.052, segs=hsegs_p, mat_idx=1)
+        qf.add_cylinder(bm_tb, (cx_e, cy_e, 0.750), (cx_e, cy_e, 0.812), 0.028, 0.036, segs=hsegs_p, mat_idx=1)
     table_mesh = sc.clean_finalize_mesh(
         bm_tb, "Mesh_MiamiPatioTable", mats=[m["metal_black"], m["marble_white"], m["metal_brass"]], smooth=True, sharp_angle=38.0,
     )
@@ -507,8 +510,11 @@ def build_monument_and_street_hardware(
     m: dict,
     obstacles: list[tuple[float, float, float]],
     *,
-    detail_tier: str = "high",
+    detail_tier: str | None = None,
 ) -> list[bpy.types.Object]:
+    tier_st = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    hsegs_st = tier_st.resolve_segs("hero")
+    tsegs_st = tier_st.resolve_segs("tube")
     objs: list[bpy.types.Object] = []
     zsw = sc.Z_SW
     z_embed = zsw - 0.004
@@ -530,7 +536,7 @@ def build_monument_and_street_hardware(
     qf.add_uv_mapped_sign_plate(bm_py, (0.0, -0.184, 2.02), 1.24, 2.52, thickness=0.022, facing_axis="-Y", mat_front=3, mat_back=1)
     for sx in (-0.78, 0.78):
         for sy in (-0.232, 0.232):
-            qf.add_cylinder(bm_py_neon, (sx, sy, 0.76), (sx, sy, 3.44), 0.018, segs=16, mat_idx=0)
+            qf.add_cylinder(bm_py_neon, (sx, sy, 0.76), (sx, sy, 3.44), 0.018, segs=tsegs_st, mat_idx=0)
 
     py_mesh = sc.clean_finalize_mesh(bm_py, "Mesh_MonumentPylonSign", mats=py_mats, smooth=True, sharp_angle=35.0)
     py_neon_mesh = sc.clean_finalize_mesh(bm_py_neon, "Mesh_MonumentPylonNeon", mats=[m["neon_cyan"]], smooth=True, sharp_angle=35.0)
@@ -624,16 +630,16 @@ def build_monument_and_street_hardware(
     sg_mats = [m["metal_steel"], m["sign_ne2nd"], m["sign_28th"], m["sign_oneway"], m["sign_vip_park"], m["metal_black"]]
     sx, sy = 12.72, 4.10
     obstacles.append((sx, sy, 0.22))
-    qf.add_cylinder(bm_sg, (sx, sy, z_embed), (sx, sy, zsw + 0.04), 0.095, segs=24, mat_idx=5)
-    qf.add_cylinder(bm_sg, (sx, sy, zsw + 0.02), (sx, sy, zsw + 3.48), 0.036, segs=24, mat_idx=0)
+    qf.add_cylinder(bm_sg, (sx, sy, z_embed), (sx, sy, zsw + 0.04), 0.095, segs=hsegs_st, mat_idx=5)
+    qf.add_cylinder(bm_sg, (sx, sy, zsw + 0.02), (sx, sy, zsw + 3.48), 0.036, segs=hsegs_st, mat_idx=0)
     qf.add_uv_mapped_sign_plate(bm_sg, (sx, sy, zsw + 3.22), 0.96, 0.24, thickness=0.014, facing_axis="+Y", mat_front=1, mat_back=1)
     qf.add_uv_mapped_sign_plate(bm_sg, (sx, sy, zsw + 3.44), 0.96, 0.24, thickness=0.014, facing_axis="+X", mat_front=2, mat_back=2)
     qf.add_uv_mapped_sign_plate(bm_sg, (sx, sy + 0.032, zsw + 2.52), 0.78, 0.29, thickness=0.014, facing_axis="+Y", mat_front=3, mat_back=0)
 
     px_s, py_s = -14.85, 7.75
     obstacles.append((px_s, py_s, 0.22))
-    qf.add_cylinder(bm_sg, (px_s, py_s, z_embed), (px_s, py_s, zsw + 0.04), 0.085, segs=24, mat_idx=5)
-    qf.add_cylinder(bm_sg, (px_s, py_s, zsw + 0.02), (px_s, py_s, zsw + 2.48), 0.030, segs=24, mat_idx=0)
+    qf.add_cylinder(bm_sg, (px_s, py_s, z_embed), (px_s, py_s, zsw + 0.04), 0.085, segs=hsegs_st, mat_idx=5)
+    qf.add_cylinder(bm_sg, (px_s, py_s, zsw + 0.02), (px_s, py_s, zsw + 2.48), 0.030, segs=hsegs_st, mat_idx=0)
     qf.add_uv_mapped_sign_plate(bm_sg, (px_s, py_s + 0.026, zsw + 2.15), 0.52, 0.68, thickness=0.014, facing_axis="+Y", mat_front=4, mat_back=0)
 
     ob_sg = sc.clean_finalize_part(bm_sg, "Street_Signs", col_street, mats=sg_mats, smooth=True, sharp_angle=35.0, asset_set="signage")
@@ -760,12 +766,16 @@ def _add_coconut_palm(
     mat_crown: int = 1,
     mat_coco: int = 2,
     mat_frond: int = 0,
+    detail_tier: str | None = None,
 ) -> None:
+    tier_p = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    hsegs_p = tier_p.resolve_segs("hero")
+    msegs_p = tier_p.resolve_segs("minor")
     rng = random.Random(seed)
     bx, by, bz = base_xyz
     lx, ly = lean_xy
 
-    n_rings, segs_t = 30, 20
+    n_rings, segs_t = max(14, hsegs_p), hsegs_p
     rings, centers = [], []
     for i in range(n_rings + 1):
         t = i / n_rings
@@ -791,12 +801,12 @@ def _add_coconut_palm(
 
     apex = centers[-1]
     crown_top = apex + Vector((lx * 0.04, ly * 0.04, 0.78))
-    qf.add_cylinder(bm_tr, apex - Vector((0, 0, 0.10)), crown_top, 0.135, 0.110, segs=20, mat_idx=mat_crown)
+    qf.add_cylinder(bm_tr, apex - Vector((0, 0, 0.10)), crown_top, 0.135, 0.110, segs=hsegs_p, mat_idx=mat_crown)
     for k in range(6):
         a = k * math.tau / 6.0 + rng.uniform(-0.04, 0.04)
         z_c = -0.04 if (k % 2 == 0) else 0.07
         c_pos = apex + Vector((0.165 * math.cos(a), 0.165 * math.sin(a), z_c))
-        qf.add_quad_sphere(bm_tr, c_pos, radius=0.068, segs=12, rings=6, scale=(1.0, 1.0, 1.16), mat_idx=mat_coco)
+        qf.add_quad_sphere(bm_tr, c_pos, radius=0.068, segs=msegs_p, rings=max(4, msegs_p // 2), scale=(1.0, 1.0, 1.16), mat_idx=mat_coco)
 
     n_fronds = 20
     for fi in range(n_fronds):
@@ -842,7 +852,12 @@ def build_tropical_botanicals(
     col_bot: bpy.types.Collection,
     m: dict,
     obstacles: list[tuple[float, float, float]],
+    *,
+    detail_tier: str | None = None,
 ) -> list[bpy.types.Object]:
+    tier_b = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    hsegs_b = tier_b.resolve_segs("hero")
+    bsegs_b = tier_b.resolve_segs("bevel")
     objs: list[bpy.types.Object] = []
     zsw = sc.Z_SW
     z_embed = (zsw - 0.014) if sc.INCLUDE_ROADS else 0.000
@@ -861,10 +876,10 @@ def build_tropical_botanicals(
     for idx_p, (p_xyz, p_h, p_lean, p_seed) in enumerate(palm_specs):
         px, py = p_xyz[0], p_xyz[1]
         obstacles.append((px, py, 0.65))
-        qf.add_revolved_ring(bm_tr, (px, py, z_embed), 0.52, 0.68, 0.425, segs=28, bevel=0.012, mat_idx=3)
-        qf.add_cylinder(bm_tr, (px, py, z_embed), (px, py, zsw + 0.35), 0.528, segs=24, mat_idx=4)
+        qf.add_revolved_ring(bm_tr, (px, py, z_embed), 0.52, 0.68, 0.425, segs=hsegs_b, bevel=0.012, bevel_segments=bsegs_b, mat_idx=3)
+        qf.add_cylinder(bm_tr, (px, py, z_embed), (px, py, zsw + 0.35), 0.528, segs=hsegs_b, mat_idx=4)
         bm_fr = bmesh.new()
-        _add_coconut_palm(bm_tr, bm_fr, p_xyz, height=p_h, lean_xy=p_lean, seed=p_seed)
+        _add_coconut_palm(bm_tr, bm_fr, p_xyz, height=p_h, lean_xy=p_lean, seed=p_seed, detail_tier=tier_b.name)
         ob_fr = sc.clean_finalize_part(
             bm_fr, f"Botanicals_PalmFronds_{idx_p + 1:02d}", col_bot, mats=fr_mats,
             smooth=True, sharp_angle=38.0, auto_uv=False, asset_set="nature",

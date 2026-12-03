@@ -33,7 +33,19 @@ from vflib import detail, quadflow as qf  # noqa: E402
 import scene_constants as sc  # noqa: E402
 
 
-def _call_with_optional_tier(fn, *args, detail_tier: str = "high", **kwargs):
+def _tier_counts(detail_tier: str | None = None):
+    """Resolve canonical segment & bevel counts strictly bounded by the active Detail Tier."""
+    tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    hsegs = tier.resolve_segs("hero")     # low=8, std=16, high=24, ultra=32
+    tsegs = tier.resolve_segs("tube")     # low=6, std=12, high=16, ultra=24
+    msegs = tier.resolve_segs("minor")    # low=6, std=8,  high=12, ultra=16
+    bsegs = tier.resolve_segs("bevel")    # low=1, std=2,  high=3,  ultra=4
+    rings = tier.resolve_segs("rings")    # low=4, std=8,  high=12, ultra=16
+    substeps = tier.resolve_segs("substeps")
+    return tier, hsegs, tsegs, msegs, bsegs, rings, substeps
+
+
+def _call_with_optional_tier(fn, *args, detail_tier: str | None = None, **kwargs):
     sig = inspect.signature(fn)
     if "detail_tier" in sig.parameters:
         kwargs["detail_tier"] = detail_tier
@@ -51,9 +63,10 @@ def _add_rbox_bounds(
     *,
     mat_idx: int = 0,
     bevel: float = 0.008,
-    segs: int = 3,
+    segs: int | None = None,
 ) -> None:
-    """Add a true multi-segment rounded-bevel box (`segs=3` -> crisp specular roll, `R_razor ~ 0.0`!)."""
+    """Add a true tier-calibrated rounded-bevel box (`segs = tier.bevel_segs`: `1 / 2 / 3 / 4`)."""
+    b_segs = max(1, int(segs)) if segs is not None else detail.get_active_tier().resolve_segs("bevel")
     xa, xb = (x0, x1) if x0 <= x1 else (x1, x0)
     ya, yb = (y0, y1) if y0 <= y1 else (y1, y0)
     za, zb = (z0, z1) if z0 <= z1 else (z1, z0)
@@ -64,13 +77,13 @@ def _add_rbox_bounds(
     bmesh.ops.create_cube(b2, size=1.0)
     bmesh.ops.scale(b2, vec=(sx, sy, sz), verts=list(b2.verts))
     bev = min(float(bevel), 0.36 * min(sx, sy, sz))
-    if bev > 1e-5 and segs >= 1:
+    if bev > 1e-5 and b_segs >= 1:
         bmesh.ops.bevel(
             b2,
             geom=list(b2.edges),
             offset=bev,
             offset_type="OFFSET",
-            segments=int(segs),
+            segments=b_segs,
             profile=0.5,
             affect="EDGES",
             clamp_overlap=True,
@@ -94,9 +107,10 @@ def _add_rbox(
     mat_idx: int = 0,
     rot_euler: tuple[float, float, float] = (0.0, 0.0, 0.0),
     bevel: float = 0.008,
-    segs: int = 3,
+    segs: int | None = None,
 ) -> None:
-    """Add a centered rotated multi-segment rounded-bevel box."""
+    """Add a centered rotated tier-calibrated rounded-bevel box."""
+    b_segs = max(1, int(segs)) if segs is not None else detail.get_active_tier().resolve_segs("bevel")
     sx, sy, sz = float(size[0]), float(size[1]), float(size[2])
     if sx < 1e-5 or sy < 1e-5 or sz < 1e-5:
         return
@@ -104,13 +118,13 @@ def _add_rbox(
     bmesh.ops.create_cube(b2, size=1.0)
     bmesh.ops.scale(b2, vec=(sx, sy, sz), verts=list(b2.verts))
     bev = min(float(bevel), 0.36 * min(sx, sy, sz))
-    if bev > 1e-5 and segs >= 1:
+    if bev > 1e-5 and b_segs >= 1:
         bmesh.ops.bevel(
             b2,
             geom=list(b2.edges),
             offset=bev,
             offset_type="OFFSET",
-            segments=int(segs),
+            segments=b_segs,
             profile=0.5,
             affect="EDGES",
             clamp_overlap=True,
@@ -127,21 +141,19 @@ def _add_rbox(
     b2.free()
 
 
-def _add_hex_bolt(bm: bmesh.types.BMesh, base: tuple[float, float, float], height: float, r_washer: float, mat_idx: int = 2, segs: int = 24) -> None:
+def _add_hex_bolt(bm: bmesh.types.BMesh, base: tuple[float, float, float], height: float, r_washer: float, mat_idx: int = 2, segs: int | None = None) -> None:
+    w_segs = max(6, int(segs)) if segs is not None else detail.get_active_tier().resolve_segs("tube")
     bx, by, bz = base
-    qf.add_cylinder(bm, (bx, by, bz - 0.008), (bx, by, bz + 0.005), r_washer, segs=segs, mat_idx=mat_idx)
+    qf.add_cylinder(bm, (bx, by, bz - 0.008), (bx, by, bz + 0.005), r_washer, segs=w_segs, mat_idx=mat_idx)
     qf.add_cylinder(bm, (bx, by, bz - 0.002), (bx, by, bz + height), r_washer * 0.68, segs=6, mat_idx=mat_idx)
 
 
 # ---------------------------------------------------------------------------
-# 1. High-Detail Asymmetric 2-Post Hydraulic Auto Lift (`Mesh_TwoPostLift`)
+# 1. Tier-Calibrated Asymmetric 2-Post Hydraulic Auto Lift (`Mesh_TwoPostLift`)
 # ---------------------------------------------------------------------------
 
-def _build_two_post_lift_mesh(m: dict, detail_tier: str = "high") -> bpy.types.Mesh:
-    tier = detail.resolve_detail_tier(detail_tier, high_poly=True)
-    hsegs = max(28, int(tier.hero_segs))
-    tsegs = max(24, int(tier.min_n_eff))
-    bsegs = 6 if tier.name in ("high", "ultra") else max(2, int(tier.bevel_segs))
+def _build_two_post_lift_mesh(m: dict, detail_tier: str | None = None) -> bpy.types.Mesh:
+    tier, hsegs, tsegs, msegs, bsegs, rings, _sub = _tier_counts(detail_tier)
 
     bm = bmesh.new()
     lift_mats = [
@@ -173,18 +185,18 @@ def _build_two_post_lift_mesh(m: dict, detail_tier: str = "high") -> bpy.types.M
 
         # Internal hydraulic cylinder + chrome ram (embedded 40 mm inside cylinder -> 0 B2B!) + gland nut + rubber door-guard
         qf.add_cylinder(bm, (cx + sx * 0.02, 0.0, 0.02), (cx + sx * 0.02, 0.0, 2.38), 0.048, segs=hsegs, mat_idx=1)
-        qf.add_revolved_ring(bm, (cx + sx * 0.02, 0.0, 2.38), 0.016, 0.060, 0.048, segs=hsegs, bevel=0.006, mat_idx=2)
+        qf.add_revolved_ring(bm, (cx + sx * 0.02, 0.0, 2.38), 0.016, 0.060, 0.048, segs=hsegs, bevel=0.006, bevel_segments=bsegs, mat_idx=2)
         qf.add_cylinder(bm, (cx + sx * 0.02, 0.0, 2.34), (cx + sx * 0.02, 0.0, 3.66), 0.028, segs=hsegs, mat_idx=2)
         _add_rbox_bounds(bm, cx - sx * 0.162, cx - sx * 0.118, -0.075, 0.075, 0.65, 1.85, mat_idx=3, bevel=0.010, segs=bsegs)
         for r_rib in range(8):
             zr = 0.74 + r_rib * 0.145
-            _add_rbox_bounds(bm, cx - sx * 0.168, cx - sx * 0.152, -0.068, 0.068, zr, zr + 0.026, mat_idx=3, bevel=0.004, segs=2)
+            _add_rbox_bounds(bm, cx - sx * 0.168, cx - sx * 0.152, -0.068, 0.068, zr, zr + 0.026, mat_idx=3, bevel=0.004, segs=bsegs)
 
         # Top cap plate + twin grooved cable sheaves + axle pins
         _add_rbox_bounds(bm, cx - 0.18, cx + 0.22, -0.22, 0.22, col_h - 0.042, col_h + 0.024, mat_idx=1, bevel=0.006, segs=bsegs)
         for sh_y in (-0.065, 0.065):
             qf.add_cylinder(bm, (cx, sh_y - 0.024, col_h + 0.075), (cx, sh_y + 0.024, col_h + 0.075), 0.082, segs=hsegs, mat_idx=2)
-            qf.add_torus_ring(bm, (cx, sh_y, col_h + 0.075), 0.086, 0.010, major_segs=hsegs, minor_segs=12, axis=(0, 1, 0), mat_idx=1)
+            qf.add_torus_ring(bm, (cx, sh_y, col_h + 0.075), 0.086, 0.010, major_segs=hsegs, minor_segs=msegs, axis=(0, 1, 0), mat_idx=1)
         qf.add_cylinder(bm, (cx, -0.14, col_h + 0.075), (cx, 0.14, col_h + 0.075), 0.022, segs=tsegs, mat_idx=2)
 
         # Heavy sculpted lift carriage + guide roller bosses (embedded into carriage & clearing flange -> 0 ZF!)
@@ -193,17 +205,17 @@ def _build_two_post_lift_mesh(m: dict, detail_tier: str = "high") -> bpy.types.M
         for rz_b in (z_car + 0.12, z_car + 0.76):
             for ry_s in (-1.0, 1.0):
                 qf.add_cylinder(bm, (cx - sx * 0.04, ry_s * 0.150, rz_b), (cx - sx * 0.04, ry_s * 0.198, rz_b), 0.032, segs=tsegs, mat_idx=2)
-        # Mechanical lock release rod & yellow ball grip on each carriage
-        qf.add_cylinder(bm, (cx + sx * 0.12, 0.18, z_car + 0.55), (cx + sx * 0.12, 0.26, z_car + 0.68), 0.009, segs=tsegs, mat_idx=2)
-        qf.add_quad_sphere(bm, (cx + sx * 0.12, 0.26, z_car + 0.69), radius=0.024, segs=tsegs, rings=10, mat_idx=4)
+        # Mechanical lock release rod & yellow ball grip centered cleanly on H-column web (`cx + sx * 0.158` -> 46 mm clear of faces!)
+        qf.add_cylinder(bm, (cx + sx * 0.158, 0.175, z_car + 0.55), (cx + sx * 0.158, 0.26, z_car + 0.68), 0.009, segs=tsegs, mat_idx=2)
+        qf.add_quad_sphere(bm, (cx + sx * 0.158, 0.26, z_car + 0.69), radius=0.024, segs=tsegs, rings=rings, mat_idx=4)
 
-        for ay, arm_ang, arm_len in ((0.18, math.radians(38.0), 0.88), (-0.18, math.radians(-32.0), 1.12)):
+        for ay, arm_ang, arm_len in ((0.192, math.radians(38.0), 0.88), (-0.192, math.radians(-32.0), 1.12)):
             px = cx - sx * 0.19
             # Pivot knuckle barrel + gear restraint disc (inner bore 0.010 inside pin!) + vertical lock pin w/ pull ring
             qf.add_cylinder(bm, (px, ay, z_car - 0.02), (px, ay, z_car + 0.24), 0.058, segs=hsegs, mat_idx=0)
-            qf.add_revolved_ring(bm, (px, ay, z_car + 0.232), 0.010, 0.072, 0.024, segs=hsegs, bevel=0.004, mat_idx=1)
+            qf.add_revolved_ring(bm, (px, ay, z_car + 0.232), 0.010, 0.072, 0.024, segs=hsegs, bevel=0.004, bevel_segments=bsegs, mat_idx=1)
             qf.add_cylinder(bm, (px, ay, z_car + 0.21), (px, ay, z_car + 0.34), 0.022, segs=tsegs, mat_idx=4)
-            qf.add_torus_ring(bm, (px, ay, z_car + 0.365), 0.026, 0.006, major_segs=tsegs, minor_segs=10, axis=(1, 0, 0), mat_idx=2)
+            qf.add_torus_ring(bm, (px, ay, z_car + 0.365), 0.026, 0.006, major_segs=tsegs, minor_segs=msegs, axis=(1, 0, 0), mat_idx=2)
 
             dx, dy = -sx * math.cos(arm_ang), math.sin(arm_ang)
             p_a0 = Vector((px - sx * 0.025, ay, z_car + 0.09))
@@ -216,7 +228,7 @@ def _build_two_post_lift_mesh(m: dict, detail_tier: str = "high") -> bpy.types.M
             _add_rbox(bm, p_a1, (0.065, 0.112, 0.106), mat_idx=0, rot_euler=(0.0, 0.0, yaw), bevel=0.006, segs=bsegs)
             # Threaded height-adapter screw + knurled steel dish + ribbed rubber lifting pad (clean clearance!)
             qf.add_cylinder(bm, (p_a2.x, p_a2.y, p_a2.z + 0.015), (p_a2.x, p_a2.y, p_a2.z + 0.165), 0.024, segs=hsegs, mat_idx=2)
-            qf.add_revolved_ring(bm, (p_a2.x, p_a2.y, p_a2.z + 0.132), 0.012, 0.076, 0.022, segs=hsegs, bevel=0.004, mat_idx=1)
+            qf.add_revolved_ring(bm, (p_a2.x, p_a2.y, p_a2.z + 0.132), 0.012, 0.076, 0.022, segs=hsegs, bevel=0.004, bevel_segments=bsegs, mat_idx=1)
             _add_rbox(bm, (p_a2.x, p_a2.y, p_a2.z + 0.184), (0.148, 0.148, 0.044), mat_idx=3, rot_euler=(0.0, 0.0, yaw), bevel=0.008, segs=bsegs)
 
     # Overhead equalizer beam + padded shutoff bar + braided overhead hydraulic crossover hose!
@@ -239,26 +251,23 @@ def _build_two_post_lift_mesh(m: dict, detail_tier: str = "high") -> bpy.types.M
     # Motor cooling fins (10 crisp radial fins!)
     for fin_i in range(10):
         zf_i = 1.62 + fin_i * 0.036
-        qf.add_revolved_ring(bm, (px_m, 0.0, zf_i), 0.086, 0.118, 0.012, segs=hsegs, bevel=0.002, mat_idx=1)
+        qf.add_revolved_ring(bm, (px_m, 0.0, zf_i), 0.086, 0.118, 0.012, segs=hsegs, bevel=0.002, bevel_segments=bsegs, mat_idx=1)
     # Oil reservoir tank + filler breather cap (clear of reservoir perimeter & motor) + dial pressure gauge + valve lever
     qf.add_cylinder(bm, (px_m, 0.0, 1.08), (px_m, 0.0, 1.568), 0.094, segs=hsegs, mat_idx=0)
     qf.add_cylinder(bm, (px_m + 0.082, 0.062, 1.46), (px_m + 0.082, 0.062, 1.535), 0.020, segs=tsegs, mat_idx=2)
     qf.add_cylinder(bm, (px_m, 0.08, 1.50), (px_m, 0.16, 1.50), 0.036, segs=hsegs, mat_idx=2)
     qf.add_cylinder(bm, (px_m, 0.04, 1.38), (px_m, 0.25, 1.38), 0.012, segs=tsegs, mat_idx=4)
-    qf.add_quad_sphere(bm, (px_m, 0.25, 1.38), radius=0.022, segs=tsegs, rings=10, mat_idx=1)
+    qf.add_quad_sphere(bm, (px_m, 0.25, 1.38), radius=0.022, segs=tsegs, rings=rings, mat_idx=1)
 
     return sc.clean_finalize_mesh(bm, "Mesh_TwoPostLift", mats=lift_mats, smooth=True, sharp_angle=35.0)
 
 
 # ---------------------------------------------------------------------------
-# 2. High-Detail 9-Drawer Rolling Mechanics Tool Chest (`Mesh_RollingToolChest`)
+# 2. Tier-Calibrated 9-Drawer Rolling Mechanics Tool Chest (`Mesh_RollingToolChest`)
 # ---------------------------------------------------------------------------
 
-def _build_rolling_tool_chest_mesh(m: dict, detail_tier: str = "high") -> bpy.types.Mesh:
-    tier = detail.resolve_detail_tier(detail_tier, high_poly=True)
-    hsegs = max(28, int(tier.hero_segs))
-    tsegs = max(24, int(tier.min_n_eff))
-    bsegs = 6 if tier.name in ("high", "ultra") else max(2, int(tier.bevel_segs))
+def _build_rolling_tool_chest_mesh(m: dict, detail_tier: str | None = None) -> bpy.types.Mesh:
+    tier, hsegs, tsegs, msegs, bsegs, _rings, _sub = _tier_counts(detail_tier)
 
     bm = bmesh.new()
     tc_mats = [
@@ -278,10 +287,10 @@ def _build_rolling_tool_chest_mesh(m: dict, detail_tier: str = "high") -> bpy.ty
     r_whl = 0.056
     for sx in (-w * 0.42, w * 0.42):
         for sy in (-d * 0.36, d * 0.36):
-            _add_rbox(bm, (sx, sy, z_caster - 0.004), (0.098, 0.098, 0.022), mat_idx=1, bevel=0.004, segs=2)
+            _add_rbox(bm, (sx, sy, z_caster - 0.004), (0.098, 0.098, 0.022), mat_idx=1, bevel=0.004, segs=bsegs)
             qf.add_cylinder(bm, (sx, sy, z_caster - 0.032), (sx, sy, z_caster - 0.008), 0.036, segs=tsegs, mat_idx=4)
             for fx in (-0.034, 0.034):
-                _add_rbox(bm, (sx + fx, sy, 0.5 * (r_whl + z_caster)), (0.010, 0.052, z_caster - r_whl + 0.010), mat_idx=1, bevel=0.003, segs=2)
+                _add_rbox(bm, (sx + fx, sy, 0.5 * (r_whl + z_caster)), (0.010, 0.052, z_caster - r_whl + 0.010), mat_idx=1, bevel=0.003, segs=bsegs)
             qf.add_cylinder(bm, (sx - 0.020, sy, r_whl), (sx + 0.020, sy, r_whl), r_whl, segs=hsegs, mat_idx=3)
             qf.add_cylinder(bm, (sx - 0.024, sy, r_whl), (sx + 0.024, sy, r_whl), 0.032, segs=hsegs, mat_idx=2)
             qf.add_cylinder(bm, (sx - 0.042, sy, r_whl), (sx + 0.042, sy, r_whl), 0.010, segs=tsegs, mat_idx=4)
@@ -333,7 +342,7 @@ def _build_rolling_tool_chest_mesh(m: dict, detail_tier: str = "high") -> bpy.ty
     qf.add_cylinder(bm, (-0.426, -0.08, zt + 0.010), (-0.26, -0.06, zt + 0.010), 0.016, segs=tsegs, mat_idx=1)
     qf.add_cylinder(bm, (0.04, -0.02, zt - 0.006), (0.04, -0.02, zt + 0.026), 0.026, segs=hsegs, mat_idx=4)
     # 12-Piece Chrome Socket Rail
-    _add_rbox(bm, (-0.18, 0.14, zt + 0.002), (0.50, 0.036, 0.018), mat_idx=1, bevel=0.004, segs=2)
+    _add_rbox(bm, (-0.18, 0.14, zt + 0.002), (0.50, 0.036, 0.018), mat_idx=1, bevel=0.004, segs=bsegs)
     for k in range(12):
         sx_s = -0.40 + k * 0.040
         sr = 0.009 + k * 0.00055
@@ -341,7 +350,7 @@ def _build_rolling_tool_chest_mesh(m: dict, detail_tier: str = "high") -> bpy.ty
         qf.add_cylinder(bm, (sx_s, 0.14, zt + 0.005), (sx_s, 0.14, zt + 0.012 + sh), sr, segs=tsegs, mat_idx=2)
     # Brushless Cordless Impact Wrench
     ix, iy = 0.36, 0.02
-    _add_rbox(bm, (ix, iy, zt + 0.022), (0.115, 0.078, 0.060), mat_idx=1, bevel=0.008, segs=2)
+    _add_rbox(bm, (ix, iy, zt + 0.022), (0.115, 0.078, 0.060), mat_idx=1, bevel=0.008, segs=bsegs)
     qf.add_cylinder(bm, (ix, iy, zt + 0.048), (ix + 0.02, iy, zt + 0.182), 0.022, segs=tsegs, mat_idx=5)
     qf.add_cylinder(bm, (ix - 0.07, iy, zt + 0.197), (ix + 0.10, iy, zt + 0.197), 0.038, 0.034, segs=hsegs, mat_idx=5)
     qf.add_cylinder(bm, (ix + 0.086, iy, zt + 0.197), (ix + 0.155, iy, zt + 0.197), 0.026, 0.016, segs=hsegs, mat_idx=4)
@@ -398,12 +407,9 @@ def build_workshop_equipment(
     col_shop: bpy.types.Collection,
     m: dict,
     *,
-    detail_tier: str = "high",
+    detail_tier: str | None = None,
 ) -> tuple[list[bpy.types.Object], tuple]:
-    tier = detail.resolve_detail_tier(detail_tier, high_poly=True)
-    hsegs = max(28, int(tier.hero_segs))
-    tsegs = max(24, int(tier.min_n_eff))
-    bsegs = 6 if tier.name in ("high", "ultra") else max(2, int(tier.bevel_segs))
+    tier, hsegs, tsegs, msegs, bsegs, rings, substeps = _tier_counts(detail_tier)
 
     objs: list[bpy.types.Object] = []
     zf = sc.Z_FLOOR_SHOP - 0.003  # Flush on workshop epoxy floor slab (`Z_FLOOR_SHOP - 3 mm` threshold step!)
@@ -459,16 +465,16 @@ def build_workshop_equipment(
         qf.add_cylinder(bm_sc, (rx, by1 + 0.16, zf + lift_h * 0.56), (rx, by1 + 0.74, zf + lift_h - 0.032), 0.028, segs=hsegs, mat_idx=2)
         for lt in range(8):
             ly_t = by1 - 1.15 + lt * 0.12
-            _add_rbox_bounds(bm_sc, rx - 0.05, rx + 0.05, ly_t, ly_t + 0.045, zf + 0.042, zf + 0.088, mat_idx=4, bevel=0.005, segs=2)
+            _add_rbox_bounds(bm_sc, rx - 0.05, rx + 0.05, ly_t, ly_t + 0.045, zf + 0.042, zf + 0.088, mat_idx=4, bevel=0.005, segs=bsegs)
 
-        # Upper runway + 6-seg beveled yellow safety rails + ribbed traction pads + hinged ramps + chocks!
+        # Upper runway + tier-beveled yellow safety rails + ribbed traction pads + hinged ramps + chocks!
         _add_rbox_bounds(bm_sc, rx - 0.34, rx + 0.34, by1 - 2.05, by1 + 2.05, zf + lift_h - 0.068, zf + lift_h, mat_idx=0, bevel=0.009, segs=bsegs)
         _add_rbox_bounds(bm_sc, rx - 0.358, rx - 0.312, by1 - 2.04, by1 + 2.04, zf + lift_h - 0.062, zf + lift_h + 0.018, mat_idx=4, bevel=0.006, segs=bsegs)
         _add_rbox_bounds(bm_sc, rx + 0.312, rx + 0.358, by1 - 2.04, by1 + 2.04, zf + lift_h - 0.062, zf + lift_h + 0.018, mat_idx=4, bevel=0.006, segs=bsegs)
         for ry in (by1 - 1.30, by1 + 1.30):
             _add_rbox_bounds(bm_sc, rx - 0.28, rx + 0.28, ry - 0.42, ry + 0.42, zf + lift_h - 0.008, zf + lift_h + 0.024, mat_idx=3, bevel=0.006, segs=bsegs)
             for rib_i in range(6):
-                _add_rbox_bounds(bm_sc, rx - 0.25, rx + 0.25, ry - 0.34 + rib_i * 0.13, ry - 0.29 + rib_i * 0.13, zf + lift_h + 0.018, zf + lift_h + 0.030, mat_idx=3, bevel=0.003, segs=2)
+                _add_rbox_bounds(bm_sc, rx - 0.25, rx + 0.25, ry - 0.34 + rib_i * 0.13, ry - 0.29 + rib_i * 0.13, zf + lift_h + 0.018, zf + lift_h + 0.030, mat_idx=3, bevel=0.003, segs=bsegs)
         _add_rbox(bm_sc, (rx, by1 + 2.24, zf + lift_h - 0.13), (0.64, 0.52, 0.040), mat_idx=1, rot_euler=(math.radians(-28.0), 0.0, 0.0), bevel=0.006, segs=bsegs)
         qf.add_cylinder(bm_sc, (rx - 0.368, by1 + 2.04, zf + lift_h - 0.03), (rx + 0.368, by1 + 2.04, zf + lift_h - 0.03), 0.018, segs=tsegs, mat_idx=2)
         _add_rbox(bm_sc, (rx, by1 - 1.96, zf + lift_h + 0.040), (0.60, 0.11, 0.090), mat_idx=3, bevel=0.008, segs=bsegs)
@@ -493,7 +499,7 @@ def build_workshop_equipment(
     _add_rbox_bounds(bm_sc, ax - 0.045, ax + 0.045, ay - 0.34, ay + 0.34, zf + 0.004, zf + 0.050, mat_idx=0, bevel=0.008, segs=bsegs)
     for px_s in (ax - 0.42, ax + 0.42):
         qf.add_cylinder(bm_sc, (px_s, ay, zf + 0.04), (px_s, ay, zf + 1.16), 0.024, segs=hsegs, mat_idx=0)
-        qf.add_revolved_ring(bm_sc, (px_s, ay, zf + 0.54), 0.020, 0.038, 0.042, segs=tsegs, bevel=0.004, mat_idx=2)
+        qf.add_revolved_ring(bm_sc, (px_s, ay, zf + 0.54), 0.020, 0.038, 0.042, segs=tsegs, bevel=0.004, bevel_segments=bsegs, mat_idx=2)
     _add_rbox(bm_sc, (ax, ay, zf + 1.18), (1.76, 0.32, 0.040), mat_idx=5, rot_euler=(math.radians(-10.0), 0.0, 0.0), bevel=0.014, segs=bsegs)
     for ex_w in (ax - 0.88, ax + 0.88):
         _add_rbox(bm_sc, (ex_w, ay, zf + 1.18), (0.022, 0.40, 0.24), mat_idx=5, bevel=0.007, segs=bsegs)
@@ -544,8 +550,13 @@ def build_workshop_equipment(
     for row_i, wz in enumerate((zf + 2.90, zf + 2.15)):
         for col_i, wx in enumerate(wheel_cols):
             w_idx += 1
-            # Turned stepped billet wheel display spindle + flanged wall rosette (stops cleanly behind CenterCap -> 0 ZF!)
+            # Turned stepped billet wheel display spindle + beveled brass bezel collar + flanged wall rosette (0 ZF!)
             qf.add_cylinder(bm_ww, (wx, wy_b + 0.072, wz), (wx, wy_b + 0.102, wz), 0.095, segs=hsegs, mat_idx=1)
+            qf.add_revolved_profile(
+                bm_ww,
+                [(0.0, 0.000), (0.078, 0.000), (0.078, 0.010), (0.070, 0.018), (0.036, 0.018), (0.0, 0.018)],
+                segs=hsegs, center=(wx, wy_b + 0.094, wz), axis=(0, 1, 0), mat_idx=2, cap_poles=False,
+            )
             qf.add_cylinder(bm_ww, (wx, wy_b + 0.088, wz), (wx, wy_b + 0.232, wz), 0.022, segs=hsegs, mat_idx=4)
             qf.add_cylinder(bm_ww, (wx, wy_b + 0.220, wz), (wx, wy_b + 0.242, wz), 0.028, 0.018, segs=hsegs, mat_idx=2)
             wm = wheel_meshes_grid[row_i][col_i]
@@ -560,6 +571,11 @@ def build_workshop_equipment(
     for b_i, wx in enumerate(wheel_cols):
         bz = zf + 1.38
         qf.add_cylinder(bm_ww, (wx, wy_b + 0.072, bz), (wx, wy_b + 0.106, bz), 0.096, segs=hsegs, mat_idx=1)
+        qf.add_revolved_profile(
+            bm_ww,
+            [(0.0, 0.000), (0.084, 0.000), (0.084, 0.010), (0.076, 0.018), (0.044, 0.018), (0.0, 0.018)],
+            segs=hsegs, center=(wx, wy_b + 0.096, bz), axis=(0, 1, 0), mat_idx=2, cap_poles=False,
+        )
         qf.add_cylinder(bm_ww, (wx, wy_b + 0.090, bz), (wx, wy_b + 0.130, bz), 0.068, segs=hsegs, mat_idx=2)
         qf.add_cylinder(bm_ww, (wx, wy_b + 0.120, bz), (wx, wy_b + 0.148, bz), 0.034, segs=hsegs, mat_idx=4)
         bm_sh = brake_coral_mesh if b_i % 2 == 0 else brake_cyan_mesh
@@ -583,7 +599,7 @@ def build_workshop_equipment(
     ]
     wr_mats = [m["metal_black"], m["metal_steel"]] + [m[k] for k in wrap_keys]
     rx_c, ry_c = -1.75, sc.WP_Y0 + 0.44
-    wsegs = max(36, hsegs)
+    wsegs = hsegs
     for sx in (-0.82, 0.82):
         _add_rbox_bounds(bm_wr, rx_c + sx - 0.036, rx_c + sx + 0.036, ry_c - 0.30, ry_c + 0.30, zf + 0.012, zf + 0.064, mat_idx=0, bevel=0.008, segs=bsegs)
         _add_rbox_bounds(bm_wr, rx_c + sx - 0.030, rx_c + sx + 0.030, ry_c - 0.036, ry_c + 0.036, zf + 0.044, zf + 2.50, mat_idx=0, bevel=0.007, segs=bsegs)
@@ -631,7 +647,7 @@ def build_workshop_equipment(
         qf.add_cylinder(bm_ac, (fx, fy, zf), (fx, fy, zf + 0.022), 0.056, segs=tsegs, mat_idx=6)
     # Single watertight revolved domed pressure tank + integrated weld beads (0 non-manifold edges!)
     tank_prof: list[tuple[float, float]] = [(0.0, 0.042)]
-    n_dome = 10
+    n_dome = max(4, rings)
     for i in range(1, n_dome + 1):
         ang = -0.5 * math.pi + (0.5 * math.pi) * (i / n_dome)
         tank_prof.append((0.280 * math.cos(ang), 0.160 + 0.118 * math.sin(ang)))
@@ -658,7 +674,7 @@ def build_workshop_equipment(
             pt_f = c0.lerp(c1, 0.32 + fi * 0.15)
             qf.add_cylinder(bm_ac, pt_f - Vector((tilt_s * 0.004, 0, 0.006)), pt_f + Vector((tilt_s * 0.004, 0, 0.006)), 0.070, segs=hsegs, mat_idx=2)
     # Spoked flywheel + belt guard cage (shifted cleanly forward of motor cooling fins!)
-    qf.add_torus_ring(bm_ac, (acx + 0.13, acy + 0.155, zf + 1.78), 0.125, 0.018, major_segs=hsegs, minor_segs=12, axis=(0, 1, 0), mat_idx=1)
+    qf.add_torus_ring(bm_ac, (acx + 0.13, acy + 0.155, zf + 1.78), 0.125, 0.018, major_segs=hsegs, minor_segs=msegs, axis=(0, 1, 0), mat_idx=1)
     _add_rbox(bm_ac, (acx, acy + 0.175, zf + 1.81), (0.52, 0.09, 0.27), mat_idx=1, bevel=0.014, segs=bsegs)
     # Brass manifold, connected tee bar, vertical gauge stems, twin pressure gauges & copper discharge line!
     qf.add_cylinder(bm_ac, (acx, acy + 0.24, zf + 1.32), (acx, acy + 0.348, zf + 1.32), 0.022, segs=tsegs, mat_idx=8)
@@ -694,7 +710,7 @@ def build_workshop_equipment(
         _add_rbox_bounds(bm_wb, dx0, dx1, wby0 + 0.12, wby1 - 0.04, zf + wb_h - 0.22, zf + wb_h - 0.058, mat_idx=1, bevel=0.008, segs=bsegs)
         # Twin steel side-glide mounting rails solidly connecting each drawer housing up into workbench tabletop!
         for gx_s in (dx0 + 0.014, dx1 - 0.014):
-            _add_rbox_bounds(bm_wb, gx_s - 0.016, gx_s + 0.016, wby0 + 0.16, wby1 - 0.08, zf + wb_h - 0.18, zf + wb_h - 0.034, mat_idx=2, bevel=0.004, segs=2)
+            _add_rbox_bounds(bm_wb, gx_s - 0.016, gx_s + 0.016, wby0 + 0.16, wby1 - 0.08, zf + wb_h - 0.18, zf + wb_h - 0.034, mat_idx=2, bevel=0.004, segs=bsegs)
         qf.add_cylinder(bm_wb, (0.5 * (dx0 + dx1) - 0.18, wby1 + 0.018, zf + wb_h - 0.125), (0.5 * (dx0 + dx1) + 0.18, wby1 + 0.018, zf + wb_h - 0.125), 0.010, segs=tsegs, mat_idx=3)
         for px_h in (-0.16, 0.16):
             qf.add_cylinder(bm_wb, (0.5 * (dx0 + dx1) + px_h, wby1 - 0.068, zf + wb_h - 0.125), (0.5 * (dx0 + dx1) + px_h, wby1 + 0.020, zf + wb_h - 0.125), 0.008, segs=tsegs, mat_idx=3)
@@ -713,7 +729,7 @@ def build_workshop_equipment(
             (tx + 0.04, wby0 + 0.44, zf + wb_h + 0.175),
             (-10.65 + cx_off, wby0 + 0.56 + cy_off, zf + wb_h + 0.068),
         ]
-        qf.add_spline_tube(bm_wb, pts, 0.022, segs=hsegs, mat_idx=3, substeps=4)
+        qf.add_spline_tube(bm_wb, pts, 0.022, segs=hsegs, mat_idx=3, substeps=substeps)
     # Heavy Cast-Iron Bench Vise w/ Swivel Base, Leadscrew & Ball-End T-Handle
     vx_v, vy_v = -9.45, wby1 - 0.14
     qf.add_cylinder(bm_wb, (vx_v, vy_v, zf + wb_h - 0.012), (vx_v, vy_v, zf + wb_h + 0.026), 0.105, segs=hsegs, mat_idx=0)
@@ -721,7 +737,7 @@ def build_workshop_equipment(
     qf.add_cylinder(bm_wb, (vx_v, vy_v + 0.04, zf + wb_h + 0.095), (vx_v, vy_v + 0.18, zf + wb_h + 0.095), 0.019, segs=tsegs, mat_idx=3)
     qf.add_cylinder(bm_wb, (vx_v - 0.13, vy_v + 0.17, zf + wb_h + 0.095), (vx_v + 0.13, vy_v + 0.17, zf + wb_h + 0.095), 0.009, segs=tsegs, mat_idx=3)
     for sx_b in (-0.13, 0.13):
-        qf.add_quad_sphere(bm_wb, (vx_v + sx_b, vy_v + 0.17, zf + wb_h + 0.095), radius=0.016, segs=tsegs, rings=8, mat_idx=3)
+        qf.add_quad_sphere(bm_wb, (vx_v + sx_b, vy_v + 0.17, zf + wb_h + 0.095), radius=0.016, segs=tsegs, rings=rings, mat_idx=3)
 
     ob_wb = sc.clean_finalize_part(bm_wb, "Shop_PerformanceWorkbench", col_shop, mats=sp_mats, smooth=True, sharp_angle=35.0, asset_set="shop_props")
     sc.tag_asset(ob_wb, part="Shop_PerformanceWorkbench", asset_set="shop_props", detail_class="hero_prop", movable=True)
@@ -737,7 +753,7 @@ def build_workshop_equipment(
             qf.add_cylinder(bm_ec, (dcx + sx - 0.032, dcy + sy, zf + 0.042), (dcx + sx + 0.032, dcy + sy, zf + 0.042), 0.008, segs=tsegs, mat_idx=2)
             _add_rbox_bounds(bm_ec, dcx + sx - 0.028, dcx + sx + 0.028, dcy + sy - 0.024, dcy + sy + 0.024, zf + 0.082, zf + 1.028, mat_idx=1, bevel=0.005, segs=bsegs)
             for fx_c in (-0.025, 0.025):
-                _add_rbox_bounds(bm_ec, dcx + sx + fx_c - 0.003, dcx + sx + fx_c + 0.003, dcy + sy - 0.016, dcy + sy + 0.016, zf + 0.036, zf + 0.090, mat_idx=1, bevel=0.001, segs=2)
+                _add_rbox_bounds(bm_ec, dcx + sx + fx_c - 0.003, dcx + sx + fx_c + 0.003, dcy + sy - 0.016, dcy + sy + 0.016, zf + 0.036, zf + 0.090, mat_idx=1, bevel=0.001, segs=bsegs)
     for shelf_z in (zf + 0.14, zf + 0.62, zf + 1.02):
         _add_rbox(bm_ec, (dcx, dcy, shelf_z), (0.68, 0.50, 0.038), mat_idx=4 if shelf_z > zf + 0.9 else 1, bevel=0.007, segs=bsegs)
     # Tubular side push handle (fillet_radius >= 2.4*r_tube -> 0 ZF!)
@@ -824,7 +840,7 @@ def build_workshop_equipment(
             _add_rbox_bounds(bm_tr, tx0 - 0.01, tx1 + 0.01, ly - 0.026, ly + 0.026, rz - 0.026, rz + 0.026, mat_idx=4, bevel=0.006, segs=bsegs)
         for k in range(7):
             tx = tx0 + 0.24 + k * 0.335
-            qf.add_torus_ring(bm_tr, (tx, ty_r, rz + 0.31), 0.255, 0.115, major_segs=max(36, hsegs), minor_segs=28, axis=(1, 0, 0), mat_idx=6)
+            qf.add_torus_ring(bm_tr, (tx, ty_r, rz + 0.31), 0.255, 0.115, major_segs=hsegs, minor_segs=tsegs, axis=(1, 0, 0), mat_idx=6)
     ob_tr = sc.clean_finalize_part(bm_tr, "Shop_TireRack", col_shop, mats=sp_mats, smooth=True, sharp_angle=35.0, asset_set="shop_props")
     sc.tag_asset(ob_tr, part="Shop_TireRack", asset_set="shop_props", detail_class="hero_prop", movable=True)
     objs.append(ob_tr)
@@ -842,12 +858,9 @@ def build_showroom_interior(
     cad_meshes: tuple[bpy.types.Mesh, bpy.types.Mesh, bpy.types.Mesh],
     shared_chair_mesh: bpy.types.Mesh | None = None,
     *,
-    detail_tier: str = "high",
+    detail_tier: str | None = None,
 ) -> list[bpy.types.Object]:
-    tier = detail.resolve_detail_tier(detail_tier, high_poly=True)
-    hsegs = max(32, int(tier.hero_segs))
-    tsegs = max(24, int(tier.min_n_eff))
-    bsegs = 6 if tier.name in ("high", "ultra") else max(2, int(tier.bevel_segs))
+    tier, hsegs, tsegs, msegs, bsegs, rings, substeps = _tier_counts(detail_tier)
 
     objs: list[bpy.types.Object] = []
     zf = sc.Z_FLOOR_SHOWROOM - 0.003  # Flush on showroom terrazzo slab (`Z_FLOOR_SHOWROOM - 3 mm` threshold step!)
@@ -888,8 +901,8 @@ def build_showroom_interior(
         if abs(fx - rcx) < 0.66:
             continue
         qf.add_cylinder(bm_rc, (fx, rcy + cd * 0.5, zf + 0.125), (fx, rcy + cd * 0.5, zf + ch - 0.075), 0.022, segs=hsegs, mat_idx=0)
-        qf.add_revolved_ring(bm_rc, (fx, rcy + cd * 0.5, zf + 0.140), 0.010, 0.028, 0.020, segs=tsegs, bevel=0.003, mat_idx=2)
-        qf.add_revolved_ring(bm_rc, (fx, rcy + cd * 0.5, zf + ch - 0.095), 0.010, 0.028, 0.020, segs=tsegs, bevel=0.003, mat_idx=2)
+        qf.add_revolved_ring(bm_rc, (fx, rcy + cd * 0.5, zf + 0.140), 0.010, 0.028, 0.020, segs=hsegs, bevel=0.003, bevel_segments=bsegs, mat_idx=2)
+        qf.add_revolved_ring(bm_rc, (fx, rcy + cd * 0.5, zf + ch - 0.095), 0.010, 0.028, 0.020, segs=hsegs, bevel=0.003, bevel_segments=bsegs, mat_idx=2)
     # Brushed brass reveal + 6-seg beveled Nero marble desktop + Carrara transaction counter
     _add_rbox_bounds(bm_rc, rcx - cw * 0.516, rcx + cw * 0.516, rcy - cd * 0.536, rcy + cd * 0.536, zf + ch - 0.082, zf + ch - 0.052, mat_idx=2, bevel=0.006, segs=bsegs)
     _add_rbox_bounds(bm_rc, rcx - cw * 0.530, rcx + cw * 0.530, rcy - cd * 0.556, rcy + cd * 0.556, zf + ch - 0.056, zf + ch, mat_idx=1, bevel=0.010, segs=bsegs)
@@ -908,7 +921,7 @@ def build_showroom_interior(
         bm_rc, (mx_m, my_m - 0.017, zf + ch + 0.34), 0.58, 0.32, thickness=0.012,
         facing_axis="-Y", mat_front=5, mat_back=4, uv_rect=(0.0, 0.0, 1.0, 1.0),
     )
-    _add_rbox(bm_rc, (mx_m, my_m - 0.22, zf + ch + 0.004), (0.36, 0.12, 0.018), mat_idx=4, bevel=0.003, segs=2)
+    _add_rbox(bm_rc, (mx_m, my_m - 0.22, zf + ch + 0.004), (0.36, 0.12, 0.018), mat_idx=4, bevel=0.003, segs=bsegs)
     qf.add_cylinder(bm_rc, (rcx - 0.72, rcy - 0.20, zf + ch - 0.008), (rcx - 0.72, rcy - 0.20, zf + ch + 0.105), 0.042, 0.046, segs=hsegs, mat_idx=2)
 
     ob_rc = sc.clean_finalize_part(bm_rc, "Showroom_ReceptionCounter", col_show, mats=rc_mats, smooth=True, sharp_angle=35.0, asset_set="showroom_counter")
@@ -956,7 +969,7 @@ def build_showroom_interior(
         for sy in (-ct_d * 0.42, ct_d * 0.42):
             qf.add_cylinder(bm_ct, (sx, sy, 0.008), (sx, sy, ct_h - 0.036), 0.017, segs=hsegs, mat_idx=0)
             qf.add_cylinder(bm_ct, (sx, sy, 0.000), (sx, sy, 0.020), 0.026, segs=hsegs, mat_idx=3)
-            qf.add_revolved_ring(bm_ct, (sx, sy, 0.125), 0.014, 0.028, 0.038, segs=tsegs, bevel=0.004, mat_idx=0)
+            qf.add_revolved_ring(bm_ct, (sx, sy, 0.125), 0.014, 0.028, 0.038, segs=tsegs, bevel=0.004, bevel_segments=bsegs, mat_idx=0)
     qf.add_cylinder(bm_ct, (-ct_w * 0.44, -ct_d * 0.42, 0.115), (ct_w * 0.44, -ct_d * 0.42, 0.115), 0.012, segs=tsegs, mat_idx=0)
     qf.add_cylinder(bm_ct, (-ct_w * 0.44, ct_d * 0.42, 0.115), (ct_w * 0.44, ct_d * 0.42, 0.115), 0.012, segs=tsegs, mat_idx=0)
     qf.add_cylinder(bm_ct, (-ct_w * 0.44, -ct_d * 0.42, 0.134), (-ct_w * 0.44, ct_d * 0.42, 0.134), 0.012, segs=tsegs, mat_idx=0)
@@ -1056,8 +1069,8 @@ def build_showroom_interior(
     ]
     for px, py, yaw, dmesh, dname in ped_specs:
         is_brake = "Brake" in dname
-        # Multi-tiered revolved Art Deco stepped pedestal profile (`36`-seg!) + 20 vertical brass flutes w/ collars!
-        psegs = max(36, hsegs)
+        # Multi-tiered revolved Art Deco stepped pedestal profile (tier-calibrated!) + 20 vertical brass flutes w/ collars!
+        psegs = hsegs
         ped_prof = [
             (0.0, 0.000), (0.435, 0.000), (0.435, 0.048), (0.420, 0.064),
             (0.390, 0.068), (0.372, 0.100), (0.372, 0.118), (0.360, 0.124),
@@ -1069,16 +1082,16 @@ def build_showroom_interior(
             fa = fi * math.tau / 20.0
             fx_p, fy_p = px + 0.358 * math.cos(fa), py + 0.358 * math.sin(fa)
             qf.add_cylinder(bm_ped, (fx_p, fy_p, zf + 0.130), (fx_p, fy_p, zf + 0.820), 0.014, segs=tsegs, mat_idx=1)
-            qf.add_revolved_ring(bm_ped, (fx_p, fy_p, zf + 0.145), 0.006, 0.020, 0.018, segs=tsegs, bevel=0.003, mat_idx=1)
-            qf.add_revolved_ring(bm_ped, (fx_p, fy_p, zf + 0.805), 0.006, 0.020, 0.018, segs=tsegs, bevel=0.003, mat_idx=1)
-        qf.add_torus_ring(bm_ped_neon, (px, py, zf + 0.840), 0.372, 0.012, major_segs=psegs, minor_segs=12, mat_idx=0)
+            qf.add_revolved_ring(bm_ped, (fx_p, fy_p, zf + 0.145), 0.006, 0.020, 0.018, segs=tsegs, bevel=0.003, bevel_segments=bsegs, mat_idx=1)
+            qf.add_revolved_ring(bm_ped, (fx_p, fy_p, zf + 0.805), 0.006, 0.020, 0.018, segs=tsegs, bevel=0.003, bevel_segments=bsegs, mat_idx=1)
+        qf.add_torus_ring(bm_ped_neon, (px, py, zf + 0.840), 0.372, 0.012, major_segs=psegs, minor_segs=msegs, mat_idx=0)
         cap_prof = [
             (0.0, 0.854), (0.386, 0.854), (0.396, 0.868), (0.396, 0.896),
             (0.382, 0.908), (0.060, 0.908), (0.0, 0.908),
         ]
         qf.add_revolved_profile(bm_ped, cap_prof, segs=psegs, center=(px, py, zf), mat_idx=0, cap_poles=False)
         # Machined billet mounting collar & angled spindle
-        qf.add_revolved_ring(bm_ped, (px, py, zf + 0.918), 0.016, 0.082, 0.028, segs=psegs, bevel=0.005, mat_idx=1)
+        qf.add_revolved_ring(bm_ped, (px, py, zf + 0.918), 0.016, 0.082, 0.028, segs=psegs, bevel=0.005, bevel_segments=bsegs, mat_idx=1)
         qf.add_cylinder(bm_ped, (px, py, zf + 0.900), (px, py, zf + (1.160 if is_brake else 1.230)), 0.038 if is_brake else 0.044, segs=psegs, mat_idx=1)
         z_item = zf + 1.24 if "Wheel" in dname else zf + 1.18
         ob_dw = qf.spawn_instance(
@@ -1124,12 +1137,12 @@ def build_showroom_interior(
         p_wall = Vector(ctr) + Vector((0.0, 0.0, fh * 0.5 + 0.11)) - n_vec * 0.025
         p_mid = p_wall + n_vec * 0.145 + Vector((0.0, 0.0, 0.07))
         p_hood = p_wall + n_vec * 0.245 + Vector((0.0, 0.0, 0.01))
-        qf.add_cylinder(bm_art, p_wall, p_wall + n_vec * 0.030, 0.042, segs=20, mat_idx=1)
-        qf.add_spline_tube(bm_art, [p_wall + n_vec * 0.012, p_mid, p_hood], 0.009, segs=16, mat_idx=1, substeps=3)
+        qf.add_cylinder(bm_art, p_wall, p_wall + n_vec * 0.030, 0.042, segs=hsegs, mat_idx=1)
+        qf.add_spline_tube(bm_art, [p_wall + n_vec * 0.012, p_mid, p_hood], 0.009, segs=tsegs, mat_idx=1, substeps=substeps)
         t_vec = Vector((1.0, 0.0, 0.0)) if axis == "+Y" else Vector((0.0, 1.0, 0.0))
-        qf.add_cylinder(bm_art, p_hood - t_vec * 0.28, p_hood + t_vec * 0.28, 0.022, segs=20, mat_idx=1)
+        qf.add_cylinder(bm_art, p_hood - t_vec * 0.28, p_hood + t_vec * 0.28, 0.022, segs=hsegs, mat_idx=1)
         b_ctr = p_hood + Vector((0.0, 0.0, -0.020))
-        qf.add_cylinder(bm_pic_bulbs, b_ctr - t_vec * 0.25, b_ctr + t_vec * 0.25, 0.009, segs=16, mat_idx=0)
+        qf.add_cylinder(bm_pic_bulbs, b_ctr - t_vec * 0.25, b_ctr + t_vec * 0.25, 0.009, segs=tsegs, mat_idx=0)
 
     mb_ctr = (4.80, sc.SH_Y0 + 0.015, zf + 2.05)
     qf.add_mitered_frame(bm_art, mb_ctr, 1.02, 1.48, bar_w=0.052, bar_d=0.046, facing_axis="+Y", mat_idx=1, front_inset=0.006, step_depth=0.008)

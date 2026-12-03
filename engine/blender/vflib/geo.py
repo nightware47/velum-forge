@@ -104,10 +104,10 @@ def obj_from_bmesh(name, bm, col, mats=None, smooth=True, sharp_angle=35.0, pare
 # ---------------------------------------------------------------------------
 # Modifiers
 # ---------------------------------------------------------------------------
-def add_bevel(ob, width, segments=2, angle=30.0, profile=0.5, clamp=True, harden=False):
+def add_bevel(ob, width, segments=None, angle=30.0, profile=0.5, clamp=True, harden=False):
     m = ob.modifiers.new("Bevel", "BEVEL")
     m.width = width
-    m.segments = segments
+    m.segments = max(1, int(segments)) if segments is not None else detail.get_active_tier().resolve_segs("bevel")
     m.limit_method = "ANGLE"
     m.angle_limit = math.radians(angle)
     m.profile = profile
@@ -149,7 +149,7 @@ def add_mirror(ob, x=True, y=False, z=False, merge=1e-4, clip=True):
     return m
 
 
-def finish_hard_surface(ob, bevel=0.004, segments=2, angle=30.0):
+def finish_hard_surface(ob, bevel=0.004, segments=None, angle=30.0):
     """The standard game-ready look: small angle bevel + weighted normals."""
     if bevel:
         add_bevel(ob, bevel, segments, angle)
@@ -353,7 +353,7 @@ def _place(ob, location, rotation):
     return ob
 
 
-def box(name, size, col, mats=None, location=(0, 0, 0), rotation=(0, 0, 0), bevel=0.0, segments=3,
+def box(name, size, col, mats=None, location=(0, 0, 0), rotation=(0, 0, 0), bevel=0.0, segments=None,
         parent=None, weighted=True, bevel_angle=30.0):
     bm = bmesh.new()
     bmesh.ops.create_cube(bm, size=1.0)
@@ -368,8 +368,10 @@ def box(name, size, col, mats=None, location=(0, 0, 0), rotation=(0, 0, 0), beve
     return ob
 
 
-def cylinder(name, radius, depth, col, mats=None, location=(0, 0, 0), rotation=(0, 0, 0), seg=24,
-             radius2=None, cap=True, bevel=0.0, segments=2, parent=None):
+def cylinder(name, radius, depth, col, mats=None, location=(0, 0, 0), rotation=(0, 0, 0), seg=None,
+             radius2=None, cap=True, bevel=0.0, segments=None, parent=None):
+    tier = detail.get_active_tier()
+    seg = max(3, int(seg)) if seg is not None else tier.resolve_segs("hero")
     bm = bmesh.new()
     bmesh.ops.create_cone(bm, cap_ends=cap, cap_tris=False, segments=seg, radius1=radius,
                           radius2=radius if radius2 is None else radius2, depth=depth)
@@ -381,7 +383,10 @@ def cylinder(name, radius, depth, col, mats=None, location=(0, 0, 0), rotation=(
     return ob
 
 
-def sphere(name, radius, col, mats=None, location=(0, 0, 0), scale=(1, 1, 1), seg=24, rings=12, parent=None):
+def sphere(name, radius, col, mats=None, location=(0, 0, 0), scale=(1, 1, 1), seg=None, rings=None, parent=None):
+    tier = detail.get_active_tier()
+    seg = max(6, int(seg)) if seg is not None else tier.resolve_segs("hero")
+    rings = max(4, int(rings)) if rings is not None else tier.resolve_segs("rings")
     bm = bmesh.new()
     bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=rings, radius=radius)
     for v in bm.verts:
@@ -391,7 +396,10 @@ def sphere(name, radius, col, mats=None, location=(0, 0, 0), scale=(1, 1, 1), se
     return ob
 
 
-def torus(name, major, minor, col, mats=None, center=(0, 0, 0), axis=(0, 0, 1), seg=48, rseg=12, parent=None):
+def torus(name, major, minor, col, mats=None, center=(0, 0, 0), axis=(0, 0, 1), seg=None, rseg=None, parent=None):
+    tier = detail.get_active_tier()
+    seg = max(6, int(seg)) if seg is not None else tier.resolve_segs("hero")
+    rseg = max(4, int(rseg)) if rseg is not None else tier.resolve_segs("minor")
     m = core.axis_matrix(center, axis)
     path = [m @ Vector((major * math.cos(2 * math.pi * k / seg), major * math.sin(2 * math.pi * k / seg), 0))
             for k in range(seg)]

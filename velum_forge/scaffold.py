@@ -155,7 +155,7 @@ def build_all(
 ) -> tuple[bpy.types.Collection, list[bpy.types.Object]]:
     if clear_scene:
         clear_scene_and_setup_units()
-    tier = detail.resolve_detail_tier(DETAIL_TIER)
+    tier = detail.set_active_tier(DETAIL_TIER)
     z_sw = 0.152 if include_roads else 0.000
     z_floor_int = z_sw + 0.025
     z_ceiling_int = z_sw + 3.600
@@ -290,9 +290,9 @@ def build_all(
             bm_bot,
             [(0.0, z_sw + 0.004), (0.18, z_sw + 0.004), (0.215, z_sw), (0.22, z_sw + 0.004),
              (0.28, z_sw + 0.46), (0.25, z_sw + 0.46), (0.21, z_sw + 0.40), (0.0, z_sw + 0.40)],
-            segs=24, center=(px, py, 0.0), mat_idx=0, cap_poles=False,
+            segs=tier.hero_segs, center=(px, py, 0.0), mat_idx=0, cap_poles=False,
         )
-        quadflow.add_cylinder(bm_bot, (px, py, z_sw + 0.38), (px, py, z_sw + 0.68), 0.024, 0.012, segs=10, mat_idx=0)
+        quadflow.add_cylinder(bm_bot, (px, py, z_sw + 0.38), (px, py, z_sw + 0.68), 0.024, 0.012, segs=tier.resolve_segs("minor"), mat_idx=0)
         for k in range(6):
             ang = (2.0 * math.pi * k) / 6.0
             lz = z_sw + 0.44 + 0.032 * k

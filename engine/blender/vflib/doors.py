@@ -129,7 +129,7 @@ def build_hinged_door_assembly(
     double: bool = False,
     swing_dir: int = 1,
     mats: Any = None,
-    detail_tier: str | dict[str, Any] = "standard",
+    detail_tier: str | dict[str, Any] | None = None,
     animate: bool = True,
     open_angle_deg: float = 90.0,
     hinge_side: str = "left",
@@ -149,9 +149,9 @@ def build_hinged_door_assembly(
     if not isinstance(opening, arch.OpeningRecord):
         raise TypeError("build_hinged_door_assembly requires a real OpeningRecord from WallShellBuilder.")
 
-    tier = detail.resolve_detail_tier(detail_tier)
-    hw_segs = max(6, int(tier.tube_segs))
-    b_segs = max(1, int(tier.bevel_segs))
+    tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    hw_segs = tier.resolve_segs("minor")
+    b_segs = tier.resolve_segs("bevel")
     m_frame, m_leaf, m_glass, m_hw = _resolve_door_mats(mats)
     style_low = str(style).strip().lower()
     outswing = int(swing_dir) >= 0
@@ -744,7 +744,7 @@ def build_sectional_bay_door(
     r_elbow: float = 0.42,
     open_fraction: float = 0.0,
     mats: Any = None,
-    detail_tier: str | dict[str, Any] = "standard",
+    detail_tier: str | dict[str, Any] | None = None,
     animate: bool = True,
     glazed_from_panel: int = 1,
     window_cols: int = 4,
@@ -764,10 +764,10 @@ def build_sectional_bay_door(
     if not isinstance(opening, arch.OpeningRecord):
         raise TypeError("build_sectional_bay_door requires a real OpeningRecord from WallShellBuilder.")
 
-    tier = detail.resolve_detail_tier(detail_tier)
-    arc_segs = max(6, int(tier.arch_fillet_segs))
-    cyl_segs = max(6, int(tier.tube_segs))
-    b_segs = max(1, int(tier.bevel_segs))
+    tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    arc_segs = tier.resolve_segs("fillet")
+    cyl_segs = tier.resolve_segs("minor")
+    b_segs = tier.resolve_segs("bevel")
     m_frame, m_track, m_glass, m_rubber = _resolve_door_mats(mats)
     if isinstance(mats, dict):
         m_track = mats.get("track", mats.get("steel", m_frame))
@@ -826,21 +826,21 @@ def build_sectional_bay_door(
                     tx - 0.026, tx + 0.026,
                     0.014, track_inset + 0.012,
                     zb - 0.04, zb + 0.04,
-                    mat_idx=0, bevel=0.002,
+                    mat_idx=0, bevel=0.002, bevel_segments=b_segs,
                 )
         # Overhead horizontal track hanger drop-struts: narrower in X (±0.014), embed cleanly into track body!
         for yh in (-track.r_elbow - 0.6, 0.5 * (-track.r_elbow + y_end), y_end + 0.12):
             quadflow.add_box_bounds(
                 bm_tr, tx - 0.014, tx + 0.014, yh - 0.014, yh + 0.014,
                 track.z_overhead_local + 0.002, z_op + 0.14,
-                mat_idx=0, bevel=0.002,
+                mat_idx=0, bevel=0.002, bevel_segments=b_segs,
             )
 
     # Rear steel overhead stabilizer crossbar tying left/right track hangers directly to opener mount (ZERO floating opener!)
     y_tie = y_end + 0.12
     quadflow.add_box_bounds(
         bm_tr, -(hw + 0.056), hw + 0.056, y_tie - 0.018, y_tie + 0.018,
-        z_op + 0.075, z_op + 0.115, mat_idx=0, bevel=0.002,
+        z_op + 0.075, z_op + 0.115, mat_idx=0, bevel=0.002, bevel_segments=b_segs,
     )
     # Torsion spring shaft + twin cable drums + dual helical spring cylinders strictly ABOVE overhead door sweep!
     y_torsion = track_inset - 0.045
@@ -853,7 +853,7 @@ def build_sectional_bay_door(
         # End-bearing wall plate tying shaft into interior header wall
         quadflow.add_box_bounds(
             bm_tr, dx - 0.045, dx + 0.045, y_torsion - 0.028, track_inset + 0.012,
-            z_torsion - 0.065, z_torsion + 0.065, mat_idx=0, bevel=0.003,
+            z_torsion - 0.065, z_torsion + 0.065, mat_idx=0, bevel=0.003, bevel_segments=b_segs,
         )
         quadflow.add_cylinder(
             bm_tr, (dx - 0.035, y_torsion, z_torsion), (dx + 0.035, y_torsion, z_torsion),
@@ -866,23 +866,23 @@ def build_sectional_bay_door(
         )
     # Center bearing plate (embeds 12 mm into interior header wall -> zero WallShell back-to-back!)
     quadflow.add_box_bounds(
-        bm_tr, -0.055, 0.055, y_torsion - 0.035, track_inset + 0.012, z_torsion - 0.070, z_torsion + 0.070, mat_idx=0, bevel=0.003
+        bm_tr, -0.055, 0.055, y_torsion - 0.035, track_inset + 0.012, z_torsion - 0.070, z_torsion + 0.070, mat_idx=0, bevel=0.003, bevel_segments=b_segs
     )
     # Center overhead trolley rail (ends 8 mm inside header clevis bracket -> ZERO coplanar back face!)
     quadflow.add_box_bounds(
-        bm_tr, -0.028, 0.028, y_op_end, track_inset + 0.004, z_op - 0.022, z_op + 0.022, mat_idx=0, bevel=0.002
+        bm_tr, -0.028, 0.028, y_op_end, track_inset + 0.004, z_op - 0.022, z_op + 0.022, mat_idx=0, bevel=0.002, bevel_segments=b_segs
     )
     # Header clevis mounting bracket anchoring trolley rail to interior wall
     quadflow.add_box_bounds(
-        bm_tr, -0.058, 0.058, track_inset - 0.045, track_inset + 0.012, z_op - 0.055, z_op + 0.055, mat_idx=0, bevel=0.003
+        bm_tr, -0.058, 0.058, track_inset - 0.045, track_inset + 0.012, z_op - 0.055, z_op + 0.055, mat_idx=0, bevel=0.003, bevel_segments=b_segs
     )
     # Vertical hanger strap tying stabilizer crossbar to trolley rail
     quadflow.add_box_bounds(
-        bm_tr, -0.036, 0.036, y_tie - 0.012, y_tie + 0.012, z_op + 0.010, z_op + 0.095, mat_idx=0, bevel=0.002
+        bm_tr, -0.036, 0.036, y_tie - 0.012, y_tie + 0.012, z_op + 0.010, z_op + 0.095, mat_idx=0, bevel=0.002, bevel_segments=b_segs
     )
     # Motorized opener powerhead (embeds rail cleanly inside housing)
     quadflow.add_box_bounds(
-        bm_tr, -0.155, 0.155, y_op_end - 0.34, y_op_end + 0.06, z_op - 0.095, z_op + 0.095, mat_idx=0, bevel=0.012
+        bm_tr, -0.155, 0.155, y_op_end - 0.34, y_op_end + 0.06, z_op - 0.095, z_op + 0.095, mat_idx=0, bevel=0.012, bevel_segments=b_segs
     )
 
     bmesh.ops.transform(bm_tr, matrix=xf_track, verts=list(bm_tr.verts))
@@ -1056,11 +1056,11 @@ def build_sectional_bay_door(
                 z_b1 = max(z_roller + 0.009, z_br_mid + 0.018)
                 quadflow.add_box_bounds(
                     bm_pf, bx_lo, bx_hi, y_f0 - 0.018, y_f0 + 0.007, z_b0, z_b1,
-                    mat_idx=0, bevel=0.002,
+                    mat_idx=0, bevel=0.002, bevel_segments=b_segs,
                 )
                 quadflow.add_cylinder(
                     bm_pf, (sx * (hw - 0.050), 0.0, z_roller), (sx * (hw + 0.036), 0.0, z_roller),
-                    0.006, 0.006, segs=max(8, cyl_segs // 2), mat_idx=0,
+                    0.006, 0.006, segs=min(cyl_segs, max(6, cyl_segs // 2)), mat_idx=0,
                 )
                 quadflow.add_cylinder(
                     bm_pf, (sx * (hw + 0.026), 0.0, z_roller), (sx * (hw + 0.046), 0.0, z_roller),

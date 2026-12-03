@@ -254,12 +254,12 @@ def build_agent_handoff_prompt(
         budget_rule = (
             "**[HIGH-POLY UNCAPPED MODE: ON — NO 300k / 20k TRI CAP]**\n"
             "   - Use `--profile game --high-poly --max-tris 0` (unlimited BVH & geometry budget — ignore any 300k scene limit or 20k per-part limit). Keep repeating props as linked `Mesh` instances (`vf_asset_set`, `vf_instanced = True`) and split any merged multi-prop object strictly for clean 2K PBR UV texel density — NEVER decimate or slash radial segments to chase a tri limit.\n"
-            "   - **Photorealistic ArchViz Geometry Floors (Universal Architectural Standard):**\n"
-            "     - Hero furniture, tabletops, cushions, barstools, rings & globes: `24–32` radial segments (`3–4` bevels); curved bentwood tubes & splayed legs: `12–16` segs + Centripetal Catmull-Rom smoothing (`vflib.quadflow.add_spline_tube(..., substeps=3)`).\n"
-            "     - Tableware, wine glasses, cups, bottles & brass sconces: `16–24` radial segments (`>= 80%` `Alt+J` quad recovery).\n"
-            "     - Architectural trim, window frames/sills, columns & copings: continuous welded `vflib.arch` profiles + micro-beveled edges and smooth `20–24`-seg curved arches & Art Deco quatrefoil breeze blocks (`vflib.arch.add_breeze_block_screen(..., style=\"quatrefoil\")`).\n"
+            f"   - **Tier-Calibrated Geometry Floors (Active Tier `{resolved_tier}` — {tier_meta['label']}):**\n"
+            f"     - Hero furniture, tabletops, cushions, barstools, rings & globes: `{tier_meta['hero_segs']}` radial segments (`{tier_meta['bevel_segs']}` bevel segments); curved bentwood tubes & splayed legs: `{min(int(tier_meta['hero_segs']), max(int(tier_meta['min_n_eff']), int(tier_meta['tube_segs'])))}` segs + Centripetal Catmull-Rom smoothing (`vflib.quadflow.add_spline_tube(..., substeps={tier_meta['substeps']})`). NEVER hardcode higher radial loop counts (`24`/`32`/`36`) when a lower Detail Tier is active!\n"
+            f"     - Tableware, wine glasses, cups, bottles & brass sconces: `<= {tier_meta['hero_segs']}` radial segments (`>= 80%` `Alt+J` quad recovery).\n"
+            f"     - Architectural trim, window frames/sills, columns & copings: continuous welded `vflib.arch` profiles + micro-beveled edges (`{tier_meta['bevel_segs']}` bevel segments) and smooth `{tier_meta['arch_fillet_segs']}`-seg curved arches & Art Deco quatrefoil breeze blocks (`vflib.arch.add_breeze_block_screen(..., style=\"quatrefoil\")`).\n"
             f"{bot_hp_line}"
-            "     - Critic Rule: faceted low-segment cylinders (`<= 10` segs on hero props) or un-beveled boxy trim are `[MAJOR]` defects that block `10.0 / 10`."
+            f"     - Critic Rule: faceted low-segment cylinders (`< {tier_meta['min_n_eff']}` segs on hero props), over-segmented hardcoded loops (`> {tier_meta['hero_segs']}` segs), or un-beveled boxy trim are `[MAJOR]` defects that block `10.0 / 10`."
         )
     else:
         datum_txt = (
@@ -748,7 +748,7 @@ def build_all(
 ):
     if clear_scene:
         clear_scene_and_setup_units()
-    tier = detail.resolve_detail_tier(DETAIL_TIER)
+    tier = detail.set_active_tier(DETAIL_TIER)
     z_sw = 0.152 if include_roads else 0.000
     z_floor_int = z_sw + 0.025
     z_ceiling_int = z_sw + H_EXT * 0.62
@@ -936,8 +936,8 @@ def build_all(
         bm_bot = bmesh.new()
         for px in (-0.43 * W_EXT, 0.43 * W_EXT):
             py = 0.15 * D_EXT
-            quadflow.add_revolved_profile(bm_bot, [(0.0, z_sw + 0.004), (0.18, z_sw + 0.004), (0.215, z_sw), (0.22, z_sw + 0.004), (0.28, z_sw + 0.48), (0.25, z_sw + 0.48), (0.21, z_sw + 0.42), (0.0, z_sw + 0.42)], segs=24, center=(px, py, 0.0), mat_idx=0)
-            quadflow.add_cylinder(bm_bot, (px, py, z_sw + 0.40), (px, py, z_sw + 0.72), 0.025, 0.012, segs=10, mat_idx=0)
+            quadflow.add_revolved_profile(bm_bot, [(0.0, z_sw + 0.004), (0.18, z_sw + 0.004), (0.215, z_sw), (0.22, z_sw + 0.004), (0.28, z_sw + 0.48), (0.25, z_sw + 0.48), (0.21, z_sw + 0.42), (0.0, z_sw + 0.42)], segs=tier.hero_segs, center=(px, py, 0.0), mat_idx=0)
+            quadflow.add_cylinder(bm_bot, (px, py, z_sw + 0.40), (px, py, z_sw + 0.72), 0.025, 0.012, segs=tier.resolve_segs("minor"), mat_idx=0)
             for k in range(7):
                 ang = (2.0 * math.pi * k) / 7.0
                 lz = z_sw + 0.45 + 0.024 * k

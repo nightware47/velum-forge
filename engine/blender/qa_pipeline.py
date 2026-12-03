@@ -1570,6 +1570,28 @@ def _render_arch_audit_tiles(
 
 
 def run_pipeline(args: argparse.Namespace) -> dict:
+    # Seed active detail tier BEFORE importing/executing any builder script so vflib primitives match CLI --detail-tier
+    pre_spec = _load_asset_spec(args)
+    raw_pre_tier = str(getattr(args, "detail_tier", "auto") or "auto").strip().lower()
+    if raw_pre_tier in ("low", "standard", "high", "ultra", "off"):
+        os.environ["VELUM_DETAIL_TIER"] = raw_pre_tier
+        try:
+            from vflib import detail as _vf_detail
+
+            _vf_detail.set_active_tier(raw_pre_tier)
+        except Exception:
+            pass
+    elif pre_spec.get("detail_tier"):
+        spec_t = str(pre_spec["detail_tier"]).strip().lower()
+        if spec_t in ("low", "standard", "high", "ultra", "off"):
+            os.environ.setdefault("VELUM_DETAIL_TIER", spec_t)
+            try:
+                from vflib import detail as _vf_detail
+
+                _vf_detail.set_active_tier(spec_t)
+            except Exception:
+                pass
+
     if args.input:
         _import_asset(os.path.abspath(args.input))
 

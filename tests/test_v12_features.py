@@ -451,11 +451,11 @@ class TestVelumForgeMergedFeatures(unittest.TestCase):
             self.assertNotIn("[HIGH-POLY UNCAPPED MODE: ON", brief_def)
             self.assertIn("--max-tris 300000", brief_def)
 
-            # Explicit prompt override high_poly=True activates uncapped block without changing spec
+            # Explicit prompt override high_poly=True activates uncapped block while honoring active standard tier (16 segs / 2 bevels)
             brief_ovr = generator.build_agent_handoff_prompt(ad_def, high_poly=True)
             self.assertIn("[HIGH-POLY UNCAPPED MODE: ON", brief_ovr)
             self.assertIn("--high-poly --max-tris 0", brief_ovr)
-            self.assertIn("24–32", brief_ovr)
+            self.assertIn("`16` radial segments (`2` bevel segments)", brief_ovr)
 
             # Opt-in ON persisted in asset_spec.json
             ad_hp = Path(td) / "bistro_high_poly"
@@ -1709,6 +1709,84 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
                 self.assertIn("core.scale_scene_uniform(core.ARCH_SCALE)", src_txt, msg=f"{lbl} must apply 4x scale before .blend save")
             for lbl, src_txt in (("scaffold_fish", sc_f), ("gen_fish", gen_f)):
                 self.assertNotIn("scale_scene_uniform(core.ARCH_SCALE)", src_txt, msg=f"{lbl} must NOT apply 4x architecture scaling")
+
+    def test_universal_detail_tier_segment_and_bevel_enforcement(self) -> None:
+        """Verify active Detail Tier context, tier-bounded vflib defaults, zero upward seg clamps, and max_ring_segs QA gate."""
+        detail_py = REPO_ROOT / "engine" / "blender" / "vflib" / "detail.py"
+        spec_mod = importlib.util.spec_from_file_location("_vf_detail_tier_ctx_test", str(detail_py))
+        assert spec_mod is not None and spec_mod.loader is not None
+        vf_detail = importlib.util.module_from_spec(spec_mod)
+        spec_mod.loader.exec_module(vf_detail)
+
+        expected = {
+            "low": (8, 6, 6, 1),
+            "standard": (16, 12, 8, 2),
+            "high": (24, 16, 12, 3),
+            "ultra": (32, 24, 16, 4),
+        }
+        try:
+            for tname, (h_exp, t_exp, m_exp, b_exp) in expected.items():
+                spec = vf_detail.set_active_tier(tname)
+                self.assertEqual(vf_detail.get_active_tier().name, tname)
+                self.assertEqual(spec.resolve_segs("hero"), h_exp)
+                self.assertEqual(spec.resolve_segs("tube"), t_exp)
+                self.assertEqual(spec.resolve_segs("minor"), m_exp)
+                self.assertEqual(spec.resolve_segs("bevel"), b_exp)
+                self.assertLessEqual(spec.resolve_segs("tube"), spec.resolve_segs("hero"))
+                self.assertLessEqual(spec.resolve_segs("minor"), spec.resolve_segs("tube"))
+        finally:
+            vf_detail.reset_active_tier()
+
+        # vflib/quadflow.py primitives must default to None (active tier) rather than hardcoded 24/32/36,
+        # add_parisian_bistro_chair must NOT inflate s_major by 1.25x, and add_revolved_ring must honor bevel_segments.
+        qf_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "quadflow.py").read_text(encoding="utf-8")
+        for sym in (
+            "def add_box(bm, center, size, mat_idx=0, rot_euler=None, *, bevel=0.0, bevel_segments=None):",
+            "def add_cylinder(bm, p0, p1, r0, r1=None, segs=None,",
+            "def add_torus_ring(bm, center, major_r, minor_r, major_segs=None, minor_segs=None,",
+            "def add_revolved_profile(bm, profile_rz, segs=None,",
+            "def add_quad_sphere(bm, center, radius=0.5, segs=None, rings=None,",
+            "bevel_segments=None,",
+            "s_major = s_hero",
+        ):
+            self.assertIn(sym, qf_src, msg=f"vflib/quadflow.py missing tier-bound default {sym!r}")
+        self.assertNotIn("s_hero * 1.25", qf_src, msg="add_parisian_bistro_chair must not inflate hero_segs by 1.25x")
+
+        # integrity.py & qa_check.py enforce closed-360-deg circular loop upper bound `max_ring_segs`
+        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        self.assertIn("max_ring_segs", integ_src)
+        self.assertIn("over-segmented closed circular loop", integ_src)
+        qa_chk_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
+        self.assertIn('"max_ring_segs"', qa_chk_src)
+
+        # Auto Bay builders must NEVER hardcode upward segment clamps (max(24/28/32/36, ...)) or bsegs = 6
+        for rel in (
+            "examples/auto_bay_customs_miami/build_shop_and_showroom.py",
+            "examples/auto_bay_customs_miami/build_street_and_nature.py",
+            "examples/auto_bay_customs_miami/build_architecture.py",
+        ):
+            bsrc = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            for forbidden in ("max(24,", "max(28,", "max(32,", "max(36,", "bsegs = 6 if"):
+                self.assertNotIn(forbidden, bsrc, msg=f"{rel} must not contain upward clamp {forbidden!r}")
+
+        # scaffold.py & generator.py templates bind active tier via detail.set_active_tier(DETAIL_TIER)
+        with tempfile.TemporaryDirectory() as td:
+            sc_b = Path(scaffold.scaffold_asset("building", "tier_scaf", td, detail_tier="standard")["build_script"]).read_text(encoding="utf-8")
+            gen_b = Path(
+                generator.generate_parametric_scripts(
+                    Path(td) / "tier_gen",
+                    slug="tier_gen",
+                    title="Tier Gen",
+                    kind="building",
+                    prompt="Modern shop",
+                    length_m=14.0,
+                    references=[],
+                    detail_tier="standard",
+                )["build_script"]
+            ).read_text(encoding="utf-8")
+            for lbl, bsrc in (("scaffold", sc_b), ("generator", gen_b)):
+                self.assertIn("detail.set_active_tier(DETAIL_TIER)", bsrc, msg=f"{lbl} must set active tier")
+                self.assertNotIn("segs=24", bsrc, msg=f"{lbl} must not hardcode segs=24")
 
 
 if __name__ == "__main__":

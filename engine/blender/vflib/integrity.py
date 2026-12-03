@@ -8,6 +8,7 @@ import math
 
 import bmesh
 import bpy
+from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from . import core
@@ -5982,6 +5983,7 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
             "rho_norm": 0.0,
             "r_razor": 0.0,
             "n_eff": None,
+            "max_ring_segs": None,
             "f_ortho_obb": 0.0,
             "islands": 0,
             "intra_mesh_spread": 1.0,
@@ -6075,6 +6077,123 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
         med_theta = _weighted_median(curved_thetas, curved_wts)
         if med_theta > 1e-3:
             n_eff = round(360.0 / med_theta, 2)
+
+    # Exact closed 360-deg circular/revolved radial ring segment count (`max_ring_segs`).
+    # Walks logical quad strips across smooth dihedral creases (skipping open 90-deg wall fillets
+    # and flat box bevels) so hardcoded 24/28/32/36-seg cylinders/collars in a lower Detail Tier
+    # are caught cleanly even when they occupy < 8% of total object surface area!
+    max_ring_segs = None
+    ring_cand: dict[int, tuple[float, float, int, int, tuple[int, int]]] = {}
+    for e in bm.edges:
+        if len(e.link_faces) != 2:
+            continue
+        f0, f1 = e.link_faces[0], e.link_faces[1]
+        n0, n1 = f0.normal, f1.normal
+        if n0.length < 1e-8 or n1.length < 1e-8:
+            continue
+        dot = max(-1.0, min(1.0, float(n0.dot(n1))))
+        th = math.degrees(math.acos(dot))
+        elen = float(e.calc_length())
+        if elen < 1e-7 or not (4.5 < th < 65.0):
+            continue
+        a0, a1 = areas[f0.index], areas[f1.index]
+        mn_a, mx_a = min(a0, a1), max(a0, a1)
+        if mn_a > 1e-9 and (mx_a / mn_a) < 2.0:
+            ring_cand[e.index] = (th, elen, f0.index, f1.index, (e.verts[0].index, e.verts[1].index))
+
+    if ring_cand:
+        lf_of: dict[int, int] = {}
+        lf_norm: dict[int, Vector] = {}
+        for fi in range(n_faces):
+            if fi in lf_of:
+                continue
+            grp = [fi]
+            partners = face_coplanar_partner.get(fi)
+            if partners and len(partners) == 1:
+                p_idx = partners[0]
+                if len(face_coplanar_partner.get(p_idx, ())) == 1:
+                    grp.append(p_idx)
+            lid = min(grp)
+            nsum = Vector((float(normals[grp[0], 0]), float(normals[grp[0], 1]), float(normals[grp[0], 2])))
+            for g in grp[1:]:
+                nsum += Vector((float(normals[g, 0]), float(normals[g, 1]), float(normals[g, 2])))
+            if nsum.length > 1e-8:
+                nsum.normalize()
+            for g in grp:
+                lf_of[g] = lid
+            lf_norm[lid] = nsum
+
+        lf_edges: dict[int, list[tuple[int, int, float, float, tuple[int, int]]]] = {}
+        edge_info: dict[int, tuple[int, int, float, float, tuple[int, int]]] = {}
+        for ei, (th, elen, f0_i, f1_i, vpair) in ring_cand.items():
+            l0, l1 = lf_of[f0_i], lf_of[f1_i]
+            if l0 == l1:
+                continue
+            edge_info[ei] = (l0, l1, th, elen, vpair)
+            lf_edges.setdefault(l0, []).append((ei, l1, th, elen, vpair))
+            lf_edges.setdefault(l1, []).append((ei, l0, th, elen, vpair))
+
+        used_ring_edges: set[int] = set()
+        found_rings: list[int] = []
+        for ei, (l0, l1, th0, elen0, vp0) in edge_info.items():
+            if ei in used_ring_edges:
+                continue
+            ax_prev = lf_norm[l0].cross(lf_norm[l1])
+            if ax_prev.length < 1e-6:
+                continue
+            ax_prev.normalize()
+            path_edges = [ei]
+            visited_lf = {l0, l1}
+            cur_lf = l1
+            prev_vp = vp0
+            prev_th = th0
+            prev_len = elen0
+            tot_th = th0
+            closed_ring = False
+            for _step in range(96):
+                best = None
+                best_score = 1e9
+                for nei, nlf, nth, nlen, nvp in lf_edges.get(cur_lf, ()):
+                    if nei == path_edges[-1]:
+                        continue
+                    if nvp[0] in prev_vp or nvp[1] in prev_vp:
+                        continue
+                    if abs(nth - prev_th) > 8.0 or abs(nth - th0) > 14.0:
+                        continue
+                    if max(nlen, prev_len) / max(min(nlen, prev_len), 1e-9) > 1.35:
+                        continue
+                    ax_nxt = lf_norm[cur_lf].cross(lf_norm[nlf])
+                    if ax_nxt.length < 1e-6:
+                        continue
+                    ax_nxt.normalize()
+                    align = float(ax_nxt.dot(ax_prev))
+                    if align < 0.70:
+                        continue
+                    score = abs(nth - prev_th) + (1.0 - align) * 10.0
+                    if score < best_score:
+                        best_score = score
+                        best = (nei, nlf, nth, nlen, nvp, ax_nxt)
+                if best is None:
+                    break
+                nei, nlf, nth, nlen, nvp, ax_nxt = best
+                path_edges.append(nei)
+                tot_th += nth
+                if nlf == l0:
+                    closed_ring = True
+                    break
+                if nlf in visited_lf:
+                    break
+                visited_lf.add(nlf)
+                cur_lf = nlf
+                prev_vp = nvp
+                prev_th = nth
+                prev_len = nlen
+                ax_prev = ax_nxt
+            if closed_ring and 6 <= len(path_edges) <= 96 and 335.0 <= tot_th <= 385.0:
+                found_rings.append(len(path_edges))
+                used_ring_edges.update(path_edges)
+        if found_rings:
+            max_ring_segs = int(max(found_rings))
 
     # Rotation-invariant PCA / Dominant-Normal OBB boxiness f_ortho_obb
     cos_3deg = math.cos(math.radians(3.0))
@@ -6190,6 +6309,7 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
         "rho_norm": round(rho_norm, 2),
         "r_razor": round(r_razor, 4),
         "n_eff": n_eff,
+        "max_ring_segs": max_ring_segs,
         "f_ortho_obb": round(f_ortho_obb, 4),
         "islands": int(n_isl),
         "intra_mesh_spread": round(intra_spread, 2),
@@ -6313,6 +6433,7 @@ def audit_detail_consistency(
         eff_cad_rho_max = float(spec.cad_rho_max)
         eff_cad_max_tris = int(spec.cad_max_tris_per_prop)
         eff_min_n_eff = int(spec.min_n_eff)
+        eff_max_ring_segs = int(spec.hero_segs)
         eff_max_razor = float(spec.max_razor_ratio)
         eff_max_box = float(spec.max_boxiness_ortho)
 
@@ -6320,12 +6441,14 @@ def audit_detail_consistency(
             # Category override supplied as segment count (e.g. `{"hero_prop": 24}`)
             ratio = float(ov) / max(float(spec.hero_segs), 1.0)
             eff_min_n_eff = max(6, int(round(spec.min_n_eff * ratio)))
+            eff_max_ring_segs = max(6, int(round(ov)))
             eff_hero_rho_min = float(spec.hero_rho_min) * (ratio ** 1.15)
         elif isinstance(ov, dict):
             eff_hero_rho_min = float(ov.get("hero_rho_min", eff_hero_rho_min))
             eff_cad_rho_max = float(ov.get("cad_rho_max", eff_cad_rho_max))
             eff_cad_max_tris = int(ov.get("cad_max_tris_per_prop", eff_cad_max_tris))
             eff_min_n_eff = int(ov.get("min_n_eff", eff_min_n_eff))
+            eff_max_ring_segs = int(ov.get("max_ring_segs", ov.get("hero_segs", eff_max_ring_segs)))
             eff_max_razor = float(ov.get("max_razor_ratio", eff_max_razor))
             eff_max_box = float(ov.get("max_boxiness_ortho", eff_max_box))
 
@@ -6401,6 +6524,19 @@ def audit_detail_consistency(
                             f"{ob.name} [arch_shell]: faceted curved wall/corner "
                             f"(N_eff={metrics['n_eff']:.1f} < tier '{spec.name}' min {eff_min_n_eff})"
                         )
+
+            # (c0) Universal closed-360-deg circular loop upper bound (blocks hardcoded 24/28/32/36-seg
+            #      rings in lower Detail Tiers like `low=8` or `standard=16`; B-Rep CAD uses deflection caps)
+            max_ring = metrics.get("max_ring_segs")
+            if cls != "cad_hardware" and max_ring is not None and int(max_ring) > eff_max_ring_segs:
+                ek = ("max_ring_segs", err_key_base)
+                if ek not in reported_proto_errs:
+                    reported_proto_errs.add(ek)
+                    errors.append(
+                        f"{ob.name} [{cls}]: over-segmented closed circular loop "
+                        f"(max_ring_segs={int(max_ring)} > tier '{spec.name}' hero_segs {eff_max_ring_segs} — "
+                        f"remove hardcoded radial segment counts and bind to active Detail Tier)"
+                    )
 
         # (d) Intra-mesh island density mixing (> 15x on prop/furniture/hardware/secondary meshes)
         if cls in ("hero_prop", "furniture", "cad_hardware", "secondary_prop"):

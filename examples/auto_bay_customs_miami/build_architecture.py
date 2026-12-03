@@ -558,11 +558,15 @@ def build_main_shell(
         (ds_x_in, ds_y, z_plinth + plinth_h + 0.16),
         (ds_x_in - 0.18, ds_y, z_plinth + 0.09),
     ]
-    qf.add_spline_tube(bm_tr, ds_pts, 0.044, segs=16, mat_idx=4, fillet_radius=0.11, fillet_arc_segs=5)
+    hsegs = tier.resolve_segs("hero")
+    tsegs = tier.resolve_segs("tube")
+    msegs = tier.resolve_segs("minor")
+    bsegs = tier.resolve_segs("bevel")
+    qf.add_spline_tube(bm_tr, ds_pts, 0.044, segs=hsegs, mat_idx=4, fillet_radius=0.11, fillet_arc_segs=max(3, tier.resolve_segs("fillet") // 2))
     # Cast leader head collector box at roof scupper + wall standoff brackets (narrower Z than collar -> 0 ZF!)
     qf.add_box_bounds(
         bm_tr, ds_x_out - 0.08, ds_x_wall + 0.02, ds_y - 0.11, ds_y + 0.11,
-        sc.Z_ROOF_DECK - 0.22, sc.Z_ROOF_DECK + 0.04, mat_idx=4, bevel=0.008,
+        sc.Z_ROOF_DECK - 0.22, sc.Z_ROOF_DECK + 0.04, mat_idx=4, bevel=0.008, bevel_segments=bsegs,
     )
     for bz_br, x_pipe in (
         (sc.z_abs(5.15), ds_x_out),
@@ -572,13 +576,13 @@ def build_main_shell(
     ):
         qf.add_box_bounds(
             bm_tr, x_pipe + 0.032, ds_x_wall + 0.02, ds_y - 0.020, ds_y + 0.020,
-            bz_br - 0.012, bz_br + 0.012, mat_idx=3, bevel=0.004,
+            bz_br - 0.012, bz_br + 0.012, mat_idx=3, bevel=0.004, bevel_segments=bsegs,
         )
-        qf.add_revolved_ring(bm_tr, (x_pipe, ds_y, bz_br), 0.026, 0.056, 0.036, segs=16, bevel=0.004, mat_idx=3)
+        qf.add_revolved_ring(bm_tr, (x_pipe, ds_y, bz_br), 0.026, 0.056, 0.036, segs=hsegs, bevel=0.004, bevel_segments=bsegs, mat_idx=3)
 
     # Rear Electrical Panels & Offset Conduits (clearing rear belt courses!)
     for ex in (-11.6, -10.8):
-        qf.add_box_bounds(bm_tr, ex - 0.28, ex + 0.28, y0 - 0.20, y0 + 0.02, sc.z_abs(1.35), sc.z_abs(2.25), mat_idx=4, bevel=0.008)
+        qf.add_box_bounds(bm_tr, ex - 0.28, ex + 0.28, y0 - 0.20, y0 + 0.02, sc.z_abs(1.35), sc.z_abs(2.25), mat_idx=4, bevel=0.008, bevel_segments=bsegs)
         c_pts = [
             (ex, y0 - 0.10, sc.z_abs(2.22)),
             (ex, y0 - 0.10, sc.z_abs(2.82)),
@@ -588,7 +592,7 @@ def build_main_shell(
             (ex, y0 - 0.11, sc.z_abs(5.10)),
             (ex, y0 + 0.03, sc.z_abs(5.10)),
         ]
-        qf.add_spline_tube(bm_tr, c_pts, 0.026, segs=12, mat_idx=4, fillet_radius=0.068, fillet_arc_segs=5)
+        qf.add_spline_tube(bm_tr, c_pts, 0.026, segs=tsegs, mat_idx=4, fillet_radius=0.068, fillet_arc_segs=max(3, tier.resolve_segs("fillet") // 2))
 
     # Rear Concrete Stoops & Overhead Rain Hoods flanking BOTH real rear doors (tie-rods cleanly below 3.22 m belt!)
     for dx in (sc.REAR_SHOP_DOOR_X, sc.REAR_SHOWROOM_DOOR_X):
@@ -611,7 +615,7 @@ def build_main_shell(
             qf.add_cylinder(
                 bm_tr, (dx + sx_h, y0 + 0.02, z_rod_wall),
                 (dx + sx_h, y0 - 0.60, z_hood1 - 0.02),
-                0.014, segs=12, mat_idx=4,
+                0.014, segs=tsegs, mat_idx=4,
             )
             qf.add_box(bm_tr, (dx + sx_h, y0 - 0.018, z_rod_wall), (0.06, 0.044, 0.06), mat_idx=3, bevel=0.004)
 
@@ -805,7 +809,7 @@ def build_main_shell(
     for rod_x in (-13.25, -7.80, -2.60, 2.85, 6.20, 8.95):
         p_wall = Vector((rod_x, y1 - 0.02, sc.Z_CANOPY_WALL + 1.05))
         p_can = Vector((rod_x, 4.95, sc.Z_CANOPY_FRONT - 0.02))
-        qf.add_cylinder(bm_c, p_wall, p_can, 0.020, segs=16, mat_idx=2)
+        qf.add_cylinder(bm_c, p_wall, p_can, 0.020, segs=hsegs, mat_idx=2)
         qf.add_box(bm_c, (rod_x, y1 + 0.045, p_wall.z), (0.16, 0.14, 0.22), mat_idx=3, bevel=0.006)
         qf.add_box(bm_c, (rod_x, 4.95, p_can.z + 0.045), (0.12, 0.14, 0.08), mat_idx=3, bevel=0.005)
         # Beveled under-canopy steel wall-gusset bracket at each pier (20 mm below ledger bottom -> 0 ZF!)
@@ -897,18 +901,18 @@ def build_main_shell(
     qf.add_box_bounds(bm_r, -10.50, -7.50, -8.42, -7.98, z_rf + 0.26, z_rf + 0.56, mat_idx=0, bevel=0.008)
     qf.add_box_bounds(bm_r, -6.10, -1.0, -8.42, -7.98, z_rf + 0.26, z_rf + 0.56, mat_idx=0, bevel=0.008)
     for sx, sy in ((-1.2, -8.3), (0.6, -8.3)):
-        qf.add_box_bounds(bm_r, sx - 0.42, sx + 0.42, sy - 0.42, sy + 0.42, z_rf - 0.04, z_rf + 0.24, mat_idx=1, bevel=0.008)
-        qf.add_cylinder(bm_r, (sx, sy, z_rf + 0.22), (sx, sy, z_rf + 1.75), 0.24, segs=24, mat_idx=0)
-        qf.add_torus_ring(bm_r, (sx, sy, z_rf + 0.95), 0.255, 0.018, major_segs=24, minor_segs=10, mat_idx=1)
+        qf.add_box_bounds(bm_r, sx - 0.42, sx + 0.42, sy - 0.42, sy + 0.42, z_rf - 0.04, z_rf + 0.24, mat_idx=1, bevel=0.008, bevel_segments=bsegs)
+        qf.add_cylinder(bm_r, (sx, sy, z_rf + 0.22), (sx, sy, z_rf + 1.75), 0.24, segs=hsegs, mat_idx=0)
+        qf.add_torus_ring(bm_r, (sx, sy, z_rf + 0.95), 0.255, 0.018, major_segs=hsegs, minor_segs=msegs, mat_idx=1)
         for k in range(3):
             a = k * math.tau / 3.0
             qf.add_cylinder(
                 bm_r,
                 (sx + 0.22 * math.cos(a), sy + 0.22 * math.sin(a), z_rf + 1.68),
                 (sx + 0.24 * math.cos(a), sy + 0.24 * math.sin(a), z_rf + 1.99),
-                0.013, segs=10, mat_idx=1,
+                0.013, segs=msegs, mat_idx=1,
             )
-        qf.add_cylinder(bm_r, (sx, sy, z_rf + 1.96), (sx, sy, z_rf + 2.18), 0.36, 0.04, segs=24, mat_idx=0)
+        qf.add_cylinder(bm_r, (sx, sy, z_rf + 1.96), (sx, sy, z_rf + 2.18), 0.36, 0.04, segs=hsegs, mat_idx=0)
 
     ob_roof = sc.clean_finalize_part(
         bm_r, "AutoBay_Rooftop_Ducts", col_arch, mats=roof_mats, smooth=True, sharp_angle=35.0, triangulate=False, asset_set="hero"
@@ -1147,7 +1151,7 @@ def build_interior_architecture(
             xb = xa + dx
             za = sc.Z_TRUSS_BOT + 0.045 if k % 2 == 0 else sc.Z_ROOF_DECK - 0.175
             zb = sc.Z_ROOF_DECK - 0.175 if k % 2 == 0 else sc.Z_TRUSS_BOT + 0.045
-            qf.add_cylinder(bm, (xa, ty, za), (xb, ty, zb), 0.024, segs=10, mat_idx=5)
+            qf.add_cylinder(bm, (xa, ty, za), (xb, ty, zb), 0.024, segs=min(10, tier.resolve_segs("minor")), mat_idx=5)
         for col_x in (sc.WP_X0 + 0.095, sc.WP_X1 - 0.095):
             qf.add_box_bounds(bm, col_x - 0.088, col_x + 0.088, ty - 0.088, ty + 0.088, sc.Z_FLOOR_SHOP - 0.004, sc.Z_TRUSS_BOT + 0.02, mat_idx=5, bevel=0.004)
             qf.add_box_bounds(bm, col_x - 0.14, col_x + 0.14, ty - 0.14, ty + 0.14, sc.Z_FLOOR_SHOP - 0.011, sc.Z_FLOOR_SHOP + 0.03, mat_idx=7)
@@ -1198,8 +1202,19 @@ def build_interior_architecture(
     return [ob, ob_int_win]
 
 
-def build_all_lighting_and_neon(col_light: bpy.types.Collection, m: dict) -> list[bpy.types.Object]:
+def build_all_lighting_and_neon(
+    col_light: bpy.types.Collection,
+    m: dict,
+    *,
+    detail_tier: str | None = None,
+) -> list[bpy.types.Object]:
     """Build EVERY light fixture with separate `sc_role='neon'` bulbs/tubes, flush embedding & ZERO clipping!"""
+    tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+    hsegs = tier.resolve_segs("hero")
+    tsegs = tier.resolve_segs("tube")
+    msegs = tier.resolve_segs("minor")
+    bsegs = tier.resolve_segs("bevel")
+    arc_n = tier.resolve_segs("fillet")
     objs: list[bpy.types.Object] = []
 
     bm_h = bmesh.new()
@@ -1217,51 +1232,51 @@ def build_all_lighting_and_neon(col_light: bpy.types.Collection, m: dict) -> lis
 
     # 1. Exterior Miami Art Deco Neon Tubes (All brackets embedded cleanly INTO masonry walls!)
     for nx, bm_t in ((2.08, bm_nc), (2.42, bm_nr), (4.73, bm_nr), (5.07, bm_nc)):
-        qf.add_cylinder(bm_t, (nx, y1 + 0.365, sc.z_abs(4.90)), (nx, y1 + 0.365, sc.z_abs(7.62)), 0.022, segs=16, mat_idx=0)
+        qf.add_cylinder(bm_t, (nx, y1 + 0.365, sc.z_abs(4.90)), (nx, y1 + 0.365, sc.z_abs(7.62)), 0.022, segs=tsegs, mat_idx=0)
         for bz_l in (5.2, 6.2, 7.2):
-            qf.add_cylinder(bm_h, (nx, y1 + 0.16, sc.z_abs(bz_l)), (nx, y1 + 0.365, sc.z_abs(bz_l)), 0.011, segs=10, mat_idx=0)
+            qf.add_cylinder(bm_h, (nx, y1 + 0.16, sc.z_abs(bz_l)), (nx, y1 + 0.365, sc.z_abs(bz_l)), 0.011, segs=msegs, mat_idx=0)
 
     z_cn = sc.Z_CANOPY_FRONT - 0.11
-    qf.add_cylinder(bm_nc, (-14.08, 5.31, z_cn), (9.16, 5.31, z_cn), 0.018, segs=16, mat_idx=0)
+    qf.add_cylinder(bm_nc, (-14.08, 5.31, z_cn), (9.16, 5.31, z_cn), 0.018, segs=tsegs, mat_idx=0)
     for bx_s in range(-14, 10, 2):
-        qf.add_cylinder(bm_h, (float(bx_s), 5.20, z_cn), (float(bx_s), 5.31, z_cn), 0.009, segs=10, mat_idx=0)
+        qf.add_cylinder(bm_h, (float(bx_s), 5.20, z_cn), (float(bx_s), 5.31, z_cn), 0.009, segs=msegs, mat_idx=0)
 
-    # ONE Continuous Smooth RMF Neon Ribbon per Eyebrow (Front -> 24-seg Curved Corner -> East!)
+    # ONE Continuous Smooth RMF Neon Ribbon per Eyebrow (Front -> Tier-Matched Curved Corner -> East!)
     for ez_leg, proj, bm_t in ((4.85, 0.655, bm_nc), (6.44, 0.475, bm_nr)):
         ez = sc.z_abs(ez_leg)
         ribbon_pts = [(5.48, y1 + proj, ez), (7.30, y1 + proj, ez)]
-        for k in range(25):
-            a = 0.5 * math.pi * (1.0 - k / 24.0)
+        for k in range(arc_n + 1):
+            a = 0.5 * math.pi * (1.0 - k / float(arc_n))
             ribbon_pts.append((rcx + (r_out + proj) * math.cos(a), rcy + (r_out + proj) * math.sin(a), ez))
         ribbon_pts.extend([(x1 + proj, -2.0, ez), (x1 + proj, -5.78, ez)])
-        qf.add_spline_tube(bm_t, ribbon_pts, 0.018, segs=16, mat_idx=0, substeps=1)
+        qf.add_spline_tube(bm_t, ribbon_pts, 0.018, segs=tsegs, mat_idx=0, substeps=1)
         for sx_b in (5.8, 7.2, 8.6):
-            qf.add_cylinder(bm_h, (sx_b, y1 + proj - 0.08, ez), (sx_b, y1 + proj, ez), 0.009, segs=10, mat_idx=0)
+            qf.add_cylinder(bm_h, (sx_b, y1 + proj - 0.08, ez), (sx_b, y1 + proj, ez), 0.009, segs=msegs, mat_idx=0)
         for ang_d in (18.0, 45.0, 72.0):
             aa = math.radians(ang_d)
             qf.add_cylinder(
                 bm_h,
                 (rcx + (r_out + proj - 0.08) * math.cos(aa), rcy + (r_out + proj - 0.08) * math.sin(aa), ez),
                 (rcx + (r_out + proj) * math.cos(aa), rcy + (r_out + proj) * math.sin(aa), ez),
-                0.009, segs=10, mat_idx=0,
+                0.009, segs=msegs, mat_idx=0,
             )
         for sy_b in (-5.0, -2.5, 0.0):
-            qf.add_cylinder(bm_h, (x1 + proj - 0.08, sy_b, ez), (x1 + proj, sy_b, ez), 0.009, segs=10, mat_idx=0)
+            qf.add_cylinder(bm_h, (x1 + proj - 0.08, sy_b, ez), (x1 + proj, sy_b, ez), 0.009, segs=msegs, mat_idx=0)
 
     # Marquee flanking coral neon bars
     for mz_leg in (4.86, 6.38):
         mz = sc.z_abs(mz_leg)
-        qf.add_cylinder(bm_nr, (-12.50, y1 + 0.35, mz), (1.10, y1 + 0.35, mz), 0.018, segs=16, mat_idx=0)
+        qf.add_cylinder(bm_nr, (-12.50, y1 + 0.35, mz), (1.10, y1 + 0.35, mz), 0.018, segs=tsegs, mat_idx=0)
         for bx_m in (-12.0, -8.5, -5.0, -1.5, 0.8):
-            qf.add_cylinder(bm_h, (bx_m, y1 - 0.06, mz), (bx_m, y1 + 0.35, mz), 0.010, segs=10, mat_idx=0)
+            qf.add_cylinder(bm_h, (bx_m, y1 - 0.06, mz), (bx_m, y1 + 0.35, mz), 0.010, segs=msegs, mat_idx=0)
 
     # 2. Flush Canopy Soffit Recessed LED Downlights
     y_dl = 4.45
     t_can = (y_dl - (y1 + 0.04)) / (5.25 - (y1 + 0.04))
     z_soffit = (sc.Z_CANOPY_WALL - 0.22) * (1.0 - t_can) + (sc.Z_CANOPY_FRONT - 0.22) * t_can
     for dlx in (-11.6, -9.2, -6.4, -4.0, -1.2, 1.2, 4.2, 6.2, 8.2):
-        qf.add_revolved_ring(bm_h, (dlx, y_dl, z_soffit - 0.014), 0.056, 0.088, 0.022, segs=24, mat_idx=0)
-        qf.add_cylinder(bm_wb, (dlx, y_dl, z_soffit - 0.017), (dlx, y_dl, z_soffit + 0.004), 0.058, segs=24, mat_idx=0)
+        qf.add_revolved_ring(bm_h, (dlx, y_dl, z_soffit - 0.014), 0.056, 0.088, 0.022, segs=hsegs, bevel_segments=bsegs, mat_idx=0)
+        qf.add_cylinder(bm_wb, (dlx, y_dl, z_soffit - 0.017), (dlx, y_dl, z_soffit + 0.004), 0.058, segs=hsegs, mat_idx=0)
 
     # Exterior Cylinder Up/Down Sconces (front piers + flanking BOTH real rear service doors!)
     sconce_pts = [
@@ -1274,10 +1289,10 @@ def build_all_lighting_and_neon(col_light: bpy.types.Collection, m: dict) -> lis
     ]
     for sx, sy, sz in sconce_pts:
         sign_y = 1.0 if sy > 0 else -1.0
-        qf.add_box(bm_h, (sx, sy - sign_y * 0.055, sz), (0.10, 0.112, 0.22), mat_idx=0, bevel=0.004)
-        qf.add_cylinder(bm_h, (sx, sy, sz - 0.14), (sx, sy, sz + 0.14), 0.052, segs=20, mat_idx=0)
-        qf.add_cylinder(bm_wb, (sx, sy, sz - 0.155), (sx, sy, sz - 0.130), 0.042, segs=20, mat_idx=0)
-        qf.add_cylinder(bm_wb, (sx, sy, sz + 0.130), (sx, sy, sz + 0.155), 0.042, segs=20, mat_idx=0)
+        qf.add_box(bm_h, (sx, sy - sign_y * 0.055, sz), (0.10, 0.112, 0.22), mat_idx=0, bevel=0.004, bevel_segments=bsegs)
+        qf.add_cylinder(bm_h, (sx, sy, sz - 0.14), (sx, sy, sz + 0.14), 0.052, segs=hsegs, mat_idx=0)
+        qf.add_cylinder(bm_wb, (sx, sy, sz - 0.155), (sx, sy, sz - 0.130), 0.042, segs=hsegs, mat_idx=0)
+        qf.add_cylinder(bm_wb, (sx, sy, sz + 0.130), (sx, sy, sz + 0.155), 0.042, segs=hsegs, mat_idx=0)
 
     # 3. Workshop High-Bay Industrial LED Fixtures (Bays 03 & 02) anchored cleanly up into roof deck!
     #    Includes extruded aluminum heat-sink fins so high-bay housings match fixture detail density!
@@ -1285,12 +1300,12 @@ def build_all_lighting_and_neon(col_light: bpy.types.Collection, m: dict) -> lis
     for bx in (sc.BAY_CENTERS[0], sc.BAY_CENTERS[1]):
         for ly in (-7.1, -4.6, -2.1):
             for rx in (-0.65, 0.65):
-                qf.add_cylinder(bm_h, (bx + rx, ly, z_hb + 0.03), (bx + rx, ly, z_deck_anchor), 0.009, segs=12, mat_idx=2)
-            qf.add_box(bm_h, (bx, ly, z_hb + 0.020), (1.58, 0.34, 0.065), mat_idx=0, bevel=0.008, bevel_segments=4)
+                qf.add_cylinder(bm_h, (bx + rx, ly, z_hb + 0.03), (bx + rx, ly, z_deck_anchor), 0.009, segs=msegs, mat_idx=2)
+            qf.add_box(bm_h, (bx, ly, z_hb + 0.020), (1.58, 0.34, 0.065), mat_idx=0, bevel=0.008, bevel_segments=bsegs)
             for fin_i in range(6):
                 fy_off = -0.125 + fin_i * 0.050
-                qf.add_box(bm_h, (bx, ly + fy_off, z_hb + 0.060), (1.48, 0.012, 0.026), mat_idx=2, bevel=0.002, bevel_segments=2)
-            qf.add_box(bm_cb, (bx, ly, z_hb - 0.020), (1.46, 0.26, 0.024), mat_idx=0, bevel=0.003)
+                qf.add_box(bm_h, (bx, ly + fy_off, z_hb + 0.060), (1.48, 0.012, 0.026), mat_idx=2, bevel=0.002, bevel_segments=bsegs)
+            qf.add_box(bm_cb, (bx, ly, z_hb - 0.020), (1.46, 0.26, 0.024), mat_idx=0, bevel=0.003, bevel_segments=bsegs)
 
     # Bay 01 Iconic Hexagonal Detailing LED Light Grid (cleanly above open sectional bay door!)
     z_hex = sc.z_abs(4.86)
@@ -1317,7 +1332,7 @@ def build_all_lighting_and_neon(col_light: bpy.types.Collection, m: dict) -> lis
             if (vx, vy) not in seen_vset:
                 seen_vset.add((vx, vy))
                 seen_verts.append((vx, vy))
-                qf.add_cylinder(bm_h, (vx, vy, z_hex - 0.024), (vx, vy, z_hex + 0.030), 0.028, segs=12, mat_idx=0)
+                qf.add_cylinder(bm_h, (vx, vy, z_hex - 0.024), (vx, vy, z_hex + 0.030), 0.028, segs=tsegs, mat_idx=0)
         for k in range(6):
             p0, p1 = verts_hex[k], verts_hex[(k + 1) % 6]
             key = (min(p0, p1), max(p0, p1))
@@ -1328,8 +1343,8 @@ def build_all_lighting_and_neon(col_light: bpy.types.Collection, m: dict) -> lis
             d_u = (v1 - v0).normalized()
             a0_h, a1_h = v0 + d_u * 0.014, v1 - d_u * 0.014
             a0_b, a1_b = v0 + d_u * 0.024, v1 - d_u * 0.024
-            qf.add_cylinder(bm_h, (a0_h.x, a0_h.y, z_hex + 0.014), (a1_h.x, a1_h.y, z_hex + 0.014), 0.014, segs=10, mat_idx=0)
-            qf.add_cylinder(bm_cb, (a0_b.x, a0_b.y, z_hex - 0.011), (a1_b.x, a1_b.y, z_hex - 0.011), 0.013, segs=12, mat_idx=0)
+            qf.add_cylinder(bm_h, (a0_h.x, a0_h.y, z_hex + 0.014), (a1_h.x, a1_h.y, z_hex + 0.014), 0.014, segs=msegs, mat_idx=0)
+            qf.add_cylinder(bm_cb, (a0_b.x, a0_b.y, z_hex - 0.011), (a1_b.x, a1_b.y, z_hex - 0.011), 0.013, segs=msegs, mat_idx=0)
 
     sorted_v = sorted(seen_verts, key=lambda pt: (round(pt[1], 1), pt[0]))
     anchor_indices = [
@@ -1339,7 +1354,7 @@ def build_all_lighting_and_neon(col_light: bpy.types.Collection, m: dict) -> lis
     ]
     for ai in sorted(set(max(0, min(len(sorted_v) - 1, idx)) for idx in anchor_indices)):
         vx, vy = sorted_v[ai]
-        qf.add_cylinder(bm_h, (vx, vy, z_hex + 0.022), (vx, vy, z_deck_anchor), 0.006, segs=8, mat_idx=2)
+        qf.add_cylinder(bm_h, (vx, vy, z_hex + 0.022), (vx, vy, z_deck_anchor), 0.006, segs=min(8, msegs), mat_idx=2)
 
     # 4. VIP Showroom Recessed Ceiling Downlights + Modern Brass Ring Chandelier
     z_sc = sc.Z_SHOWROOM_CEIL
@@ -1347,20 +1362,20 @@ def build_all_lighting_and_neon(col_light: bpy.types.Collection, m: dict) -> lis
         for sdy in (-8.4, -5.6, -2.8, 0.2, 2.2):
             if sdx > 8.8 and sdy > 1.0:
                 continue
-            qf.add_revolved_ring(bm_h, (sdx, sdy, z_sc - 0.014), 0.056, 0.086, 0.020, segs=24, mat_idx=0)
-            qf.add_cylinder(bm_wb, (sdx, sdy, z_sc - 0.017), (sdx, sdy, z_sc + 0.004), 0.058, segs=24, mat_idx=0)
+            qf.add_revolved_ring(bm_h, (sdx, sdy, z_sc - 0.014), 0.056, 0.086, 0.020, segs=hsegs, bevel_segments=bsegs, mat_idx=0)
+            qf.add_cylinder(bm_wb, (sdx, sdy, z_sc - 0.017), (sdx, sdy, z_sc + 0.004), 0.058, segs=hsegs, mat_idx=0)
 
     ch_x, ch_y = 7.25, -4.20
-    qf.add_revolved_ring(bm_h, (ch_x, ch_y, z_sc - 0.016), 0.0, 0.22, 0.044, segs=32, bevel=0.006, mat_idx=1)
+    qf.add_revolved_ring(bm_h, (ch_x, ch_y, z_sc - 0.016), 0.0, 0.22, 0.044, segs=hsegs, bevel=0.006, bevel_segments=bsegs, mat_idx=1)
     for ring_r, ring_z_leg in ((0.92, 3.74), (0.56, 3.52)):
         ring_z = sc.z_abs(ring_z_leg)
-        qf.add_torus_ring(bm_h, (ch_x, ch_y, ring_z + 0.018), ring_r, 0.018, major_segs=36, minor_segs=14, mat_idx=1)
-        qf.add_torus_ring(bm_wb, (ch_x, ch_y, ring_z - 0.011), ring_r, 0.014, major_segs=36, minor_segs=12, mat_idx=0)
+        qf.add_torus_ring(bm_h, (ch_x, ch_y, ring_z + 0.018), ring_r, 0.018, major_segs=hsegs, minor_segs=msegs, mat_idx=1)
+        qf.add_torus_ring(bm_wb, (ch_x, ch_y, ring_z - 0.011), ring_r, 0.014, major_segs=hsegs, minor_segs=msegs, mat_idx=0)
         for k in range(4):
             a = math.radians(45.0 + k * 90.0)
             p_top = (ch_x + 0.16 * math.cos(a), ch_y + 0.16 * math.sin(a), z_sc - 0.030)
             p_bot = (ch_x + ring_r * math.cos(a), ch_y + ring_r * math.sin(a), ring_z + 0.018)
-            qf.add_cylinder(bm_h, p_top, p_bot, 0.005, segs=10, mat_idx=2)
+            qf.add_cylinder(bm_h, p_top, p_bot, 0.005, segs=msegs, mat_idx=2)
 
     ob_h = sc.clean_finalize_part(
         bm_h, "AutoBay_Lighting_Housings", col_light, mats=h_mats, smooth=True, sharp_angle=35.0, asset_set="lighting"

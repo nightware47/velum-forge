@@ -71,6 +71,35 @@ class DetailTierSpec(dict):
             return overrides[category]
         return default
 
+    def resolve_segs(self, role: str = "hero") -> int:
+        """Return canonical segment/bevel count for a geometry role strictly bounded by this tier.
+
+        - `"hero"`: `hero_segs` (`8 / 16 / 24 / 32`)
+        - `"tube"`: `min(hero_segs, max(6, min_n_eff, tube_segs))` (`6 / 12 / 16 / 24`)
+        - `"minor"`: `min(hero_segs, max(6, tube_segs))` (`6 / 8 / 12 / 16`)
+        - `"fillet"` / `"arch_fillet"`: `arch_fillet_segs` (`8 / 12 / 18 / 24`)
+        - `"bevel"`: `max(1, bevel_segs)` (`1 / 2 / 3 / 4`)
+        - `"rings"`: `max(4, hero_segs // 2)` (`4 / 8 / 12 / 16`)
+        - `"substeps"`: `max(2, substeps)` (`2 / 3 / 3 / 4`)
+        """
+        r = str(role or "hero").strip().lower()
+        hero = max(6, int(self["hero_segs"]))
+        if r in ("hero", "major", "cylinder", "revolved", "sphere"):
+            return hero
+        if r in ("tube", "pipe", "spline", "handle", "collar"):
+            return min(hero, max(6, int(self["min_n_eff"]), int(self["tube_segs"])))
+        if r in ("minor", "wire", "secondary", "bolt"):
+            return min(hero, max(6, int(self["tube_segs"])))
+        if r in ("fillet", "arch_fillet", "arc", "corner"):
+            return max(4, int(self["arch_fillet_segs"]))
+        if r in ("bevel", "bevels", "bevel_segs"):
+            return max(1, int(self["bevel_segs"]))
+        if r in ("rings", "dome", "lat"):
+            return max(4, hero // 2)
+        if r == "substeps":
+            return max(2, int(self["substeps"]))
+        return hero
+
     def segs_for(self, category: str = "hero_prop", default: int | None = None) -> int:
         """Return effective radial segment count for a semantic category, honoring `overrides`."""
         ov = self.category_override(category)
@@ -312,12 +341,45 @@ def load_asset_detail_tier(
     return resolve_detail_tier(raw_tier, overrides=merged_overrides or None, high_poly=bool(raw_hp))
 
 
+_ACTIVE_TIER: DetailTierSpec | None = None
+
+
+def set_active_tier(
+    tier_name: str | Mapping[str, Any] | None = DEFAULT_DETAIL_TIER,
+    overrides: Mapping[str, Any] | None = None,
+    high_poly: bool = False,
+) -> DetailTierSpec:
+    """Set the process-wide active Detail Tier used as default by `vflib` geometry primitives."""
+    global _ACTIVE_TIER
+    _ACTIVE_TIER = resolve_detail_tier(tier_name, overrides=overrides, high_poly=high_poly)
+    return _ACTIVE_TIER
+
+
+def get_active_tier() -> DetailTierSpec:
+    """Return the active Detail Tier (falls back to `VELUM_DETAIL_TIER` env var or `"standard"`)."""
+    if _ACTIVE_TIER is not None:
+        return _ACTIVE_TIER
+    env_tier = (os.environ.get("VELUM_DETAIL_TIER") or "").strip().lower()
+    if env_tier in VALID_DETAIL_TIERS or env_tier == "off":
+        return resolve_detail_tier(env_tier)
+    return resolve_detail_tier(DEFAULT_DETAIL_TIER)
+
+
+def reset_active_tier() -> None:
+    """Clear the process-wide active Detail Tier override (restoring env/`"standard"` fallback)."""
+    global _ACTIVE_TIER
+    _ACTIVE_TIER = None
+
+
 __all__ = [
     "DEFAULT_DETAIL_TIER",
     "DETAIL_CLASSES",
     "DETAIL_TIERS",
     "DetailTierSpec",
     "VALID_DETAIL_TIERS",
+    "get_active_tier",
     "load_asset_detail_tier",
+    "reset_active_tier",
     "resolve_detail_tier",
+    "set_active_tier",
 ]

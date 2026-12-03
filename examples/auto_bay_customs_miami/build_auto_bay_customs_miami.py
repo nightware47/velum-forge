@@ -77,7 +77,7 @@ def build_all(
     eff_tier_name = (
         detail_tier
         or (os.environ.get("VELUM_DETAIL_TIER") or "").strip().lower()
-        or str(spec.get("detail_tier") or "high")
+        or str(spec.get("detail_tier") or "standard")
     )
 
     tier = sc.configure_site_mode(
@@ -121,7 +121,7 @@ def build_all(
     armatures.extend(bay_arms)
 
     meshes.extend(build_architecture.build_interior_architecture(col_int, m, ws_shell, detail_tier=tier.name))
-    meshes.extend(build_architecture.build_all_lighting_and_neon(col_light, m))
+    meshes.extend(build_architecture.build_all_lighting_and_neon(col_light, m, detail_tier=tier.name))
 
     # 3. Opt-In VIP Outdoor Patio (Flush Welded Breeze-Block Screen, Linked Parisian Furniture & Vented Umbrellas)
     patio_objs: list[bpy.types.Object] = []
@@ -155,7 +155,7 @@ def build_all(
     # 7. Opt-In High-Poly 3D Miami Botanicals (5 Coconut Palms, Planters, Tropical Hedges & Bougainvillea)
     if eff_botanics:
         col_bot = qf.sub_collection("Botanicals", col)
-        meshes.extend(build_street_and_nature.build_tropical_botanicals(col_bot, m, obstacles))
+        meshes.extend(build_street_and_nature.build_tropical_botanicals(col_bot, m, obstacles, detail_tier=tier.name))
 
     # 8. Instance-Safe Global Grounding at Z = 0.0000 m (skip shifting if already exact flush to preserve skinned armatures!)
     lo_pre, _hi_pre = core.world_bbox(meshes)

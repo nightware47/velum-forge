@@ -10,6 +10,10 @@ from mathutils import Euler, Matrix, Vector
 from . import core, detail
 
 
+def _active_tier(detail_tier=None):
+    return detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
+
+
 def _resample_closed_2d(pts, n_out):
     """Uniformly resample a closed 2D loop to `n_out` points by arc length."""
     n_in = len(pts)
@@ -256,9 +260,10 @@ def _apply_uv_rect_to_faces(bm, faces, uv_name="UVMap"):
             )
 
 
-def add_box(bm, center, size, mat_idx=0, rot_euler=None, *, bevel=0.0, bevel_segments=2):
+def add_box(bm, center, size, mat_idx=0, rot_euler=None, *, bevel=0.0, bevel_segments=None):
     """Append an axis-aligned (or rotated) quad box centered at `center` (optionally micro-beveled)."""
     sx, sy, sz = (max(float(c), 1e-4) for c in size)
+    b_segs = max(1, int(bevel_segments)) if bevel_segments is not None else _active_tier().resolve_segs("bevel")
     mat_s = Matrix.Diagonal((sx, sy, sz, 1.0))
     mat_r = Euler(rot_euler, "XYZ").to_matrix().to_4x4() if rot_euler is not None else Matrix.Identity(4)
     mat_t = Matrix.Translation(Vector(center))
@@ -274,7 +279,7 @@ def add_box(bm, center, size, mat_idx=0, rot_euler=None, *, bevel=0.0, bevel_seg
                 geom=edges,
                 offset=b_amt,
                 offset_type="OFFSET",
-                segments=max(1, int(bevel_segments)),
+                segments=b_segs,
                 profile=0.5,
                 affect="EDGES",
             )
@@ -286,7 +291,7 @@ def add_box(bm, center, size, mat_idx=0, rot_euler=None, *, bevel=0.0, bevel_seg
     return list(verts)
 
 
-def add_box_bounds(bm, xmin, xmax, ymin, ymax, zmin, zmax, mat_idx=0, *, bevel=0.0, bevel_segments=2):
+def add_box_bounds(bm, xmin, xmax, ymin, ymax, zmin, zmax, mat_idx=0, *, bevel=0.0, bevel_segments=None):
     """Append an axis-aligned box spanning explicit min/max bounds (optionally micro-beveled)."""
     cx = 0.5 * (xmin + xmax)
     cy = 0.5 * (ymin + ymax)
@@ -343,8 +348,9 @@ def add_quad_grid_box(bm, center, size, segs=(4, 4, 2), radius=0.0, mat_idx=0, r
     return list(vmap.values())
 
 
-def add_cylinder(bm, p0, p1, r0, r1=None, segs=24, mat_idx=0, cap=True):
+def add_cylinder(bm, p0, p1, r0, r1=None, segs=None, mat_idx=0, cap=True):
     """Append a tapered cylinder/frustum between `p0` and `p1`."""
+    segs = max(3, int(segs)) if segs is not None else _active_tier().resolve_segs("hero")
     if r1 is None:
         r1 = r0
     a = Vector(p0)
@@ -380,7 +386,7 @@ def add_cylinder(bm, p0, p1, r0, r1=None, segs=24, mat_idx=0, cap=True):
     return ring0 + ring1
 
 
-def add_closed_tube(bm, pts, r, segs=16, mat_idx=0):
+def add_closed_tube(bm, pts, r, segs=None, mat_idx=0):
     """Closed circumferential loop tube using parallel-transport framing (zero twist)."""
     return add_spline_tube(bm, pts, r, segs=segs, mat_idx=mat_idx, closed=True)
 
@@ -431,7 +437,7 @@ def add_channel_tufted_banquette(
     mat_wood=0,
     mat_leather=1,
     mat_brass=2,
-    detail_tier="standard",
+    detail_tier=None,
 ):
     """Sculpted realistic hospitality leather banquette / couch (ZERO boxy bricks, flush on `center.z`).
 
@@ -445,10 +451,10 @@ def add_channel_tufted_banquette(
         `+1.5%` overlap (deep creases, ZERO dark brick gaps) + continuous rolled top headrest bolster
       - Beveled wood & brass side wing end-cheeks enclosing both ends solidly from floor to crest
     """
-    tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(8, int(tier.hero_segs))
-    s_curve = max(int(tier.min_n_eff), s_hero)
-    b_segs = max(1, int(tier.bevel_segs))
+    tier = _active_tier(detail_tier)
+    s_hero = tier.resolve_segs("hero")
+    s_curve = s_hero
+    b_segs = tier.resolve_segs("bevel")
 
     w = max(0.60, float(width))
     d = max(0.50, float(depth))
@@ -662,7 +668,7 @@ def add_parisian_bistro_chair(
     mat_frame=0,
     mat_weave=1,
     mat_brass=2,
-    detail_tier="standard",
+    detail_tier=None,
 ):
     """CAD-locked Parisian bentwood-rattan bistro chair (`Z_min == center.z`, ZERO floating leg gaps or stubs!).
 
@@ -676,11 +682,12 @@ def add_parisian_bistro_chair(
       - Domed woven rattan seat cushion nested inside the seat hoop + continuous bentwood backrest hoop,
         inner arch, lower cross-rail, tie-dowels & 360°-locked curved woven backrest shell.
     """
-    tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(8, int(tier.hero_segs))
-    s_tube = max(int(tier.min_n_eff), int(tier.tube_segs))
-    s_major = max(10, int(round(s_hero * 1.25)))
-    substeps = max(2, int(tier.substeps))
+    tier = _active_tier(detail_tier)
+    s_hero = tier.resolve_segs("hero")
+    s_tube = tier.resolve_segs("tube")
+    s_major = s_hero
+    b_segs = tier.resolve_segs("bevel")
+    substeps = tier.resolve_segs("substeps")
 
     b2 = bmesh.new()
     R_SEAT = 0.212
@@ -716,7 +723,7 @@ def add_parisian_bistro_chair(
             (sx * 0.155, 0.145, Z_SEAT),
         ]
         add_spline_tube(b2, f_leg, [0.0135, 0.0140, 0.0142, 0.0132], segs=s_tube, substeps=substeps, mat_idx=mat_frame)
-        add_revolved_ring(b2, (sx * 0.160, 0.150, Z_RING), r_inner=0.008, r_outer=0.0188, height=0.026, segs=s_tube, bevel=0.0045, mat_idx=mat_frame)
+        add_revolved_ring(b2, (sx * 0.160, 0.150, Z_RING), r_inner=0.008, r_outer=0.0188, height=0.026, segs=s_tube, bevel=0.0045, bevel_segments=b_segs, mat_idx=mat_frame)
 
     # 5. Continuous sweeping outer bentwood rear-legs + horseshoe backrest arch passing EXACTLY through R_SEAT!
     outer_hoop = [
@@ -738,7 +745,7 @@ def add_parisian_bistro_chair(
     for sx in (-1.0, 1.0):
         add_cylinder(b2, (sx * 0.175, -0.168, 0.000), (sx * 0.175, -0.168, 0.009), 0.0180, 0.0175, segs=s_tube, mat_idx=mat_brass)
         add_cylinder(b2, (sx * 0.174, -0.167, 0.006), (sx * 0.171, -0.163, 0.042), 0.0150, 0.0156, segs=s_tube, mat_idx=mat_brass)
-        add_revolved_ring(b2, (sx * 0.160, -0.150, Z_RING), r_inner=0.008, r_outer=0.0188, height=0.026, segs=s_tube, bevel=0.0045, mat_idx=mat_frame)
+        add_revolved_ring(b2, (sx * 0.160, -0.150, Z_RING), r_inner=0.008, r_outer=0.0188, height=0.026, segs=s_tube, bevel=0.0045, bevel_segments=b_segs, mat_idx=mat_frame)
 
     # 6. Parametrically locked inner bentwood arch + lower cross-rail + tie-dowels + 360°-locked woven backrest shell
     Z_BACK_BOT = 0.540
@@ -830,7 +837,7 @@ def add_parisian_bistro_table(
     mat_iron=0,
     mat_marble=1,
     mat_brass=2,
-    detail_tier="standard",
+    detail_tier=None,
 ):
     """Structured quad-flow Parisian cast-iron, Carrara marble & stepped brass bistro table (`Z_min == center.z`).
 
@@ -839,10 +846,10 @@ def add_parisian_bistro_table(
       - 4 under-table cast-iron spider mounting arms starting cleanly inside pedestal capital
       - Concentric quad-ring marble slab (`z_top == center.z + height`) + zero-pole all-quad stepped brass rim
     """
-    tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(8, int(tier.hero_segs))
-    s_tube = max(int(tier.min_n_eff), int(tier.tube_segs))
-    substeps = max(2, int(tier.substeps))
+    tier = _active_tier(detail_tier)
+    s_hero = tier.resolve_segs("hero")
+    s_tube = tier.resolve_segs("tube")
+    substeps = tier.resolve_segs("substeps")
 
     b2 = bmesh.new()
     dz = max(0.55, float(height)) / 0.742
@@ -933,7 +940,7 @@ def add_swivel_barstool(
     yaw_rad=None,
     mat_brass=0,
     mat_leather=1,
-    detail_tier="standard",
+    detail_tier=None,
 ):
     """Sculpted brass & leather swivel barstool (`Z_min == center.z`, faces `facing_axis`, backrest at `-Y`).
 
@@ -944,11 +951,11 @@ def add_swivel_barstool(
       - Domed plush leather seat cushion + brass perimeter collar + twin curved brass backrest arms
         bolted flush into beveled rear mounting flanges + sculpted lofted kidney lumbar backrest.
     """
-    tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(8, int(tier.hero_segs))
-    s_tube = max(int(tier.min_n_eff), int(tier.tube_segs))
-    substeps = max(2, int(tier.substeps))
-    b_segs = max(1, int(tier.bevel_segs))
+    tier = _active_tier(detail_tier)
+    s_hero = tier.resolve_segs("hero")
+    s_tube = tier.resolve_segs("tube")
+    substeps = tier.resolve_segs("substeps")
+    b_segs = tier.resolve_segs("bevel")
 
     b2 = bmesh.new()
 
@@ -1037,7 +1044,7 @@ def add_lounge_armchair(
     mat_frame=0,
     mat_cushion=1,
     mat_brass=2,
-    detail_tier="standard",
+    detail_tier=None,
 ):
     """Standalone high-poly balcony/patio/lobby lounge armchair (`Z_min == center.z`, NEVER stick-wire or bricks!).
 
@@ -1047,10 +1054,10 @@ def add_lounge_armchair(
       - Recessed seat rail deck with 5 ergonomic slats & reclined backrest stanchions + curved crest rail
       - Sculpted multi-ring waterfall plush seat cushion + perimeter piping welt + contoured lumbar back cushion
     """
-    tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(8, int(tier.hero_segs))
-    s_tube = max(int(tier.min_n_eff), int(tier.tube_segs))
-    substeps = max(2, int(tier.substeps))
+    tier = _active_tier(detail_tier)
+    s_hero = tier.resolve_segs("hero")
+    s_tube = tier.resolve_segs("tube")
+    substeps = tier.resolve_segs("substeps")
 
     b2 = bmesh.new()
     hw = 0.295
@@ -1172,13 +1179,16 @@ def build_pendant_with_neon_bulb_meshes(
     drop_m=0.66,
     shade_r=0.19,
     bulb_r=0.068,
-    segs=24,
+    segs=None,
+    detail_tier=None,
 ):
     """Build reusable `(housing_mesh, bulb_mesh)` pair mounted strictly flush at local `Z = 0.000` (`max_z <= 0.0`).
 
     Zero upward ceiling clipping; pair with `spawn_fixture_with_neon_bulb(...)` so every light source has its
     own separate `sc_role="neon"` bulb object for Roblox `Enum.Material.Neon` and PBR bake exclusion.
     """
+    tier = _active_tier(detail_tier)
+    segs = max(6, int(segs)) if segs is not None else tier.resolve_segs("hero")
     d = max(0.24, float(drop_m))
     sr = max(0.08, float(shade_r))
     br = max(0.025, float(bulb_r))
@@ -1207,9 +1217,12 @@ def build_recessed_downlight_with_neon_bulb_meshes(
     *,
     outer_r=0.105,
     lens_r=0.076,
-    segs=24,
+    segs=None,
+    detail_tier=None,
 ):
     """Build flush-mounted soffit/ceiling recessed downlight `(bezel_mesh, bulb_mesh)` (`max_z <= 0.0`, zero clip!)."""
+    tier = _active_tier(detail_tier)
+    segs = max(6, int(segs)) if segs is not None else tier.resolve_segs("hero")
     orad = max(0.04, float(outer_r))
     lrad = min(orad - 0.015, max(0.02, float(lens_r)))
 
@@ -1261,9 +1274,12 @@ def spawn_fixture_with_neon_bulb(
     return ob_h, ob_b
 
 
-def add_torus_ring(bm, center, major_r, minor_r, major_segs=36, minor_segs=14,
+def add_torus_ring(bm, center, major_r, minor_r, major_segs=None, minor_segs=None,
                    axis=(0, 0, 1), mat_idx=0):
     """Zero-twist analytical torus ring aligned to `axis`."""
+    tier = _active_tier()
+    major_segs = max(6, int(major_segs)) if major_segs is not None else tier.resolve_segs("hero")
+    minor_segs = max(4, int(minor_segs)) if minor_segs is not None else tier.resolve_segs("minor")
     zdir = Vector(axis).normalized()
     ref = Vector((1, 0, 0)) if abs(zdir.z) > 0.92 else Vector((0, 0, 1))
     xdir = ref.cross(zdir).normalized()
@@ -1532,7 +1548,7 @@ def compute_rmf_frames(pvecs, closed=False, up_hint=None):
     ]
 
 
-def add_spline_tube(bm, pts, radii, segs=16, mat_idx=0, closed=False, cap_ends=True, *,
+def add_spline_tube(bm, pts, radii, segs=None, mat_idx=0, closed=False, cap_ends=True, *,
                     substeps=1, fillet_radius=None, fillet_arc_segs=None, up_hint=None):
     """Sweep a circular profile along `pts` using Centripetal Catmull-Rom + Wang 2008 Double-Reflection RMF.
 
@@ -1544,6 +1560,7 @@ def add_spline_tube(bm, pts, radii, segs=16, mat_idx=0, closed=False, cap_ends=T
       - Closed-loop twist closure when `closed=True`.
       - Distortion-free continuous cylindrical UVs (`UVMap`) with a single longitudinal seam (`e.seam=True`).
     """
+    segs = max(4, int(segs)) if segs is not None else _active_tier().resolve_segs("tube")
     pvecs = [Vector(p) for p in pts]
     if len(pvecs) < 2:
         return []
@@ -1644,7 +1661,7 @@ def add_pipe_socket_collar(
     length=None,
     flange_r=None,
     flange_t=None,
-    segs=24,
+    segs=None,
     bevel=0.003,
     mat_idx=0,
     closed_back=False,
@@ -1666,7 +1683,7 @@ def add_pipe_socket_collar(
     b = min(max(0.001, float(bevel)), ft * 0.32, (rc - rp) * 0.45, (fr - rc) * 0.45, ln * 0.15)
     r_bore = max(0.002, rp * 0.85)
 
-    n_segs = max(8, int(segs))
+    n_segs = max(6, int(segs)) if segs is not None else _active_tier().resolve_segs("hero")
     if closed_back:
         prof = [
             (0.0, 0.0),
@@ -1737,9 +1754,10 @@ def add_pipe_socket_collar(
     return [v for rg in vr for v in rg]
 
 
-def add_revolved_profile(bm, profile_rz, segs=32, center=(0, 0, 0), axis=(0, 0, 1),
+def add_revolved_profile(bm, profile_rz, segs=None, center=(0, 0, 0), axis=(0, 0, 1),
                          mat_idx=0, cap_poles=True):
     """Lathe a list of `(r, z)` points around `axis` with clean quad edge rings."""
+    segs = max(3, int(segs)) if segs is not None else _active_tier().resolve_segs("hero")
     zdir = Vector(axis).normalized()
     ref = Vector((1, 0, 0)) if abs(zdir.z) > 0.92 else Vector((0, 0, 1))
     xdir = ref.cross(zdir).normalized()
@@ -1793,10 +1811,40 @@ def add_revolved_profile(bm, profile_rz, segs=32, center=(0, 0, 0), axis=(0, 0, 
     return [v for rg in rings for v in rg]
 
 
-def add_revolved_ring(bm, center, r_inner, r_outer, height, segs=32, bevel=0.0, mat_idx=0, cap_rings=3):
-    """Build a revolved disc (with concentric quad cap loops when `r_inner == 0`) or hollow collar."""
+def add_revolved_ring(
+    bm,
+    center,
+    r_inner,
+    r_outer,
+    height,
+    segs=None,
+    bevel=0.0,
+    mat_idx=0,
+    cap_rings=3,
+    bevel_segments=None,
+):
+    """Build a revolved disc (with concentric quad cap loops when `r_inner == 0`) or hollow collar.
+
+    Corner bevels honor `bevel_segments` (defaulting to the active Detail Tier's `bevel_segs`: `1/2/3/4`)
+    via smooth quarter-circle arc points rather than a hardcoded 1-segment chamfer.
+    """
+    tier = _active_tier()
+    segs = max(3, int(segs)) if segs is not None else tier.resolve_segs("hero")
+    b_segs = max(1, int(bevel_segments)) if bevel_segments is not None else tier.resolve_segs("bevel")
     hz = 0.5 * height
     b = min(bevel, max(0.0, 0.25 * height), max(0.0, 0.25 * (r_outer - r_inner)))
+
+    def _arc_pts(rc_x, rc_z, a0, a1, n_seg, skip_first=False, skip_last=False):
+        k_start = 1 if skip_first else 0
+        k_end = (n_seg - 1) if skip_last else n_seg
+        return [
+            (
+                rc_x + b * math.cos(a0 + (a1 - a0) * (k / n_seg)),
+                rc_z + b * math.sin(a0 + (a1 - a0) * (k / n_seg)),
+            )
+            for k in range(k_start, k_end + 1)
+        ]
+
     if r_inner <= 1e-5:
         r_cap = (r_outer - b) if b > 1e-5 else r_outer
         n_rings = max(1, int(cap_rings))
@@ -1804,22 +1852,21 @@ def add_revolved_ring(bm, center, r_inner, r_outer, height, segs=32, bevel=0.0, 
         bot_pts = [(0.0, -hz)] + [(r_cap * f, -hz) for f in fracs] + [(r_cap, -hz)]
         top_pts = [(r_cap, hz)] + [(r_cap * f, hz) for f in reversed(fracs)] + [(0.0, hz)]
         if b > 1e-5:
-            mid_pts = [(r_outer, -hz + b), (r_outer, hz - b)]
+            mid_pts = (
+                _arc_pts(r_outer - b, -hz + b, 1.5 * math.pi, 2.0 * math.pi, b_segs, skip_first=True)
+                + _arc_pts(r_outer - b, hz - b, 0.0, 0.5 * math.pi, b_segs, skip_last=True)
+            )
         else:
             mid_pts = []
         prof = bot_pts + mid_pts + top_pts
         return add_revolved_profile(bm, prof, segs=segs, center=center, mat_idx=mat_idx, cap_poles=False)
     if b > 1e-5:
-        prof = [
-            (r_inner, -hz + b),
-            (r_inner + b, -hz),
-            (r_outer - b, -hz),
-            (r_outer, -hz + b),
-            (r_outer, hz - b),
-            (r_outer - b, hz),
-            (r_inner + b, hz),
-            (r_inner, hz - b),
-        ]
+        prof = (
+            _arc_pts(r_inner + b, -hz + b, math.pi, 1.5 * math.pi, b_segs)
+            + _arc_pts(r_outer - b, -hz + b, 1.5 * math.pi, 2.0 * math.pi, b_segs)
+            + _arc_pts(r_outer - b, hz - b, 0.0, 0.5 * math.pi, b_segs)
+            + _arc_pts(r_inner + b, hz - b, 0.5 * math.pi, math.pi, b_segs)
+        )
     else:
         prof = [
             (r_inner, -hz),
@@ -1850,8 +1897,11 @@ def add_revolved_ring(bm, center, r_inner, r_outer, height, segs=32, bevel=0.0, 
     return [v for rg in vr for v in rg]
 
 
-def add_quad_sphere(bm, center, radius=0.5, segs=24, rings=12, scale=(1, 1, 1), mat_idx=0):
+def add_quad_sphere(bm, center, radius=0.5, segs=None, rings=None, scale=(1, 1, 1), mat_idx=0):
     """Build a UV/quad-ring sphere (never icosphere) centered at `center`."""
+    tier = _active_tier()
+    segs = max(6, int(segs)) if segs is not None else tier.resolve_segs("hero")
+    rings = max(4, int(rings)) if rings is not None else tier.resolve_segs("rings")
     if isinstance(radius, (int, float)):
         rx = ry = rz = float(radius)
     else:
