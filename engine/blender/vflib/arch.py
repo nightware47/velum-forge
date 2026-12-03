@@ -3187,9 +3187,9 @@ def build_streetlight_fixture(
       - Returns `(fixture_ob, lens_ob)` with `lens_ob['sc_role'] = 'neon'` and `lens_ob['vf_is_bulb'] = True`.
     """
     tier = detail.resolve_detail_tier(detail_tier)
-    pole_segs = max(16, int(tier.hero_segs))
+    pole_segs = max(8, int(tier.hero_segs))
     tube_segs = max(int(tier.min_n_eff), int(tier.tube_segs))
-    substeps = max(3, int(tier.substeps))
+    substeps = max(2, int(tier.substeps))
     bev_segs = max(1, int(tier.bevel_segs))
 
     ph = max(2.5, float(pole_h))
@@ -3226,7 +3226,7 @@ def build_streetlight_fixture(
         (0.0, 0.658),
     ]
     quadflow.add_revolved_profile(bm_fix, base_prof, segs=pole_segs, center=(0.0, 0.0, 0.0), mat_idx=0, cap_poles=False)
-    bolt_segs = max(8, tube_segs // 2)
+    bolt_segs = max(6, tube_segs // 2)
     for k in range(4):
         ang = k * (0.5 * math.pi) + 0.25 * math.pi
         bx, by = rb * 1.86 * math.cos(ang), rb * 1.86 * math.sin(ang)
@@ -3234,7 +3234,7 @@ def build_streetlight_fixture(
         quadflow.add_cylinder(bm_fix, (bx, by, 0.040), (bx, by, 0.068), 0.015, 0.014, segs=6, mat_idx=0)
 
     # Multi-ring tapered mast pole (keeps clean quad density along shaft & prevents intra-mesh disparity) + top finial
-    n_mast_rings = max(10, pole_segs // 2)
+    n_mast_rings = max(6, pole_segs // 2)
     z_m0 = 0.600
     mast_prof = [(0.0, z_m0), (rb * 0.96, z_m0)]
     for ri in range(1, n_mast_rings + 1):
@@ -4444,15 +4444,16 @@ def add_rooftop_hvac_bmesh(
         5 pitched 3D axial fan blades, concentric wire guard rings + cross struts, and side coil louvers.
     """
     tier = detail.resolve_detail_tier(detail_tier)
-    cyl_segs = max(16, int(tier.hero_segs))
+    cyl_segs = max(8, int(tier.hero_segs))
     # Round ring segments to multiple of 4 for exact bay deck welding
-    ring_segs = max(16, int(round(cyl_segs / 4.0)) * 4)
+    ring_segs = max(8, int(round(cyl_segs / 4.0)) * 4)
     minor_segs = max(6, int(tier.tube_segs) // 2)
-    is_low = cyl_segs <= 16
-    is_std = cyl_segs <= 24
-    guard_major = 14 if is_low else min(20, cyl_segs)
+    b_segs = max(1, int(tier.bevel_segs))
+    is_low = cyl_segs <= 8
+    is_std = cyl_segs <= 16
+    guard_major = 10 if is_low else min(20, cyl_segs)
     guard_minor = 6
-    motor_segs = 12 if is_low else min(20, cyl_segs)
+    motor_segs = 8 if is_low else min(20, cyl_segs)
 
     L = max(0.70, float(width))
     W = max(0.62, float(depth))
@@ -4485,7 +4486,7 @@ def add_rooftop_hvac_bmesh(
     for tx in (-0.38 * L, 0.38 * L):
         quadflow.add_box_bounds(
             bm_loc, tx - 0.032, tx + 0.032, -(0.5 * W - skid_w - 0.020), 0.5 * W - skid_w - 0.020,
-            0.012, curb_h - 0.008, mat_idx=mat_dark, bevel=(0.0 if is_low else 0.002), bevel_segments=1,
+            0.012, curb_h - 0.008, mat_idx=mat_dark, bevel=0.002, bevel_segments=b_segs,
         )
 
     # 2. Lower solid condenser cabinet body (z = curb_h - 0.004 .. h_well_floor) with beveled panel-seam quad grid
@@ -4598,8 +4599,8 @@ def add_rooftop_hvac_bmesh(
                 -0.5 * blade_w, 0.5 * blade_w,
                 -0.0035, 0.0035,
                 mat_idx=mat_blade,
-                bevel=(0.0 if is_low else 0.0015),
-                bevel_segments=1,
+                bevel=0.0015,
+                bevel_segments=b_segs,
             )
             xf_bl = (
                 Matrix.Translation((fx, 0.0, z_blade))
@@ -4647,7 +4648,7 @@ def add_rooftop_hvac_bmesh(
                 bm_loc, lx - 0.018, lx + 0.018,
                 y_wall + (-0.006 if sy > 0 else -0.022), y_wall + (0.022 if sy > 0 else 0.006),
                 louver_z0 - 0.016, louver_z1 + 0.016, mat_idx=mat_dark,
-                bevel=(0.0 if is_low else 0.002), bevel_segments=1,
+                bevel=0.002, bevel_segments=b_segs,
             )
         for li in range(n_louvers):
             lz = louver_z0 + ((li + 0.5) / n_louvers) * (louver_z1 - louver_z0)
@@ -4657,20 +4658,20 @@ def add_rooftop_hvac_bmesh(
                 (louver_span_x - 0.020, 0.024, 0.010),
                 mat_idx=mat_dark,
                 rot_euler=(sy * math.radians(28.0), 0.0, 0.0),
-                bevel=(0.0 if is_low else 0.0015),
-                bevel_segments=1,
+                bevel=0.0015,
+                bevel_segments=b_segs,
             )
 
     # Service access panel + electrical disconnect box on -X end wall (inset 2% W from panel +Y edge -> 0 coplanar ZF!)
     quadflow.add_box_bounds(
         bm_loc, -0.5 * L - 0.012, -0.5 * L + 0.006, -0.34 * W, 0.34 * W,
         curb_h + 0.07, h_well_floor - 0.06, mat_idx=mat_cabinet,
-        bevel=(0.0 if is_low else 0.004), bevel_segments=1,
+        bevel=0.004, bevel_segments=b_segs,
     )
     quadflow.add_box_bounds(
         bm_loc, -0.5 * L - 0.095, -0.5 * L + 0.004, 0.14 * W, 0.32 * W,
         curb_h + 0.22, curb_h + 0.48, mat_idx=mat_dark,
-        bevel=(0.0 if is_low else 0.004), bevel_segments=1,
+        bevel=0.004, bevel_segments=b_segs,
     )
 
     xf_w = Matrix.Translation(Vector(location)) @ Matrix.Rotation(float(yaw_rad), 4, "Z")

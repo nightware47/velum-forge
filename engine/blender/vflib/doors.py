@@ -150,7 +150,8 @@ def build_hinged_door_assembly(
         raise TypeError("build_hinged_door_assembly requires a real OpeningRecord from WallShellBuilder.")
 
     tier = detail.resolve_detail_tier(detail_tier)
-    hw_segs = max(12, int(tier.tube_segs))
+    hw_segs = max(6, int(tier.tube_segs))
+    b_segs = max(1, int(tier.bevel_segs))
     m_frame, m_leaf, m_glass, m_hw = _resolve_door_mats(mats)
     style_low = str(style).strip().lower()
     outswing = int(swing_dir) >= 0
@@ -361,23 +362,23 @@ def build_hinged_door_assembly(
             top_rail = 0.105
             bot_rail = 0.210
             # Left & right vertical stiles (full leaf thickness y0_leaf..y1_leaf)
-            quadflow.add_box_bounds(bm_lf, x_lo, x_lo + stile_w, y0_leaf, y1_leaf, z_lo, z_hi, mat_idx=idx_leaf, bevel=0.0025)
-            quadflow.add_box_bounds(bm_lf, x_hi - stile_w, x_hi, y0_leaf, y1_leaf, z_lo, z_hi, mat_idx=idx_leaf, bevel=0.0025)
+            quadflow.add_box_bounds(bm_lf, x_lo, x_lo + stile_w, y0_leaf, y1_leaf, z_lo, z_hi, mat_idx=idx_leaf, bevel=0.0025, bevel_segments=b_segs)
+            quadflow.add_box_bounds(bm_lf, x_hi - stile_w, x_hi, y0_leaf, y1_leaf, z_lo, z_hi, mat_idx=idx_leaf, bevel=0.0025, bevel_segments=b_segs)
             # Bottom kick rail & top header rail: embed 8 mm into stiles & inset 4 mm in Y & Z -> ZERO z-fighting or back-to-back!
             rail_y0, rail_y1 = y0_leaf + 0.004, y1_leaf - 0.004
             quadflow.add_box_bounds(
                 bm_lf, x_lo + stile_w - 0.008, x_hi - stile_w + 0.008, rail_y0, rail_y1, z_lo + 0.004, z_lo + bot_rail,
-                mat_idx=idx_leaf, bevel=0.0025,
+                mat_idx=idx_leaf, bevel=0.0025, bevel_segments=b_segs,
             )
             quadflow.add_box_bounds(
                 bm_lf, x_lo + stile_w - 0.008, x_hi - stile_w + 0.008, rail_y0, rail_y1, z_hi - top_rail, z_hi - 0.004,
-                mat_idx=idx_leaf, bevel=0.0025,
+                mat_idx=idx_leaf, bevel=0.0025, bevel_segments=b_segs,
             )
             # Mid lock rail bar at handle height (embedded 8 mm into stiles, inset 7 mm in Y)
             z_mid_bar = 1.00
             quadflow.add_box_bounds(
                 bm_lf, x_lo + stile_w - 0.008, x_hi - stile_w + 0.008, y0_leaf + 0.007, y1_leaf - 0.007,
-                z_mid_bar - 0.024, z_mid_bar + 0.024, mat_idx=idx_leaf, bevel=0.002,
+                z_mid_bar - 0.024, z_mid_bar + 0.024, mat_idx=idx_leaf, bevel=0.002, bevel_segments=b_segs,
             )
             # Tempered insulated glazing pane (10 mm thick, recessed into stiles & rails by 6 mm -> zero daylight leaks!)
             quadflow.add_box_bounds(
@@ -414,20 +415,20 @@ def build_hinged_door_assembly(
             )
         else:
             # Commercial insulated flush steel service door
-            quadflow.add_box_bounds(bm_lf, x_lo, x_hi, y0_leaf, y1_leaf, z_lo, z_hi, mat_idx=idx_leaf, bevel=0.003)
+            quadflow.add_box_bounds(bm_lf, x_lo, x_hi, y0_leaf, y1_leaf, z_lo, z_hi, mat_idx=idx_leaf, bevel=0.003, bevel_segments=b_segs)
             # Protective stainless kickplate on both sides (back embedded 3 mm into door -> ZERO back-to-back faces!)
             quadflow.add_box_bounds(
                 bm_lf, x_lo + 0.020, x_hi - 0.020, y1_leaf - 0.003, y1_leaf + 0.0035, z_lo + 0.012, z_lo + 0.22,
-                mat_idx=idx_hw, bevel=0.001,
+                mat_idx=idx_hw, bevel=0.001, bevel_segments=b_segs,
             )
             quadflow.add_box_bounds(
                 bm_lf, x_lo + 0.020, x_hi - 0.020, y0_leaf - 0.0035, y0_leaf + 0.003, z_lo + 0.012, z_lo + 0.22,
-                mat_idx=idx_hw, bevel=0.001,
+                mat_idx=idx_hw, bevel=0.001, bevel_segments=b_segs,
             )
             # Exterior commercial lever handle + escutcheon plate (embedded 4 mm into door face) + deadbolt
             x_hdl = xb - dir_x * 0.075
             quadflow.add_box_bounds(
-                bm_lf, x_hdl - 0.024, x_hdl + 0.024, y1_leaf - 0.004, y1_leaf + 0.008, 0.94, 1.14, mat_idx=idx_hw, bevel=0.002
+                bm_lf, x_hdl - 0.024, x_hdl + 0.024, y1_leaf - 0.004, y1_leaf + 0.008, 0.94, 1.14, mat_idx=idx_hw, bevel=0.002, bevel_segments=b_segs,
             )
             quadflow.add_cylinder(
                 bm_lf, (x_hdl, y1_leaf + 0.002, 1.00), (x_hdl, y1_leaf + 0.055, 1.00), 0.011, 0.011, segs=hw_segs, mat_idx=idx_hw
@@ -443,10 +444,10 @@ def build_hinged_door_assembly(
             x_cb0 = x_lo + 0.08
             x_cb1 = x_hi - 0.08
             quadflow.add_box_bounds(
-                bm_lf, x_cb0, x_cb1, y0_leaf - 0.042, y0_leaf + 0.004, 0.96, 1.03, mat_idx=idx_hw, bevel=0.004
+                bm_lf, x_cb0, x_cb1, y0_leaf - 0.042, y0_leaf + 0.004, 0.96, 1.03, mat_idx=idx_hw, bevel=0.004, bevel_segments=b_segs,
             )
             quadflow.add_box_bounds(
-                bm_lf, x_cb0 + 0.04, x_cb1 - 0.04, y0_leaf - 0.068, y0_leaf - 0.036, 0.972, 1.018, mat_idx=idx_hw, bevel=0.005
+                bm_lf, x_cb0 + 0.04, x_cb1 - 0.04, y0_leaf - 0.068, y0_leaf - 0.036, 0.972, 1.018, mat_idx=idx_hw, bevel=0.005, bevel_segments=b_segs,
             )
 
         # Overlapping 12 mm T-astragal + weatherstrip on double-door passive leaf meeting stile!
@@ -460,7 +461,7 @@ def build_hinged_door_assembly(
                 ast_y0, ast_y1 = y1_leaf - 0.008, y1_leaf + 0.003
             quadflow.add_box_bounds(
                 bm_lf, min(ast_x0, ast_x1), max(ast_x0, ast_x1), ast_y0, ast_y1, z_lo + 0.008, z_hi - 0.008,
-                mat_idx=idx_leaf, bevel=0.0015,
+                mat_idx=idx_leaf, bevel=0.0015, bevel_segments=b_segs,
             )
 
         # 3 machined commercial barrel hinge knuckles centered exactly on local (0, 0, z_hinge)!
@@ -764,8 +765,9 @@ def build_sectional_bay_door(
         raise TypeError("build_sectional_bay_door requires a real OpeningRecord from WallShellBuilder.")
 
     tier = detail.resolve_detail_tier(detail_tier)
-    arc_segs = max(10, int(tier.arch_fillet_segs))
-    cyl_segs = max(12, int(tier.tube_segs))
+    arc_segs = max(6, int(tier.arch_fillet_segs))
+    cyl_segs = max(6, int(tier.tube_segs))
+    b_segs = max(1, int(tier.bevel_segs))
     m_frame, m_track, m_glass, m_rubber = _resolve_door_mats(mats)
     if isinstance(mats, dict):
         m_track = mats.get("track", mats.get("steel", m_frame))
@@ -993,31 +995,31 @@ def build_sectional_bay_door(
         if i == 0:
             quadflow.add_box_bounds(
                 bm_pf, -(hw - 0.004), hw - 0.004, y_f0 + 0.006, y_f1 - 0.006, 0.000, zb + 0.005,
-                mat_idx=1 if m_rubber else 0, bevel=0.002,
+                mat_idx=1 if m_rubber else 0, bevel=0.002, bevel_segments=b_segs,
             )
 
         is_glazed = i >= int(glazed_from_panel)
         if not is_glazed:
             # Solid insulated aluminum bottom kick panel with architectural horizontal stiffening ribs
-            quadflow.add_box_bounds(bm_pf, -hw, hw, y_f0, y_f1, zb, zt, mat_idx=0, bevel=0.003)
+            quadflow.add_box_bounds(bm_pf, -hw, hw, y_f0, y_f1, zb, zt, mat_idx=0, bevel=0.003, bevel_segments=b_segs)
             for z_rib in (zb + 0.14 * (zt - zb), zt - 0.14 * (zt - zb)):
                 quadflow.add_box_bounds(
                     bm_pf, -hw + 0.04, hw - 0.04, y_f1 - 0.004, y_f1 + 0.006, z_rib - 0.014, z_rib + 0.014,
-                    mat_idx=0, bevel=0.002,
+                    mat_idx=0, bevel=0.002, bevel_segments=b_segs,
                 )
         else:
             # Full-view glazed aluminum sectional panel: bottom/top rails + inset stiles & muntins
             # Vertical stiles & muntins embed 8 mm INTO rails & inset 4 mm in Y -> ZERO z-fight & ZERO back-to-back!
             stile_y0, stile_y1 = y_f0 + 0.004, y_f1 - 0.004
-            quadflow.add_box_bounds(bm_pf, -hw, hw, y_f0, y_f1, zb, zb + rail_h, mat_idx=0, bevel=0.0025)
-            quadflow.add_box_bounds(bm_pf, -hw, hw, y_f0, y_f1, zt - rail_h, zt, mat_idx=0, bevel=0.0025)
+            quadflow.add_box_bounds(bm_pf, -hw, hw, y_f0, y_f1, zb, zb + rail_h, mat_idx=0, bevel=0.0025, bevel_segments=b_segs)
+            quadflow.add_box_bounds(bm_pf, -hw, hw, y_f0, y_f1, zt - rail_h, zt, mat_idx=0, bevel=0.0025, bevel_segments=b_segs)
             quadflow.add_box_bounds(
                 bm_pf, -(hw - 0.004), -hw + stile_end, stile_y0, stile_y1, zb + rail_h - 0.008, zt - rail_h + 0.008,
-                mat_idx=0, bevel=0.002,
+                mat_idx=0, bevel=0.002, bevel_segments=b_segs,
             )
             quadflow.add_box_bounds(
                 bm_pf, hw - stile_end, hw - 0.004, stile_y0, stile_y1, zb + rail_h - 0.008, zt - rail_h + 0.008,
-                mat_idx=0, bevel=0.002,
+                mat_idx=0, bevel=0.002, bevel_segments=b_segs,
             )
             inner_span = door_w - 2.0 * stile_end
             cell_w = inner_span / n_wcols
@@ -1026,7 +1028,7 @@ def build_sectional_bay_door(
                 quadflow.add_box_bounds(
                     bm_pf, mx - 0.5 * muntin_w, mx + 0.5 * muntin_w, stile_y0, stile_y1,
                     zb + rail_h - 0.008, zt - rail_h + 0.008,
-                    mat_idx=0, bevel=0.002,
+                    mat_idx=0, bevel=0.002, bevel_segments=b_segs,
                 )
             # Recessed glass panes into separate skinned glass mesh (`sc_role='glass'`, centered in panel thickness)
             for c_i in range(n_wcols):

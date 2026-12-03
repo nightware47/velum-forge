@@ -265,20 +265,20 @@ def build_all(
 
     # Separate sculpted interior banquette (NEVER merged into walls/windows!)
     bm_banq = bmesh.new()
-    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -3.65, z_floor_int + 0.0014), 2.40, facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
+    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -3.65, z_floor_int + 0.0014), 2.40, facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2, detail_tier=tier)
     banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
 
     # Flush-mounted ceiling pendant (0.000 m upward clip) + separate sc_role="neon" bulb object
-    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb)
+    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb, segs=tier.hero_segs)
     pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -2.2, z_ceiling_int - 0.0010), asset_set="interior_lighting")
 
     # Prototype linked CAD-locked Parisian bistro table & chair centered at local origin
     bm_tbl = bmesh.new()
-    quadflow.add_parisian_bistro_table(bm_tbl, (0.0, 0.0, 0.0), mat_iron=0, mat_marble=1, mat_brass=2)
+    quadflow.add_parisian_bistro_table(bm_tbl, (0.0, 0.0, 0.0), mat_iron=0, mat_marble=1, mat_brass=2, detail_tier=tier)
     tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_Mesh", mats=[m_wood, m_marble, m_brass])
 
     bm_chr = bmesh.new()
-    quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2)
+    quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2, detail_tier=tier)
     chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_Mesh", mats=[m_wood, m_weave, m_brass])
 
     meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], win_e_ob, win_w_ob, plinth_ob, coping_ob, banq_ob, pend_ob, bulb_ob])

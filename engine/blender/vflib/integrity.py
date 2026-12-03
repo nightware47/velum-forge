@@ -6315,9 +6315,9 @@ def audit_detail_consistency(
         eff_max_box = float(spec.max_boxiness_ortho)
 
         if isinstance(ov, (int, float)) and ov > 0:
-            # Category override supplied as segment count (e.g. `{"hero_prop": 32}`)
+            # Category override supplied as segment count (e.g. `{"hero_prop": 24}`)
             ratio = float(ov) / max(float(spec.hero_segs), 1.0)
-            eff_min_n_eff = max(8, int(round(spec.min_n_eff * ratio)))
+            eff_min_n_eff = max(6, int(round(spec.min_n_eff * ratio)))
             eff_hero_rho_min = float(spec.hero_rho_min) * (ratio ** 1.15)
         elif isinstance(ov, dict):
             eff_hero_rho_min = float(ov.get("hero_rho_min", eff_hero_rho_min))

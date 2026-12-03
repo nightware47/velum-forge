@@ -140,8 +140,8 @@ def _decimate_trimesh_qem(mesh: trimesh.Trimesh, target_tris: int) -> trimesh.Tr
 def _shape_to_trimesh(
     shape: Shape,
     *,
-    linear_deflection: float = 0.0025,
-    angular_deflection: float = 0.40,
+    linear_deflection: float = 0.0032,
+    angular_deflection: float = 0.45,
     max_tris: int = 0,
     scale_factor: float = 1.0,
     color: Any = None,

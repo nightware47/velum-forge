@@ -446,9 +446,9 @@ def add_channel_tufted_banquette(
       - Beveled wood & brass side wing end-cheeks enclosing both ends solidly from floor to crest
     """
     tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(16, int(tier.hero_segs))
+    s_hero = max(8, int(tier.hero_segs))
     s_curve = max(int(tier.min_n_eff), s_hero)
-    b_segs = max(2, int(tier.bevel_segs))
+    b_segs = max(1, int(tier.bevel_segs))
 
     w = max(0.60, float(width))
     d = max(0.50, float(depth))
@@ -503,8 +503,8 @@ def add_channel_tufted_banquette(
         (0.786, 0.422), (0.774, 0.458), (0.735, 0.482), (0.640, 0.494),
         (0.460, 0.498), (0.280, 0.488), (0.140, 0.474), (0.060, 0.465),
     ]
-    seat_yz = _resample_closed_2d(seat_yz_base, max(16, s_curve))
-    n_xseg = max(14, int(round(w * (s_hero / 3.5))))
+    seat_yz = _resample_closed_2d(seat_yz_base, max(8, s_curve))
+    n_xseg = max(8, int(round(w * (s_hero / 3.5))))
     seat_rings = []
     for ix in range(n_xseg + 1):
         u = -1.0 + 2.0 * (ix / n_xseg)
@@ -521,7 +521,7 @@ def add_channel_tufted_banquette(
 
     # Tuck welt piping ends 29 mm inside the 58 mm side cheeks (strictly distinct from seat/apron/headrest/backing!)
     welt_r = 0.009 * min(dy, dz)
-    welt_segs = max(12, int(tier.min_n_eff))
+    welt_segs = max(6, int(tier.tube_segs))
     add_cylinder(
         b2,
         (-inner_hw - 0.029, y_back + 0.748 * dy, 0.476 * dz),
@@ -538,8 +538,8 @@ def add_channel_tufted_banquette(
     # 3. Reclined (10-deg) sculpted S-curved channel-tufted vertical bolsters (zero gaps, zero coplanar overlap!)
     flute_w = (2.0 * inner_hw) / flute_count
     flute_rx = flute_w * 0.515  # +1.5% tight nesting -> crisp deep tufted creases, ZERO dark gaps
-    flute_ring_segs = max(16, s_curve)
-    n_v = max(12, int(round(s_hero * 0.6)))
+    flute_ring_segs = max(8, s_curve)
+    n_v = max(6, int(round(s_hero * 0.6)))
     for k in range(flute_count):
         fx = -inner_hw + (k + 0.5) * flute_w
         back_clamp_y = 0.014 + 0.005 * (k % 2)  # Well inside 0.030 rear backing & staggered 5 mm -> zero z-fighting!
@@ -573,7 +573,7 @@ def add_channel_tufted_banquette(
         b2,
         (-inner_hw - 0.034, y_back + 0.098 * dy, 1.075 * dz),
         (inner_hw + 0.034, y_back + 0.098 * dy, 1.075 * dz),
-        0.056 * min(dy, dz), 0.056 * min(dy, dz), segs=max(18, s_curve), mat_idx=mat_leather,
+        0.056 * min(dy, dz), 0.056 * min(dy, dz), segs=max(8, s_curve), mat_idx=mat_leather,
     )
 
     # 4. Sculpted beveled wood & brass side wing end-cheeks enclosing both ends from floor to crest
@@ -616,7 +616,7 @@ def add_channel_tufted_banquette(
             min(ax, ax - sgn * 0.012), max(ax, ax - sgn * 0.012),
             y_back + 0.14 * dy, y_back + 0.175 * dy,
             0.08 * dz, 1.04 * dz,
-            mat_idx=mat_brass, bevel=0.0015, bevel_segments=max(1, b_segs - 1),
+            mat_idx=mat_brass, bevel=0.0015, bevel_segments=b_segs,
         )
 
     xf = Matrix.Translation(Vector(center)) @ Matrix.Rotation(_resolve_yaw(facing_axis, yaw_rad), 4, "Z")
@@ -677,10 +677,10 @@ def add_parisian_bistro_chair(
         inner arch, lower cross-rail, tie-dowels & 360°-locked curved woven backrest shell.
     """
     tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(16, int(tier.hero_segs))
+    s_hero = max(8, int(tier.hero_segs))
     s_tube = max(int(tier.min_n_eff), int(tier.tube_segs))
-    s_major = max(24, int(round(s_hero * 1.25)))
-    substeps = max(3, int(tier.substeps))
+    s_major = max(10, int(round(s_hero * 1.25)))
+    substeps = max(2, int(tier.substeps))
 
     b2 = bmesh.new()
     R_SEAT = 0.212
@@ -765,9 +765,9 @@ def add_parisian_bistro_chair(
     add_spline_tube(b2, rail_pts, 0.0110, segs=s_tube, substeps=max(2, substeps - 1), mat_idx=mat_frame)
 
     for sx in (-1.0, 1.0):
-        add_cylinder(b2, (sx * 0.180, -0.194, 0.675), (sx * 0.150, -0.194, 0.675), 0.008, 0.008, segs=max(10, s_tube // 2), mat_idx=mat_frame)
+        add_cylinder(b2, (sx * 0.180, -0.194, 0.675), (sx * 0.150, -0.194, 0.675), 0.008, 0.008, segs=max(6, s_tube // 2), mat_idx=mat_frame)
 
-    nu, nv = max(16, s_hero), max(6, s_hero // 4)
+    nu, nv = max(8, s_hero), max(4, s_hero // 4)
     vt_g, vb_g = [], []
     for iu in range(nu + 1):
         u = -1.0 + 2.0 * (iu / nu)
@@ -840,9 +840,9 @@ def add_parisian_bistro_table(
       - Concentric quad-ring marble slab (`z_top == center.z + height`) + zero-pole all-quad stepped brass rim
     """
     tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(16, int(tier.hero_segs))
+    s_hero = max(8, int(tier.hero_segs))
     s_tube = max(int(tier.min_n_eff), int(tier.tube_segs))
-    substeps = max(3, int(tier.substeps))
+    substeps = max(2, int(tier.substeps))
 
     b2 = bmesh.new()
     dz = max(0.55, float(height)) / 0.742
@@ -945,10 +945,10 @@ def add_swivel_barstool(
         bolted flush into beveled rear mounting flanges + sculpted lofted kidney lumbar backrest.
     """
     tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(16, int(tier.hero_segs))
+    s_hero = max(8, int(tier.hero_segs))
     s_tube = max(int(tier.min_n_eff), int(tier.tube_segs))
-    substeps = max(3, int(tier.substeps))
-    b_segs = max(2, int(tier.bevel_segs))
+    substeps = max(2, int(tier.substeps))
+    b_segs = max(1, int(tier.bevel_segs))
 
     b2 = bmesh.new()
 
@@ -1002,8 +1002,8 @@ def add_swivel_barstool(
             rot_euler=(0.0, 0.0, ang_b), bevel=0.004, bevel_segments=b_segs,
         )
 
-    n_bk = max(12, s_hero // 2)
-    n_bj = max(16, s_tube)
+    n_bk = max(6, s_hero // 2)
+    n_bj = max(8, s_tube)
     b_rings = []
     for k in range(n_bk + 1):
         u = -1.0 + 2.0 * (k / n_bk)
@@ -1048,9 +1048,9 @@ def add_lounge_armchair(
       - Sculpted multi-ring waterfall plush seat cushion + perimeter piping welt + contoured lumbar back cushion
     """
     tier = detail.resolve_detail_tier(detail_tier)
-    s_hero = max(16, int(tier.hero_segs))
+    s_hero = max(8, int(tier.hero_segs))
     s_tube = max(int(tier.min_n_eff), int(tier.tube_segs))
-    substeps = max(3, int(tier.substeps))
+    substeps = max(2, int(tier.substeps))
 
     b2 = bmesh.new()
     hw = 0.295
@@ -1106,8 +1106,8 @@ def add_lounge_armchair(
         (0.292, 0.438), (0.268, 0.464), (0.200, 0.478), (0.040, 0.486),
         (-0.140, 0.480), (-0.245, 0.466), (-0.276, 0.440), (-0.280, 0.396),
     ]
-    seat_yz = _resample_closed_2d(seat_yz_base, max(16, s_hero))
-    n_x = max(12, s_hero // 2)
+    seat_yz = _resample_closed_2d(seat_yz_base, max(8, s_hero))
+    n_x = max(6, s_hero // 2)
     seat_rings = []
     for ix in range(n_x + 1):
         u = -1.0 + 2.0 * (ix / n_x)
@@ -1137,13 +1137,13 @@ def add_lounge_armchair(
     for t in (0.0, 0.25, 0.5, 0.75, 1.0):
         py_v = (py_max - cr) - t * ((py_max - cr) - (py_min + cr))
         pipe_pts.append((-px_max, py_v, _seat_z_crown(-px_max, 0.463)))
-    add_spline_tube(b2, pipe_pts, 0.0062, segs=max(12, s_tube // 2), substeps=1, closed=True, mat_idx=mat_cushion)
+    add_spline_tube(b2, pipe_pts, 0.0062, segs=max(6, s_tube // 2), substeps=1, closed=True, mat_idx=mat_cushion)
 
     # 4. Sculpted multi-ring contoured reclined lumbar backrest pillow cushion
     back_hw = hw - 0.024
     back_rings = []
-    n_v = max(10, s_hero // 2)
-    n_bj = max(16, s_hero)
+    n_v = max(6, s_hero // 2)
+    n_bj = max(8, s_hero)
     for iv in range(n_v + 1):
         t = iv / n_v
         lz = 0.455 + 0.440 * t
@@ -1195,7 +1195,7 @@ def build_pendant_with_neon_bulb_meshes(
     bm_b = bmesh.new()
     # Seat bulb top cleanly into the pendant socket (`-(d - 0.10)`) -> ZERO floating bulb gap!
     bulb_cz = -(d - 0.10) - br * 0.85
-    add_quad_sphere(bm_b, (0.0, 0.0, bulb_cz), radius=br, segs=max(16, segs), rings=10, mat_idx=0)
+    add_quad_sphere(bm_b, (0.0, 0.0, bulb_cz), radius=br, segs=max(8, segs), rings=max(6, min(10, int(segs) // 2 + 2)), mat_idx=0)
     bulb_mesh = finalize_mesh_data(bm_b, f"{name_prefix}_Bulb", mats=[mat_bulb], smooth=True, sharp_angle=60.0)
     return housing_mesh, bulb_mesh
 

@@ -43,10 +43,10 @@ Stage 6: Clean LOD0 Export + Animations/Manifest (0 `_src`; opt-in --lods for LO
    | `generate_variants` | `--variants` | `False` | *(Token/compute-heavy — skipped!)* Bakes **1 primary finish only** (`variants_count: 1`), skips alternate palettes & `variants_lineup.png`. | Bakes 4 palettes (`variants_count: 4`) reusing one packed `UVMap` + `variants_lineup.png`. |
 3. **Configurable Asset Detail Tier (`--detail-tier low|standard|high|ultra`, Default = `standard`):**
    - Calibrates **BOTH** `vflib` (`vflib.detail.resolve_detail_tier` / `load_asset_detail_tier`) **AND** `build123d` (`cad_bridge.py`) plus optional per-category `detail_overrides` (`hero_prop`, `furniture`, `cad_hardware`, `secondary_prop`, etc.):
-     - `low` (`16` hero / `8` tube / `12` fillet segs, `1` bevel, CAD cap `3.5k`, `hero_rho` `350–2.5k`)
-     - `standard` *(default)* (`24` hero / `12` tube / `18` fillet segs, `2` bevels, CAD cap `8k`, `hero_rho` `700–5k`)
-     - `high` (`32` hero / `16` tube / `24` fillet segs, `3` bevels, CAD cap `16k`, `hero_rho` `1.2k–10k`)
-     - `ultra` (`48` hero / `24` tube / `36` fillet segs, `4` bevels, CAD cap `30k`, `hero_rho` `2k–18k`)
+     - `low` (`8` hero / `6` tube / `8` fillet segs, `1` bevel segment, CAD cap `2.5k`, `hero_rho` `200–2k`)
+     - `standard` *(default)* (`16` hero / `8` tube / `12` fillet segs, `2` bevel segments, CAD cap `6k`, `hero_rho` `350–3.5k`)
+     - `high` (`24` hero / `12` tube / `18` fillet segs, `3` bevel segments, CAD cap `12k`, `hero_rho` `700–6.5k`)
+     - `ultra` (`32` hero / `16` tube / `24` fillet segs, `4` bevel segments, CAD cap `20k`, `hero_rho` `1.2k–12k`)
    - Coexists with **Opt-In High-Poly Uncapped Mode (`--high-poly --max-tris 0`, OFF by default)**: turning `--high-poly` ON sets `max_tris=0` and auto-bumps `standard` -> `high` while still allowing any explicit `--detail-tier`.
 4. **Select Archetype & QA Profile Before Modeling:**
 

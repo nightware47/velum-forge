@@ -29,12 +29,12 @@ Choose the right geometry generator up front so downstream editing, Subdivision 
 
 Always pass **`detail_tier`** (`"low"`, `"standard"`, `"high"`, `"ultra"`, matching `asset_spec.json` / `vflib.detail.load_asset_detail_tier`) into `cad_bridge.export_cad_part(...)`, `cad_bridge.export_cad_assembly(...)`, and `cad_bridge.step_to_glb(...)`:
 
-| Detail Tier (`--detail-tier`) | `cad_linear_deflection` | `cad_angular_deflection` | `cad_max_tris_per_prop` | `cad_rho_max` (`tris / m^1.5`) | Matching BMesh `hero_segs` / `tube_segs` |
+| Detail Tier (`--detail-tier`) | `cad_linear_deflection` | `cad_angular_deflection` | `cad_max_tris_per_prop` | `cad_rho_max` (`tris / m^1.5`) | Matching BMesh `hero_segs` / `tube_segs` / `bevel_segs` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`low`** | `0.0040 m` | `0.55 rad` | `3,500` | `3,500` | `16` / `8` |
-| **`standard`** *(default)* | `0.0025 m` | `0.40 rad` | `8,000` | `7,000` | `24` / `12` |
-| **`high`** | `0.0012 m` | `0.28 rad` | `16,000` | `12,000` | `32` / `16` |
-| **`ultra`** | `0.0006 m` | `0.18 rad` | `30,000` | `20,000` | `48` / `24` |
+| **`low`** | `0.0050 m` | `0.70 rad` | `2,500` | `3,500` | `8` / `6` / `1 bevel` |
+| **`standard`** *(default)* | `0.0032 m` | `0.45 rad` | `6,000` | `6,000` | `16` / `8` / `2 bevels` |
+| **`high`** | `0.0020 m` | `0.32 rad` | `12,000` | `10,500` | `24` / `12` / `3 bevels` |
+| **`ultra`** | `0.0010 m` | `0.22 rad` | `20,000` | `16,000` | `32` / `16` / `4 bevels` |
 
 `cad_bridge.py` reads these exact values from `vflib.detail.resolve_detail_tier(detail_tier)` and applies tier-calibrated OpenCascade tessellation + optional tri-cap reduction cleanly so every CAD prop stays strictly inside the scene's cross-asset cohesion band (`P90/P10 <= 10–12×`).
 

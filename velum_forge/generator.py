@@ -255,7 +255,7 @@ def build_agent_handoff_prompt(
             "**[HIGH-POLY UNCAPPED MODE: ON — NO 300k / 20k TRI CAP]**\n"
             "   - Use `--profile game --high-poly --max-tris 0` (unlimited BVH & geometry budget — ignore any 300k scene limit or 20k per-part limit). Keep repeating props as linked `Mesh` instances (`vf_asset_set`, `vf_instanced = True`) and split any merged multi-prop object strictly for clean 2K PBR UV texel density — NEVER decimate or slash radial segments to chase a tri limit.\n"
             "   - **Photorealistic ArchViz Geometry Floors (Universal Architectural Standard):**\n"
-            "     - Hero furniture, tabletops, cushions, barstools, rings & globes: `24–36` radial segments; curved bentwood tubes & splayed legs: `12–16` segs + Centripetal Catmull-Rom smoothing (`vflib.quadflow.add_spline_tube(..., substeps=3)`).\n"
+            "     - Hero furniture, tabletops, cushions, barstools, rings & globes: `24–32` radial segments (`3–4` bevels); curved bentwood tubes & splayed legs: `12–16` segs + Centripetal Catmull-Rom smoothing (`vflib.quadflow.add_spline_tube(..., substeps=3)`).\n"
             "     - Tableware, wine glasses, cups, bottles & brass sconces: `16–24` radial segments (`>= 80%` `Alt+J` quad recovery).\n"
             "     - Architectural trim, window frames/sills, columns & copings: continuous welded `vflib.arch` profiles + micro-beveled edges and smooth `20–24`-seg curved arches & Art Deco quatrefoil breeze blocks (`vflib.arch.add_breeze_block_screen(..., style=\"quatrefoil\")`).\n"
             f"{bot_hp_line}"
@@ -887,7 +887,7 @@ def build_all(
 
     bm_awn = bmesh.new()
     z_awn = max(win_z1 + 0.34, z_sw + H_EXT * 0.56)
-    quadflow.add_box_bounds(bm_awn, -0.43 * W_EXT - 0.03, 0.43 * W_EXT + 0.03, -0.04, 0.06, z_awn + 0.10, z_awn + 0.24, mat_idx=0, bevel=0.006)
+    quadflow.add_box_bounds(bm_awn, -0.43 * W_EXT - 0.03, 0.43 * W_EXT + 0.03, -0.04, 0.06, z_awn + 0.10, z_awn + 0.24, mat_idx=0, bevel=0.006, bevel_segments=tier.bevel_segs)
     quadflow.add_box(bm_awn, (0.0, 0.78, z_awn), (0.86 * W_EXT, 1.65, 0.08), mat_idx=0, rot_euler=(math.radians(-14.0), 0.0, 0.0))
     awn_ob = quadflow.finalize_part(bm_awn, "Storefront_Awning", col_arch, mats=[m_awn], smooth=False, asset_set="awnings")
     awn_ob["vf_detail_class"] = "arch_shell"
@@ -900,9 +900,9 @@ def build_all(
     quadflow.add_quad_grid_box(bm_bar, (0.0, bar_y, z_floor_int + 0.50 + 0.0016), (bar_w, 0.64, 1.00), segs=(12, 4, 4), radius=0.016, mat_idx=0)
     quadflow.add_quad_grid_box(bm_bar, (0.0, bar_y + 0.03, z_floor_int + 1.016), (bar_w + 0.12, 0.78, 0.052), segs=(12, 4, 2), radius=0.012, mat_idx=0)
     for sx_b in (-0.36 * bar_w, 0.0, 0.36 * bar_w):
-        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.44, z_floor_int + 0.002), (sx_b, bar_y + 0.44, z_floor_int + 0.178), 0.014, 0.014, segs=16, mat_idx=1)
-        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.28, z_floor_int + 0.18), (sx_b, bar_y + 0.436, z_floor_int + 0.18), 0.014, 0.014, segs=16, mat_idx=1)
-    quadflow.add_spline_tube(bm_bar, [(-0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18), (0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18)], 0.020, segs=16, mat_idx=1)
+        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.44, z_floor_int + 0.002), (sx_b, bar_y + 0.44, z_floor_int + 0.178), 0.014, 0.014, segs=tier.hero_segs, mat_idx=1)
+        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.28, z_floor_int + 0.18), (sx_b, bar_y + 0.436, z_floor_int + 0.18), 0.014, 0.014, segs=tier.hero_segs, mat_idx=1)
+    quadflow.add_spline_tube(bm_bar, [(-0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18), (0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18)], 0.020, segs=tier.hero_segs, mat_idx=1)
     bar_ob = quadflow.finalize_part(bm_bar, "Interior_Bar_Counter", col_int, mats=[m_wood, m_brass], weld_tol=1e-5, asset_set="interior_bar")
     bar_ob["vf_detail_class"] = "arch_shell"
 
@@ -913,20 +913,20 @@ def build_all(
 
     # 2A. Sculpted Lofted Channel-Tufted Interior Banquette (standalone object, NEVER blocky bricks or merged with walls!)
     bm_banq = bmesh.new()
-    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, y_rear_in + 0.44, z_floor_int + 0.0014), min(2.6, 0.36 * W_EXT), facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2)
+    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, y_rear_in + 0.44, z_floor_int + 0.0014), min(2.6, 0.36 * W_EXT), facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2, detail_tier=tier)
     banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
 
     # 2B. Ceiling Pendant flush to Z_CEILING_INT (0.000 m ceiling clipping) + Separate sc_role="neon" Bulb Object
-    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb)
+    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb, segs=tier.hero_segs)
     pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -0.20 * D_EXT, z_ceiling_int - 0.0010), asset_set="interior_lighting")
 
     # 3. Canonical CAD-Locked Quad-Flow Bistro Table & Chair Prototype Meshes (linked instances, ZERO floating leg gaps!)
     bm_tbl = bmesh.new()
-    quadflow.add_parisian_bistro_table(bm_tbl, (0.0, 0.0, 0.0), mat_iron=0, mat_marble=1, mat_brass=2)
+    quadflow.add_parisian_bistro_table(bm_tbl, (0.0, 0.0, 0.0), mat_iron=0, mat_marble=1, mat_brass=2, detail_tier=tier)
     tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_QuadFlow", mats=[m_wood, m_marble, m_brass])
 
     bm_chr = bmesh.new()
-    quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2)
+    quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2, detail_tier=tier)
     chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_QuadFlow", mats=[m_wood, m_weave, m_brass])
 
     # 4. Deterministic Obstacle Clearances & Front (+Y) Patio Placement

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import json
 import subprocess
@@ -454,7 +455,7 @@ class TestVelumForgeMergedFeatures(unittest.TestCase):
             brief_ovr = generator.build_agent_handoff_prompt(ad_def, high_poly=True)
             self.assertIn("[HIGH-POLY UNCAPPED MODE: ON", brief_ovr)
             self.assertIn("--high-poly --max-tris 0", brief_ovr)
-            self.assertIn("24–36", brief_ovr)
+            self.assertIn("24–32", brief_ovr)
 
             # Opt-in ON persisted in asset_spec.json
             ad_hp = Path(td) / "bistro_high_poly"
@@ -642,10 +643,31 @@ class TestVelumForgeV13OptInAndDetailTiers(unittest.TestCase):
             self.assertIn("--variants", spec_on["workflow_commands"]["bake"])
 
     def test_detail_tier_presets_overrides_and_high_poly_coexistence(self) -> None:
-        self.assertEqual(references.DETAIL_TIER_PRESETS["low"]["hero_segs"], 16)
-        self.assertEqual(references.DETAIL_TIER_PRESETS["standard"]["hero_segs"], 24)
-        self.assertEqual(references.DETAIL_TIER_PRESETS["high"]["hero_segs"], 32)
-        self.assertEqual(references.DETAIL_TIER_PRESETS["ultra"]["hero_segs"], 48)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["low"]["hero_segs"], 8)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["standard"]["hero_segs"], 16)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["high"]["hero_segs"], 24)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["ultra"]["hero_segs"], 32)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["low"]["bevel_segs"], 1)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["standard"]["bevel_segs"], 2)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["high"]["bevel_segs"], 3)
+        self.assertEqual(references.DETAIL_TIER_PRESETS["ultra"]["bevel_segs"], 4)
+        self.assertIn("1 bevel", references.DETAIL_TIER_PRESETS["low"]["label"])
+        self.assertIn("2 bevels", references.DETAIL_TIER_PRESETS["standard"]["label"])
+        self.assertIn("3 bevels", references.DETAIL_TIER_PRESETS["high"]["label"])
+        self.assertIn("4 bevels", references.DETAIL_TIER_PRESETS["ultra"]["label"])
+
+        # Keep engine/blender/vflib/detail.py synchronized with references.DETAIL_TIER_PRESETS
+        detail_py = Path(references.__file__).resolve().parent.parent / "engine" / "blender" / "vflib" / "detail.py"
+        spec_mod = importlib.util.spec_from_file_location("_vf_detail_sync_test", str(detail_py))
+        assert spec_mod is not None and spec_mod.loader is not None
+        vf_detail = importlib.util.module_from_spec(spec_mod)
+        spec_mod.loader.exec_module(vf_detail)
+
+        for tier_name, ref_preset in references.DETAIL_TIER_PRESETS.items():
+            eng_spec = vf_detail.resolve_detail_tier(tier_name)
+            for key in ("hero_segs", "tube_segs", "arch_fillet_segs", "bevel_segs", "min_n_eff", "cad_max_tris_per_prop"):
+                self.assertEqual(eng_spec[key], ref_preset[key], f"Mismatch on {tier_name}.{key}")
+            self.assertIn("bevel", eng_spec.label.lower())
         self.assertEqual(
             references.normalize_detail_overrides("hero_prop=32, secondary_prop=16"),
             {"hero_prop": 32, "secondary_prop": 16},
@@ -901,10 +923,10 @@ class TestVelumForgeV13OptInAndDetailTiers(unittest.TestCase):
                     'id="gen-detail-overrides"',
                     "Compute-heavy",
                     "Token/Compute-heavy",
-                    "Low &middot; 16 segs",
-                    "Standard &middot; 24 segs",
-                    "High &middot; 32 segs",
-                    "Ultra &middot; 48 segs",
+                    "Low &middot; 8 segs &middot; 1 bevel",
+                    "Standard &middot; 16 segs &middot; 2 bevels",
+                    "High &middot; 24 segs &middot; 3 bevels",
+                    "Ultra &middot; 32 segs &middot; 4 bevels",
                 ):
                     self.assertIn(needle, html)
                 # None of the 4 opt-in toggles may be pre-checked in HTML

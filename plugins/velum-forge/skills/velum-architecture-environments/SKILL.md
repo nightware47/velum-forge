@@ -12,7 +12,7 @@ Use this skill alongside `velum-3d-workflow` whenever building **buildings, rest
 ## 0. Mandatory Pre-Build Grill-Me Interview & Opt-In Site Toggles (ALL Default = OFF)
 
 Before writing ANY architectural geometry code:
-1. **Grill/Interview the User Concisely on Anything Unclear:** Confirm architectural style & materials, interior rooms/layout/equipment, which openings need working hinged doors or animated sectional bay doors (and swing direction/bay count), target **Detail Tier** (`low` 16 / `standard` 24 default / `high` 32 / `ultra` 48 + optional `detail_overrides`, and whether `--high-poly` uncapped is requested), and opt-in site/pipeline features.
+1. **Grill/Interview the User Concisely on Anything Unclear:** Confirm architectural style & materials, interior rooms/layout/equipment, which openings need working hinged doors or animated sectional bay doors (and swing direction/bay count), target **Detail Tier** (`low` 8 segs / 1 bevel, `standard` 16 segs / 2 bevels default, `high` 24 segs / 3 bevels, `ultra` 32 segs / 4 bevels + optional `detail_overrides`, and whether `--high-poly` uncapped is requested), and opt-in site/pipeline features.
 2. **Reference-Photo Ask-User Policy:** Whenever reference photos are provided and the user did NOT explicitly mention them in their prompt, you **MUST** ask whether to include **Botanics** (`--botanics`), **Roads** (`--roads`), and **Variants** (`--variants`). Keep **LODs** (`--lods`) strictly OFF unless explicitly asked or toggled ON.
 3. **Strict OFF-by-Default Site Boundaries:**
    - **`include_roads = False` (default):** Anchor exterior building walls, plinths, and finished floor slabs **flush at `Z = 0.0000 m`** with **ZERO road, curb, sidewalk, concrete apron, streetlamp, or fire hydrant**.

@@ -256,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--roads", action="store_true", help="Opt-in: include roads, curbs, sidewalk apron, streetlamps & hydrants (default: OFF — building flush at Z=0)")
     p_gen.add_argument("--lods", action="store_true", help="Opt-in (compute-heavy): generate LOD1-LOD3 & lod_comparison_sheet.png (default: OFF)")
     p_gen.add_argument("--variants", action="store_true", help="Opt-in (token/compute-heavy): bake 4 palette variants & variants_lineup.png (default: OFF — 1 primary finish)")
-    p_gen.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Asset detail tier: low (16), standard (24, default), high (32), ultra (48)")
+    p_gen.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Asset detail tier: low (8 segs, 1 bevel), standard (16 segs, 2 bevels, default), high (24 segs, 3 bevels), ultra (32 segs, 4 bevels)")
     p_gen.add_argument("--detail-override", action="append", default=[], help="Optional per-category segment override as 'category=segs' (repeatable)")
     p_gen.add_argument("--target-score", type=float, default=10.0, help="Target honest rating (locked at 10.0/10 strict)")
     p_gen.add_argument("--max-iterations", type=int, default=0, help="Iteration cap when --iterate is enabled (0 = unlimited until 10.0/10)")
@@ -359,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     p_new.add_argument("--roads", action="store_true", help="Opt-in: include sidewalk apron/road datum (default: OFF — walls flush at Z=0)")
     p_new.add_argument("--lods", action="store_true", help="Opt-in: generate LOD1-LOD3 in bake script (default: OFF)")
     p_new.add_argument("--variants", action="store_true", help="Opt-in: bake multi-palette variants (default: OFF)")
-    p_new.add_argument("--detail-tier", default="standard", choices=list(VALID_DETAIL_TIERS), help="Asset detail tier (default: standard)")
+    p_new.add_argument("--detail-tier", default="standard", choices=list(VALID_DETAIL_TIERS), help="Asset detail tier: low (8 segs, 1 bevel), standard (16 segs, 2 bevels, default), high (24 segs, 3 bevels), ultra (32 segs, 4 bevels)")
     p_new.add_argument("--detail-override", action="append", default=[], help="Optional per-category segment override as 'category=segs'")
 
     p_qa = sub.add_parser("qa", help="Run the 10-view visual & geometric QA gate (+ matched perspective & multi-ref comparison)")

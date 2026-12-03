@@ -464,15 +464,15 @@
               <div class="field" style="margin-bottom:0;">
                 <label>Asset Detail Tier (vflib + build123d + Hard QA Gate)</label>
                 <select id="gen-detail-tier">
-                  <option value="low">Low &middot; 16 segs (Lightweight / Fast)</option>
-                  <option value="standard" selected>Standard &middot; 24 segs (Default Balanced)</option>
-                  <option value="high">High &middot; 32 segs (Hero / ArchViz)</option>
-                  <option value="ultra">Ultra &middot; 48 segs (Showcase Close-Up)</option>
+                  <option value="low">Low &middot; 8 segs &middot; 1 bevel (Lightweight / Fast)</option>
+                  <option value="standard" selected>Standard &middot; 16 segs &middot; 2 bevels (Default Balanced)</option>
+                  <option value="high">High &middot; 24 segs &middot; 3 bevels (Hero / ArchViz)</option>
+                  <option value="ultra">Ultra &middot; 32 segs &middot; 4 bevels (Showcase Close-Up)</option>
                 </select>
               </div>
               <div class="field" style="margin-bottom:0;">
                 <label>Per-Category Detail Overrides (Optional)</label>
-                <input id="gen-detail-overrides" type="text" placeholder="e.g. hero_prop=32, secondary_prop=16" />
+                <input id="gen-detail-overrides" type="text" placeholder="e.g. hero_prop=24, secondary_prop=12" />
               </div>
             </div>
 
@@ -1208,10 +1208,10 @@
             <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);">
               Detail Tier:
               <select class="inline-select" onchange="updateAssetReviewConfig(${idx}, { detail_tier: this.value })">
-                <option value="low" ${(a.detail_tier || 'standard') === 'low' ? 'selected' : ''}>Low &middot; 16 segs</option>
-                <option value="standard" ${(a.detail_tier || 'standard') === 'standard' ? 'selected' : ''}>Standard &middot; 24 segs</option>
-                <option value="high" ${(a.detail_tier || 'standard') === 'high' ? 'selected' : ''}>High &middot; 32 segs</option>
-                <option value="ultra" ${(a.detail_tier || 'standard') === 'ultra' ? 'selected' : ''}>Ultra &middot; 48 segs</option>
+                <option value="low" ${(a.detail_tier || 'standard') === 'low' ? 'selected' : ''}>Low &middot; 8 segs &middot; 1 bevel</option>
+                <option value="standard" ${(a.detail_tier || 'standard') === 'standard' ? 'selected' : ''}>Standard &middot; 16 segs &middot; 2 bevels</option>
+                <option value="high" ${(a.detail_tier || 'standard') === 'high' ? 'selected' : ''}>High &middot; 24 segs &middot; 3 bevels</option>
+                <option value="ultra" ${(a.detail_tier || 'standard') === 'ultra' ? 'selected' : ''}>Ultra &middot; 32 segs &middot; 4 bevels</option>
               </select>
             </label>
             <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);">
