@@ -222,12 +222,12 @@ def _build_patio_umbrella_mesh(m: dict, detail_tier: str = "high") -> bpy.types.
         px0, py0 = 0.024 * ca, 0.024 * sa
         rx, ry = r_can * ca, r_can * sa
         mx, my = 0.56 * rx, 0.56 * ry
-        qf.add_cylinder(bm, (px0, py0, 2.06), (mx, my, z_rim + 0.13), 0.011, 0.010, segs=rsegs, mat_idx=1)
-        qf.add_cylinder(bm, (px0, py0, z_peak - 0.085), (rx, ry, z_rim - 0.034), 0.011, 0.009, segs=rsegs, mat_idx=1)
+        qf.add_cylinder(bm, (px0, py0, 2.06), (mx, my, z_rim + 0.12), 0.011, 0.010, segs=rsegs, mat_idx=1)
+        qf.add_cylinder(bm, (px0, py0, z_peak - 0.095), (rx, ry, z_rim - 0.044), 0.011, 0.009, segs=rsegs, mat_idx=1)
         # Vertical brass fabric-clip pin anchoring each rib solidly into the lower canopy pocket (0 enclosed/floating!)
-        qf.add_cylinder(bm, (0.62 * rx, 0.62 * ry, z_rim + 0.10), (0.62 * rx, 0.62 * ry, z_rim + 0.20), 0.009, segs=rsegs, mat_idx=3)
+        qf.add_cylinder(bm, (0.62 * rx, 0.62 * ry, z_rim + 0.09), (0.62 * rx, 0.62 * ry, z_rim + 0.20), 0.009, segs=rsegs, mat_idx=3)
         # Brass ferrule tip at each rib end
-        qf.add_cylinder(bm, (rx * 0.96, ry * 0.96, z_rim - 0.018), (rx * 1.015, ry * 1.015, z_rim - 0.040), 0.013, 0.011, segs=rsegs, mat_idx=3)
+        qf.add_cylinder(bm, (rx * 0.96, ry * 0.96, z_rim - 0.028), (rx * 1.015, ry * 1.015, z_rim - 0.050), 0.013, 0.011, segs=rsegs, mat_idx=3)
 
     # 4. Sculpted Thick Curved Double-Tier Vented Octagonal Canopy (8x5 = 40 circumferential x 8 radial!)
     n_circ = 40
@@ -451,14 +451,16 @@ def build_monument_and_street_hardware(
     objs.extend([ob_py, ob_pyn])
     obstacles.append((py_loc[0], py_loc[1], 1.10))
 
-    # 2. 6 Linked CAD Safety Bollards Flanking Every Bay Jamb (flush at `zsw`!)
-    bm_bol = bmesh.new()
+    # 2. 6 Linked CAD Safety Bollards Flanking Every Bay Jamb (flush at `zsw`!, B-Rep shading hygiene!)
     bol_mats = [m["safety_yellow"], m["metal_black"], m["metal_steel"]]
-    sc.import_cad_into_bmesh(
-        bm_bol, "safety_bollard.glb", (0.0, 0.0, 0.0),
+    bol_mesh = sc.build_cad_mesh(
+        "safety_bollard.glb",
+        "Mesh_SafetyBollard",
+        mats=bol_mats,
         mat_fn=lambda p: 1 if (p.z < 0.022 or 0.72 < p.z < 0.76 or 0.83 < p.z < 0.87) else (2 if (p.z < 0.046 and math.hypot(p.x, p.y) > 0.11) else 0),
+        sharp_angle_deg=30.0,
+        planar_crease_deg=8.0,
     )
-    bol_mesh = sc.clean_finalize_mesh(bm_bol, "Mesh_SafetyBollard", mats=bol_mats, smooth=True, sharp_angle=35.0)
     for idx, bx in enumerate((-12.78, -8.02, -7.58, -2.82, -2.38, 2.38)):
         ob_b = qf.spawn_instance(
             f"Bay_SafetyBollard_{idx + 1:02d}", bol_mesh, col_street,
@@ -468,13 +470,15 @@ def build_monument_and_street_hardware(
         objs.append(ob_b)
         obstacles.append((bx, 3.88, 0.22))
 
-    # 3. Separate CAD Fire Hydrant (`Street_FireHydrant`, cad_hardware — ZERO intra-mesh mixing!)
-    bm_hy = bmesh.new()
-    sc.import_cad_into_bmesh(
-        bm_hy, "fire_hydrant.glb", (0.0, 0.0, 0.0),
+    # 3. Separate CAD Fire Hydrant (`Street_FireHydrant`, cad_hardware — B-Rep shading hygiene!)
+    hy_mesh = sc.build_cad_mesh(
+        "fire_hydrant.glb",
+        "Mesh_CAD_FireHydrant",
+        mats=[m["hydrant_red"], m["metal_steel"]],
         mat_fn=lambda p: 1 if (p.z > 0.81 or abs(p.x) > 0.195 or p.y > 0.21) else 0,
+        sharp_angle_deg=30.0,
+        planar_crease_deg=8.0,
     )
-    hy_mesh = sc.clean_finalize_mesh(bm_hy, "Mesh_CAD_FireHydrant", mats=[m["hydrant_red"], m["metal_steel"]], smooth=True, sharp_angle=35.0)
     ob_hy = qf.spawn_instance(
         "Street_FireHydrant", hy_mesh, col_street,
         loc=(12.72, 2.40, zsw), rot=(0.0, 0.0, math.radians(-90.0)),
@@ -484,13 +488,15 @@ def build_monument_and_street_hardware(
     objs.append(ob_hy)
     obstacles.append((12.72, 2.40, 0.35))
 
-    # 4. Separate Linked CAD Street Trash Bins (`Street_TrashBin_01..02`, cad_hardware — ZERO intra-mesh mixing!)
-    bm_tb = bmesh.new()
-    sc.import_cad_into_bmesh(
-        bm_tb, "street_trash_bin.glb", (0.0, 0.0, 0.0),
+    # 4. Separate Linked CAD Street Trash Bins (`Street_TrashBin_01..02`, cad_hardware — B-Rep shading hygiene!)
+    tb_mesh = sc.build_cad_mesh(
+        "street_trash_bin.glb",
+        "Mesh_CAD_TrashBin",
+        mats=[m["metal_black"], m["metal_steel"]],
         mat_fn=lambda p: 1 if (0.09 < p.z < 0.82 and math.hypot(p.x, p.y) > 0.246) else 0,
+        sharp_angle_deg=30.0,
+        planar_crease_deg=8.0,
     )
-    tb_mesh = sc.clean_finalize_mesh(bm_tb, "Mesh_CAD_TrashBin", mats=[m["metal_black"], m["metal_steel"]], smooth=True, sharp_angle=35.0)
     for tb_i, (tbx, tby) in enumerate(((4.05, 7.20), (12.55, -4.60)), start=1):
         ob_tb = qf.spawn_instance(
             f"Street_TrashBin_{tb_i:02d}", tb_mesh, col_street,
@@ -565,7 +571,7 @@ def _add_anchored_bougainvillea(
         local_dir = Vector((math.cos(ang), math.sin(ang), 0.32 + 0.16 * k)).normalized()
         world_dir = (m @ local_dir).normalized()
         world_up = (m @ Vector((-0.42 * math.sin(ang), 0.42 * math.cos(ang), 1.0))).normalized()
-        b_orig = c + world_dir * 0.005 + Vector((0.0, 0.0, 0.003 * k))
+        b_orig = c + world_dir * 0.008 + Vector((0.0, 0.0, 0.003 * k))
         v0 = len(bm.verts)
         qf.add_curved_leaf(
             bm, b_orig, world_dir, up_hint=world_up, length=radius * 1.15,
@@ -576,7 +582,7 @@ def _add_anchored_bougainvillea(
             blades_out.append((c.copy(), list(bm.verts[v0:])))
     stamen_dir = (m @ Vector((0.22, -0.17, 1.0))).normalized()
     v0s = len(bm.verts)
-    qf.add_cylinder(bm, c + stamen_dir * 0.002, c + stamen_dir * (radius * 0.26), radius * 0.055, radius * 0.11, segs=5, mat_idx=stamen_mat_idx)
+    qf.add_cylinder(bm, c + stamen_dir * 0.004, c + stamen_dir * (radius * 0.28), radius * 0.055, radius * 0.11, segs=5, mat_idx=stamen_mat_idx)
     if blades_out is not None:
         bm.verts.ensure_lookup_table()
         blades_out.append((c.copy(), list(bm.verts[v0s:])))
@@ -872,7 +878,7 @@ def build_tropical_botanicals(
                         ldir = (perp * (sgn_l * 0.78) + Vector((0.0, 0.45 + 0.12 * rng.uniform(-1, 1), 0.24 + 0.22 * branch_i + 0.14 * rng.uniform(-1, 1)))).normalized()
                         up_v = Vector((0.26 * sgn_l + rng.uniform(-0.15, 0.15), 0.16 * (step_k % 2) + rng.uniform(-0.15, 0.15), 1.0)).normalized()
                         v0_i = len(bm_fl.verts)
-                        qf.add_curved_leaf(bm_fl, p_leaf + ldir * 0.004, ldir, up_hint=up_v, length=0.140, width=0.050, droop=0.034 + 0.010 * (step_k % 2), segs=3, mat_idx=0, thickness=0.0024)
+                        qf.add_curved_leaf(bm_fl, p_leaf - ldir * 0.003, ldir, up_hint=up_v, length=0.140, width=0.050, droop=0.034 + 0.010 * (step_k % 2), segs=3, mat_idx=0, thickness=0.0024)
                         _rec_blade(p_leaf, v0_i)
                         if (seg_i == 2 and step_k in (1, 3)) or (seg_i == 3 and step_k in (0, 2)):
                             t_bl = (step_k + 0.72) / 4.0
@@ -889,7 +895,7 @@ def build_tropical_botanicals(
     for bi, (_piv, bvs) in enumerate(foliage_blades):
         for bv in bvs:
             vert_to_blade[bv] = bi
-    for _pass in range(4):
+    for _pass in range(10):
         bm_fl.verts.index_update()
         bm_fl.faces.index_update()
         bm_fl.normal_update()
@@ -902,7 +908,7 @@ def build_tropical_botanicals(
                     tris_l.append((f.verts[0].index, f.verts[k].index, f.verts[k + 1].index))
                     norms_l.append(f.normal.copy())
                     b_ids.append(bid)
-        bvh_f = BVHTree.FromPolygons(v_coords, tris_l, epsilon=0.0012)
+        bvh_f = BVHTree.FromPolygons(v_coords, tris_l, epsilon=0.0018)
         nudge_set: set[int] = set()
         for ia, ib in bvh_f.overlap(bvh_f):
             if ia >= ib:
@@ -910,13 +916,16 @@ def build_tropical_botanicals(
             ba, bb = b_ids[ia], b_ids[ib]
             if ba == bb or (ba < 0 and bb < 0):
                 continue
-            if abs(norms_l[ia].dot(norms_l[ib])) > 0.90:
-                nudge_set.add(max(ba, bb))
+            if abs(norms_l[ia].dot(norms_l[ib])) > 0.96:
+                ta, tb = tris_l[ia], tris_l[ib]
+                ca = (v_coords[ta[0]] + v_coords[ta[1]] + v_coords[ta[2]]) / 3.0
+                if abs((ca - v_coords[tb[0]]).dot(norms_l[ib])) <= 0.0018:
+                    nudge_set.add(max(ba, bb))
         if not nudge_set:
             break
         for bi in nudge_set:
             piv, bvs = foliage_blades[bi]
-            ang_p = 0.22 * (1 if (bi + _pass) % 2 == 0 else -1)
+            ang_p = 0.16 * (1 if (bi % 2) == 0 else -1)
             rm = Matrix.Rotation(ang_p, 3, "X") @ Matrix.Rotation(ang_p * 0.7, 3, "Y")
             for bv in bvs:
                 bv.co = piv + rm @ (bv.co - piv)

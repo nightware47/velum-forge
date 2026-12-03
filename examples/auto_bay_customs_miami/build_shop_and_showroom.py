@@ -351,35 +351,43 @@ def _build_rolling_tool_chest_mesh(m: dict, detail_tier: str = "high") -> bpy.ty
 
 
 def _build_display_wheel_mesh(m: dict, name: str, rim_mat_key: str) -> bpy.types.Mesh:
-    bm = bmesh.new()
     w_mats = [m[rim_mat_key], m["metal_chrome"], m["metal_black"]]
-    sc.import_cad_into_bmesh(
-        bm, "custom_alloy_wheel.glb", (0.0, -0.14, 0.0),
+    return sc.build_cad_mesh(
+        "custom_alloy_wheel.glb",
+        name,
+        mats=w_mats,
+        location=(0.0, -0.14, 0.0),
         rot_euler=(-0.5 * math.pi, 0.0, 0.0),
-        mat_fn=lambda p: 2 if (math.hypot(p.x, p.y) < 0.035 and p.z > 0.185) else (1 if (0.042 < math.hypot(p.x, p.y) < 0.072 and p.z > 0.17) else 0),
+        mat_map={"WheelBody": 0, "LugNuts": 1, "CenterCap": 2},
+        sharp_angle_deg=30.0,
+        planar_crease_deg=8.0,
     )
-    return sc.clean_finalize_mesh(bm, name, mats=w_mats, smooth=True, sharp_angle=38.0)
 
 
 def _build_display_brake_mesh(m: dict, name: str, cal_mat_key: str) -> bpy.types.Mesh:
-    bm = bmesh.new()
     b_mats = [m["rotor_iron"], m["metal_black"], m[cal_mat_key], m["metal_chrome"]]
-    sc.import_cad_into_bmesh(
-        bm, "drilled_brake_rotor.glb", (0.0, -0.026, 0.0),
+    return sc.build_cad_mesh(
+        "drilled_brake_rotor.glb",
+        name,
+        mats=b_mats,
+        location=(0.0, -0.028, 0.0),
         rot_euler=(-0.5 * math.pi, 0.0, 0.0),
-        mat_fn=lambda p: 2 if (p.y > 0.115 and abs(p.x) < 0.135) else (3 if (0.104 < math.hypot(p.x, p.y) < 0.122 and p.z > 0.032) else (1 if math.hypot(p.x, p.y) < 0.108 else 0)),
+        mat_map={"RotorDisc": 0, "CenterHat": 1, "Caliper": 2, "HatBobbins": 3},
+        sharp_angle_deg=30.0,
+        planar_crease_deg=8.0,
     )
-    return sc.clean_finalize_mesh(bm, name, mats=b_mats, smooth=True, sharp_angle=35.0)
 
 
 def _build_wall_hose_reel_mesh(m: dict) -> bpy.types.Mesh:
-    bm = bmesh.new()
     hr_mats = [m["metal_black"], m["lift_cyan"], m["rubber_black"]]
-    sc.import_cad_into_bmesh(
-        bm, "wall_hose_reel.glb", (0.0, 0.0, 0.0),
+    return sc.build_cad_mesh(
+        "wall_hose_reel.glb",
+        "Mesh_CAD_WallHoseReel",
+        mats=hr_mats,
         mat_fn=lambda p: 0 if p.y < 0.05 else (1 if abs(p.x) > 0.06 else 2),
+        sharp_angle_deg=30.0,
+        planar_crease_deg=8.0,
     )
-    return sc.clean_finalize_mesh(bm, "Mesh_CAD_WallHoseReel", mats=hr_mats, smooth=True, sharp_angle=35.0)
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +406,7 @@ def build_workshop_equipment(
     bsegs = 6 if tier.name in ("high", "ultra") else max(2, int(tier.bevel_segs))
 
     objs: list[bpy.types.Object] = []
-    zf = sc.Z_FLOOR_SHOP
+    zf = sc.Z_FLOOR_SHOP - 0.003  # Flush on workshop epoxy floor slab (`Z_FLOOR_SHOP - 3 mm` threshold step!)
 
     # 1. Twin Linked High-Detail Asymmetric 2-Post Hydraulic Auto Lifts (Bay 03 & Bay 02, flush at `zf`!)
     lift_mesh = _build_two_post_lift_mesh(m, detail_tier=detail_tier)
@@ -535,10 +543,10 @@ def build_workshop_equipment(
     for row_i, wz in enumerate((zf + 2.90, zf + 2.15)):
         for col_i, wx in enumerate(wheel_cols):
             w_idx += 1
-            # Turned stepped billet wheel display spindle + flanged wall rosette (`segs=32`)!
+            # Turned stepped billet wheel display spindle + flanged wall rosette (stops cleanly behind CenterCap -> 0 ZF!)
             qf.add_cylinder(bm_ww, (wx, wy_b + 0.072, wz), (wx, wy_b + 0.102, wz), 0.095, segs=hsegs, mat_idx=1)
-            qf.add_cylinder(bm_ww, (wx, wy_b + 0.088, wz), (wx, wy_b + 0.285, wz), 0.032, segs=hsegs, mat_idx=4)
-            qf.add_cylinder(bm_ww, (wx, wy_b + 0.275, wz), (wx, wy_b + 0.305, wz), 0.044, 0.024, segs=hsegs, mat_idx=2)
+            qf.add_cylinder(bm_ww, (wx, wy_b + 0.088, wz), (wx, wy_b + 0.232, wz), 0.022, segs=hsegs, mat_idx=4)
+            qf.add_cylinder(bm_ww, (wx, wy_b + 0.220, wz), (wx, wy_b + 0.242, wz), 0.028, 0.018, segs=hsegs, mat_idx=2)
             wm = wheel_meshes_grid[row_i][col_i]
             ob_w = qf.spawn_instance(
                 f"Wall_ForgedWheel_{w_idx:02d}", wm, col_shop,
@@ -652,7 +660,7 @@ def build_workshop_equipment(
     qf.add_torus_ring(bm_ac, (acx + 0.13, acy + 0.155, zf + 1.78), 0.125, 0.018, major_segs=hsegs, minor_segs=12, axis=(0, 1, 0), mat_idx=1)
     _add_rbox(bm_ac, (acx, acy + 0.175, zf + 1.81), (0.52, 0.09, 0.27), mat_idx=1, bevel=0.014, segs=bsegs)
     # Brass manifold, connected tee bar, vertical gauge stems, twin pressure gauges & copper discharge line!
-    qf.add_cylinder(bm_ac, (acx, acy + 0.24, zf + 1.32), (acx, acy + 0.34, zf + 1.32), 0.022, segs=tsegs, mat_idx=8)
+    qf.add_cylinder(bm_ac, (acx, acy + 0.24, zf + 1.32), (acx, acy + 0.348, zf + 1.32), 0.022, segs=tsegs, mat_idx=8)
     qf.add_cylinder(bm_ac, (acx - 0.068, acy + 0.328, zf + 1.32), (acx + 0.068, acy + 0.328, zf + 1.32), 0.012, segs=tsegs, mat_idx=8)
     for gx in (-0.055, 0.055):
         qf.add_cylinder(bm_ac, (acx + gx, acy + 0.328, zf + 1.312), (acx + gx, acy + 0.328, zf + 1.365), 0.009, segs=tsegs, mat_idx=8)
@@ -673,8 +681,8 @@ def build_workshop_equipment(
     wb_h = 0.92
     for lx in (wbx0 + 0.06, wbx1 - 0.06):
         for ly in (wby0 + 0.06, wby1 - 0.06):
-            qf.add_cylinder(bm_wb, (lx, ly, zf), (lx, ly, zf + 0.022), 0.042, segs=tsegs, mat_idx=6)
-            _add_rbox_bounds(bm_wb, lx - 0.032, lx + 0.032, ly - 0.032, ly + 0.032, zf + 0.014, zf + wb_h - 0.036, mat_idx=1, bevel=0.006, segs=bsegs)
+            qf.add_cylinder(bm_wb, (lx, ly, zf), (lx, ly, zf + 0.024), 0.052, segs=tsegs, mat_idx=6)
+            _add_rbox_bounds(bm_wb, lx - 0.032, lx + 0.032, ly - 0.032, ly + 0.032, zf + 0.018, zf + wb_h - 0.036, mat_idx=1, bevel=0.006, segs=bsegs)
     _add_rbox_bounds(bm_wb, wbx0 + 0.04, wbx1 - 0.04, wby0 + 0.04, wby1 - 0.04, zf + 0.24, zf + 0.285, mat_idx=2, bevel=0.007, segs=bsegs)
     _add_rbox_bounds(bm_wb, wbx0, wbx1, wby0, wby1, zf + wb_h - 0.048, zf + wb_h, mat_idx=2, bevel=0.010, segs=bsegs)
     _add_rbox_bounds(bm_wb, wbx0 + 0.004, wbx1 - 0.004, wby0 + 0.004, wby0 + 0.040, zf + wb_h - 0.016, zf + wb_h + 0.16, mat_idx=2, bevel=0.006, segs=bsegs)
@@ -841,7 +849,7 @@ def build_showroom_interior(
     bsegs = 6 if tier.name in ("high", "ultra") else max(2, int(tier.bevel_segs))
 
     objs: list[bpy.types.Object] = []
-    zf = sc.Z_FLOOR_SHOWROOM
+    zf = sc.Z_FLOOR_SHOWROOM - 0.003  # Flush on showroom terrazzo slab (`Z_FLOOR_SHOWROOM - 3 mm` threshold step!)
     wheel_gold_mesh, wheel_gun_mesh, brake_coral_mesh = cad_meshes
 
     # 1. High-Detail Art Deco Fluted Stone & Nero Marble Reception Counter (`Showroom_ReceptionCounter`)
@@ -912,8 +920,8 @@ def build_showroom_interior(
     bq_mats = [m["wood_walnut"], m["leather_cognac"], m["metal_brass"], m["fabric_teal"]]
     _call_with_optional_tier(
         qf.add_channel_tufted_banquette,
-        bm_bq, (0.0, 0.0, 0.0), width=3.20, depth=0.84, height=1.12,
-        facing_axis="+Y", n_flutes=14, mat_wood=0, mat_leather=1, mat_brass=2,
+        bm_bq, (0.0, 0.0, 0.0), width=3.20, depth=0.78, height=1.12,
+        facing_axis="+Y", n_flutes=12, mat_wood=0, mat_leather=1, mat_brass=2,
         detail_tier=detail_tier,
     )
     for px_p, yaw_p in ((-1.20, 0.22), (1.20, -0.22)):

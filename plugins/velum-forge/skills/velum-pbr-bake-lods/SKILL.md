@@ -39,9 +39,10 @@ Procedural Blender nodes (`TexNoise`, `TexVoronoi`, `TexWave`, `Bump`, `Mix`) re
      ```powershell
      vforge bake <script.py> [--lods] [--variants] [--threads 8] [--device auto|gpu|optix|cuda|hip|oneapi|metal|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons]
      ```
-7. **Dedicated Per-Set 2K Baking, Isolated Prototype AO, Dual-UV Signage & Separate Neon Bulbs:**
+7. **Dedicated Per-Set 2K Baking, Isolated Prototype AO, Dual-UV Signage, Separate Neon Bulbs & Skinned Bay-Door Preservation:**
    - Partition by `vf_asset_set` (`2048x2048` each, `15x–45x` texel density), enable **`isolate_for_ao=True`** for instanced sets (`unique_mesh_reps`), preserve Dual-UV `GraphicUV` artwork (`prepare_sign_fixture_uvs` / `prepare_continuous_graphic_atlas_uvs`), and strip `GraphicUV` via `assign_baked_and_strip_graphic_uv`.
    - **Auto-Exclude Emissive Bulbs (`sc_role == "neon"` / `vf_is_bulb == True`):** `vflib.bake.group_objects_by_asset_set(objs, exclude_neon=True)` automatically excludes separate light bulbs/LED lenses/flames so they export cleanly with `role = "neon"` / `Enum.Material.Neon` in Roblox Studio.
+   - **Preserve `ARMATURE` Modifiers, Vertex Groups & Locked Child Transforms on Skinned Bay Doors (`_Frame` & `_Glass`):** NEVER strip or apply `ARMATURE` modifiers, never drop bone vertex groups or `vf_panel_idx`, and never clear identity `matrix_parent_inverse` / locked child transforms on sectional bay door meshes (`vf_bay_role in {"frame", "glass"}`) during UV packing, material replacement, or baking! Re-verify with `audit_sectional_doors` (`0` unweighted verts, Glass drift `<= 6 mm`, panel separation `<= 12 mm`) before final export.
 
 ---
 

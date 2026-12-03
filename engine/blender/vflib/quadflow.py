@@ -470,7 +470,7 @@ def add_channel_tufted_banquette(
     #    so large wood panels match flute density AND have ZERO back-to-back faces!
     grid_nx = max(6, min(20, int(round(w * (s_hero / 8.0)))))
     grid_nz = max(4, min(12, int(round(s_hero / 4.0))))
-    plinth_y0, plinth_y1 = y_back + 0.028 * dy, y_back + (0.78 - 0.11) * dy
+    plinth_y0, plinth_y1 = y_back + 0.012 * dy, y_back + (0.78 - 0.11) * dy
     add_quad_grid_box(
         b2,
         (0.0, 0.5 * (plinth_y0 + plinth_y1), 0.5 * 0.160 * dz),
@@ -479,19 +479,19 @@ def add_channel_tufted_banquette(
         radius=0.009,
         mat_idx=mat_wood,
     )
-    apron_y0, apron_y1 = y_back + 0.020 * dy, y_back + (0.78 - 0.04) * dy
+    apron_y0, apron_y1 = y_back + 0.020 * dy, y_back + (0.78 - 0.058) * dy
     add_quad_grid_box(
         b2,
-        (0.0, 0.5 * (apron_y0 + apron_y1), 0.5 * (0.142 + 0.360) * dz),
-        (2.0 * (inner_hw + 0.016), apron_y1 - apron_y0, (0.360 - 0.142) * dz),
+        (0.0, 0.5 * (apron_y0 + apron_y1), 0.5 * (0.142 + 0.352) * dz),
+        (2.0 * (inner_hw + 0.016), apron_y1 - apron_y0, (0.352 - 0.142) * dz),
         segs=(grid_nx, 4, 3),
         radius=0.014,
         mat_idx=mat_leather,
     )
     add_quad_grid_box(
         b2,
-        (0.0, y_back + 0.0225 * dy, 0.5 * (0.006 + 1.06) * dz),
-        (2.0 * (inner_hw + 0.039), 0.045 * dy, (1.06 - 0.006) * dz),
+        (0.0, y_back + 0.015 * dy, 0.5 * (0.006 + 1.06) * dz),
+        (2.0 * (inner_hw + 0.039), 0.030 * dy, (1.06 - 0.006) * dz),
         segs=(grid_nx, 2, grid_nz),
         radius=0.008,
         mat_idx=mat_wood,
@@ -530,8 +530,8 @@ def add_channel_tufted_banquette(
     )
     add_cylinder(
         b2,
-        (-inner_hw - 0.029, y_back + 0.748 * dy, 0.348 * dz),
-        (inner_hw + 0.029, y_back + 0.748 * dy, 0.348 * dz),
+        (-inner_hw - 0.029, y_back + 0.752 * dy, 0.343 * dz),
+        (inner_hw + 0.029, y_back + 0.752 * dy, 0.343 * dz),
         welt_r, welt_r, segs=welt_segs, mat_idx=mat_leather,
     )
 
@@ -542,7 +542,7 @@ def add_channel_tufted_banquette(
     n_v = max(12, int(round(s_hero * 0.6)))
     for k in range(flute_count):
         fx = -inner_hw + (k + 0.5) * flute_w
-        back_clamp_y = 0.024 + 0.006 * (k % 2)  # Well inside 0.045 rear backing & staggered 6 mm -> zero z-fighting!
+        back_clamp_y = 0.014 + 0.005 * (k % 2)  # Well inside 0.030 rear backing & staggered 5 mm -> zero z-fighting!
         f_rings = []
         for iv in range(n_v + 1):
             t = iv / n_v
@@ -571,8 +571,8 @@ def add_channel_tufted_banquette(
     # Continuous plush rolled top headrest bolster crowning all flutes cleanly (ends tucked 34 mm inside cheeks)
     add_cylinder(
         b2,
-        (-inner_hw - 0.034, y_back + 0.092 * dy, 1.075 * dz),
-        (inner_hw + 0.034, y_back + 0.092 * dy, 1.075 * dz),
+        (-inner_hw - 0.034, y_back + 0.098 * dy, 1.075 * dz),
+        (inner_hw + 0.034, y_back + 0.098 * dy, 1.075 * dz),
         0.056 * min(dy, dz), 0.056 * min(dy, dz), segs=max(18, s_curve), mat_idx=mat_leather,
     )
 
@@ -687,9 +687,9 @@ def add_parisian_bistro_chair(
     Z_SEAT = 0.455
     Z_RING = 0.215
 
-    # 1. Seamless circular bentwood seat frame ring + recessed inner under-seat support hoop
+    # 1. Seamless circular bentwood seat frame ring + recessed inner under-seat support hoop (4 mm clear below outer hoop!)
     add_torus_ring(b2, (0.0, 0.0, Z_SEAT), R_SEAT, 0.017, major_segs=s_major, minor_segs=s_tube, mat_idx=mat_frame)
-    add_torus_ring(b2, (0.0, 0.0, Z_SEAT - 0.028), R_SEAT - 0.016, 0.011, major_segs=s_hero, minor_segs=s_tube, mat_idx=mat_frame)
+    add_torus_ring(b2, (0.0, 0.0, Z_SEAT - 0.032), R_SEAT - 0.016, 0.011, major_segs=s_hero, minor_segs=s_tube, mat_idx=mat_frame)
 
     # 2. Smooth domed woven rattan seat cushion nested cleanly INSIDE the seat hoop (r=0.201 embeds 6 mm into hoop!)
     seat_prof = [(0.0, -0.016), (0.095, -0.016), (0.194, -0.016), (0.201, -0.006), (0.201, 0.004)]
@@ -708,16 +708,15 @@ def add_parisian_bistro_chair(
     #    At seat level: hypot(0.155, 0.145) = 0.2122 == R_SEAT -> ZERO air gap, ZERO flat top stub!
     for sx in (-1.0, 1.0):
         add_cylinder(b2, (sx * 0.175, 0.168, 0.000), (sx * 0.175, 0.168, 0.009), 0.0180, 0.0175, segs=s_tube, mat_idx=mat_brass)
-        add_cylinder(b2, (sx * 0.174, 0.167, 0.004), (sx * 0.171, 0.163, 0.042), 0.0156, 0.0160, segs=s_tube, mat_idx=mat_brass)
+        add_cylinder(b2, (sx * 0.174, 0.167, 0.006), (sx * 0.171, 0.163, 0.042), 0.0150, 0.0156, segs=s_tube, mat_idx=mat_brass)
         f_leg = [
             (sx * 0.172, 0.164, 0.036),
             (sx * 0.160, 0.150, Z_RING),
             (sx * 0.157, 0.146, Z_SEAT - 0.055),
-            (sx * 0.155, 0.145, Z_SEAT - 0.004),
-            (sx * 0.140, 0.132, Z_SEAT - 0.018),
+            (sx * 0.155, 0.145, Z_SEAT),
         ]
-        add_spline_tube(b2, f_leg, [0.0135, 0.0140, 0.0142, 0.0138, 0.0115], segs=s_tube, substeps=substeps, mat_idx=mat_frame)
-        add_quad_sphere(b2, (sx * 0.158, 0.148, Z_RING), radius=(0.0172, 0.0172, 0.016), segs=s_tube, rings=max(8, s_tube // 2), mat_idx=mat_frame)
+        add_spline_tube(b2, f_leg, [0.0135, 0.0140, 0.0142, 0.0132], segs=s_tube, substeps=substeps, mat_idx=mat_frame)
+        add_revolved_ring(b2, (sx * 0.160, 0.150, Z_RING), r_inner=0.008, r_outer=0.0188, height=0.026, segs=s_tube, bevel=0.0045, mat_idx=mat_frame)
 
     # 5. Continuous sweeping outer bentwood rear-legs + horseshoe backrest arch passing EXACTLY through R_SEAT!
     outer_hoop = [
@@ -738,8 +737,8 @@ def add_parisian_bistro_chair(
     add_spline_tube(b2, outer_hoop, 0.0142, segs=s_tube, substeps=substeps, mat_idx=mat_frame)
     for sx in (-1.0, 1.0):
         add_cylinder(b2, (sx * 0.175, -0.168, 0.000), (sx * 0.175, -0.168, 0.009), 0.0180, 0.0175, segs=s_tube, mat_idx=mat_brass)
-        add_cylinder(b2, (sx * 0.174, -0.167, 0.004), (sx * 0.171, -0.163, 0.042), 0.0156, 0.0160, segs=s_tube, mat_idx=mat_brass)
-        add_quad_sphere(b2, (sx * 0.158, -0.148, Z_RING), radius=(0.0172, 0.0172, 0.016), segs=s_tube, rings=max(8, s_tube // 2), mat_idx=mat_frame)
+        add_cylinder(b2, (sx * 0.174, -0.167, 0.006), (sx * 0.171, -0.163, 0.042), 0.0150, 0.0156, segs=s_tube, mat_idx=mat_brass)
+        add_revolved_ring(b2, (sx * 0.160, -0.150, Z_RING), r_inner=0.008, r_outer=0.0188, height=0.026, segs=s_tube, bevel=0.0045, mat_idx=mat_frame)
 
     # 6. Parametrically locked inner bentwood arch + lower cross-rail + tie-dowels + 360°-locked woven backrest shell
     Z_BACK_BOT = 0.540
@@ -766,7 +765,7 @@ def add_parisian_bistro_chair(
     add_spline_tube(b2, rail_pts, 0.0110, segs=s_tube, substeps=max(2, substeps - 1), mat_idx=mat_frame)
 
     for sx in (-1.0, 1.0):
-        add_cylinder(b2, (sx * 0.180, -0.194, 0.675), (sx * 0.146, -0.194, 0.675), 0.008, 0.008, segs=max(10, s_tube // 2), mat_idx=mat_frame)
+        add_cylinder(b2, (sx * 0.180, -0.194, 0.675), (sx * 0.150, -0.194, 0.675), 0.008, 0.008, segs=max(10, s_tube // 2), mat_idx=mat_frame)
 
     nu, nv = max(16, s_hero), max(6, s_hero // 4)
     vt_g, vb_g = [], []
@@ -981,16 +980,25 @@ def add_swivel_barstool(
 
     # 4. Curved upholstered backrest on -Y side (sitter faces +Y) w/ twin brass arms & beveled mounting flanges
     for sx in (-0.115, 0.115):
+        ang_b = math.asin(sx / 0.215)
+        bx_f = 0.215 * math.sin(ang_b)
+        by_f = -0.215 * math.cos(ang_b)
+        rad_x, rad_y = math.sin(ang_b), -math.cos(ang_b)
+        # Seat brass mounting flange cleanly across backrest outer curve (`+0.019..+0.037` radially)
+        # and terminate brass arm at `+0.035` (`r=0.0095 -> +0.0255..+0.0445`, >= 6.5 mm clear of flange faces!)
+        fl_x = bx_f + rad_x * 0.028
+        fl_y = by_f + rad_y * 0.028
+        arm_x = bx_f + rad_x * 0.035
+        arm_y = by_f + rad_y * 0.035
         arm = [
             (sx * 0.72, -0.075, 0.716),
             (sx, -0.190, 0.732),
-            (sx, -0.214, 0.840),
-            (sx, -0.204, 0.955),
+            (arm_x, arm_y - 0.008, 0.840),
+            (arm_x, arm_y, 0.955),
         ]
         add_spline_tube(b2, arm, 0.0095, segs=s_tube, substeps=substeps, mat_idx=mat_brass)
-        ang_b = math.asin(sx / 0.215)
         add_box(
-            b2, (sx, -0.203, 0.955), (0.044, 0.018, 0.068), mat_idx=mat_brass,
+            b2, (fl_x, fl_y, 0.955), (0.044, 0.018, 0.068), mat_idx=mat_brass,
             rot_euler=(0.0, 0.0, ang_b), bevel=0.004, bevel_segments=b_segs,
         )
 

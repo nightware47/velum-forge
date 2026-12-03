@@ -14,20 +14,34 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
-import pymeshlab
-import trimesh
-from build123d import Compound, Shape, Unit, export_step, import_step
+
+try:
+    import pymeshlab
+except ImportError:
+    pymeshlab = None  # type: ignore[assignment]
+
+try:
+    import trimesh
+except ImportError:
+    trimesh = None  # type: ignore[assignment]
+
+try:
+    from build123d import Compound, Shape, Unit, export_step, import_step
+except ImportError:
+    Compound = Shape = Unit = export_step = import_step = None  # type: ignore[assignment]
 
 STUDS_PER_METER_SCLIB = 3.0
 ROBLOX_METERS_PER_STUD = 0.28
 ROBLOX_MAX_TRIS_PER_PART = 20000
+MIN_STACKED_PART_CLEARANCE_M = 0.002  # >= 2 mm axial/surface clearance between stacked multi-material CAD sub-parts
 
 
 def _load_vflib_detail_module():
@@ -167,6 +181,141 @@ def _shape_to_trimesh(
     )
     mesh.visual = trimesh.visual.TextureVisuals(material=mat)
     return mesh
+
+
+def check_mesh_hygiene(mesh: Any, *, part_name: str = "Part") -> dict[str, Any]:
+    """Check a single CAD mesh for degenerate zero-area triangles and intra-mesh coplanar-overlapping faces."""
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if len(faces) == 0:
+        return {"degenerate_tris": 0, "coplanar_overlap_pairs": 0, "warnings": [f"{part_name}: empty mesh"]}
+
+    v0 = verts[faces[:, 0]]
+    v1 = verts[faces[:, 1]]
+    v2 = verts[faces[:, 2]]
+    cross = np.cross(v1 - v0, v2 - v0)
+    areas = 0.5 * np.linalg.norm(cross, axis=1)
+    degen_count = int(np.sum(areas < 1e-10))
+
+    # Quantize non-degenerate face centroids into 0.2 mm cells to catch duplicate/coplanar-overlapping faces
+    valid_mask = areas >= 1e-10
+    coplanar_pairs = 0
+    if np.any(valid_mask):
+        valid_idx = np.nonzero(valid_mask)[0]
+        centroids = (v0[valid_idx] + v1[valid_idx] + v2[valid_idx]) / 3.0
+        norms = cross[valid_idx] / np.maximum(2.0 * areas[valid_idx][:, None], 1e-15)
+        cell_size = 2e-4
+        buckets: dict[tuple[int, int, int], list[int]] = {}
+        for local_i, c in enumerate(centroids):
+            key = (int(round(c[0] / cell_size)), int(round(c[1] / cell_size)), int(round(c[2] / cell_size)))
+            prev = buckets.get(key)
+            if prev is not None:
+                ni = norms[local_i]
+                ci = centroids[local_i]
+                for pj in prev:
+                    if float(np.linalg.norm(ci - centroids[pj])) < 1.5e-4:
+                        if abs(float(np.dot(ni, norms[pj]))) > 0.999:
+                            coplanar_pairs += 1
+                            break
+                prev.append(local_i)
+            else:
+                buckets[key] = [local_i]
+
+    warnings: list[str] = []
+    if degen_count > 0:
+        warnings.append(f"{part_name}: {degen_count} degenerate zero-area triangle(s) (< 1e-10 m^2)")
+    if coplanar_pairs > 0:
+        warnings.append(
+            f"{part_name}: {coplanar_pairs} coplanar-overlapping triangle pair(s) (z-fighting risk)"
+        )
+    return {
+        "degenerate_tris": degen_count,
+        "coplanar_overlap_pairs": coplanar_pairs,
+        "warnings": warnings,
+    }
+
+
+def check_assembly_clearances(
+    named_meshes: dict[str, Any] | Sequence[tuple[str, Any]],
+    *,
+    min_clearance: float = MIN_STACKED_PART_CLEARANCE_M,
+) -> dict[str, Any]:
+    """Audit stacked multi-material CAD sub-parts (e.g. hub vs rotor vs caliper) for `< 2 mm` coplanar/axial overlap."""
+    pairs = list(named_meshes.items()) if isinstance(named_meshes, dict) else list(named_meshes)
+    mc = max(1e-4, float(min_clearance))
+    violations: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    if len(pairs) < 2:
+        return {"min_clearance_m": mc, "violations": violations, "warnings": warnings}
+
+    # Precompute major planar face slabs per sub-part (faces aligned with X/Y/Z or general normals)
+    part_info = []
+    for pname, m in pairs:
+        bmin, bmax = np.asarray(m.bounds[0], dtype=float), np.asarray(m.bounds[1], dtype=float)
+        verts = np.asarray(m.vertices, dtype=np.float64)
+        faces = np.asarray(m.faces, dtype=np.int64)
+        if len(faces) == 0:
+            continue
+        v0, v1, v2 = verts[faces[:, 0]], verts[faces[:, 1]], verts[faces[:, 2]]
+        cross = np.cross(v1 - v0, v2 - v0)
+        areas = 0.5 * np.linalg.norm(cross, axis=1)
+        keep = areas >= 1e-8
+        if not np.any(keep):
+            continue
+        c_pts = (v0[keep] + v1[keep] + v2[keep]) / 3.0
+        n_vecs = cross[keep] / np.maximum(2.0 * areas[keep][:, None], 1e-15)
+        part_info.append((pname, bmin, bmax, c_pts, n_vecs))
+
+    for i in range(len(part_info)):
+        na, a_min, a_max, ca, na_vecs = part_info[i]
+        for j in range(i + 1, len(part_info)):
+            nb, b_min, b_max, cb, nb_vecs = part_info[j]
+            # Check if 3D AABBs are within `min_clearance`
+            gap_xyz = np.maximum(0.0, np.maximum(a_min - b_max, b_min - a_max))
+            if float(np.max(gap_xyz)) > mc:
+                continue
+            # Check for closely-spaced parallel/antiparallel planar faces (< min_clearance)
+            # Sample up to 600 representative centroids per part for fast O(1) audit
+            step_a = max(1, len(ca) // 600)
+            step_b = max(1, len(cb) // 600)
+            ca_s, na_s = ca[::step_a], na_vecs[::step_a]
+            cb_s, nb_s = cb[::step_b], nb_vecs[::step_b]
+
+            # Restrict to faces inside the expanded intersection box of the two sub-parts
+            ix0 = np.maximum(a_min, b_min) - mc
+            ix1 = np.minimum(a_max, b_max) + mc
+            ma = np.all((ca_s >= ix0) & (ca_s <= ix1), axis=1)
+            mb = np.all((cb_s >= ix0) & (cb_s <= ix1), axis=1)
+            if not (np.any(ma) and np.any(mb)):
+                continue
+            ca_f, na_f = ca_s[ma], na_s[ma]
+            cb_f, nb_f = cb_s[mb], nb_s[mb]
+
+            # Pairwise distance and normal alignment
+            diffs = ca_f[:, None, :] - cb_f[None, :, :]
+            dots = np.abs(np.einsum("ik,jk->ij", na_f, nb_f))
+            # Perpendicular distance along na_f and lateral distance in plane
+            n_dist = np.abs(np.einsum("ijk,ik->ij", diffs, na_f))
+            euc = np.linalg.norm(diffs, axis=2)
+            # Flag faces that are nearly parallel (|dot| > 0.99), within < min_clearance axially, and laterally close
+            hit_mask = (dots > 0.99) & (n_dist < mc - 1e-5) & (euc < 0.04)
+            if np.any(hit_mask):
+                min_found = float(np.min(n_dist[hit_mask]))
+                violations.append(
+                    {
+                        "part_a": na,
+                        "part_b": nb,
+                        "measured_clearance_m": round(min_found, 6),
+                        "required_clearance_m": mc,
+                    }
+                )
+                warnings.append(
+                    f"Stacked CAD clearance < {mc * 1000:.1f} mm between {na!r} and {nb!r} "
+                    f"(measured {min_found * 1000:.2f} mm; enforce >= {mc * 1000:.1f} mm axial clearance to prevent z-fighting)"
+                )
+
+    return {"min_clearance_m": mc, "violations": violations, "warnings": warnings}
 
 
 def _write_scene_glb(named_meshes: dict[str, trimesh.Trimesh], out_glb: str) -> None:
@@ -358,6 +507,8 @@ def inspect_mesh_file(path: str | os.PathLike[str], max_tris_per_part: int = ROB
         wc = bool(m.is_winding_consistent)
         vol = float(m.volume) if wt else None
         extents = [round(float(x), 5) for x in m.extents]
+        hyg = check_mesh_hygiene(m, part_name=part_name)
+        warnings.extend(hyg["warnings"])
 
         bmin = np.minimum(bmin, m.bounds[0])
         bmax = np.maximum(bmax, m.bounds[1])
@@ -382,8 +533,13 @@ def inspect_mesh_file(path: str | os.PathLike[str], max_tris_per_part: int = ROB
                 "volume_m3": round(vol, 8) if vol is not None else None,
                 "size_m": extents,
                 "size_studs_sclib": [round(x * STUDS_PER_METER_SCLIB, 3) for x in extents],
+                "degenerate_tris": hyg["degenerate_tris"],
+                "coplanar_overlap_pairs": hyg["coplanar_overlap_pairs"],
             }
         )
+
+    clearance_report = check_assembly_clearances(meshes, min_clearance=MIN_STACKED_PART_CLEARANCE_M)
+    warnings.extend(clearance_report["warnings"])
 
     size_m = (bmax - bmin).tolist()
     ground_z = round(float(bmin[2]), 5)
@@ -397,6 +553,7 @@ def inspect_mesh_file(path: str | os.PathLike[str], max_tris_per_part: int = ROB
         "up_axis_evaluated": "Z-up (meters)",
         "errors": errors,
         "warnings": warnings,
+        "clearances": clearance_report,
         "totals": {
             "parts": len(part_reports),
             "tris": total_tris,
@@ -520,6 +677,356 @@ def repair_mesh(in_path: str, out_path: str) -> dict[str, Any]:
     _save_pymeshlab_output(ms, in_path, out_path)
     after = inspect_mesh_file(out_path)
     return {"before": before["totals"], "after": after}
+
+
+# ---------------------------------------------------------------------------
+# Blender Import & B-Rep Planar-Face Shading Hygiene Helpers (Lazy bpy Import)
+# ---------------------------------------------------------------------------
+
+def _bmesh_island_signed_volume(faces_list: list[Any]) -> float:
+    if not faces_list:
+        return 0.0
+    ref = faces_list[0].verts[0].co
+    vol = 0.0
+    for f in faces_list:
+        vs = f.verts
+        if len(vs) < 3:
+            continue
+        v0 = vs[0].co - ref
+        for k in range(1, len(vs) - 1):
+            v1 = vs[k].co - ref
+            v2 = vs[k + 1].co - ref
+            vol += v0.dot(v1.cross(v2))
+    return vol / 6.0
+
+
+def _ensure_bmesh_outward(bm: Any) -> None:
+    import bmesh
+
+    bm.faces.ensure_lookup_table()
+    if not bm.faces:
+        return
+    visited: set[int] = set()
+    for f in bm.faces:
+        if f.index in visited:
+            continue
+        stack = [f]
+        comp = []
+        visited.add(f.index)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for e in cur.edges:
+                for nf in e.link_faces:
+                    if nf.index not in visited:
+                        visited.add(nf.index)
+                        stack.append(nf)
+        if any(len(e.link_faces) < 2 for cf in comp for e in cf.edges):
+            continue
+        if _bmesh_island_signed_volume(comp) < -1e-11:
+            bmesh.ops.reverse_faces(bm, faces=comp)
+    bm.normal_update()
+
+
+def apply_cad_shading_hygiene(
+    ob: Any,
+    *,
+    sharp_angle_deg: float = 30.0,
+    planar_crease_deg: float = 8.0,
+    use_weighted_normals: bool = True,
+    edge_split_fallback: bool = False,
+    weld_tol: float = 1e-5,
+) -> Any:
+    """Apply crisp flat-vs-curved B-Rep shading hygiene to an imported CAD Mesh object in Blender.
+
+    Eliminates spiky Delaunay starburst shading across flat planar hubs, drilled brake rotors,
+    and chamfered flanges while keeping curved barrels/fillets butter-smooth and watertight:
+      1. Welds vertices (`weld_tol`), strips degenerate zero-area faces (`area < 1e-9`), and
+         orients every closed island outward via signed volume.
+      2. Marks sharp B-Rep creases at `sharp_angle_deg` (`30 deg` default) via Blender 5.x
+         `Mesh.set_sharp_from_angle`, PLUS detects multi-triangle coplanar B-Rep planar patches
+         (e.g. flat wheel hubs & drilled brake rotor faces) and marks their boundary edges
+         sharp whenever the adjacent face turns by `>= planar_crease_deg` (`8 deg`) so angled
+         spokes or tangent fillets never smear smooth shading across flat Delaunay triangles!
+      3. Bakes Blender's `WEIGHTED_NORMAL` (`FACE_AREA_WITH_ANGLE`, `keep_sharp=True`) custom
+         split normals (or optional `EDGE_SPLIT`) directly onto `ob.data`.
+    """
+    import bmesh
+    import bpy
+
+    if ob is None or ob.type != "MESH" or ob.data is None:
+        return ob
+
+    if bpy.context.mode != "OBJECT":
+        try:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        except RuntimeError:
+            pass
+
+    sharp_rad = math.radians(max(5.0, min(89.0, float(sharp_angle_deg))))
+    planar_rad = math.radians(max(1.0, min(float(sharp_angle_deg), float(planar_crease_deg))))
+    coplanar_cos = math.cos(math.radians(0.6))
+
+    # 1. Pre-clean welded topology, outward normals, and B-Rep sharp creases (angle + planar-patch boundaries)
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    if weld_tol > 0.0:
+        bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=float(weld_tol))
+    bad_faces = [f for f in bm.faces if f.calc_area() < 1e-9]
+    if bad_faces:
+        bmesh.ops.delete(bm, geom=bad_faces, context="FACES")
+    loose = [v for v in bm.verts if not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context="VERTS")
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    _ensure_bmesh_outward(bm)
+    bm.faces.ensure_lookup_table()
+
+    # Identify multi-triangle coplanar B-Rep planar patches (e.g. flat rotor faces, wheel hubs, flanges)
+    face_patch_id: list[int] = [-1] * len(bm.faces)
+    patch_is_planar: list[bool] = []
+    for f in bm.faces:
+        if face_patch_id[f.index] >= 0:
+            continue
+        pid = len(patch_is_planar)
+        ref_n = f.normal.copy()
+        stack = [f]
+        patch_faces = []
+        face_patch_id[f.index] = pid
+        while stack:
+            cur = stack.pop()
+            patch_faces.append(cur)
+            for e in cur.edges:
+                if len(e.link_faces) != 2:
+                    continue
+                nf = e.link_faces[0] if e.link_faces[1] == cur else e.link_faces[1]
+                if face_patch_id[nf.index] < 0 and nf.normal.dot(ref_n) >= coplanar_cos:
+                    face_patch_id[nf.index] = pid
+                    stack.append(nf)
+        # A B-Rep planar face has >= 2 coplanar triangles and meaningful planar span
+        total_area = sum(pf.calc_area() for pf in patch_faces)
+        patch_is_planar.append(len(patch_faces) >= 2 and total_area >= 1e-5)
+
+    for f in bm.faces:
+        # Flat B-Rep planar patches get exact planar normals (f.smooth = False -> ZERO Delaunay starburst bleed!),
+        # while all curved cylinders, barrels, tori, and fillets stay butter-smooth (f.smooth = True)!
+        f.smooth = not patch_is_planar[face_patch_id[f.index]]
+    for e in bm.edges:
+        if len(e.link_faces) != 2:
+            e.smooth = False
+            continue
+        ang = e.calc_face_angle(0.0)
+        f0, f1 = e.link_faces[0], e.link_faces[1]
+        p0, p1 = face_patch_id[f0.index], face_patch_id[f1.index]
+        on_planar_boundary = (p0 != p1) and (patch_is_planar[p0] or patch_is_planar[p1])
+        if ang >= sharp_rad or (on_planar_boundary and ang >= planar_rad):
+            e.smooth = False
+        else:
+            e.smooth = True
+
+    bm.to_mesh(ob.data)
+    bm.free()
+
+    me = ob.data
+    if len(me.polygons) == 0:
+        me.update()
+        return ob
+
+    # Preserve per-face planar flat shading + sharp_edge attribute (do NOT overwrite flat planar faces back to smooth!)
+    if "sharp_edge" not in me.attributes:
+        try:
+            me.set_sharp_from_angle(angle=sharp_rad)
+        except AttributeError:
+            pass
+    me.update()
+
+    # 3. Bake Weighted Normal (`FACE_AREA_WITH_ANGLE`, `keep_sharp=True`) or optional EdgeSplit
+    if use_weighted_normals or edge_split_fallback:
+        temp_linked = False
+        if ob.name not in bpy.context.scene.collection.objects and not ob.users_collection:
+            bpy.context.scene.collection.objects.link(ob)
+            temp_linked = True
+        try:
+            if edge_split_fallback:
+                mod = ob.modifiers.new("VF_CAD_EdgeSplit", "EDGE_SPLIT")
+                mod.use_edge_angle = True
+                mod.split_angle = sharp_rad
+                mod.use_edge_sharp = True
+            else:
+                mod = ob.modifiers.new("VF_CAD_WeightedNormal", "WEIGHTED_NORMAL")
+                mod.mode = "FACE_AREA_WITH_ANGLE"
+                mod.weight = 50
+                mod.keep_sharp = True
+            bpy.context.view_layer.update()
+            dg = bpy.context.evaluated_depsgraph_get()
+            ev = ob.evaluated_get(dg)
+            new_me = bpy.data.meshes.new_from_object(ev, preserve_all_data_layers=True, depsgraph=dg)
+            ob.modifiers.remove(mod)
+            old_me = ob.data
+            old_name = old_me.name
+            ob.data = new_me
+            if old_me.users == 0:
+                bpy.data.meshes.remove(old_me)
+            new_me.name = old_name
+            new_me.update()
+        finally:
+            if temp_linked and ob.name in bpy.context.scene.collection.objects:
+                bpy.context.scene.collection.objects.unlink(ob)
+
+    ob["vf_cad_source"] = True
+    ob["vf_cad_sharp_angle_deg"] = float(sharp_angle_deg)
+    ob["vf_cad_weighted_normals"] = bool(use_weighted_normals and not edge_split_fallback)
+    return ob
+
+
+def import_cad_glb(
+    glb_path: str | os.PathLike[str],
+    col: Any,
+    name: str | None = None,
+    *,
+    location: Sequence[float] = (0.0, 0.0, 0.0),
+    rot_euler: Sequence[float] = (0.0, 0.0, 0.0),
+    scale: float = 1.0,
+    mats: Sequence[Any] | None = None,
+    sharp_angle_deg: float = 30.0,
+    use_weighted_normals: bool = True,
+    edge_split_fallback: bool = False,
+    auto_uv: bool = True,
+    join_parts: bool = False,
+    asset_set: str = "cad_hardware",
+) -> list[Any]:
+    """Import a `cad_bridge.py` 1:1m GLB into Blender with crisp B-Rep flat-vs-curved shading hygiene.
+
+    Applies node & placement transforms cleanly (`scale=(1,1,1)` baked into geometry), runs
+    `apply_cad_shading_hygiene` (`set_sharp_from_angle(30 deg)` + `WEIGHTED_NORMAL`), performs
+    optional UV smart-project + clamp-before-nudge hygiene, and tags `vf_cad_source=True`.
+
+    Multi-material stacked CAD parts (e.g. forged wheel hub + drilled brake rotor + caliper)
+    should maintain `>= 2 mm` (`MIN_STACKED_PART_CLEARANCE_M`) axial clearance between sub-parts.
+    """
+    import bmesh
+    import bpy
+    from mathutils import Matrix, Vector
+
+    p = Path(glb_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"CAD GLB not found: {p}")
+
+    if bpy.context.mode != "OBJECT":
+        try:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        except RuntimeError:
+            pass
+
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=str(p))
+    bpy.context.view_layer.update()
+    imported = [o for o in bpy.data.objects if o not in before]
+    mesh_obs = [o for o in imported if o.type == "MESH" and o.data is not None]
+    non_mesh = [o for o in imported if o not in mesh_obs]
+
+    rot_m = (
+        Matrix.Rotation(float(rot_euler[2]), 4, "Z")
+        @ Matrix.Rotation(float(rot_euler[1]), 4, "Y")
+        @ Matrix.Rotation(float(rot_euler[0]), 4, "X")
+    )
+    xf_place = Matrix.Translation(Vector(location)) @ rot_m @ Matrix.Scale(float(scale), 4)
+
+    base_name = name or p.stem
+    out_obs: list[Any] = []
+
+    if join_parts and len(mesh_obs) > 1:
+        bm_all = bmesh.new()
+        mat_list: list[Any] = list(mats) if mats else []
+        for idx_m, src_ob in enumerate(mesh_obs):
+            bm_tmp = bmesh.new()
+            bm_tmp.from_mesh(src_ob.data)
+            bmesh.ops.transform(bm_tmp, matrix=xf_place @ src_ob.matrix_world, verts=list(bm_tmp.verts))
+            vmap = {v: bm_all.verts.new(v.co) for v in bm_tmp.verts}
+            for f in bm_tmp.faces:
+                nf = bm_all.faces.new([vmap[v] for v in f.verts])
+                nf.material_index = min(idx_m, len(mat_list) - 1) if mat_list else 0
+            bm_tmp.free()
+        me_j = bpy.data.meshes.new(base_name)
+        bm_all.to_mesh(me_j)
+        bm_all.free()
+        for mt in mat_list:
+            if mt is not None:
+                me_j.materials.append(mt)
+        ob_j = bpy.data.objects.new(base_name, me_j)
+        col.objects.link(ob_j)
+        out_obs.append(ob_j)
+        for src_ob in mesh_obs:
+            src_me = src_ob.data
+            bpy.data.objects.remove(src_ob, do_unlink=True)
+            if src_me is not None and src_me.users == 0:
+                bpy.data.meshes.remove(src_me)
+    else:
+        for idx_m, src_ob in enumerate(mesh_obs):
+            xf_full = xf_place @ src_ob.matrix_world
+            bm_tmp = bmesh.new()
+            bm_tmp.from_mesh(src_ob.data)
+            bmesh.ops.transform(bm_tmp, matrix=xf_full, verts=list(bm_tmp.verts))
+            me_clean = bpy.data.meshes.new(
+                base_name if len(mesh_obs) == 1 else f"{base_name}_{src_ob.name}"
+            )
+            bm_tmp.to_mesh(me_clean)
+            bm_tmp.free()
+            if mats:
+                for mt in mats:
+                    if mt is not None:
+                        me_clean.materials.append(mt)
+            else:
+                for mt in src_ob.data.materials:
+                    me_clean.materials.append(mt)
+            ob_clean = bpy.data.objects.new(me_clean.name, me_clean)
+            col.objects.link(ob_clean)
+            out_obs.append(ob_clean)
+
+            src_me = src_ob.data
+            bpy.data.objects.remove(src_ob, do_unlink=True)
+            if src_me is not None and src_me.users == 0:
+                bpy.data.meshes.remove(src_me)
+
+    for eo in non_mesh:
+        bpy.data.objects.remove(eo, do_unlink=True)
+
+    # Apply UV hygiene (before split-normal baking!) and then B-Rep flat-vs-curved shading hygiene
+    bpy.context.view_layer.update()
+    for ob in out_obs:
+        if auto_uv and len(ob.data.polygons) > 0:
+            uv_l = ob.data.uv_layers.get("UVMap") or ob.data.uv_layers.new(name="UVMap")
+            ob.data.uv_layers.active = uv_l
+            for o in list(bpy.context.view_layer.objects):
+                if o is not None:
+                    o.select_set(False)
+            ob.select_set(True)
+            bpy.context.view_layer.objects.active = ob
+            try:
+                bpy.ops.object.mode_set(mode="EDIT")
+                bpy.ops.mesh.select_all(action="SELECT")
+                bpy.ops.uv.smart_project(angle_limit=math.radians(60.0), island_margin=0.015, scale_to_bounds=False)
+                bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.012)
+                bpy.ops.object.mode_set(mode="OBJECT")
+            finally:
+                if bpy.context.mode != "OBJECT":
+                    bpy.ops.object.mode_set(mode="OBJECT")
+                ob.select_set(False)
+            # Clamp UVs to [0.001, 0.999]
+            for uvd in uv_l.data:
+                uvd.uv.x = min(0.999, max(0.001, float(uvd.uv.x)))
+                uvd.uv.y = min(0.999, max(0.001, float(uvd.uv.y)))
+
+        apply_cad_shading_hygiene(
+            ob,
+            sharp_angle_deg=sharp_angle_deg,
+            use_weighted_normals=use_weighted_normals,
+            edge_split_fallback=edge_split_fallback,
+        )
+        ob["vf_asset_set"] = str(asset_set)
+        ob["vf_detail_class"] = "cad_hardware"
+
+    return out_obs
 
 
 def main(argv: list[str] | None = None) -> int:

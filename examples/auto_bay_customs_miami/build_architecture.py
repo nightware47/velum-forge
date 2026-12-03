@@ -67,16 +67,23 @@ def _add_sloped_canopy_slab(
         bm.faces.new(quad).material_index = mat_fascia
 
 
-def _build_hvac_cad_mesh(m: dict) -> bpy.types.Mesh:
+def _build_hvac_mesh(m: dict, detail_tier: str = "high") -> bpy.types.Mesh:
+    """Build zero-Z-fighting parametric rooftop HVAC condenser mesh via `vflib.arch.add_rooftop_hvac_bmesh`."""
     bm = bmesh.new()
-    hvac_mats = [m["metal_steel"], m["cladding_dark"]]
-    sc.import_cad_into_bmesh(
+    hvac_mats = [m["metal_steel"], m["cladding_dark"], m["metal_black"]]
+    arch.add_rooftop_hvac_bmesh(
         bm,
-        "hvac_rooftop_unit.glb",
-        (0.0, 0.0, 0.0),
-        mat_fn=lambda p: 1 if p.z > 0.84 else 0,
+        location=(0.0, 0.0, 0.0),
+        width=1.44,
+        depth=0.98,
+        height=0.92,
+        fan_count=2,
+        detail_tier=detail_tier,
+        mat_cabinet=0,
+        mat_dark=1,
+        mat_blade=2,
     )
-    return sc.clean_finalize_mesh(bm, "Mesh_CAD_HVAC_Unit", mats=hvac_mats, smooth=True, sharp_angle=35.0)
+    return sc.clean_finalize_mesh(bm, "Mesh_Parametric_HVAC_Unit", mats=hvac_mats, smooth=True, sharp_angle=35.0)
 
 
 def build_main_shell(
@@ -174,17 +181,20 @@ def build_main_shell(
         name="Rear_Showroom_Door",
     )
 
-    # (e) 3 Real Recessed Rear Wall Louver Ventilation Openings
-    for idx_v, vx in enumerate((-4.0, 0.5, 4.2), start=1):
-        ws.add_opening(
+    # (e) 3 Real Recessed Rear Wall Louver Ventilation Openings (cleanly framed between lower & mid belt courses
+    #     and clear of `Shop_WheelDisplayWall` at X = -6.95 .. -3.45!)
+    vent_openings: list[arch.OpeningRecord] = []
+    for idx_v, vx in enumerate((-2.55, 0.85, 4.35), start=1):
+        op_v = ws.add_opening(
             "rear",
             (vx - 0.58) - x0,
             (vx + 0.58) - x0,
-            sc.z_abs(3.62),
-            sc.z_abs(4.26),
+            sc.z_abs(3.42),
+            sc.z_abs(3.98),
             kind="vent",
             name=f"Rear_Vent_{idx_v:02d}",
         )
+        vent_openings.append(op_v)
 
     bm_shell = bmesh.new()
     shell_mats = [
@@ -225,36 +235,9 @@ def build_main_shell(
         mat_idx=0,
     )
 
-    # Islands 4 & 5: Continuous welded mitered parapet coping sweeps (CCW -> +d_out is outward!)
     tx0, tx1 = 1.70, 5.45
-    coping_prof = [
-        (-wt - 0.042, -0.024),
-        (-wt - 0.042, 0.068),
-        (-wt - 0.032, 0.082),
-        (0.034, 0.082),
-        (0.044, 0.068),
-        (0.044, -0.024),
-    ]
-    # Shop Parapet Coping (CCW: front left of tower -> SW -> west -> NW -> rear up to X=3.58)
-    fp_cop_shop = arch.Footprint2D.from_corners(
-        [(tx0 + 0.04, y1, 0.0), (x0, y1, 0.0), (x0, y0, 0.0), (sc.SHOWROOM_SPLIT_X - 0.02, y0, 0.0)],
-        closed=False,
-        detail_tier=tier,
-    )
-    arch.sweep_profile_along_path(
-        bm_shell, fp_cop_shop, coping_prof, closed_path=False, up_lock="+Z", mat_idx=3, z_base=sc.Z_PARAPET_SHOP
-    )
-    # Showroom Parapet Coping (CCW: rear from X=3.58 -> NE -> east -> G1 SE corner -> front right of tower)
-    fp_cop_show = arch.Footprint2D.from_corners(
-        [(sc.SHOWROOM_SPLIT_X - 0.02, y0, 0.0), (x1, y0, 0.0), (x1, y1, sc.CORNER_RAD), (tx1 - 0.04, y1, 0.0)],
-        closed=False,
-        detail_tier=tier,
-    )
-    arch.sweep_profile_along_path(
-        bm_shell, fp_cop_show, coping_prof, closed_path=False, up_lock="+Z", mat_idx=3, z_base=sc.Z_PARAPET_SHOWROOM
-    )
 
-    # Islands 6 & 7: Seamless G1 Continuous Curved Streamline Moderne Eyebrows (ZERO straight-to-curve ledges!)
+    # Islands 4 & 5: Seamless G1 Continuous Curved Streamline Moderne Eyebrows (ZERO straight-to-curve ledges!)
     fp_eyebrow = arch.Footprint2D.from_corners(
         [(x1, -5.85, 0.0), (x1, y1, sc.CORNER_RAD), (5.42, y1, 0.0)],
         closed=False,
@@ -281,57 +264,151 @@ def build_main_shell(
     objs.append(ob_shell)
 
     # ------------------------------------------------------------------
-    # 2. Architectural Facade Trim, Mitered Plinths & Belt Courses, Marquee Tower, Cladding,
+    # 1B. Universal Stepped Parapet Coping w/ Watertight Vertical Return Step Flashing
+    #     (`vflib.arch.build_parapet_coping` — ZERO exposed white step or inside notch!)
+    # ------------------------------------------------------------------
+    s_tower_0 = seg_front["s_start"] + (rcx - tx1) + 0.04
+    s_tower_1 = seg_front["s_start"] + (rcx - tx0) - 0.04
+    ob_coping, _cop_info = arch.build_parapet_coping(
+        col_arch,
+        ws,
+        "AutoBay_Parapet_Coping",
+        drip_out=0.044,
+        drip_in=0.042,
+        skirt_drop=0.024,
+        cap_height=0.080,
+        step_flash_proj=0.036,
+        mat=m["metal_black"],
+        exclude_s_ranges=[(s_tower_0, s_tower_1)],
+        asset_set="hero",
+    )
+    sc.tag_asset(ob_coping, part="AutoBay_Parapet_Coping", asset_set="hero", detail_class="arch_shell")
+    objs.append(ob_coping)
+
+    # ------------------------------------------------------------------
+    # 1C. Universal Recessed Rear Wall Louver Vents (`vflib.arch.add_wall_louver_vent`)
+    #     Auto-registers trim exclusion zones on `ws` so belt courses NEVER slice vents!
+    # ------------------------------------------------------------------
+    for idx_v, op_v in enumerate(vent_openings, start=1):
+        ob_vent = arch.add_wall_louver_vent(
+            col_arch,
+            f"Rear_LouverVent_{idx_v:02d}",
+            opening=op_v,
+            blade_count=6,
+            blade_pitch_deg=32.0,
+            flange_overlap=0.024,
+            frame_t=0.042,
+            mats=[m["metal_black"], m["metal_steel"]],
+            wall_builder=ws,
+            register_exclusion=True,
+            asset_set="hero",
+        )
+        sc.tag_asset(ob_vent, part=ob_vent.name, asset_set="hero", detail_class="secondary_prop")
+        objs.append(ob_vent)
+
+    # ------------------------------------------------------------------
+    # 1D. Universal Flush-Grounded Base Plinth (`vflib.arch.add_plinth`)
+    #     Strictly anchored to `ground_z = Z_SW` (or `0.0000 m` when roads=False) -> ZERO floating gap!
+    # ------------------------------------------------------------------
+    plinth_h = 0.30
+    plinth_proj = 0.058
+    z_plinth = sc.Z_SW
+    ob_plinth = arch.add_plinth(
+        col_arch,
+        ws,
+        "AutoBay_Base_Plinth",
+        ground_z=sc.Z_SW,
+        height=plinth_h,
+        projection=plinth_proj,
+        embed_wall=0.020,
+        embed_below=0.006 if sc.INCLUDE_ROADS else 0.0,
+        top_bevel=0.012,
+        mat=m["concrete_base"],
+        margin=0.028,
+        asset_set="hero",
+    )
+    sc.tag_asset(ob_plinth, part="AutoBay_Base_Plinth", asset_set="hero", detail_class="arch_shell")
+    objs.append(ob_plinth)
+
+    # ------------------------------------------------------------------
+    # 1E. Universal Structurally-Seated Facade Pilasters (`vflib.arch.add_facade_pilasters`)
+    #     - East Showroom pilasters (`proj=0.092 > plinth_proj`) -> auto grounded wrapped pedestals to `Z_SW`!
+    #     - Front Workshop fluted pilasters (`proj=0.044 <= plinth_proj - 12 mm`) -> 100% plinth-supported!
+    # ------------------------------------------------------------------
+    east_pil_s = [py - y0 for py in (-9.8, -8.8, -7.8, -6.8, -5.85)]
+    ob_east_pil, _east_pil_recs = arch.add_facade_pilasters(
+        col_arch,
+        ws,
+        "east",
+        east_pil_s,
+        name="AutoBay_East_Pilasters",
+        width=0.28,
+        projection=0.092,
+        z_top=sc.Z_PARAPET_SHOWROOM - 0.22,
+        ground_z=sc.Z_SW,
+        plinth_top_z=sc.Z_SW + plinth_h,
+        plinth_proj=plinth_proj,
+        seat_mode="auto",
+        mats=[m["stucco_trim"], m["concrete_base"]],
+        bevel=0.006,
+        asset_set="hero",
+    )
+    sc.tag_asset(ob_east_pil, part="AutoBay_East_Pilasters", asset_set="hero", detail_class="secondary_prop")
+    objs.append(ob_east_pil)
+
+    pier_spans = [
+        (x0 + 0.02, sc.BAY_CENTERS[0] - sc.BAY_WIDTH * 0.5),
+        (sc.BAY_CENTERS[0] + sc.BAY_WIDTH * 0.5, sc.BAY_CENTERS[1] - sc.BAY_WIDTH * 0.5),
+        (sc.BAY_CENTERS[1] + sc.BAY_WIDTH * 0.5, sc.BAY_CENTERS[2] - sc.BAY_WIDTH * 0.5),
+        (sc.BAY_CENTERS[2] + sc.BAY_WIDTH * 0.5, sc.FRONT_ENTRY_X0),
+    ]
+    z_pil_top = sc.Z_CANOPY_WALL - 0.244  # Embeds 11 mm into underside of anodized canopy ledger channel (0 b2b!)
+    front_flute_s: list[float] = []
+    for px0, px1 in pier_spans:
+        cx_p = 0.5 * (px0 + px1)
+        for off in (-0.22, 0.0, 0.22):
+            if px0 + 0.16 < cx_p + off < px1 - 0.16:
+                front_flute_s.append(rcx - (cx_p + off))
+    ob_front_pil, _front_pil_recs = arch.add_facade_pilasters(
+        col_arch,
+        ws,
+        "front",
+        front_flute_s,
+        name="AutoBay_Front_Pilasters",
+        width=0.088,
+        projection=0.044,
+        z_top=z_pil_top - 0.095,
+        ground_z=sc.Z_SW,
+        plinth_top_z=sc.Z_SW + plinth_h,
+        plinth_proj=plinth_proj,
+        seat_mode="auto",
+        mats=[m["stucco_trim"]],
+        bevel=0.006,
+        asset_set="hero",
+    )
+    sc.tag_asset(ob_front_pil, part="AutoBay_Front_Pilasters", asset_set="hero", detail_class="secondary_prop")
+    objs.append(ob_front_pil)
+
+    # ------------------------------------------------------------------
+    # 2. Architectural Facade Trim, Belt Courses (Opening/Vent-Safe!), Marquee Tower, Cladding,
     #    Offset Downspout w/ Standoff Brackets, Rear Stoops/Hoods & Bay Portal Frames
     # ------------------------------------------------------------------
     bm_tr = bmesh.new()
-    plinth_h = 0.36
-    plinth_prof = [
-        (-0.020, 0.000),
-        (0.036, 0.000),
-        (0.042, 0.008),
-        (0.042, plinth_h - 0.012),
-        (0.030, plinth_h),
-        (-0.020, plinth_h),
-    ]
-    # Offset plinth bottom +4 mm above z_wall_bot so it never lies coplanar with AutoBay_Shell bottom face!
-    z_plinth = z_wall_bot + 0.004
 
-    # Continuous welded mitered base plinths (CCW order, breaking cleanly at both rear doors & bays!)
-    fp_pl_a = arch.Footprint2D.from_corners(
-        [
-            (sc.BAY_CENTERS[0] - sc.BAY_WIDTH * 0.5 - 0.04, y1, 0.0),
-            (x0, y1, 0.0),
-            (x0, y0, 0.0),
-            (sc.REAR_SHOP_DOOR_X - 0.5 * sc.REAR_DOOR_W - 0.04, y0, 0.0),
-        ],
-        closed=False,
-        detail_tier=tier,
-    )
-    arch.sweep_profile_along_path(bm_tr, fp_pl_a, plinth_prof, closed_path=False, up_lock="+Z", mat_idx=5, z_base=z_plinth)
-
-    fp_pl_b = arch.Footprint2D.from_corners(
-        [
-            (sc.REAR_SHOP_DOOR_X + 0.5 * sc.REAR_DOOR_W + 0.04, y0, 0.0),
-            (sc.REAR_SHOWROOM_DOOR_X - 0.5 * sc.REAR_DOOR_W - 0.04, y0, 0.0),
-        ],
-        closed=False,
-        detail_tier=tier,
-    )
-    arch.sweep_profile_along_path(bm_tr, fp_pl_b, plinth_prof, closed_path=False, up_lock="+Z", mat_idx=5, z_base=z_plinth)
-
-    fp_pl_c = arch.Footprint2D.from_corners(
-        [
-            (sc.REAR_SHOWROOM_DOOR_X + 0.5 * sc.REAR_DOOR_W + 0.04, y0, 0.0),
-            (x1, y0, 0.0),
-            (x1, -5.605, 0.0),
-        ],
-        closed=False,
-        detail_tier=tier,
-    )
-    arch.sweep_profile_along_path(bm_tr, fp_pl_c, plinth_prof, closed_path=False, up_lock="+Z", mat_idx=5, z_base=z_plinth)
+    # Register Rear Door rain-hood & tie-rod zones on `ws` so rear trim never slices tie-rods!
+    for dx in (sc.REAR_SHOP_DOOR_X, sc.REAR_SHOWROOM_DOOR_X):
+        ws.add_exclusion_zone(
+            "rear",
+            (dx - 0.88) - x0,
+            (dx + 0.88) - x0,
+            sc.Z_FLOOR_SHOP + sc.REAR_DOOR_H + 0.08,
+            sc.Z_FLOOR_SHOP + sc.REAR_DOOR_H + 0.45,
+            kind="canopy",
+            name=f"Rear_Hood_{dx:.1f}",
+        )
 
     # Continuous welded mitered stucco belt courses wrapping SW -> West -> NW -> Rear -> NE -> East!
+    # Passes `openings` & `exclusion_zones` to `sweep_profile_along_path` -> ZERO vent/trim collisions!
     fp_belt_wrap = arch.Footprint2D.from_corners(
         [(x0, y1 - 0.02, 0.0), (x0, y0, 0.0), (x1, y0, 0.0), (x1, -5.58, 0.0)],
         closed=False,
@@ -347,20 +424,28 @@ def build_main_shell(
             (-0.02, b_h),
         ]
         arch.sweep_profile_along_path(
-            bm_tr, fp_belt_wrap, b_prof, closed_path=False, up_lock="+Z", mat_idx=1, z_base=sc.z_abs(bz_leg)
+            bm_tr,
+            fp_belt_wrap,
+            b_prof,
+            closed_path=False,
+            up_lock="+Z",
+            mat_idx=1,
+            z_base=sc.z_abs(bz_leg),
+            openings=list(ws.openings.values()),
+            exclusion_zones=ws._exclusions,
+            clearance_margin=0.025,
         )
-    # Rear lower datum belt course (clear of door hoods & inset 40 mm from east/west corners -> 0 ZF!)
-    fp_belt_rear = arch.Footprint2D.from_corners(
-        [(x0 + 0.04, y0, 0.0), (x1 - 0.04, y0, 0.0)], closed=False, detail_tier=tier
-    )
-    arch.sweep_profile_along_path(
+    # Rear lower datum belt course (`z_abs(3.22)..z_abs(3.32)`) cleanly ABOVE door hood tie-rods (`<= 3.15 m`)
+    # AND cleanly BELOW rear louver vents (`>= 3.40 m`), routed via `ws.add_horizontal_trim`!
+    ws.add_horizontal_trim(
         bm_tr,
-        fp_belt_rear,
-        [(-0.02, 0.0), (0.075, 0.0), (0.085, 0.01), (0.085, 0.10), (0.075, 0.11), (-0.02, 0.11)],
-        closed_path=False,
-        up_lock="+Z",
+        [(-0.02, 0.0), (0.075, 0.0), (0.085, 0.01), (0.085, 0.09), (0.075, 0.10), (-0.02, 0.10)],
+        z_base=sc.z_abs(3.22),
+        wall_id="rear",
+        s0=0.04,
+        s1=(x1 - x0) - 0.04,
         mat_idx=1,
-        z_base=sc.z_abs(3.05),
+        margin=0.025,
     )
 
     # Continuous swept teal nose accent stripes on both Streamline Moderne eyebrows (inset 12 mm at ends -> 0 ZF!)
@@ -382,6 +467,7 @@ def build_main_shell(
         )
 
     # Continuous swept stone window sill ledge wrapping East -> SE Curved Corner -> Front showroom glass!
+    # Stepped cleanly 10 mm above plinth top (`0.752`) & 4 mm below glazing sill (`0.812`) -> 0 B2B, 0 ZF!
     fp_sill = arch.Footprint2D.from_corners(
         [(x1, -5.58, 0.0), (x1, y1, sc.CORNER_RAD), (6.22, y1, 0.0)],
         closed=False,
@@ -390,11 +476,11 @@ def build_main_shell(
     arch.sweep_profile_along_path(
         bm_tr,
         fp_sill,
-        [(-wt - 0.02, 0.0), (0.044, 0.0), (0.048, 0.010), (0.048, 0.056), (0.040, 0.064), (-wt - 0.02, 0.064)],
+        [(-wt - 0.028, 0.0), (0.044, 0.0), (0.048, 0.008), (0.048, 0.040), (0.040, 0.046), (-wt - 0.028, 0.046)],
         closed_path=False,
         up_lock="+Z",
         mat_idx=5,
-        z_base=z_g0 - 0.048,
+        z_base=z_g0 - 0.050,
     )
 
     # West Wall Offset Aluminum Roof Downspout with Cast Standoff Brackets & Belt-Course Jog Bends!
@@ -443,37 +529,30 @@ def build_main_shell(
         ]
         qf.add_spline_tube(bm_tr, c_pts, 0.026, segs=12, mat_idx=4, fillet_radius=0.068, fillet_arc_segs=5)
 
-    # Rear Concrete Stoops & Overhead Rain Hoods flanking BOTH real rear doors (zero door-swing blockage!)
+    # Rear Concrete Stoops & Overhead Rain Hoods flanking BOTH real rear doors (tie-rods cleanly below 3.22 m belt!)
     for dx in (sc.REAR_SHOP_DOOR_X, sc.REAR_SHOWROOM_DOOR_X):
         if sc.INCLUDE_ROADS:
             qf.add_box_bounds(
                 bm_tr, dx - 0.72, dx + 0.72, y0 - 0.94, y0 - 0.008,
                 z_wall_bot + 0.006, sc.Z_FLOOR_SHOP - 0.012, mat_idx=5, bevel=0.010,
             )
-        # Beveled steel canopy rain hood cleanly above door frame
+        # Beveled steel canopy rain hood cleanly above door frame (`2.83 .. 2.94 m`)
+        z_hood0 = sc.Z_FLOOR_SHOP + sc.REAR_DOOR_H + 0.11
+        z_hood1 = z_hood0 + 0.11
         qf.add_box_bounds(
-            bm_tr, dx - 0.84, dx + 0.84, y0 - 0.74, y0 + 0.02,
-            sc.Z_FLOOR_SHOP + sc.REAR_DOOR_H + 0.12, sc.Z_FLOOR_SHOP + sc.REAR_DOOR_H + 0.24,
+            bm_tr, dx - 0.84, dx + 0.84, y0 - 0.72, y0 + 0.02,
+            z_hood0, z_hood1,
             mat_idx=3, bevel=0.008,
         )
+        # Tension tie-rods anchored cleanly at `z_hood1 + 0.19` (`3.12 m` — 95 mm clear below `3.22 m` belt course!)
+        z_rod_wall = z_hood1 + 0.19
         for sx_h in (-0.72, 0.72):
             qf.add_cylinder(
-                bm_tr, (dx + sx_h, y0 + 0.02, sc.Z_FLOOR_SHOP + sc.REAR_DOOR_H + 0.56),
-                (dx + sx_h, y0 - 0.62, sc.Z_FLOOR_SHOP + sc.REAR_DOOR_H + 0.22),
+                bm_tr, (dx + sx_h, y0 + 0.02, z_rod_wall),
+                (dx + sx_h, y0 - 0.60, z_hood1 - 0.02),
                 0.014, segs=12, mat_idx=4,
             )
-
-    # Rear Recessed Louver Vent Frames & Angled Blades inside the 3 real vent wall openings
-    # Horizontal sill/head tuck cleanly inside vertical jambs (ZERO shared corner verts -> 0 non-manifold edges!)
-    for vx in (-4.0, 0.5, 4.2):
-        vz0, vz1 = sc.z_abs(3.62), sc.z_abs(4.26)
-        qf.add_box_bounds(bm_tr, vx - 0.62, vx - 0.55, y0 - 0.042, y0 + wt - 0.012, vz0 - 0.032, vz1 + 0.032, mat_idx=3, bevel=0.004)
-        qf.add_box_bounds(bm_tr, vx + 0.55, vx + 0.62, y0 - 0.042, y0 + wt - 0.012, vz0 - 0.032, vz1 + 0.032, mat_idx=3, bevel=0.004)
-        qf.add_box_bounds(bm_tr, vx - 0.558, vx + 0.558, y0 - 0.034, y0 + wt - 0.020, vz0 - 0.030, vz0 + 0.042, mat_idx=3, bevel=0.004)
-        qf.add_box_bounds(bm_tr, vx - 0.558, vx + 0.558, y0 - 0.034, y0 + wt - 0.020, vz1 - 0.042, vz1 + 0.030, mat_idx=3, bevel=0.004)
-        for lv in range(6):
-            lz = vz0 + 0.075 + lv * 0.094
-            qf.add_box(bm_tr, (vx, y0 + 0.04, lz), (1.14, 0.09, 0.018), mat_idx=4, rot_euler=(math.radians(-30.0), 0.0, 0.0))
+            qf.add_box(bm_tr, (dx + sx_h, y0 - 0.018, z_rod_wall), (0.06, 0.044, 0.06), mat_idx=3, bevel=0.004)
 
     # West Wall Ribbed Architectural Dark Metal Cladding Band
     qf.add_box_bounds(bm_tr, x0 - 0.052, x0 + 0.02, y0 + 0.85, y1 - 0.60, sc.z_abs(4.30), sc.z_abs(6.18), mat_idx=2, bevel=0.008)
@@ -482,27 +561,10 @@ def build_main_shell(
         if ry < y1 - 0.75:
             qf.add_box_bounds(bm_tr, x0 - 0.088, x0 - 0.038, ry - 0.032, ry + 0.032, sc.z_abs(4.34), sc.z_abs(6.14), mat_idx=3)
 
-    # Front Workshop Piers: Base Plinths + Fluted Art Deco Pilasters Stopping Cleanly Below Canopy Soffit!
-    # (Fixes Canopy-Pier Junction — crisp stone capital block sits 16 mm below sloped canopy underside!)
-    pier_spans = [
-        (x0 + 0.02, sc.BAY_CENTERS[0] - sc.BAY_WIDTH * 0.5),
-        (sc.BAY_CENTERS[0] + sc.BAY_WIDTH * 0.5, sc.BAY_CENTERS[1] - sc.BAY_WIDTH * 0.5),
-        (sc.BAY_CENTERS[1] + sc.BAY_WIDTH * 0.5, sc.BAY_CENTERS[2] - sc.BAY_WIDTH * 0.5),
-        (sc.BAY_CENTERS[2] + sc.BAY_WIDTH * 0.5, sc.FRONT_ENTRY_X0),
-    ]
-    z_pil_top = sc.Z_CANOPY_WALL - 0.244  # Embeds 11 mm into underside of anodized canopy ledger channel (0 b2b!)
-    for idx_p, (px0, px1) in enumerate(pier_spans):
-        if idx_p > 0:
-            qf.add_box_bounds(bm_tr, px0 - 0.015, px1 + 0.015, y1 - 0.02, y1 + 0.042, z_plinth, z_plinth + 0.42, mat_idx=5, bevel=0.008)
+    # Front Workshop Pier Capital Blocks cleanly terminating `AutoBay_Front_Pilasters` flutes into canopy ledger!
+    for px0, px1 in pier_spans:
         cx_p = 0.5 * (px0 + px1)
-        # Beveled pilaster capital plinth cleanly terminating flutes into canopy ledger
         qf.add_box_bounds(bm_tr, cx_p - 0.32, cx_p + 0.32, y1 - 0.02, y1 + 0.072, z_pil_top - 0.11, z_pil_top, mat_idx=1, bevel=0.008)
-        for off in (-0.22, 0.0, 0.22):
-            if px0 + 0.16 < cx_p + off < px1 - 0.16:
-                qf.add_box_bounds(
-                    bm_tr, cx_p + off - 0.044, cx_p + off + 0.044, y1 - 0.015, y1 + 0.056,
-                    z_plinth + 0.405, z_pil_top - 0.095, mat_idx=1, bevel=0.006,
-                )
 
     # Upper Front Workshop Ribbed Metal Fascia Cladding Band (clear of canopy ledger top & marquee side!)
     qf.add_box_bounds(bm_tr, x0 + 0.36, 1.66, y1 - 0.02, y1 + 0.062, sc.z_abs(4.76), sc.z_abs(6.32), mat_idx=2, bevel=0.008)
@@ -534,15 +596,11 @@ def build_main_shell(
         sz = sc.z_abs(sz_leg)
         qf.add_box_bounds(bm_tr, tx0 - 0.06, tx1 + 0.06, y1 + 0.14, y1 + 0.34, sz, sz + 0.085, mat_idx=mi, bevel=0.006)
 
-    # East Showroom Wall Art Deco Vertical Pilasters (embedded 35 mm into wall -> staggered from belt course -0.02!)
-    for py in (-9.8, -8.8, -7.8, -6.8, -5.85):
-        qf.add_box_bounds(bm_tr, x1 - 0.036, x1 + 0.092, py - 0.14, py + 0.14, z_plinth + plinth_h - 0.016, sc.Z_PARAPET_SHOWROOM - 0.22, mat_idx=1, bevel=0.008)
-
-    # Roof Bulkhead Top Coping Cap connecting Front & Rear Showroom Copings cleanly across X = 3.60!
+    # Roof Bulkhead Top Coping Cap seated cleanly inside perimeter coping skirts (0 notch, 0 coplanar ZF!)
     qf.add_box_bounds(
-        bm_tr, sc.SHOWROOM_SPLIT_X - 0.20, sc.SHOWROOM_SPLIT_X + 0.22,
-        y0 + wt + 0.036, y1 - wt - 0.036,
-        sc.Z_PARAPET_SHOWROOM - 0.016, sc.Z_PARAPET_SHOWROOM + 0.072, mat_idx=3, bevel=0.008,
+        bm_tr, sc.SHOWROOM_SPLIT_X - 0.19, sc.SHOWROOM_SPLIT_X + 0.21,
+        y0 + wt + 0.044, y1 - wt - 0.044,
+        sc.Z_PARAPET_SHOWROOM - 0.020, sc.Z_PARAPET_SHOWROOM + 0.072, mat_idx=3, bevel=0.008,
     )
 
     ob_trim = sc.clean_finalize_part(
@@ -565,23 +623,25 @@ def build_main_shell(
     z_tr_bar = sc.Z_FLOOR_SHOWROOM + sc.FRONT_ENTRY_H + 0.04
 
     # Continuous G1 CCW centerline path for panoramic glazing (East -5.56 -> Curved SE Corner -> Front 6.24)
+    # Pocketed 10 mm into masonry jambs (`-5.570`, `6.230`) so sill/head/transom end-caps have ZERO B2B with shell!
     fp_glz_outer = arch.Footprint2D.from_corners(
-        [(x1, -5.56, 0.0), (x1, y1, sc.CORNER_RAD), (6.24, y1, 0.0)],
+        [(x1, -5.570, 0.0), (x1, y1, sc.CORNER_RAD), (6.230, y1, 0.0)],
         closed=False,
         detail_tier=tier,
     )
     fp_glz_mid = fp_glz_outer.offset(-wt * 0.50)
 
     # Swept continuous anodized sill frame, head frame, mid transom rail & continuous thin glass pane!
+    # Embed sill & head 8 mm into `AutoBay_Shell` masonry reveal (0 B2B with shell & 0 ZF with stone sill!)
     arch.sweep_profile_along_path(
         bm_g, fp_glz_mid,
-        [(-wt * 0.50 - 0.018, -0.012), (wt * 0.50 + 0.018, -0.012), (wt * 0.50 + 0.018, 0.058), (-wt * 0.50 - 0.018, 0.058)],
-        closed_path=False, up_lock="+Z", mat_idx=0, z_base=z_g0,
+        [(-wt * 0.50 - 0.014, -0.012), (wt * 0.50 + 0.014, -0.012), (wt * 0.50 + 0.014, 0.058), (-wt * 0.50 - 0.014, 0.058)],
+        closed_path=False, up_lock="+Z", mat_idx=0, z_base=z_g0 + 0.004,
     )
     arch.sweep_profile_along_path(
         bm_g, fp_glz_mid,
-        [(-wt * 0.50 - 0.018, -0.064), (wt * 0.50 + 0.018, -0.064), (wt * 0.50 + 0.018, 0.016), (-wt * 0.50 - 0.018, 0.016)],
-        closed_path=False, up_lock="+Z", mat_idx=0, z_base=z_g1,
+        [(-wt * 0.50 - 0.014, -0.064), (wt * 0.50 + 0.014, -0.064), (wt * 0.50 + 0.014, 0.012), (-wt * 0.50 - 0.014, 0.012)],
+        closed_path=False, up_lock="+Z", mat_idx=0, z_base=z_g1 - 0.004,
     )
     arch.sweep_profile_along_path(
         bm_g, fp_glz_mid,
@@ -594,15 +654,15 @@ def build_main_shell(
         closed_path=False, up_lock="+Z", mat_idx=1, z_base=0.0,
     )
 
-    # Vertical anodized curtain-wall mullions (East, Curved SE Corner, Front)
+    # Vertical anodized curtain-wall mullions (East, Curved SE Corner, Front; end mullions inset 6 mm from shell jamb -> 0 B2B!)
     r_mid = sc.CORNER_RAD - wt * 0.50
-    for my in (-5.52, -4.18, -2.76, -1.34, 0.08, rcy):
+    for my in (-5.512, -4.18, -2.76, -1.34, 0.08, rcy):
         qf.add_box_bounds(bm_g, xm - 0.072, xm + 0.072, my - 0.042, my + 0.042, z_g0 + 0.045, z_g1 - 0.052, mat_idx=0, bevel=0.004)
     for ang_deg in (22.5, 45.0, 67.5):
         a = math.radians(ang_deg)
         mx_c, my_c = rcx + r_mid * math.cos(a), rcy + r_mid * math.sin(a)
         qf.add_box(bm_g, (mx_c, my_c, 0.5 * (z_g0 + z_g1)), (0.145, 0.082, z_g1 - z_g0 - 0.095), mat_idx=0, rot_euler=(0.0, 0.0, a), bevel=0.004)
-    for mx in (rcx, 8.20, 7.16, 6.28):
+    for mx in (rcx, 8.20, 7.16, 6.288):
         qf.add_box_bounds(bm_g, mx - 0.042, mx + 0.042, ym - 0.072, ym + 0.072, z_g0 + 0.045, z_g1 - 0.052, mat_idx=0, bevel=0.004)
 
     # Front Entry Door Transom Window Frame & Glazing (above `Front_Entry_Door`)
@@ -752,12 +812,14 @@ def build_main_shell(
         for smy in (-4.8, -3.8, -2.8):
             qf.add_box_bounds(bm_r, bx - 1.36, bx + 1.36, smy - 0.03, smy + 0.03, z_rf + 0.435, z_rf + 0.475, mat_idx=1)
 
-    # Curb pads under separate linked CAD HVAC units + galvanized main plenum duct + paint-booth exhaust stacks
+    # Curb pads under separate linked parametric HVAC units + galvanized main plenum ducts (ZERO HVAC clipping!)
     hvac_locs = ((-11.2, -8.2), (-6.8, -8.2))
     for hx, hy in hvac_locs:
         qf.add_box_bounds(bm_r, hx - 0.80, hx + 0.80, hy - 0.58, hy + 0.58, z_rf - 0.04, z_rf + 0.140, mat_idx=1, bevel=0.008)
 
-    qf.add_box_bounds(bm_r, -11.0, -1.0, -8.45, -7.95, z_rf + 0.18, z_rf + 0.56, mat_idx=0, bevel=0.008)
+    # Connecting plenum ducts embedded 14 mm cleanly into HVAC cabinets & 20 mm above exhaust curbs -> 0 B2B, 0 ZF!
+    qf.add_box_bounds(bm_r, -10.50, -7.50, -8.42, -7.98, z_rf + 0.26, z_rf + 0.56, mat_idx=0, bevel=0.008)
+    qf.add_box_bounds(bm_r, -6.10, -1.0, -8.42, -7.98, z_rf + 0.26, z_rf + 0.56, mat_idx=0, bevel=0.008)
     for sx, sy in ((-1.2, -8.3), (0.6, -8.3)):
         qf.add_box_bounds(bm_r, sx - 0.42, sx + 0.42, sy - 0.42, sy + 0.42, z_rf - 0.04, z_rf + 0.24, mat_idx=1, bevel=0.008)
         qf.add_cylinder(bm_r, (sx, sy, z_rf + 0.22), (sx, sy, z_rf + 1.75), 0.24, segs=24, mat_idx=0)
@@ -778,20 +840,24 @@ def build_main_shell(
     sc.tag_asset(ob_roof, part="AutoBay_Rooftop_Skylights", asset_set="hero", detail_class="secondary_prop")
     objs.append(ob_roof)
 
-    # Separate Linked CAD Rooftop HVAC Units (`AutoBay_HVAC_01..02`, cad_hardware)
-    hvac_mesh = _build_hvac_cad_mesh(m)
+    # Separate Linked Zero-Z-Fighting Parametric Rooftop HVAC Units (`vflib.arch.add_rooftop_hvac_bmesh`)
+    # Embedded 4 mm into steel roof curb pad top (`z_rf + 0.140`) -> ZERO coplanar back-to-back faces!
+    hvac_mesh = _build_hvac_mesh(m, detail_tier=tier.name)
     for idx_h, (hx, hy) in enumerate(hvac_locs, start=1):
         ob_hvac = qf.spawn_instance(
             f"AutoBay_HVAC_{idx_h:02d}",
             hvac_mesh,
             col_arch,
-            loc=(hx, hy, z_rf + 0.140),
+            loc=(hx, hy, z_rf + 0.136),
             asset_set="rooftop_hvac",
             instanced=True,
         )
+        ob_hvac["vf_arch_role"] = "rooftop_hvac"
+        ob_hvac["vf_ground_z"] = float(z_rf + 0.136)
+        ob_hvac["vf_hvac_fan_count"] = 2
         sc.tag_asset(
             ob_hvac, part=ob_hvac.name, asset_set="rooftop_hvac",
-            detail_class="cad_hardware", instanced=True, movable=True, cad_source=True,
+            detail_class="hero_prop", instanced=True, movable=True,
         )
         objs.append(ob_hvac)
 
@@ -883,26 +949,26 @@ def build_interior_architecture(
     ]
 
     z_slab_bot = (sc.Z_SW - 0.014) if sc.INCLUDE_ROADS else 0.006
-    z_st0, z_st1 = sc.Z_FLOOR_SHOP - 0.003, sc.Z_FLOOR_SHOP + 0.003
+    z_floor_top = sc.Z_FLOOR_SHOP - 0.003  # 3 mm commercial door threshold step -> ZERO door-casing B2B!
+    z_st0, z_st1 = z_floor_top - 0.003, z_floor_top + 0.003
 
     # 1. Workshop Floor Slab + Bay Guide Stripes + CAD Floor Trench Grates
-    # Stop 4 mm clear of inner wall face so floor top never shares bay/door sill planes on AutoBay_Shell!
     qf.add_box_bounds(
-        bm, sc.WP_X0 + 0.004, sc.SHOWROOM_SPLIT_X - 0.004, sc.WP_Y0 + 0.004, sc.WP_Y1 - 0.004,
-        z_slab_bot, sc.Z_FLOOR_SHOP, mat_idx=0,
+        bm, sc.WP_X0 + 0.008, sc.SHOWROOM_SPLIT_X - 0.004, sc.WP_Y0 + 0.010, sc.WP_Y1 - 0.010,
+        z_slab_bot, z_floor_top, mat_idx=0,
     )
     for bx in sc.BAY_CENTERS:
         qf.add_box_bounds(bm, bx - 1.95, bx - 1.85, -8.30, 2.20, z_st0, z_st1, mat_idx=1)
         qf.add_box_bounds(bm, bx + 1.85, bx + 1.95, -8.30, 2.20, z_st0, z_st1, mat_idx=1)
         qf.add_box_bounds(bm, bx - 1.85, bx + 1.85, -8.40, -8.30, z_st0, z_st1 + 0.0005, mat_idx=1)
         qf.add_box_bounds(bm, bx - 2.02, bx + 2.02, 2.55, 2.68, z_st0, z_st1, mat_idx=2)
-        z_grate = max(z_slab_bot + 0.002, sc.Z_FLOOR_SHOP - 0.023)
+        z_grate = max(z_slab_bot + 0.002, z_floor_top - 0.023)
         sc.import_cad_into_bmesh(bm, "floor_trench_grate.glb", (bx, 1.35, z_grate), mat_idx=8)
 
-    # 2. ONE Curved-Clipped VIP Showroom Terrazzo Floor Slab (ZERO SE corner poke-through, 0 door-sill ZF!)
-    fp_show = sc.get_showroom_inner_footprint(tier, embed=-0.004)
+    # 2. ONE Curved-Clipped VIP Showroom Terrazzo Floor Slab (ZERO SE corner poke-through, 0 door-sill B2B!)
+    fp_show = sc.get_showroom_inner_footprint(tier, embed=-0.010)
     fp_show.extrude_slab(
-        bm, z_slab_bot, sc.Z_FLOOR_SHOWROOM, inset=0.0, mat_top=3, mat_bot=3, mat_side=3
+        bm, z_slab_bot, z_floor_top, inset=0.0, mat_top=3, mat_bot=3, mat_side=3
     )
     # Recessed Nero marble border frame strictly inside curved showroom corner (`X <= 9.10` or `Y <= 1.10`)
     qf.add_box_bounds(bm, 4.35, 9.15, -9.20, -9.00, z_st0, z_st1, mat_idx=4)
@@ -929,9 +995,9 @@ def build_interior_architecture(
         bm, sc.Z_SHOWROOM_CEIL, sc.Z_SHOWROOM_CEIL + 0.22, inset=0.0, mat_top=6, mat_bot=6, mat_side=6
     )
 
-    # Showroom perimeter baseboard stopping cleanly BEFORE Rear Showroom Door (`REAR_SHOWROOM_DOOR_X - 0.56 = 9.39`)!
+    # Showroom perimeter baseboard stopping cleanly BEFORE Rear Showroom Door (`24 mm` interior casing + 14 mm clear!)
     qf.add_box_bounds(
-        bm, sc.SHOWROOM_SPLIT_X + 0.13, sc.REAR_SHOWROOM_DOOR_X - 0.5 * sc.REAR_DOOR_W - 0.03,
+        bm, sc.SHOWROOM_SPLIT_X + 0.13, sc.REAR_SHOWROOM_DOOR_X - 0.5 * sc.REAR_DOOR_W - 0.038,
         sc.SH_Y0 - 0.025, sc.SH_Y0 + 0.028, sc.Z_FLOOR_SHOWROOM - 0.004, sc.Z_FLOOR_SHOWROOM + 0.12, mat_idx=4,
     )
     qf.add_box_bounds(
@@ -957,9 +1023,9 @@ def build_interior_architecture(
             qf.add_box_bounds(bm, col_x - 0.088, col_x + 0.088, ty - 0.088, ty + 0.088, sc.Z_FLOOR_SHOP - 0.004, sc.Z_TRUSS_BOT + 0.02, mat_idx=5, bevel=0.004)
             qf.add_box_bounds(bm, col_x - 0.14, col_x + 0.14, ty - 0.14, ty + 0.14, sc.Z_FLOOR_SHOP - 0.011, sc.Z_FLOOR_SHOP + 0.03, mat_idx=8)
 
-    # Interior dark wainscoting band along workshop rear & west walls — BREAKING CLEANLY at Rear Workshop Door!
-    rd_x0 = sc.REAR_SHOP_DOOR_X - 0.5 * sc.REAR_DOOR_W - 0.03
-    rd_x1 = sc.REAR_SHOP_DOOR_X + 0.5 * sc.REAR_DOOR_W + 0.03
+    # Interior dark wainscoting band along workshop rear & west walls — BREAKING CLEANLY clear of Rear Workshop Door casing!
+    rd_x0 = sc.REAR_SHOP_DOOR_X - 0.5 * sc.REAR_DOOR_W - 0.038
+    rd_x1 = sc.REAR_SHOP_DOOR_X + 0.5 * sc.REAR_DOOR_W + 0.038
     qf.add_box_bounds(bm, sc.WP_X0 + 0.038, rd_x0, sc.WP_Y0 - 0.006, sc.WP_Y0 + 0.032, sc.Z_FLOOR_SHOP - 0.007, sc.Z_FLOOR_SHOP + 1.24, mat_idx=9)
     qf.add_box_bounds(bm, sc.WP_X0 + 0.046, rd_x0 - 0.008, sc.WP_Y0 + 0.010, sc.WP_Y0 + 0.048, sc.Z_FLOOR_SHOP + 1.22, sc.Z_FLOOR_SHOP + 1.27, mat_idx=1)
     qf.add_box_bounds(bm, rd_x1, sc.WP_X1 - 0.015, sc.WP_Y0 - 0.006, sc.WP_Y0 + 0.032, sc.Z_FLOOR_SHOP - 0.007, sc.Z_FLOOR_SHOP + 1.24, mat_idx=9)

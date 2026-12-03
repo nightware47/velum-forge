@@ -21,9 +21,12 @@ from mathutils import Matrix, Vector
 
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 ENGINE_BLENDER = os.path.abspath(os.path.join(THIS_DIR, "..", "..", "engine", "blender"))
-if ENGINE_BLENDER not in sys.path:
-    sys.path.insert(0, ENGINE_BLENDER)
+ENGINE_CAD = os.path.abspath(os.path.join(THIS_DIR, "..", "..", "engine", "cad"))
+for _p in (ENGINE_BLENDER, ENGINE_CAD):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+import cad_bridge  # noqa: E402
 from vflib import arch, detail, quadflow as qf  # noqa: E402
 
 CAD_DIR = os.path.join(THIS_DIR, "cad")
@@ -326,6 +329,132 @@ def import_cad_into_bmesh(
         if data is not None and data.users == 0 and isinstance(data, bpy.types.Mesh):
             bpy.data.meshes.remove(data)
     return added_faces
+
+
+def build_cad_mesh(
+    glb_filename: str,
+    mesh_name: str,
+    mats: list | None = None,
+    *,
+    location: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    rot_euler: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    scale: float = 1.0,
+    mat_idx: int = 0,
+    mat_map: dict[str, int] | None = None,
+    mat_fn=None,
+    sharp_angle_deg: float = 30.0,
+    planar_crease_deg: float = 8.0,
+) -> bpy.types.Mesh:
+    """Import a single- or multi-part CAD GLB into a clean Blender Mesh with `cad_bridge.apply_cad_shading_hygiene`.
+
+    Supports exact per-subpart material assignment (`mat_map`, eliminating jagged Delaunay material boundaries)
+    and bakes crisp flat-vs-curved B-Rep normals (`WEIGHTED_NORMAL` + planar patch boundaries -> 0 star shading!).
+    """
+    glb_path = glb_filename if os.path.isabs(glb_filename) else os.path.join(CAD_DIR, glb_filename)
+    if not os.path.isfile(glb_path):
+        raise FileNotFoundError(f"CAD GLB missing: {glb_path}")
+
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=glb_path)
+    bpy.context.view_layer.update()
+    new_obs = [o for o in bpy.data.objects if o not in before]
+
+    rot_m = (
+        Matrix.Rotation(rot_euler[2], 4, "Z")
+        @ Matrix.Rotation(rot_euler[1], 4, "Y")
+        @ Matrix.Rotation(rot_euler[0], 4, "X")
+    )
+    xf_world = Matrix.Translation(Vector(location)) @ rot_m @ Matrix.Scale(scale, 4)
+
+    bm = bmesh.new()
+    for ob in new_obs:
+        if ob.type != "MESH" or ob.data is None:
+            continue
+        ob_mat_idx = int(mat_idx)
+        if mat_map:
+            low_name = ob.name.lower()
+            for key, m_i in mat_map.items():
+                if key.lower() in low_name:
+                    ob_mat_idx = int(m_i)
+                    break
+        bm_tmp = bmesh.new()
+        bm_tmp.from_mesh(ob.data)
+        bm_tmp.transform(ob.matrix_world)
+        vmap = {}
+        local_cos = {}
+        for v in bm_tmp.verts:
+            local_cos[v.index] = v.co.copy()
+            vmap[v.index] = bm.verts.new(xf_world @ v.co)
+        for f in bm_tmp.faces:
+            try:
+                nf = bm.faces.new([vmap[v.index] for v in f.verts])
+                if mat_fn is not None:
+                    c_loc = sum((local_cos[v.index] for v in f.verts), Vector()) / len(f.verts)
+                    nf.material_index = int(mat_fn(c_loc))
+                else:
+                    nf.material_index = ob_mat_idx
+            except ValueError:
+                pass
+        bm_tmp.free()
+
+    for ob in new_obs:
+        data = ob.data
+        bpy.data.objects.remove(ob, do_unlink=True)
+        if data is not None and data.users == 0 and isinstance(data, bpy.types.Mesh):
+            bpy.data.meshes.remove(data)
+
+    _sanitize_bmesh(bm, weld_tol=1e-5, dissolve_degen=True)
+    pruned = _prune_unused_mats(bm, mats)
+    if any(len(f.verts) > 3 for f in bm.faces):
+        bmesh.ops.triangulate(bm, faces=list(bm.faces), quad_method="FIXED", ngon_method="BEAUTY")
+    qf.ensure_all_islands_outward(bm)
+
+    old_me = bpy.data.meshes.get(mesh_name)
+    if old_me is not None and old_me.users == 0:
+        bpy.data.meshes.remove(old_me)
+    me = bpy.data.meshes.new(mesh_name)
+    bm.to_mesh(me)
+    bm.free()
+    if pruned:
+        for mt in pruned:
+            if mt is not None:
+                me.materials.append(mt)
+
+    # Unwrap & clamp UVs BEFORE applying B-Rep planar split-normal hygiene
+    tmp_ob = bpy.data.objects.new(f"__vf_cad_tmp_{mesh_name}", me)
+    bpy.context.scene.collection.objects.link(tmp_ob)
+    try:
+        if len(me.polygons) > 0:
+            uv_l = me.uv_layers.get("UVMap") or me.uv_layers.new(name="UVMap")
+            me.uv_layers.active = uv_l
+            for o in bpy.context.view_layer.objects:
+                o.select_set(False)
+            tmp_ob.select_set(True)
+            bpy.context.view_layer.objects.active = tmp_ob
+            try:
+                bpy.ops.object.mode_set(mode="EDIT")
+                bpy.ops.mesh.select_all(action="SELECT")
+                bpy.ops.uv.smart_project(angle_limit=math.radians(60.0), island_margin=0.015, scale_to_bounds=False)
+                bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.012)
+                bpy.ops.object.mode_set(mode="OBJECT")
+            finally:
+                if bpy.context.mode != "OBJECT":
+                    bpy.ops.object.mode_set(mode="OBJECT")
+                tmp_ob.select_set(False)
+            for uvd in uv_l.data:
+                uvd.uv.x = min(0.999, max(0.001, float(uvd.uv.x)))
+                uvd.uv.y = min(0.999, max(0.001, float(uvd.uv.y)))
+        cad_bridge.apply_cad_shading_hygiene(
+            tmp_ob,
+            sharp_angle_deg=sharp_angle_deg,
+            planar_crease_deg=planar_crease_deg,
+            use_weighted_normals=True,
+        )
+        final_me = tmp_ob.data
+        final_me.name = mesh_name
+    finally:
+        bpy.data.objects.remove(tmp_ob, do_unlink=True)
+    return final_me
 
 
 def tag_asset(

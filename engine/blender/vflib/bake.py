@@ -225,11 +225,16 @@ def mix_rgba(nt: bpy.types.NodeTree, fac, col_a, col_b) -> bpy.types.NodeSocket:
 
 
 def split_material_border_uv_islands(objs: list[bpy.types.Object], angle_deg: float = 58.0, margin: float = 0.006) -> None:
-    """Split multi-material border edges prior to UV packing (then re-weld 3D verts) for zero-staircase stripes."""
+    """Split multi-material border edges prior to UV packing (then re-weld 3D verts) for zero-staircase stripes.
+
+    Never alters vertex topology on skinned `ARMATURE` meshes so bone vertex-group weights stay 100% intact.
+    """
     import math
 
     core.ensure_object_mode()
     for ob in objs:
+        if is_skinned_mesh(ob):
+            continue
         bm = bmesh.new()
         bm.from_mesh(ob.data)
         border_edges = [e for e in bm.edges if len({f.material_index for f in e.link_faces}) > 1]
@@ -253,6 +258,14 @@ def split_material_border_uv_islands(objs: list[bpy.types.Object], angle_deg: fl
         o.select_set(False)
 
     for ob in objs:
+        if is_skinned_mesh(ob):
+            uv_layer = ob.data.uv_layers.get("UVMap") or ob.data.uv_layers.active
+            if uv_layer is not None:
+                for loop_uv in uv_layer.data:
+                    loop_uv.uv.x = max(0.001, min(0.999, loop_uv.uv.x))
+                    loop_uv.uv.y = max(0.001, min(0.999, loop_uv.uv.y))
+            ob.data.update()
+            continue
         bm_w = bmesh.new()
         bm_w.from_mesh(ob.data)
         bmesh.ops.remove_doubles(bm_w, verts=bm_w.verts[:], dist=1e-6)
@@ -370,6 +383,40 @@ def unique_mesh_reps(objs):
     return reps
 
 
+def is_skinned_mesh(ob) -> bool:
+    """Return True if `ob` is a rigged/skinned mesh driven by an `ARMATURE` modifier."""
+    if ob is None or ob.type != "MESH":
+        return False
+    return any(md.type == "ARMATURE" for md in ob.modifiers)
+
+
+def verify_skinned_meshes_intact(objs) -> list[str]:
+    """Verify every skinned `ARMATURE` mesh kept its modifier, bone weights, identity MPI, and locked child transforms."""
+    from mathutils import Matrix
+
+    issues: list[str] = []
+    for o in objs or ():
+        if o is None or o.type != "MESH" or o.data is None or not is_skinned_mesh(o):
+            continue
+        arm_mods = [md for md in o.modifiers if md.type == "ARMATURE" and md.object is not None]
+        if not arm_mods:
+            issues.append(f"{o.name}: ARMATURE modifier has no target armature")
+            continue
+        arm = arm_mods[0].object
+        if o.parent == arm and not o.matrix_parent_inverse.is_identity:
+            o.matrix_parent_inverse = Matrix.Identity(4)
+        vg_names = {g.name for g in o.vertex_groups}
+        bone_names = {b.name for b in arm.data.bones if b.use_deform and b.name.lower() != "root"}
+        valid_gids = {o.vertex_groups[bn].index for bn in (vg_names & bone_names)}
+        if not valid_gids:
+            issues.append(f"{o.name}: 0 vertex groups matching deform bones of {arm.name}")
+            continue
+        unw = sum(1 for v in o.data.vertices if not any(g.group in valid_gids and g.weight > 0.1 for g in v.groups))
+        if unw > 0:
+            issues.append(f"{o.name}: {unw} unweighted vertices after UV/bake processing")
+    return issues
+
+
 def is_neon_bulb(ob) -> bool:
     """Return True if `ob` is a standalone emissive light bulb/lens/flame excluded from PBR texture baking."""
     if ob is None or ob.type != "MESH":
@@ -391,7 +438,9 @@ def group_objects_by_asset_set(objs, default_set="main", *, exclude_neon=True):
 
 
 def split_multi_mat_edges(ob):
-    """Split UV/edge boundaries where adjacent faces use different material slots."""
+    """Split UV/edge boundaries where adjacent faces use different material slots (skips skinned ARMATURE meshes)."""
+    if is_skinned_mesh(ob):
+        return
     import bmesh
     bm = bmesh.new()
     bm.from_mesh(ob.data)
@@ -408,10 +457,22 @@ def split_multi_mat_edges(ob):
 
 
 def reweld_and_clamp_uvs(objs, margin=0.001, weld_dist=1e-6):
-    """Re-weld split seam vertices, clamp UVs to `[margin, 1-margin]` FIRST, then nudge degenerate 2D UV triangles."""
+    """Re-weld split seam vertices, clamp UVs to `[margin, 1-margin]` FIRST, then nudge degenerate 2D UV triangles.
+
+    On skinned `ARMATURE` meshes, clamps UVs directly on `Mesh.uv_layers` without calling `remove_doubles` or
+    `bm.to_mesh` so 100% of bone vertex-group weights and indices remain untouched.
+    """
     import bmesh
     lo, hi = float(margin), 1.0 - float(margin)
     for o in unique_mesh_reps(objs):
+        if is_skinned_mesh(o):
+            uv_layer = o.data.uv_layers.get("UVMap") or o.data.uv_layers.active
+            if uv_layer is not None:
+                for item in uv_layer.data:
+                    item.uv.x = min(hi, max(lo, item.uv.x))
+                    item.uv.y = min(hi, max(lo, item.uv.y))
+            o.data.update()
+            continue
         bm = bmesh.new()
         bm.from_mesh(o.data)
         if weld_dist and weld_dist > 0.0:

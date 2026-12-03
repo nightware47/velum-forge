@@ -38,10 +38,12 @@ if "--compose-sheets" not in sys.argv:
     from mathutils import Vector
 
     ENGINE_BLENDER = os.path.abspath(os.path.join(THIS_DIR, "..", "..", "engine", "blender"))
-    for _p in (THIS_DIR, ENGINE_BLENDER):
+    ENGINE_CAD = os.path.abspath(os.path.join(THIS_DIR, "..", "..", "engine", "cad"))
+    for _p in (THIS_DIR, ENGINE_BLENDER, ENGINE_CAD):
         if _p not in sys.path:
             sys.path.insert(0, _p)
 
+    import cad_bridge  # noqa: E402
     from vflib import bake, core, doors, export as vf_export, gameready  # noqa: E402
     import build_auto_bay_customs_miami as builder  # noqa: E402
     import render_macro_qa as macro_qa  # noqa: E402
@@ -1124,6 +1126,18 @@ def main() -> int:
     core.log(f"[Atlas] Resolved {len(atlas_groups)} dedicated 2K texture sets across {len(meshes)} meshes + {len(armatures)} armatures!")
     for aname, grp_objs in atlas_groups.items():
         _prepare_shared_atlas_uvs(grp_objs, aname)
+        # Re-apply B-Rep planar split-normal hygiene to CAD meshes after UV packing (preserves UVs & eliminates star shading!)
+        for rep_ob in _unique_mesh_reps(grp_objs):
+            if rep_ob.get("vf_cad_source") and not _is_skinned_mesh(rep_ob):
+                cad_bridge.apply_cad_shading_hygiene(
+                    rep_ob,
+                    sharp_angle_deg=30.0,
+                    planar_crease_deg=8.0,
+                    use_weighted_normals=True,
+                )
+    skin_issues = bake.verify_skinned_meshes_intact(meshes)
+    if skin_issues:
+        raise RuntimeError(f"Skinned mesh integrity failed after UV packing: {skin_issues}")
     if gen_variants:
         bpy.ops.wm.save_as_mainfile(filepath=packed_proc_blend)
 
@@ -1300,6 +1314,11 @@ def main() -> int:
         }
         core.log("[Stage6] generate_lods=False -> skipped LOD1-LOD3 decimation & lod_comparison_sheet.png (LOD0 only!).")
     report["lods"] = lod_summary
+
+    # Verify skinned bay-door meshes remain 100% intact BEFORE saving Clean Master `.blend`!
+    skin_issues_final = bake.verify_skinned_meshes_intact(lod0_objs)
+    if skin_issues_final:
+        raise RuntimeError(f"Skinned mesh integrity failed before master save: {skin_issues_final}")
 
     # Save CLEAN Master `.blend` (ZERO `_src` object suffixes!!) & animated `.glb` BEFORE `export_roblox`!
     master_blend = os.path.join(THIS_DIR, "auto_bay_customs_miami.blend")

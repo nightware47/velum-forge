@@ -528,6 +528,863 @@ def _frame_perspective_spec(
     cam.data.clip_end = max(dist_eff * 25.0, 200.0)
 
 
+def _is_architectural_scene(targets: list[bpy.types.Object], lo: Vector, hi: Vector) -> bool:
+    """Return True if the scene represents an architectural building/facade asset."""
+    size = hi - lo
+    if max(size.x, size.y, size.z) >= 4.0:
+        return True
+    for ob in targets:
+        if (
+            ob.get("vf_arch_role")
+            or ob.get("vf_door_role")
+            or ob.get("vf_door_leaf")
+            or ob.get("vf_door_frame")
+            or ob.get("vf_bay_door_id")
+            or ob.get("vf_bay_role")
+            or ob.get("vf_bay_door")
+            or str(ob.get("vf_detail_class") or "").lower() == "arch_shell"
+        ):
+            return True
+        low = ob.name.lower()
+        if any(k in low for k in ("wall", "shell", "door", "baydoor", "bay_door", "facade", "parapet", "building")):
+            return True
+    return False
+
+
+def _building_only_bbox(targets: list[bpy.types.Object], fallback_lo: Vector, fallback_hi: Vector) -> tuple[Vector, Vector]:
+    """Compute tight building bounds excluding wide roads/sidewalks & outer botanicals for crisp elevation framing."""
+    bldg_obs = []
+    for ob in targets:
+        cls = str(ob.get("vf_detail_class") or "").lower()
+        low = ob.name.lower()
+        if cls in ("site_ground", "botanicals"):
+            continue
+        if any(k in low for k in ("street_", "road", "sidewalk", "palm", "hedge", "botanical", "bougainvillea", "trashbin", "hydrant", "miamilamp", "pylon", "street_sign")):
+            continue
+        bldg_obs.append(ob)
+    if not bldg_obs:
+        return fallback_lo, fallback_hi
+    return _world_bbox(bldg_obs)
+
+
+def _aim_persp_cam(
+    cam: bpy.types.Object,
+    loc: Vector,
+    target: Vector,
+    lens_mm: float = 45.0,
+    clip_start: float = 0.05,
+) -> None:
+    cam.data.type = "PERSP"
+    cam.data.lens = lens_mm
+    cam.location = loc
+    direction = target - loc
+    if direction.length < 1e-6:
+        direction = Vector((0.0, 1.0, 0.0))
+    cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+    cam.data.clip_start = clip_start
+    cam.data.clip_end = max(direction.length * 25.0, 200.0)
+
+
+def _frame_tight_elevation(
+    cam: bpy.types.Object,
+    lo: Vector,
+    hi: Vector,
+    direction: tuple[float, float, float],
+    res_x: int,
+    res_y: int,
+) -> None:
+    """Frame a tight full-frame ORTHO elevation clipped just outside the facade (avoiding distant street trees)."""
+    center = (lo + hi) * 0.5
+    d = Vector(direction).normalized()
+    rot_q = (-d).to_track_quat("-Z", "Y")
+    cam.rotation_euler = rot_q.to_euler()
+    aspect = res_x / max(res_y, 1)
+
+    cam.data.type = "ORTHO"
+    right = rot_q @ Vector((1.0, 0.0, 0.0))
+    up = rot_q @ Vector((0.0, 1.0, 0.0))
+    corners = _bbox_corners(lo, hi)
+    xs = [(c - center).dot(right) for c in corners]
+    ys = [(c - center).dot(up) for c in corners]
+    ds = [(c - center).dot(d) for c in corners]
+    span_x = max(xs) - min(xs)
+    span_y = max(ys) - min(ys)
+    half_d = max(ds)
+    cam.data.ortho_scale = max(span_x, span_y * aspect, 1e-3) * 1.08
+    standoff = 3.8
+    cam.location = center + d * (half_d + standoff)
+    cam.data.clip_start = 0.15
+    cam.data.clip_end = max((hi - lo).length * 4.0 + standoff + 20.0, 120.0)
+
+
+def _render_arch_audit_tiles(
+    sc: bpy.types.Scene,
+    cam: bpy.types.Object,
+    studio_col: bpy.types.Collection,
+    targets: list[bpy.types.Object],
+    lo: Vector,
+    hi: Vector,
+    out_dir: str,
+    forward_axis: str,
+    fast: bool,
+) -> list[dict]:
+    """Render all tiles for the mandatory All-Sides, Back-Side & Architectural Macro Audit Sheet."""
+    import bmesh as _bm
+    from vflib import integrity as _vfi
+
+    arch_tiles: list[dict] = []
+    bldg_lo, bldg_hi = _building_only_bbox(targets, lo, hi)
+    bldg_center = (bldg_lo + bldg_hi) * 0.5
+    bldg_size = bldg_hi - bldg_lo
+
+    # Include a subtle slice of sidewalk/ground beneath the plinth
+    elev_lo = Vector((bldg_lo.x - 0.5, bldg_lo.y - 0.5, min(bldg_lo.z, lo.z + 0.15) - 0.15))
+    elev_hi = Vector((bldg_hi.x + 0.5, bldg_hi.y + 0.5, bldg_hi.z + 0.45))
+
+    orig_rx, orig_ry = sc.render.resolution_x, sc.render.resolution_y
+    elev_rx, elev_ry = (840, 560) if fast else (1080, 720)
+    macro_rx, macro_ry = (640, 480) if fast else (820, 615)
+
+    # Create a gentle camera-mounted interior fill light (toggled ON only for interior close-ups!)
+    fill_ld = bpy.data.lights.new("QA_ArchIntFill", "POINT")
+    fill_ld.energy = 180.0
+    fill_ld.shadow_soft_size = 0.65
+    fill_ob = bpy.data.objects.new("QA_ArchIntFill", fill_ld)
+    studio_col.objects.link(fill_ob)
+    fill_ob.hide_render = True
+
+    def _render_tile(
+        section: str,
+        key: str,
+        label: str,
+        proj: str,
+        rx: int,
+        ry: int,
+        interior_light: bool = False,
+        hide_botanicals: bool = False,
+    ) -> None:
+        sc.render.resolution_x = rx
+        sc.render.resolution_y = ry
+        fill_ob.hide_render = not interior_light
+        if interior_light:
+            fill_ob.location = cam.location.copy()
+        hidden_bots = []
+        if hide_botanicals:
+            for o in targets:
+                if (
+                    str(o.get("vf_detail_class") or "").lower() == "botanicals"
+                    or any(k in o.name.lower() for k in ("palm", "botanical", "hedge", "bougainvillea", "tree", "foliage"))
+                ) and not o.hide_render:
+                    o.hide_render = True
+                    hidden_bots.append(o)
+        try:
+            out_png = os.path.join(out_dir, f"tile_arch_{key}.png")
+            _render_still(sc, out_png)
+        finally:
+            for o in hidden_bots:
+                o.hide_render = False
+        arch_tiles.append({
+            "section": section,
+            "key": key,
+            "label": label,
+            "path": out_png,
+            "projection": proj,
+        })
+
+    try:
+        # ---- 1. ALL 4 FULL-FRAME EXTERIOR ELEVATIONS (Front, Back [MANDATORY], Left, Right) ----
+        if forward_axis == "+Y":
+            elev_specs = [
+                ("elev_front", "FRONT (+Y) ELEVATION", (0.0, 1.0, 0.0)),
+                ("elev_back", "BACK (-Y) ELEVATION [MANDATORY]", (0.0, -1.0, 0.0)),
+                ("elev_left", "LEFT (-X) ELEVATION", (-1.0, 0.0, 0.0)),
+                ("elev_right", "RIGHT (+X) ELEVATION", (1.0, 0.0, 0.0)),
+            ]
+            back_dir = Vector((0.0, -1.0, 0.0))
+        else:
+            elev_specs = [
+                ("elev_front", "FRONT (-Y) ELEVATION", (0.0, -1.0, 0.0)),
+                ("elev_back", "BACK (+Y) ELEVATION [MANDATORY]", (0.0, 1.0, 0.0)),
+                ("elev_left", "LEFT (-X) ELEVATION", (-1.0, 0.0, 0.0)),
+                ("elev_right", "RIGHT (+X) ELEVATION", (1.0, 0.0, 0.0)),
+            ]
+            back_dir = Vector((0.0, 1.0, 0.0))
+
+        for ek, elbl, edir in elev_specs:
+            _frame_tight_elevation(cam, elev_lo, elev_hi, edir, elev_rx, elev_ry)
+            _render_tile("elevations", ek, elbl, "ORTHO", elev_rx, elev_ry, interior_light=False)
+
+        # ---- 2. EVERY HINGED DOOR CLOSE-UP (EXTERIOR & INTERIOR — EXPLICITLY INCLUDING REAR DOORS!) ----
+        door_groups: dict[str, list[bpy.types.Object]] = defaultdict(list)
+        for ob in targets:
+            d_role = str(ob.get("vf_door_role") or "").strip().lower()
+            low = ob.name.lower()
+            is_hinged = (
+                d_role in ("frame", "leaf")
+                or bool(ob.get("vf_door_frame"))
+                or bool(ob.get("vf_door_leaf"))
+                or (
+                    "door" in low
+                    and ("frame" in low or "leaf" in low)
+                    and not any(ex in low for ex in ("baydoor", "bay_door", "garage", "track", "opener"))
+                )
+            )
+            if not is_hinged:
+                continue
+            did = (
+                str(ob.get("vf_door_id") or "").strip()
+                or str(ob.get("vf_opening_id") or "").strip()
+                or str(ob.get("vf_opening_name") or "").strip()
+            )
+            if not did:
+                did = ob.name
+                for suf in ("_Frame", "_Leaf_L", "_Leaf_R", "_Leaf"):
+                    if did.endswith(suf):
+                        did = did[:-len(suf)]
+                        break
+            door_groups[did].append(ob)
+
+        # Prioritize rear doors first, then other doors (up to 6 doors = 12 panels)
+        sorted_doors = sorted(
+            door_groups.items(),
+            key=lambda kv: (0 if "rear" in kv[0].lower() or "back" in kv[0].lower() else 1, kv[0]),
+        )[:6]
+
+        for d_idx, (did, dobjs) in enumerate(sorted_doors):
+            dlo, dhi = _world_bbox(dobjs)
+            dc = (dlo + dhi) * 0.5
+            dd = dhi - dlo
+            # Determine outward normal from metadata or building centroid
+            out_n = None
+            for dob in dobjs:
+                nm = _vfi._parse_vec3_prop(dob.get("vf_opening_normal"))
+                if nm is not None and nm.length > 0.5:
+                    out_n = Vector((nm.x, nm.y, 0.0)).normalized()
+                    break
+            if out_n is None:
+                if dd.x >= dd.y:
+                    out_n = Vector((0.0, 1.0 if dc.y >= bldg_center.y else -1.0, 0.0))
+                else:
+                    out_n = Vector((1.0 if dc.x >= bldg_center.x else -1.0, 0.0, 0.0))
+            # Make sure out_n truly points away from building center
+            if (dc - bldg_center).dot(out_n) < 0:
+                out_n = -out_n
+
+            dw = max(dd.x, dd.y, 0.9)
+            dh = max(dd.z, 2.0)
+            is_rear = ("rear" in did.lower()) or ("back" in did.lower()) or (out_n.dot(back_dir) > 0.7)
+            rear_tag = " [REAR]" if is_rear else ""
+            safe_id = f"door_{d_idx:02d}"
+
+            # Exterior close-up (slightly angled? Straight-on shows horizontal misalignment & gaps best!)
+            ext_dist = max(dw, dh) * 1.38
+            _aim_persp_cam(
+                cam,
+                dc + out_n * ext_dist + Vector((0.0, 0.0, 0.06)),
+                dc + Vector((0.0, 0.0, 0.04)),
+                lens_mm=45.0,
+                clip_start=0.10,
+            )
+            _render_tile("doors", f"{safe_id}_ext", f"DOOR{rear_tag}: {did} (EXTERIOR)", "PERSP", macro_rx, macro_ry, interior_light=False)
+
+            # Interior close-up (wider 34mm lens so interior jambs/stucco gaps & panic bars fit cleanly)
+            int_dist = min(2.35, max(dw, dh) * 1.05)
+            _aim_persp_cam(
+                cam,
+                dc - out_n * int_dist + Vector((0.0, 0.0, 0.06)),
+                dc + Vector((0.0, 0.0, 0.04)),
+                lens_mm=34.0,
+                clip_start=0.05,
+            )
+            _render_tile("doors", f"{safe_id}_int", f"DOOR{rear_tag}: {did} (INTERIOR)", "PERSP", macro_rx, macro_ry, interior_light=True)
+
+        # ---- 3. SECTIONAL BAY DOOR ANIMATION STRIP (t=0.0 Closed, t=0.5 Mid-Bend, t=1.0 Open) ----
+        target_bay_ids = {_vfi._bay_door_id(o) for o in targets}
+        bay_arms = [
+            a for a in bpy.context.scene.objects
+            if a.type == "ARMATURE"
+            and (
+                str(a.get("vf_bay_role") or "").strip().lower() == "armature"
+                or a.get("vf_bay_door_id") is not None
+                or bool(a.get("vf_bay_door"))
+                or a.get("vf_bay_door_meta_json") is not None
+                or any(k in a.name.lower() for k in ("baydoor", "bay_door", "sectional"))
+            )
+            and (
+                any(any(md.type == "ARMATURE" and md.object == a for md in mob.modifiers) for mob in targets)
+                or _vfi._bay_door_id(a) in target_bay_ids
+            )
+        ]
+        bay_arms.sort(key=lambda a: a.name)
+        if bay_arms:
+            orig_frame = sc.frame_current
+            orig_sub = sc.frame_subframe
+            saved_arm_states = []
+            try:
+                # Bind Open action on all bay doors so they animate cleanly together
+                arm_actions = []
+                for arm in bay_arms:
+                    ad = arm.animation_data
+                    open_act = None
+                    f0, f1 = 1.0, 60.0
+                    pref = str(arm.get("vf_bay_open_action") or "").strip()
+                    if pref and pref in bpy.data.actions:
+                        open_act = bpy.data.actions[pref]
+                        fr = open_act.frame_range
+                        if fr[1] > fr[0]:
+                            f0, f1 = float(fr[0]), float(fr[1])
+                    if open_act is None and ad is not None:
+                        if ad.action is not None and "close" not in ad.action.name.lower():
+                            open_act = ad.action
+                            fr = open_act.frame_range
+                            if fr[1] > fr[0]:
+                                f0, f1 = float(fr[0]), float(fr[1])
+                        elif ad.nla_tracks:
+                            for tr in ad.nla_tracks:
+                                for st in tr.strips:
+                                    if st.action and ("open" in st.action.name.lower() or "open" in st.name.lower()):
+                                        open_act = st.action
+                                        f0, f1 = float(st.action_frame_start), float(st.action_frame_end)
+                                        break
+                                if open_act is not None:
+                                    break
+                    saved_arm_states.append((
+                        arm,
+                        ad.action if ad else None,
+                        getattr(ad, "action_slot", None) if ad else None,
+                        ad.use_nla if ad else None,
+                        {pb.name: (pb.location.copy(), pb.rotation_quaternion.copy(), pb.rotation_euler.copy(), pb.scale.copy()) for pb in arm.pose.bones},
+                    ))
+                    if open_act is not None:
+                        if ad is None:
+                            ad = arm.animation_data_create()
+                        ad.use_nla = False
+                        ad.action = open_act
+                        slots = getattr(open_act, "slots", None)
+                        if slots is not None and hasattr(ad, "action_slot"):
+                            for sl in slots:
+                                if getattr(sl, "target_id_type", "") == "OBJECT":
+                                    try:
+                                        ad.action_slot = sl
+                                        break
+                                    except Exception:
+                                        pass
+                        arm_actions.append((arm, open_act, f0, f1))
+
+                # Frame primary bay door at t=0.0 from an interior 3/4 view showing opening + track elbow + ceiling track
+                hero_arm = bay_arms[0]
+                hero_bid = _vfi._bay_door_id(hero_arm)
+                hero_bay_obs = [
+                    o for o in targets
+                    if _vfi._bay_door_id(o) == hero_bid
+                    or any(md.type == "ARMATURE" and md.object == hero_arm for md in o.modifiers)
+                ]
+                if arm_actions:
+                    f0_h = arm_actions[0][2]
+                    sc.frame_set(int(math.floor(f0_h)), subframe=f0_h - math.floor(f0_h))
+                    bpy.context.view_layer.update()
+                bay_frame_obs = [o for o in hero_bay_obs if _vfi._bay_role(o) != "track"] or hero_bay_obs
+                b_lo, b_hi = _world_bbox(bay_frame_obs)
+                bc = (b_lo + b_hi) * 0.5
+                bd = b_hi - b_lo
+                if bd.x >= bd.y:
+                    bay_out = Vector((0.0, 1.0 if bc.y >= bldg_center.y else -1.0, 0.0))
+                    bay_u = Vector((1.0, 0.0, 0.0))
+                else:
+                    bay_out = Vector((1.0 if bc.x >= bldg_center.x else -1.0, 0.0, 0.0))
+                    bay_u = Vector((0.0, 1.0, 0.0))
+                bw = max(bd.x, bd.y, 3.0)
+                bh = max(bd.z, 3.0)
+
+                # Interior 3/4 view inside the bay looking out at the door + curved elbow + overhead track
+                cam_bay_loc = bc - bay_out * max(bh * 1.25, 4.4) + bay_u * max(bw * 0.62, 2.2) + Vector((0.0, 0.0, -bh * 0.08))
+                cam_bay_tgt = bc - bay_out * 0.95 + Vector((0.0, 0.0, bh * 0.22))
+                _aim_persp_cam(cam, cam_bay_loc, cam_bay_tgt, lens_mm=28.0, clip_start=0.05)
+
+                for t_val, t_key, t_lbl in (
+                    (0.0, "bay_t00", f"BAY DOOR {hero_bid}: t=0.0 CLOSED (INT 3/4)"),
+                    (0.5, "bay_t05", f"BAY DOOR {hero_bid}: t=0.5 MID-BEND (INT 3/4)"),
+                    (1.0, "bay_t10", f"BAY DOOR {hero_bid}: t=1.0 OPEN (INT 3/4)"),
+                ):
+                    if arm_actions:
+                        f0_h, f1_h = arm_actions[0][2], arm_actions[0][3]
+                        ff = f0_h + t_val * (f1_h - f0_h)
+                        sc.frame_set(int(math.floor(ff)), subframe=ff - math.floor(ff))
+                        bpy.context.view_layer.update()
+                    _render_tile("bay_doors", t_key, t_lbl, "PERSP", macro_rx, macro_ry, interior_light=True)
+            finally:
+                for arm, s_act, s_slot, s_nla, s_pose in saved_arm_states:
+                    ad = arm.animation_data
+                    if ad is not None:
+                        ad.action = s_act
+                        if hasattr(ad, "action_slot"):
+                            try:
+                                ad.action_slot = s_slot
+                            except Exception:
+                                pass
+                        if s_nla is not None:
+                            ad.use_nla = s_nla
+                    for bname, (loc, q, eul, scl) in s_pose.items():
+                        pb = arm.pose.bones.get(bname)
+                        if pb is not None:
+                            pb.location = loc
+                            pb.rotation_quaternion = q
+                            pb.rotation_euler = eul
+                            pb.scale = scl
+                sc.frame_set(orig_frame, subframe=orig_sub)
+                bpy.context.view_layer.update()
+
+        # ---- 4. AUTO-FRAMED ARCHITECTURAL DETAIL MACROS ----
+        # (4a) Back/Side Vents & Belt Course Macro
+        vent_obs = [
+            o for o in targets
+            if _vfi._arch_role(o) == "wall_vent"
+            or (any(k in o.name.lower() for k in ("vent", "louver", "louvre")) and "hvac" not in o.name.lower())
+        ]
+        vent_tgt = None
+        vent_out = back_dir.copy()
+        if vent_obs:
+            vlo, vhi = _world_bbox([vent_obs[0]])
+            vent_tgt = (vlo + vhi) * 0.5
+            vd = vhi - vlo
+            if vd.x >= vd.y:
+                vent_out = Vector((0.0, 1.0 if vent_tgt.y >= bldg_center.y else -1.0, 0.0))
+            else:
+                vent_out = Vector((1.0 if vent_tgt.x >= bldg_center.x else -1.0, 0.0, 0.0))
+        else:
+            # Fallback: search for rear louver vent cluster inside Facade_Trim, or frame upper rear wall center
+            trim_ob = next((o for o in targets if "facade_trim" in o.name.lower() or "trim" in o.name.lower()), None)
+            if trim_ob is not None:
+                bm_tr = _bm.new()
+                bm_tr.from_mesh(trim_ob.data)
+                bm_tr.transform(trim_ob.matrix_world)
+                bm_tr.verts.ensure_lookup_table()
+                _, isls = _vfi._connected_islands_data(bm_tr)
+                bm_tr.free()
+                rear_slats = [
+                    isl for isl in isls
+                    if 0.015 <= isl["dims"].z <= 0.12
+                    and 0.35 <= max(isl["dims"].x, isl["dims"].y) <= 2.40
+                    and (isl["center"] - bldg_center).dot(back_dir) > 0.35 * min(bldg_size.x, bldg_size.y)
+                ]
+                if rear_slats:
+                    vent_tgt = rear_slats[len(rear_slats) // 2]["center"]
+                    vent_out = back_dir.copy()
+            if vent_tgt is None:
+                vent_tgt = bldg_center + back_dir * (0.5 * (bldg_size.y if abs(back_dir.y) > 0.5 else bldg_size.x))
+                vent_tgt.z = bldg_lo.z + 0.58 * bldg_size.z
+                vent_out = back_dir.copy()
+
+        _aim_persp_cam(
+            cam,
+            vent_tgt + vent_out * 2.8 + Vector((0.45, 0.0, -0.15)),
+            vent_tgt,
+            lens_mm=45.0,
+            clip_start=0.10,
+        )
+        _render_tile("macros", "macro_vents_belt", "MACRO: REAR VENTS & BELT COURSE", "PERSP", macro_rx, macro_ry, hide_botanicals=True)
+
+        # (4b) Rooftop HVAC Macro (if present)
+        hvac_obs = [o for o in targets if _vfi._arch_role(o) == "rooftop_hvac" or "hvac" in o.name.lower()]
+        if hvac_obs:
+            hlo, hhi = _world_bbox([hvac_obs[0]])
+            hc = (hlo + hhi) * 0.5
+            hr = max((hhi - hlo).length * 0.5, 0.5)
+            _aim_persp_cam(
+                cam,
+                hc + Vector((hr * 1.45, -hr * 1.55, hr * 1.45)),
+                hc + Vector((0.0, 0.0, (hhi.z - hlo.z) * 0.25)),
+                lens_mm=50.0,
+                clip_start=0.05,
+            )
+            _render_tile("macros", "macro_hvac", "MACRO: ROOFTOP HVAC SHROUD & HUB", "PERSP", macro_rx, macro_ry)
+
+        # Helper for unobstructed line-of-sight verification on architectural macros
+        def _is_botanical_ob(o: bpy.types.Object | None) -> bool:
+            if o is None:
+                return False
+            if str(o.get("vf_detail_class") or "").lower() == "botanicals":
+                return True
+            low_n = o.name.lower()
+            return any(k in low_n for k in ("palm", "botanical", "hedge", "bougainvillea", "tree", "foliage"))
+
+        def _check_macro_los(cam_loc: Vector, tgt_pt: Vector, tol: float = 0.40) -> tuple[bool, bool]:
+            """Return `(clear_all, clear_non_botanical)` along ray `cam_loc -> tgt_pt`."""
+            vec = tgt_pt - cam_loc
+            dist = vec.length
+            if dist < 1e-4:
+                return False, False
+            ray_dir = vec / dist
+            dg = bpy.context.evaluated_depsgraph_get()
+            hit, hit_loc, _hn, _hi, hit_ob, _hm = sc.ray_cast(dg, cam_loc, ray_dir, distance=dist)
+            if not hit:
+                return True, True
+            hit_dist = (hit_loc - cam_loc).length
+            if hit_dist >= max(0.0, dist - tol):
+                return True, True
+            if _is_botanical_ob(hit_ob):
+                probe_start = hit_loc + ray_dir * 0.08
+                rem = max(0.0, dist - hit_dist - 0.08)
+                if rem <= tol:
+                    return False, True
+                hit2, hit_loc2, _hn2, _hi2, hit_ob2, _hm2 = sc.ray_cast(dg, probe_start, ray_dir, distance=rem)
+                if not hit2 or (hit_loc2 - cam_loc).length >= max(0.0, dist - tol) or _is_botanical_ob(hit_ob2):
+                    return False, True
+                return False, False
+            return False, False
+
+        def _outward_facade_normal(pt: Vector, dims_xy: tuple[float, float] | None = None) -> Vector:
+            """Compute outward horizontal unit normal pointing away from building center & perpendicular to facade."""
+            rad_xy = Vector((pt.x - bldg_center.x, pt.y - bldg_center.y, 0.0))
+            d_faces = [
+                (abs(pt.x - bldg_hi.x), Vector((1.0, 0.0, 0.0))),
+                (abs(pt.x - bldg_lo.x), Vector((-1.0, 0.0, 0.0))),
+                (abs(pt.y - bldg_hi.y), Vector((0.0, 1.0, 0.0))),
+                (abs(pt.y - bldg_lo.y), Vector((0.0, -1.0, 0.0))),
+            ]
+            d_faces.sort(key=lambda t: t[0])
+            if dims_xy is not None:
+                dx_i, dy_i = dims_xy
+                if dx_i > 1e-4 and dy_i > 1e-4 and (min(dx_i, dy_i) / max(dx_i, dy_i)) < 0.78:
+                    # Thin axis of a facade-mounted pilaster/element is perpendicular to its host wall
+                    if dx_i < dy_i:
+                        out_v = Vector((1.0 if pt.x >= bldg_center.x else -1.0, 0.0, 0.0))
+                    else:
+                        out_v = Vector((0.0, 1.0 if pt.y >= bldg_center.y else -1.0, 0.0))
+                    if rad_xy.dot(out_v) < -0.05 and d_faces[0][0] <= 0.75:
+                        out_v = d_faces[0][1].copy()
+                    return out_v.normalized()
+            if d_faces[0][0] <= 0.75:
+                out_v = d_faces[0][1].copy()
+            else:
+                nx_r = abs(rad_xy.x) / max(bldg_size.x * 0.5, 0.1)
+                ny_r = abs(rad_xy.y) / max(bldg_size.y * 0.5, 0.1)
+                if nx_r >= ny_r:
+                    out_v = Vector((1.0 if rad_xy.x >= 0.0 else -1.0, 0.0, 0.0))
+                else:
+                    out_v = Vector((0.0, 1.0 if rad_xy.y >= 0.0 else -1.0, 0.0))
+            if rad_xy.length > 1e-4 and rad_xy.dot(out_v) < 0.0:
+                out_v = -out_v
+            return out_v.normalized()
+
+        # (4c) Stepped Parapet & Coping Junction Macro
+        step_obs = [
+            o for o in targets
+            if _vfi._arch_role(o) in ("parapet_coping", "parapet_step")
+            or any(k in o.name.lower() for k in ("parapet", "coping"))
+        ]
+        # Prefer explicitly tagged `parapet_coping` objects first
+        step_obs.sort(key=lambda o: (0 if _vfi._arch_role(o) == "parapet_coping" else 1, o.name))
+
+        step_candidates: list[tuple[Vector, float]] = []
+        for sob in step_obs:
+            raw_steps = sob.get("vf_parapet_steps_json")
+            if not raw_steps:
+                continue
+            try:
+                parsed_steps = json.loads(str(raw_steps))
+            except Exception:
+                parsed_steps = None
+            if not isinstance(parsed_steps, list):
+                continue
+            for st in parsed_steps:
+                if not isinstance(st, dict):
+                    continue
+                p_xy = st.get("p_out") or st.get("pos") or st.get("point")
+                if isinstance(p_xy, (list, tuple)) and len(p_xy) >= 2:
+                    sx, sy = float(p_xy[0]), float(p_xy[1])
+                elif "x" in st and "y" in st:
+                    sx, sy = float(st["x"]), float(st["y"])
+                else:
+                    continue
+                z_lo_s = st.get("z_low")
+                z_hi_s = st.get("z_high")
+                if z_lo_s is not None and z_hi_s is not None:
+                    z_lo_f, z_hi_f = float(z_lo_s), float(z_hi_s)
+                    z_mid = float(st.get("z_mid", 0.5 * (z_lo_f + z_hi_f)))
+                    dz_s = abs(z_hi_f - z_lo_f)
+                elif st.get("z_mid") is not None:
+                    z_mid = float(st["z_mid"])
+                    dz_s = 0.55
+                elif isinstance(p_xy, (list, tuple)) and len(p_xy) >= 3:
+                    z_mid = float(p_xy[2])
+                    dz_s = 0.55
+                else:
+                    continue
+                wp = sob.matrix_world @ Vector((sx, sy, z_mid))
+                step_candidates.append((wp, dz_s))
+
+        pc = None
+        par_cam_loc = None
+        if step_candidates:
+            # Prefer real height steps; test elevated 3/4 exterior camera ~1.8-2.4 m away outside/above
+            best_par = None  # (score, cam_loc, target_pt)
+            for idx_s, (wp, dz_s) in enumerate(step_candidates):
+                face_n = _outward_facade_normal(wp)
+                face_tan = Vector((-face_n.y, face_n.x, 0.0)).normalized()
+                horiz_d = max(1.65, min(2.05, 1.55 + 0.35 * dz_s))
+                elev_z = max(0.82, min(1.12, 0.50 * dz_s + 0.55))
+                for side_sign in (1.0, -1.0):
+                    # Elevated 3/4 view strictly outside the parapet face (total dist ~2.0-2.3 m)
+                    dir_xy = (0.78 * face_n + 0.625 * side_sign * face_tan).normalized()
+                    cand_loc = wp + dir_xy * horiz_d + Vector((0.0, 0.0, elev_z))
+                    clear_all, clear_non_bot = _check_macro_los(cand_loc, wp, tol=0.35)
+                    score = (
+                        2 if clear_all else (1 if clear_non_bot else 0),
+                        1 if dz_s >= 0.15 else 0,
+                        -idx_s,
+                    )
+                    if best_par is None or score > best_par[0]:
+                        best_par = (score, cand_loc, wp)
+                    if clear_all and dz_s >= 0.15 and idx_s == 0:
+                        break
+                if best_par is not None and best_par[0][0] == 2 and best_par[0][1] == 1:
+                    break
+            if best_par is not None:
+                par_cam_loc, pc = best_par[1], best_par[2]
+
+        if pc is None:
+            # Fallback when no `vf_parapet_steps_json` exists: search coping/shell perimeter for a height step,
+            # or fall back to an exterior parapet roofline corner (NEVER bbox center over the roof/skylight!)
+            probe_obs = list(step_obs)
+            shell_ob = next((o for o in targets if _vfi._is_wall_shell_candidate(o) and "interior" not in o.name.lower()), None)
+            if shell_ob is not None and shell_ob not in probe_obs:
+                probe_obs.append(shell_ob)
+            for pob in probe_obs:
+                bm_sh = _bm.new()
+                bm_sh.from_mesh(pob.data)
+                bm_sh.transform(pob.matrix_world)
+                top_vs = [v.co.copy() for v in bm_sh.verts if v.co.z > bldg_lo.z + 0.72 * bldg_size.z]
+                bm_sh.free()
+                if top_vs:
+                    z_levels = sorted({round(v.z, 1) for v in top_vs})
+                    if len(z_levels) >= 2:
+                        z_mid_lvl = z_levels[-2]
+                        step_vs = [v for v in top_vs if abs(v.z - z_mid_lvl) < 0.25]
+                        hi_vs = [v for v in top_vs if v.z > z_mid_lvl + 0.25]
+                        if step_vs and hi_vs:
+                            best_v = min(step_vs, key=lambda sv: min((sv - hv).length for hv in hi_vs))
+                            pc = best_v + Vector((0.0, 0.0, 0.15))
+                            break
+            if pc is None:
+                # Sensible exterior parapet-corner fallback
+                pc = Vector((bldg_hi.x - 0.15, bldg_hi.y - 0.15, bldg_hi.z - 0.25))
+
+        if par_cam_loc is None:
+            par_out = Vector((pc.x - bldg_center.x, pc.y - bldg_center.y, 0.0))
+            if par_out.length < 1e-4:
+                par_out = Vector((1.0, 1.0, 0.0))
+            par_out.normalize()
+            par_cam_loc = pc + par_out * 1.95 + Vector((0.0, 0.0, 0.95))
+
+        _aim_persp_cam(
+            cam,
+            par_cam_loc,
+            pc,
+            lens_mm=50.0,
+            clip_start=0.05,
+        )
+        _render_tile("macros", "macro_parapet", "MACRO: STEPPED PARAPET & COPING", "PERSP", macro_rx, macro_ry, hide_botanicals=True)
+
+        # (4d) Plinth & Pilaster Base Junction Macro (low exterior 3/4 grazing angle exposing plinth-to-ground & pilaster-to-plinth junction!)
+        pilaster_obs = [
+            o for o in targets
+            if _vfi._arch_role(o) == "pilaster"
+            or ("pilaster" in o.name.lower() and _vfi._arch_role(o) != "plinth")
+        ]
+        plinth_obs = [
+            o for o in targets
+            if _vfi._arch_role(o) == "plinth"
+            or ("plinth" in o.name.lower() and _vfi._arch_role(o) != "pilaster")
+        ]
+
+        # Determine authoritative plinth ground & top Z
+        plinth_ground_z = bldg_lo.z
+        plinth_top_z = bldg_lo.z + 0.30
+        if plinth_obs:
+            p0 = plinth_obs[0]
+            if p0.get("vf_ground_z") is not None:
+                plinth_ground_z = float(p0["vf_ground_z"])
+            if p0.get("vf_plinth_top_z") is not None:
+                plinth_top_z = float(p0["vf_plinth_top_z"])
+            else:
+                pl_lo, pl_hi = _world_bbox([p0])
+                plinth_ground_z = float(p0.get("vf_ground_z", pl_lo.z))
+                plinth_top_z = pl_hi.z
+        elif pilaster_obs and pilaster_obs[0].get("vf_ground_z") is not None:
+            plinth_ground_z = float(pilaster_obs[0]["vf_ground_z"])
+            plinth_top_z = plinth_ground_z + 0.30
+
+        # Frame the plinth-to-ground & pilaster-to-plinth junction at z = plinth_top_z * 0.6
+        # (with elevated-datum safety if ground_z > 0.25 m)
+        z_plinth_tgt = (
+            plinth_top_z * 0.6
+            if plinth_ground_z <= 0.25
+            else (plinth_ground_z + max(plinth_top_z - plinth_ground_z, 0.20) * 0.6)
+        )
+
+        # Gather individual exterior pilaster base candidates (splitting merged multi-pilaster meshes into islands!)
+        pil_candidates: list[dict] = []
+        for pob in pilaster_obs:
+            bm_p = _bm.new()
+            bm_p.from_mesh(pob.data)
+            bm_p.transform(pob.matrix_world)
+            bm_p.verts.ensure_lookup_table()
+            _, p_isls = _vfi._connected_islands_data(bm_p)
+            bm_p.free()
+            tall_isls = [
+                isl for isl in p_isls
+                if isl["dims"].z >= 1.0 and max(isl["dims"].x, isl["dims"].y) <= 1.25
+            ]
+            use_isls = tall_isls if tall_isls else p_isls
+            for isl in use_isls:
+                pil_candidates.append({
+                    "pt": Vector((isl["center"].x, isl["center"].y, z_plinth_tgt)),
+                    "dims_xy": (float(isl["dims"].x), float(isl["dims"].y)),
+                    "height": float(isl["dims"].z),
+                    "source": "pilaster",
+                })
+
+        # Fallback 1: extract exterior perimeter segments from `vf_arch_role == "plinth"` (NEVER interior bbox center!)
+        if not pil_candidates and plinth_obs:
+            for pob in plinth_obs:
+                bm_p = _bm.new()
+                bm_p.from_mesh(pob.data)
+                bm_p.transform(pob.matrix_world)
+                bm_p.verts.ensure_lookup_table()
+                _, p_isls = _vfi._connected_islands_data(bm_p)
+                bm_p.free()
+                for isl in p_isls:
+                    dx_i, dy_i = float(isl["dims"].x), float(isl["dims"].y)
+                    # Only use thin single-wall plinth runs (skip full-perimeter merged rings whose center is indoors)
+                    if min(dx_i, dy_i) <= 0.45 and max(dx_i, dy_i) >= 0.40:
+                        pil_candidates.append({
+                            "pt": Vector((isl["center"].x, isl["center"].y, z_plinth_tgt)),
+                            "dims_xy": (dx_i, dy_i),
+                            "height": float(isl["dims"].z),
+                            "source": "plinth",
+                        })
+            if not pil_candidates:
+                # Sample exterior mid-face points along building perimeter for continuous wrapped plinths
+                for pt_s, d_xy in (
+                    (Vector((bldg_hi.x, bldg_center.y, z_plinth_tgt)), (0.08, 1.0)),
+                    (Vector((bldg_lo.x, bldg_center.y, z_plinth_tgt)), (0.08, 1.0)),
+                    (Vector((bldg_center.x, bldg_hi.y, z_plinth_tgt)), (1.0, 0.08)),
+                    (Vector((bldg_center.x, bldg_lo.y, z_plinth_tgt)), (1.0, 0.08)),
+                ):
+                    pil_candidates.append({"pt": pt_s, "dims_xy": d_xy, "height": 0.30, "source": "plinth"})
+
+        # Fallback 2: untagged legacy `Facade_Trim` pilaster islands
+        if not pil_candidates:
+            trim_ob = next((o for o in targets if "facade_trim" in o.name.lower() or "trim" in o.name.lower()), None)
+            if trim_ob is not None:
+                bm_tr = _bm.new()
+                bm_tr.from_mesh(trim_ob.data)
+                bm_tr.transform(trim_ob.matrix_world)
+                bm_tr.verts.ensure_lookup_table()
+                _, isls = _vfi._connected_islands_data(bm_tr)
+                bm_tr.free()
+                for isl in isls:
+                    if (
+                        isl["dims"].z >= 2.20
+                        and 0.06 <= min(isl["dims"].x, isl["dims"].y) <= 0.35
+                        and 0.10 <= max(isl["dims"].x, isl["dims"].y) <= 0.55
+                        and (bldg_lo.z + 0.15) <= isl["lo"].z <= (bldg_lo.z + 0.65)
+                    ):
+                        pil_candidates.append({
+                            "pt": Vector((isl["center"].x, isl["center"].y, z_plinth_tgt)),
+                            "dims_xy": (float(isl["dims"].x), float(isl["dims"].y)),
+                            "height": float(isl["dims"].z),
+                            "source": "trim",
+                        })
+
+        if not pil_candidates:
+            pil_candidates.append({
+                "pt": Vector((bldg_hi.x, bldg_lo.y + 0.25 * bldg_size.y, z_plinth_tgt)),
+                "dims_xy": (0.10, 0.30),
+                "height": 2.0,
+                "source": "fallback",
+            })
+
+        # Order candidates preferring middle pilasters on an exterior perimeter run (not extremes)
+        pil_candidates.sort(key=lambda c: (-round(c["height"], 1), c["pt"].x, c["pt"].y))
+        n_cands = len(pil_candidates)
+        mid_idx = n_cands // 2
+        ordered_cands = sorted(
+            enumerate(pil_candidates),
+            key=lambda iv: (abs(iv[0] - mid_idx), iv[0]),
+        )
+
+        best_pil = None  # (score, cam_loc, tgt_pt)
+        for _rank, (_orig_i, cand) in enumerate(ordered_cands):
+            pt_p = cand["pt"]
+            p_out = _outward_facade_normal(pt_p, dims_xy=cand["dims_xy"])
+            p_tan = Vector((-p_out.y, p_out.x, 0.0)).normalized()
+            for side_sign in (1.0, -1.0):
+                # Strictly exterior low 3/4 grazing camera (~1.85 m away) framing ground + plinth + pilaster base
+                cand_cam = pt_p + p_out * 1.45 + p_tan * (side_sign * 1.12) + Vector((0.0, 0.0, 0.34))
+                # Confirm camera lies outside building footprint along p_out
+                is_outside = (
+                    cand_cam.x < bldg_lo.x - 0.15
+                    or cand_cam.x > bldg_hi.x + 0.15
+                    or cand_cam.y < bldg_lo.y - 0.15
+                    or cand_cam.y > bldg_hi.y + 0.15
+                )
+                clear_all, clear_non_bot = _check_macro_los(cand_cam, pt_p, tol=0.35)
+                score = (
+                    1 if is_outside else 0,
+                    2 if clear_all else (1 if clear_non_bot else 0),
+                    round(cand["height"], 2),
+                    -_rank,
+                )
+                if best_pil is None or score > best_pil[0]:
+                    best_pil = (score, cand_cam, pt_p)
+                if is_outside and clear_all:
+                    break
+            if best_pil is not None and best_pil[0][0] == 1 and best_pil[0][1] == 2:
+                break
+
+        pil_cam_loc, bc_p = best_pil[1], best_pil[2]
+        _aim_persp_cam(
+            cam,
+            pil_cam_loc,
+            bc_p,
+            lens_mm=50.0,
+            clip_start=0.05,
+        )
+        _render_tile("macros", "macro_plinth_pilaster", "MACRO: PLINTH & PILASTER BASE", "PERSP", macro_rx, macro_ry, hide_botanicals=True)
+
+        # (4e) Optional bonus CAD hardware macro (Forged Wheel / Brake Rotor hub shading)
+        cad_disp = [
+            o for o in targets
+            if any(k in o.name.lower() for k in ("forgedwheel", "displaywheel", "drilledbrake", "displaybrake"))
+        ]
+        if cad_disp:
+            clo, chi = _world_bbox([cad_disp[0]])
+            cc = (clo + chi) * 0.5
+            cd = chi - clo
+            c_out = Vector((0.0, 1.0, 0.0)) if cd.y < cd.x else Vector((1.0, 0.0, 0.0))
+            if (bldg_center - cc).dot(c_out) < 0:
+                c_out = -c_out
+            _aim_persp_cam(
+                cam,
+                cc + c_out * max(cd.length * 1.45, 0.85),
+                cc,
+                lens_mm=55.0,
+                clip_start=0.02,
+            )
+            _render_tile("macros", "macro_cad_hardware", f"MACRO: CAD HARDWARE ({cad_disp[0].name})", "PERSP", macro_rx, macro_ry, interior_light=True)
+    finally:
+        sc.render.resolution_x = orig_rx
+        sc.render.resolution_y = orig_ry
+        if fill_ob.name in bpy.data.objects:
+            bpy.data.objects.remove(fill_ob, do_unlink=True)
+        if fill_ld.name in bpy.data.lights:
+            bpy.data.lights.remove(fill_ld)
+
+    return arch_tiles
+
+
 def run_pipeline(args: argparse.Namespace) -> dict:
     if args.input:
         _import_asset(os.path.abspath(args.input))
@@ -755,6 +1612,25 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         _render_still(sc, bottom_png)
         tiles["diag_bottom"] = {"path": bottom_png, "label": "UNDERBODY / BOTTOM", "projection": "PERSP"}
 
+        # 1c) Mandatory All-Sides, Back-Side & Architectural Macro Audit Tiles (`contact_sheet_arch_audit.png`)
+        arch_audit_tiles: list[dict] = []
+        arch_audit_sheet_path = ""
+        if _is_architectural_scene(targets, lo, hi):
+            arch_audit_tiles = _render_arch_audit_tiles(
+                sc=sc,
+                cam=cam,
+                studio_col=studio_col,
+                targets=targets,
+                lo=lo,
+                hi=hi,
+                out_dir=args.out_dir,
+                forward_axis=args.forward_axis,
+                fast=bool(args.fast),
+            )
+            if arch_audit_tiles:
+                arch_audit_sheet_path = os.path.abspath(os.path.join(args.out_dir, "contact_sheet_arch_audit.png"))
+                qa["arch_audit_sheet"] = arch_audit_sheet_path
+
         # 2) Diagnostic 1: Wireframe (Hero 3/4)
         hero_dir = _oriented_dir((0.85, -1.0, 0.45), args.forward_axis)
         _frame_camera(cam, lo, hi, hero_dir, "PERSP", res_x, res_y)
@@ -813,12 +1689,14 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     "size_m": metrics["size_m"],
                     "tiles": tiles,
                     "ref_pairs": ref_pairs,
+                    "arch_audit_tiles": arch_audit_tiles,
+                    "arch_audit_sheet": arch_audit_sheet_path,
                 },
                 fh,
                 indent=2,
             )
 
-        print(f"@@QA_DONE@@ {json.dumps({'pass': qa['pass'], 'tris': qa['total_tris'], 'detail_tier': qa.get('detail_tier', 'standard'), 'qa_json': qa_path, 'manifest': man_path, 'ref_pairs': len(ref_pairs)})}", flush=True)
+        print(f"@@QA_DONE@@ {json.dumps({'pass': qa['pass'], 'tris': qa['total_tris'], 'detail_tier': qa.get('detail_tier', 'standard'), 'qa_json': qa_path, 'manifest': man_path, 'ref_pairs': len(ref_pairs), 'arch_audit_tiles': len(arch_audit_tiles), 'arch_audit_sheet': arch_audit_sheet_path})}", flush=True)
         return qa
 
     finally:

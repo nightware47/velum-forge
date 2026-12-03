@@ -443,6 +443,144 @@ def _compose_multi_ref_comparison(
     return out_path
 
 
+def _compose_arch_audit_sheet(
+    arch_tiles: list[dict[str, Any]],
+    qa: dict[str, Any],
+    out_path: str,
+    ortho_grid: bool = False,
+    review_badge: str = "",
+) -> str:
+    """Compose a high-res (3360 px wide) All-Sides, Back-Side & Architectural Macro Audit Sheet."""
+    valid_tiles = [t for t in (arch_tiles or []) if t.get("path") and os.path.exists(t["path"])]
+    if not valid_tiles:
+        return ""
+
+    # Group tiles into ordered diagnostic sections
+    by_section: dict[str, list[dict[str, Any]]] = {
+        "elevations": [],
+        "doors": [],
+        "bay_doors": [],
+        "macros": [],
+    }
+    for t in valid_tiles:
+        sec = str(t.get("section") or "macros").lower()
+        by_section.setdefault(sec, []).append(t)
+
+    section_meta = [
+        ("elevations", "1. ALL 4 FULL-FRAME EXTERIOR ELEVATIONS (FRONT / BACK [MANDATORY] / LEFT / RIGHT)", 2, 1.50),
+        ("doors", "2. HINGED DOORS — EXTERIOR & INTERIOR CLOSE-UPS (INCLUDING EVERY REAR DOOR)", 3, 4.0 / 3.0),
+        ("bay_doors", "3. SECTIONAL BAY DOOR ANIMATION STRIP (t=0.0 CLOSED  |  t=0.5 MID-BEND  |  t=1.0 OPEN)", 3, 4.0 / 3.0),
+        ("macros", "4. ARCHITECTURAL DETAIL MACROS (VENTS & BELT / ROOFTOP HVAC / STEPPED PARAPET / PLINTH & PILASTER)", 3, 4.0 / 3.0),
+    ]
+
+    canvas_w = 3360
+    pad = 24
+    gap = 18
+    header_h = 92
+    sec_bar_h = 44
+    tile_label_h = 36
+    usable_w = canvas_w - pad * 2
+
+    # Pre-compute section layouts and total canvas height
+    layout_sections = []
+    total_h = header_h + pad
+    for sec_key, sec_title, default_cols, aspect in section_meta:
+        items = by_section.get(sec_key) or []
+        if not items:
+            continue
+        if sec_key == "elevations":
+            cols = 2
+        elif sec_key == "bay_doors":
+            cols = min(3, len(items))
+        elif sec_key == "macros" and len(items) == 4:
+            cols = 4
+        elif sec_key == "doors" and len(items) in (2, 4):
+            cols = 2 if len(items) == 2 else 4
+        else:
+            cols = min(default_cols, max(1, len(items)))
+        rows = math.ceil(len(items) / cols)
+        tile_w = (usable_w - (cols - 1) * gap) // cols
+        tile_h = max(240, int(round(tile_w / aspect)))
+        cell_h = tile_label_h + tile_h
+        sec_h = sec_bar_h + 10 + rows * cell_h + (rows - 1) * gap
+        layout_sections.append((sec_key, sec_title, items, cols, rows, tile_w, tile_h, cell_h, total_h))
+        total_h += sec_h + 24
+
+    # Footer with up to 8 error/warning lines so architectural defects are readable right on the sheet
+    footer_lines: list[tuple[str, tuple[int, int, int]]] = []
+    for err in qa.get("errors", [])[:6]:
+        footer_lines.append((f"[ERROR] {err}", RED))
+    rem = 8 - len(footer_lines)
+    if rem > 0:
+        for warn in qa.get("warnings", [])[:rem]:
+            footer_lines.append((f"[WARN]  {warn}", AMBER))
+    if not footer_lines:
+        footer_lines.append(("[OK]    0 automated QA errors and 0 warnings.", GREEN))
+    else:
+        tot = len(qa.get("errors", [])) + len(qa.get("warnings", []))
+        if tot > len(footer_lines):
+            footer_lines.append((f"... +{tot - len(footer_lines)} more item(s) in qa_report.json", TEXT_MUTED))
+
+    footer_h = 28 + len(footer_lines) * 26
+    canvas_h = total_h + footer_h
+
+    canvas = Image.new("RGB", (canvas_w, canvas_h), BG_DARK)
+    _draw_header(
+        canvas,
+        qa,
+        "ALL-SIDES & ARCHITECTURAL MACRO AUDIT SHEET",
+        header_h=header_h,
+        review_badge=review_badge,
+    )
+    draw = ImageDraw.Draw(canvas)
+    font_sec = _load_font(20, bold=True)
+    font_lbl = _load_font(17, bold=True)
+
+    for sec_key, sec_title, items, cols, _rows, tile_w, tile_h, cell_h, y_start in layout_sections:
+        # Section banner bar
+        draw.rounded_rectangle(
+            [pad, y_start, canvas_w - pad, y_start + sec_bar_h],
+            radius=6,
+            fill=(30, 41, 59),
+            outline=CYAN if sec_key == "elevations" else BORDER,
+            width=2,
+        )
+        draw.text((pad + 16, y_start + 10), _truncate(draw, sec_title, font_sec, usable_w - 32), fill=CYAN if sec_key == "elevations" else TEXT_PRIMARY, font=font_sec)
+
+        grid_y0 = y_start + sec_bar_h + 10
+        for idx, item in enumerate(items):
+            r = idx // cols
+            c = idx % cols
+            x0 = pad + c * (tile_w + gap)
+            y0 = grid_y0 + r * (cell_h + gap)
+            lbl = str(item.get("label") or item.get("key") or "VIEW")
+            is_mandatory_back = ("BACK" in lbl.upper() and "MANDATORY" in lbl.upper()) or ("[REAR]" in lbl.upper())
+            border_col = CYAN if is_mandatory_back else BORDER
+            lbl_col = CYAN if is_mandatory_back else TEXT_PRIMARY
+
+            draw.rectangle([x0 - 2, y0 - 2, x0 + tile_w + 1, y0 + cell_h + 1], outline=border_col, width=2)
+            draw.rectangle([x0, y0, x0 + tile_w - 1, y0 + tile_label_h - 1], fill=PANEL_HEADER)
+            draw.text((x0 + 12, y0 + 8), _truncate(draw, lbl, font_lbl, tile_w - 24), fill=lbl_col, font=font_lbl)
+
+            tile_im = _open_tile(item.get("path"), (tile_w, tile_h), lbl)
+            if tile_im.size != (tile_w, tile_h):
+                tile_im = _resize_cover_pad(tile_im, tile_w, tile_h, bg=(24, 28, 36))
+            if ortho_grid and str(item.get("projection", "")).upper() == "ORTHO":
+                tile_im = _apply_ortho_blueprint_grid(tile_im, item.get("ortho_scale_m"))
+            canvas.paste(tile_im, (x0, y0 + tile_label_h))
+
+    # Footer
+    fy0 = canvas_h - footer_h
+    draw.line([(0, fy0), (canvas_w, fy0)], fill=BORDER, width=2)
+    font_foot = _load_font(16, bold=False)
+    for i, (line, color) in enumerate(footer_lines):
+        draw.text((pad, fy0 + 12 + i * 26), _truncate(draw, line, font_foot, usable_w), fill=color, font=font_foot)
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    canvas.save(out_path, format="PNG")
+    return out_path
+
+
 def _load_review_badge(history_path: str) -> str:
     if not history_path or not os.path.isfile(history_path):
         return ""
@@ -467,6 +605,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ref", default="", help="Optional explicit reference image path")
     parser.add_argument("--ref-dir", default="", help="Optional directory containing multiple reference photos")
     parser.add_argument("--out-ref", default="", help="Output path for reference comparison sheet")
+    parser.add_argument("--out-arch-audit", default="", help="Optional output path for All-Sides & Architectural Macro Audit sheet (auto-generated alongside --out-material when arch_audit_tiles exist)")
     parser.add_argument("--ortho-grid", action="store_true", help="Overlay subtle metric grid strictly on ORTHO blueprint tiles")
     parser.add_argument("--review-history", default="", help="Optional path to reviews/review_history.json for rating header badge")
     args = parser.parse_args(argv)
@@ -476,6 +615,8 @@ def main(argv: list[str] | None = None) -> int:
 
     tiles: dict[str, dict[str, Any]] = {}
     ref_pairs: list[dict[str, Any]] = []
+    arch_audit_tiles: list[dict[str, Any]] = []
+    manifest_arch_sheet = ""
     manifest_ortho_grid = False
 
     if args.manifest and os.path.exists(args.manifest):
@@ -483,6 +624,8 @@ def main(argv: list[str] | None = None) -> int:
             manifest = json.load(fh)
         tiles.update(manifest.get("tiles", {}))
         ref_pairs.extend(manifest.get("ref_pairs", []))
+        arch_audit_tiles.extend(manifest.get("arch_audit_tiles", []))
+        manifest_arch_sheet = str(manifest.get("arch_audit_sheet") or "")
         manifest_ortho_grid = bool(manifest.get("ortho_grid", False))
 
     use_ortho_grid = bool(args.ortho_grid or manifest_ortho_grid)
@@ -579,6 +722,30 @@ def main(argv: list[str] | None = None) -> int:
                 ortho_grid=use_ortho_grid,
                 review_badge=review_badge,
             )
+
+    # Mandatory All-Sides, Back-Side & Architectural Macro Audit Sheet (auto-composed whenever arch_audit_tiles exist!)
+    if arch_audit_tiles:
+        out_arch = (
+            args.out_arch_audit
+            or manifest_arch_sheet
+            or os.path.join(os.path.dirname(os.path.abspath(args.out_material)), "contact_sheet_arch_audit.png")
+        )
+        composed_arch = _compose_arch_audit_sheet(
+            arch_audit_tiles,
+            qa=qa,
+            out_path=out_arch,
+            ortho_grid=use_ortho_grid,
+            review_badge=review_badge,
+        )
+        if composed_arch:
+            abs_arch = os.path.abspath(composed_arch)
+            if qa.get("arch_audit_sheet") != abs_arch:
+                qa["arch_audit_sheet"] = abs_arch
+                try:
+                    with open(args.qa_json, "w", encoding="utf-8") as fh:
+                        json.dump(qa, fh, indent=2)
+                except OSError:
+                    pass
 
     return 0
 

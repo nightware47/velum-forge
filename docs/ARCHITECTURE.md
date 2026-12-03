@@ -6,8 +6,8 @@
 flowchart LR
     S0["Stage 0: Pre-Build Grill-Me Interview\nOpt-In Toggles (ALL OFF) + Detail Tier"] --> A["build123d B-Rep CAD\n(Tier-Calibrated, 1:1m GLB)"]
     A -->|cad_bridge.py\nSTEP + 1:1m GLB| B["Blender 5.2+ Assembly\n(vflib.arch, vflib.doors, vflib.quadflow)"]
-    B -->|BVHTree + Wall/Door/Lamp\n+ Signed Volume Audits| C["Gate 3: Architectural &\nShell Integrity (0 Breaches)"]
-    C -->|qa_pipeline.py\n10 Views + Detail Consistency| D["Gate 4: Visual & Hard Detail QA\n(PASS: 0 Errors, 0 Warnings)"]
+    B -->|BVHTree + 5-Frame Bay Rig\n+ Door/Trim/CAD/Z-Fight Audits| C["Gate 3: Architectural &\nShell Integrity (0 Breaches)"]
+    C -->|qa_pipeline.py + compose_sheet.py\n10 Views + All-4-Sides Arch Audit| D["Gate 4: Visual, Back-Side (-Y)\n& Hard Detail QA (0E / 0W)"]
     D -.->|Optional Opt-In\nvforge review| R["Gate 4B (Optional): Critic Loop\nHonest X.X/10 -> Strict 10.0/10"]
     R -.->|Iterate until 10.0/10| B
     D -->|Cycles OPTIX GPU\n2048x2048 Per-Set Atlas| E["Gate 5: Primary 2K 6-Map Bake\n(Opt-In --variants = 4 Palettes)"]
@@ -26,7 +26,7 @@ flowchart LR
 ## 3. Repository Layout
 
 - **`velum_forge/`** — Python CLI (`vforge`), Reference & Asset Spec manager (`references.py` with `include_botanics`, `include_roads`, `generate_lods`, `generate_variants`, `detail_tier`, `detail_overrides`), Environment Doctor (`doctor.py`), Asset Scaffolder (`scaffold.py`), Generator & Brief Builder (`generator.py`), Hardware-Safe Bake Guard (`bake_guard.py`), Optional Strict-10/10 Review Loop (`review.py`), Setup Wizard (`installer_gui.py`), and Desktop Studio App (`studio_server.py` + `ui/index.html`).
-- **`engine/blender/`** — `vflib` (`core`, `detail`, `arch`, `doors`, `geo`, `quadflow`, `mats`, `gameready`, `integrity`, `bake`, `lod`, `export`, `refs`, `render`), `sclib` compatibility shim, `safe_bake_runner.py`, and standalone 10-view `qa_pipeline.py` + hard detail/architectural `qa_check.py`.
-- **`engine/cad/`** — `cad_bridge.py` (`build123d` <-> `trimesh` / `pymeshlab`, tier-calibrated via `vflib.detail`), `compose_sheet.py`, and `run_qa.ps1`.
+- **`engine/blender/`** — `vflib` (`core`, `detail`, `arch` [perpendicular openings, vent-aware trim, stepped parapet coping, grounded plinths/pilasters, pierced rooftop HVAC], `doors` [casing-wrapped hinged doors & NLA-evaluated rigid-chord bay doors], `geo`, `quadflow`, `mats`, `gameready`, `integrity` [5-frame depsgraph bay-door, 3D door-opening, trim-clearance, wall-continuity & CAD sharp-crease audits], `bake`, `lod`, `export`, `refs`, `render`), `sclib` compatibility shim, `safe_bake_runner.py`, and standalone `qa_pipeline.py` (10-view + All-4-Sides/Back `-Y`/Macro `contact_sheet_arch_audit.png`) + hard detail/architectural/Z-fighting `qa_check.py`.
+- **`engine/cad/`** — `cad_bridge.py` (`build123d` <-> `trimesh` / `pymeshlab`, tier-calibrated via `vflib.detail`, `apply_cad_shading_hygiene` / `import_cad_glb`, `MIN_STACKED_PART_CLEARANCE_M = 0.002` + `check_assembly_clearances` / `check_mesh_hygiene`), `compose_sheet.py` (6-view material, 4-view diagnostic, multi-ref comparison, and `3360px+` `contact_sheet_arch_audit.png` recorded as `arch_audit_sheet` in `qa_report.json`), and `run_qa.ps1`.
 - **`plugins/velum-forge/`** — Official Google Antigravity plugin (`plugin.json`, `rules/AGENTS.md`, and 5 `SKILL.md` modules including `velum-architecture-environments`), mirrored to Claude Code (`~/.claude/skills`) and Cursor (`.cursor/rules`) by `vforge install-ai`.
 - **`examples/`** — Production reference generators (`news_cafe_south_beach`, `auto_bay_customs_miami`, `sunrunner_24`, `cruiser_boat_7c`, `memorial`, and `mahi_mahi`).

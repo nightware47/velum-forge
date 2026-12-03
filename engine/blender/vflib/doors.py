@@ -65,7 +65,7 @@ def _push_action_to_nla(
     ad = ob.animation_data or ob.animation_data_create()
     track = ad.nla_tracks.new()
     track.name = track_name
-    track.mute = bool(mute)
+    track.mute = False
     strip = track.strips.new(track_name, int(frame_start), act)
     if slot is not None and hasattr(strip, "action_slot"):
         strip.action_slot = slot
@@ -73,6 +73,12 @@ def _push_action_to_nla(
     strip.action_frame_end = float(frame_end)
     strip.frame_start = float(frame_start)
     strip.frame_end = float(frame_end)
+    strip.blend_type = "REPLACE"
+    strip.extrapolation = "HOLD"
+    strip.use_animated_influence = False
+    strip.influence = 1.0
+    ad.use_nla = True
+    track.mute = bool(mute)
     return track, strip
 
 
@@ -159,8 +165,10 @@ def build_hinged_door_assembly(
     wall_t = float(opening.wall_t)
 
     frame_t = min(0.052, max(0.036, w_open * 0.04))
-    frame_d = wall_t + 0.028  # Laps exterior & interior wall faces by 14 mm cleanly
-    reveal = 0.0035           # Tight 3.5 mm jamb & head reveal (> 2.5 mm QA back-to-back threshold!)
+    frame_d = wall_t + 0.020  # Jamb throat wraps full wall thickness + 20 mm (>= wall_t + 10 mm)
+    casing_lap = 0.024        # Exterior & interior trim casing overlaps masonry cutout by 24 mm (>= 18 mm!)
+    casing_proj = 0.018       # Projects 18 mm proud of both wall faces (stepped 8 mm proud of jamb throat -> 0 ZF!)
+    reveal = 0.003            # Exact 3.0 mm leaf-to-jamb & leaf-to-head reveal
     undercut = 0.012          # 4 mm clearance above 8 mm low-profile ADA beveled threshold
     meeting_gap = 0.0035      # 3.5 mm double-door gap (covered by 12 mm overlapping T-astragal!)
     leaf_t = 0.046
@@ -172,16 +180,16 @@ def build_hinged_door_assembly(
     y_leaf_center = (0.5 * wall_t - 0.5 * leaf_t - 0.006) if outswing else (-0.5 * wall_t + 0.5 * leaf_t + 0.006)
     y_hinge_pin = (y_leaf_center + 0.5 * leaf_t) if outswing else (y_leaf_center - 0.5 * leaf_t)
 
-    # 1. Stationary Frame (jambs, header, perimeter stop rabbet, ADA threshold)
+    # 1. Stationary Frame (jambs, header, exterior & interior >= 18 mm casing trim flanges, stop rabbet, ADA threshold)
     #    Every embed & architectural reveal step is >= 4.0 mm so even 35m+ buildings have ZERO z-fighting or back-to-back!
     bm_fr = bmesh.new()
     hw_open = 0.5 * w_open
-    wall_embed = 0.009
+    wall_embed = 0.010
     # Stop rabbet sits 4.0 mm clear of closed door leaf face (tight weatherstrip shadow line, ZERO Frame<->Leaf back-to-back!)
     stop_y0 = (y_leaf_center - 0.5 * leaf_t - 0.024) if outswing else (y_leaf_center + 0.5 * leaf_t + 0.004)
     stop_y1 = stop_y0 + 0.020
 
-    # Left & Right vertical jambs (embed 9 mm into wall reveal & 10 mm above header; bottom at 4 mm cleanly inside 8 mm threshold!)
+    # Left & Right vertical jamb throats (embed 10 mm into wall reveal & 10 mm above header; bottom cleanly inside threshold)
     thresh_z0 = -0.004 if opening.z_sill > 0.004 else 0.000
     for sx in (-1.0, 1.0):
         x0 = (hw_open - frame_t) if sx > 0 else (-hw_open - wall_embed)
@@ -194,6 +202,27 @@ def build_hinged_door_assembly(
         vx1 = (hw_open - frame_t + 0.006) if sx > 0 else (-hw_open + frame_t + 0.012)
         quadflow.add_box_bounds(
             bm_fr, vx0, vx1, stop_y0 + 0.004, stop_y1 - 0.004, 0.012, clear_h - 0.006, mat_idx=0, bevel=0.001
+        )
+
+    # Exterior & interior perimeter casing trim flanges overlapping masonry cutout >= 24 mm on BOTH sides!
+    # Completely frames & conceals raw wall cutout edges on +Y, -Y, +X, -X, and angled walls with zero z-fighting.
+    for sy_face in (1.0, -1.0):
+        y_wall = sy_face * (0.5 * wall_t)
+        cy0 = (y_wall - 0.004) if sy_face > 0 else (y_wall - casing_proj)
+        cy1 = (y_wall + casing_proj) if sy_face > 0 else (y_wall + 0.004)
+        for sx in (-1.0, 1.0):
+            cx0 = (hw_open - frame_t + 0.004) if sx > 0 else (-hw_open - casing_lap)
+            cx1 = (hw_open + casing_lap) if sx > 0 else (-hw_open + frame_t - 0.004)
+            quadflow.add_box_bounds(
+                bm_fr, cx0, cx1, cy0, cy1, 0.000, h_open + casing_lap, mat_idx=0, bevel=0.002
+            )
+        # Top casing header bar tucked cleanly between outer casing jamb edges (inset 2 mm in Y -> 0 coplanar!)
+        quadflow.add_box_bounds(
+            bm_fr,
+            -(hw_open - frame_t + 0.008), hw_open - frame_t + 0.008,
+            cy0 + 0.002, cy1 - 0.002,
+            clear_h + 0.004, h_open + casing_lap - 0.002,
+            mat_idx=0, bevel=0.002,
         )
 
     # Top header transom bar (embeds 18 mm into both jambs, inset 4 mm in Y, top 5 mm below jamb top & 5 mm above wall head!)
@@ -233,7 +262,26 @@ def build_hinged_door_assembly(
         auto_uv=True,
         asset_set=asset_set,
     )
-    frame_ob["vf_opening_name"] = opening.name
+    _op_center_list = [round(float(c), 5) for c in opening.center]
+    _op_u_list = [round(float(c), 5) for c in opening.u_axis]
+    _op_n_list = [round(float(c), 5) for c in opening.normal_out]
+
+    def _tag_hinged_door_meta(ob: bpy.types.Object, door_role: str) -> None:
+        ob["vf_door_id"] = str(name)
+        ob["vf_door_role"] = str(door_role)
+        ob["vf_opening_id"] = str(opening.name)
+        ob["vf_opening_name"] = str(opening.name)
+        ob["vf_opening_center"] = _op_center_list
+        ob["vf_opening_u_axis"] = _op_u_list
+        ob["vf_opening_normal"] = _op_n_list
+        ob["vf_opening_width"] = float(w_open)
+        ob["vf_opening_height"] = float(h_open)
+        ob["vf_wall_thickness"] = float(wall_t)
+        ob["vf_door_double"] = bool(double)
+        ob["vf_door_reveal"] = float(reveal)
+        ob["vf_door_casing_overlap"] = float(casing_lap)
+
+    _tag_hinged_door_meta(frame_ob, "frame")
     frame_ob["vf_detail_class"] = "arch_shell"
     frame_ob["vf_door_frame"] = True
 
@@ -404,14 +452,13 @@ def build_hinged_door_assembly(
         leaf_ob.location = hinge_world
         leaf_ob.rotation_euler = (0.0, 0.0, yaw)
         leaf_ob.scale = (1.0, 1.0, 1.0)
+        _tag_hinged_door_meta(leaf_ob, "leaf")
         leaf_ob["vf_door_leaf"] = True
-        leaf_ob["vf_opening_name"] = opening.name
         leaf_ob["vf_hinge_axis"] = "+Z"
         leaf_ob["vf_movable"] = True
         leaf_ob["vf_asset_set"] = asset_set
         leaf_ob["vf_detail_class"] = "hero_prop"
         leaf_ob["vf_door_style"] = style_low
-        leaf_ob["vf_door_double"] = bool(double)
         leaf_ob["vf_door_swing_dir"] = 1 if outswing else -1
         leaf_ob["vf_door_leaf_width"] = float(leaf_w)
         leaf_ob["vf_door_meeting_gap"] = float(meeting_gap if double else 0.0)
@@ -823,8 +870,19 @@ def build_sectional_bay_door(
         asset_set=asset_set,
     )
     track_ob["vf_opening_name"] = opening.name
+    track_ob["vf_opening_id"] = opening.name
     track_ob["vf_detail_class"] = "hero_prop"
     track_ob["vf_bay_door_part"] = "track"
+    track_ob["vf_bay_door_id"] = str(name)
+    track_ob["vf_bay_role"] = "track"
+
+    # Compute dense world-space track spline points for QA & runtime kinematics verification
+    world_track_pts = [
+        [round(float(c), 5) for c in (xf_track @ Vector((0.0, py, pz)))]
+        for py, pz in track_yz
+    ]
+    world_track_json = json.dumps(world_track_pts)
+    track_ob["vf_bay_track_points"] = world_track_json
 
     # 2. Armature (`Root` + `Bone_Panel_01..0N`, distinct from mesh names!)
     core.ensure_object_mode()
@@ -898,7 +956,7 @@ def build_sectional_bay_door(
     y_f0 = 0.000
     y_f1 = panel_t
     y_fmid = 0.5 * (y_f0 + y_f1)
-    panel_gap_z = 0.004  # 4 mm articulation bevel seam between panels (zero inter-panel clash at any elbow angle)
+    panel_gap_z = 0.003  # Tight 3 mm articulation seam between panels (<= 5 mm hinge gap at ALL elbow angles!)
 
     for i in range(n_panels):
         zb = i * hp + (0.008 if i == 0 else 0.5 * panel_gap_z)
@@ -953,43 +1011,55 @@ def build_sectional_bay_door(
                     bm_pg, gx0, gx1, y_fmid - 0.0045, y_fmid + 0.0045, zb + rail_h - 0.006, zt - rail_h + 0.006, mat_idx=0
                 )
 
-        # Real sectional garage door rollers mount right at the panel HINGE PINS (`zb + 28 mm`, plus top pin on top panel)
-        # so every roller rides dead-center inside the curved J-track at EVERY elbow angle (zero mid-chord sagitta derailment!)
-        roller_zs = [zb + 0.028]
+        # Real sectional garage door rollers sit COAXIAL WITH THE PANEL HINGE PINS (`i * hp` for intermediate panels,
+        # `0.011 m` for panel 0 bottom bracket, `n_panels * hp - 0.011 m` for top panel top bracket) so EVERY roller
+        # tracks the J-track spline to <= 10 mm across the entire circular elbow (0.0 mm on all intermediate hinges)!
+        if i == 0:
+            roller_specs = [(0.011, zb + 0.014, 0.010)]
+        else:
+            roller_specs = [(i * hp, zb + 0.022, 0.020)]
         if i == n_panels - 1:
-            roller_zs.append(zt - 0.028)
-        for z_roller in roller_zs:
+            roller_specs.append((n_panels * hp - 0.011, zt - 0.022, 0.010))
+
+        for z_roller, z_br_mid, r_wheel in roller_specs:
             for sx in (-1.0, 1.0):
-                # Roller hinge bracket embedded 7 mm into stile back face (zero back-to-back!)
                 bx_lo = (hw - 0.085) if sx > 0 else (-hw + 0.035)
                 bx_hi = (hw - 0.035) if sx > 0 else (-hw + 0.085)
+                z_b0 = min(z_roller - 0.009, z_br_mid - 0.018)
+                z_b1 = max(z_roller + 0.009, z_br_mid + 0.018)
                 quadflow.add_box_bounds(
-                    bm_pf, bx_lo, bx_hi, y_f0 - 0.018, y_f0 + 0.007, z_roller - 0.024, z_roller + 0.024,
+                    bm_pf, bx_lo, bx_hi, y_f0 - 0.018, y_f0 + 0.007, z_b0, z_b1,
                     mat_idx=0, bevel=0.002,
                 )
                 quadflow.add_cylinder(
-                    bm_pf, (sx * (hw - 0.050), 0.0, z_roller), (sx * (hw + 0.035), 0.0, z_roller),
+                    bm_pf, (sx * (hw - 0.050), 0.0, z_roller), (sx * (hw + 0.036), 0.0, z_roller),
                     0.006, 0.006, segs=max(8, cyl_segs // 2), mat_idx=0,
                 )
                 quadflow.add_cylinder(
                     bm_pf, (sx * (hw + 0.026), 0.0, z_roller), (sx * (hw + 0.046), 0.0, z_roller),
-                    0.026, 0.026, segs=cyl_segs, mat_idx=0,
+                    r_wheel, r_wheel, segs=cyl_segs, mat_idx=0,
                 )
 
         _append_panel_bmesh(bm_fr, fr_panel_lay, fr_uv_lay, bm_pf, i)
         _append_panel_bmesh(bm_gl, gl_panel_lay, gl_uv_lay, bm_pg, i)
 
-    def _build_skinned_part(bm_part, panel_layer, obj_name, part_mats, role, detail_cls, aset):
+    def _build_skinned_part(bm_part, panel_layer, obj_name, part_mats, role, detail_cls, aset, bay_role):
         if any(len(f.verts) > 3 for f in bm_part.faces):
             bmesh.ops.triangulate(bm_part, faces=list(bm_part.faces), quad_method="FIXED", ngon_method="BEAUTY")
         quadflow._clamp_then_nudge_uvs(bm_part)
 
         bm_part.verts.ensure_lookup_table()
-        vert_panel_map = [v[panel_layer] for v in bm_part.verts]
+        vert_panel_ids = [int(v[panel_layer]) for v in bm_part.verts]
 
         me = bpy.data.meshes.new(obj_name)
         bm_part.to_mesh(me)
         bm_part.free()
+
+        # Persist panel ownership directly on mesh point attribute BEFORE any UV/Edit roundtrip!
+        if len(me.vertices) > 0:
+            p_attr = me.attributes.get("vf_panel_idx") or me.attributes.new("vf_panel_idx", "INT", "POINT")
+            p_attr.data.foreach_set("value", vert_panel_ids)
+
         if part_mats:
             for m in part_mats:
                 if m is not None:
@@ -1004,12 +1074,14 @@ def build_sectional_bay_door(
 
         ob = bpy.data.objects.new(obj_name, me)
         ob.parent = arm_ob
+        # Guarantee exact identity local & parent-inverse transform -> ZERO double-transform!
+        ob.matrix_parent_inverse = Matrix.Identity(4)
         ob.location = (0.0, 0.0, 0.0)
         ob.rotation_euler = (0.0, 0.0, 0.0)
         ob.scale = (1.0, 1.0, 1.0)
         col.objects.link(ob)
 
-        # Clean non-overlapping UV unwrap & island packing across all panels (preserves vertex count/order & weights!)
+        # Clean non-overlapping UV unwrap & island packing across all panels (preserves mesh point attributes!)
         if len(me.polygons) > 0:
             uv_l = me.uv_layers.get("UVMap") or me.uv_layers.new(name="UVMap")
             me.uv_layers.active = uv_l
@@ -1034,41 +1106,64 @@ def build_sectional_bay_door(
             bm_u.free()
             me.update()
 
-        # Create Bone_Panel_01..0N vertex groups with 100% rigid 1-bone weights
+        # Read back persisted panel ownership directly from mesh point attribute (with Z-coordinate fallback)
+        # and assign 100% rigid 1-bone weights (`Bone_Panel_01..0N`, weight=1.0) with ZERO unweighted vertices!
         vgroups = [ob.vertex_groups.new(name=f"Bone_Panel_{idx + 1:02d}") for idx in range(n_panels)]
         grouped_indices: list[list[int]] = [[] for _ in range(n_panels)]
-        for v_idx, p_idx in enumerate(vert_panel_map):
-            if 0 <= p_idx < n_panels:
-                grouped_indices[p_idx].append(v_idx)
+        p_attr_post = me.attributes.get("vf_panel_idx")
+        if p_attr_post is not None and len(p_attr_post.data) == len(me.vertices):
+            post_ids = [0] * len(me.vertices)
+            p_attr_post.data.foreach_get("value", post_ids)
+        else:
+            post_ids = [max(0, min(n_panels - 1, int(v.co.z / max(hp, 1e-6)))) for v in me.vertices]
+
+        for v_idx, p_idx in enumerate(post_ids):
+            clamped = max(0, min(n_panels - 1, int(p_idx)))
+            grouped_indices[clamped].append(v_idx)
         for p_idx, idxs in enumerate(grouped_indices):
             if idxs:
                 vgroups[p_idx].add(idxs, 1.0, "REPLACE")
+
+        # Hard invariant: ZERO unweighted vertices allowed on any skinned bay door mesh!
+        unweighted = [v.index for v in me.vertices if len(v.groups) == 0]
+        if unweighted:
+            raise RuntimeError(f"Skinned bay door mesh {obj_name!r} has {len(unweighted)} unweighted vertices.")
 
         mod_arm = ob.modifiers.new("Armature", "ARMATURE")
         mod_arm.object = arm_ob
         mod_arm.use_vertex_groups = True
 
+        # Lock skinned child transforms so Object-mode drags NEVER explode panels or desync Glass from Frame!
+        ob.lock_location = (True, True, True)
+        ob.lock_rotation = (True, True, True)
+        ob.lock_rotation_w = True
+        ob.lock_scale = (True, True, True)
+
         ob["vf_opening_name"] = opening.name
+        ob["vf_opening_id"] = opening.name
         ob["vf_detail_class"] = detail_cls
         ob["vf_asset_set"] = aset
+        ob["vf_bay_door_id"] = str(name)
+        ob["vf_bay_role"] = str(bay_role)
+        ob["vf_bay_door_part"] = str(bay_role)
+        ob["vf_bay_panel_count"] = int(n_panels)
+        ob["vf_bay_panel_height"] = float(hp)
         if role:
             ob["sc_role"] = role
         return ob
 
     frame_mats = [m for m in (m_frame, m_rubber) if m is not None] or None
     frame_ob = _build_skinned_part(
-        bm_fr, fr_panel_lay, f"{name}_Frame", frame_mats, None, "hero_prop", asset_set
+        bm_fr, fr_panel_lay, f"{name}_Frame", frame_mats, None, "hero_prop", asset_set, "frame"
     )
-    frame_ob["vf_bay_door_part"] = "frame"
     frame_ob["vf_movable"] = True
 
     glass_ob = None
     if len(bm_gl.verts) > 0:
         glass_ob = _build_skinned_part(
             bm_gl, gl_panel_lay, f"{name}_Glass", [m_glass] if m_glass is not None else None,
-            "glass", "glazing", "glazing",
+            "glass", "glazing", "glazing", "glass",
         )
-        glass_ob["vf_bay_door_part"] = "glass"
         glass_ob["vf_movable"] = True
     else:
         bm_gl.free()
@@ -1088,13 +1183,21 @@ def build_sectional_bay_door(
     meta["open_fraction_default"] = float(open_fraction)
 
     arm_ob["vf_bay_door"] = True
+    arm_ob["vf_bay_door_id"] = str(name)
+    arm_ob["vf_bay_role"] = "armature"
     arm_ob["vf_opening_name"] = opening.name
+    arm_ob["vf_opening_id"] = opening.name
     arm_ob["vf_bay_door_meta_json"] = json.dumps(meta)
     arm_ob["vf_panel_count"] = n_panels
     arm_ob["vf_panel_height"] = float(hp)
+    arm_ob["vf_bay_panel_count"] = n_panels
+    arm_ob["vf_bay_panel_height"] = float(hp)
+    arm_ob["vf_bay_track_points"] = world_track_json
     arm_ob["vf_r_elbow"] = float(track.r_elbow)
     arm_ob["vf_z_floor"] = float(opening.z_sill)
     arm_ob["vf_z_head"] = float(opening.z_head)
+    if animate:
+        arm_ob["vf_bay_open_action"] = f"{name}_Open"
 
     # 4. Blender 5.2/5.3 Slotted Actions (`<name>_Open`, `<name>_Close`, frames 1..60) pushed to NLA
     #    Bake every integer frame (1..60) so rigid-chord hinges stay < 1 mm seamless around the elbow!
@@ -1139,8 +1242,40 @@ def build_sectional_bay_door(
     }
 
 
+def activate_bay_door_action(
+    arm_ob: bpy.types.Object,
+    clip: str = "Open",
+    *,
+    use_nla: bool = False,
+) -> bpy.types.Action:
+    """Bind a sectional bay door's Blender 5.x Slotted Action (`Open` or `Close`) cleanly for playback."""
+    ad = arm_ob.animation_data or arm_ob.animation_data_create()
+    door_id = str(arm_ob.get("vf_bay_door_id") or arm_ob.name.replace("_Armature", ""))
+    act_name = str(arm_ob.get("vf_bay_open_action")) if (clip == "Open" and arm_ob.get("vf_bay_open_action")) else f"{door_id}_{clip}"
+    act = bpy.data.actions.get(act_name)
+    if act is None:
+        raise KeyError(f"Bay door action {act_name!r} not found in bpy.data.actions.")
+    slot = act.slots[0] if (hasattr(act, "slots") and len(act.slots) > 0) else None
+    for tr in ad.nla_tracks:
+        tr.mute = True
+    # Bind action first so Blender 5.3 depsgraph registers the ANIMATION->POSE relation cleanly
+    ad.action = act
+    if slot is not None and hasattr(ad, "action_slot"):
+        ad.action_slot = slot
+    bpy.context.view_layer.update()
+    if use_nla:
+        ad.action = None
+        tr_target = ad.nla_tracks.get(act_name)
+        if tr_target is not None:
+            tr_target.mute = False
+            ad.use_nla = True
+        bpy.context.view_layer.update()
+    return act
+
+
 __all__ = [
     "SectionalTrackPath",
+    "activate_bay_door_action",
     "build_hinged_door_assembly",
     "build_sectional_bay_door",
     "pose_sectional_bay_door",

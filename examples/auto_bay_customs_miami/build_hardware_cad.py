@@ -42,7 +42,7 @@ from build123d import (  # noqa: E402
     extrude,
     fillet,
 )
-from cad_bridge import export_cad_part  # noqa: E402
+from cad_bridge import export_cad_assembly, export_cad_part  # noqa: E402
 
 CAD_OUT = os.path.join(THIS_DIR, "cad")
 
@@ -78,96 +78,135 @@ def build_safety_bollard():
 
 
 def build_custom_alloy_wheel():
-    """22-inch concave 10-spoke forged supercar alloy wheel (D=0.56 m, W=0.28 m, axis=+Z, Z_min=0)."""
+    """22-inch concave 10-spoke forged supercar alloy wheel assembly (D=0.56 m, W=0.28 m, axis=+Z, Z_min=0).
+
+    Returns a named 3-part assembly (`WheelBody`, `CenterCap`, `LugNuts`) with >= 3.0 mm axial & radial
+    clearance between stacked sub-parts -> ZERO coplanar Z-fighting and ZERO jagged material boundaries!
+    """
     r_out = 0.280
     r_in = 0.252
     w = 0.280
 
-    # Outer barrel shell (hollow cylinder from Z=0..w)
+    # 1. Forged Wheel Barrel + Stepped Lips + Concave Hub Bell + 10 Y-Paired Spokes (single watertight solid)
     barrel = Pos(0, 0, w * 0.5) * Cylinder(radius=r_out, height=w) - Pos(0, 0, w * 0.5) * Cylinder(radius=r_in, height=w + 0.02)
-    # Front & rear stepped rim bead flanges
     lip_front = Pos(0, 0, w - 0.014) * Torus(major_radius=r_out - 0.008, minor_radius=0.014)
     lip_rear = Pos(0, 0, 0.014) * Torus(major_radius=r_out - 0.008, minor_radius=0.014)
     step_ring = Pos(0, 0, w - 0.048) * Torus(major_radius=r_in + 0.003, minor_radius=0.009)
-    part = barrel + lip_front + lip_rear + step_ring
+    body = barrel + lip_front + lip_rear + step_ring
 
-    # Center hub bell (concave recessed toward Z = 0.165)
-    hub_core = Pos(0, 0, 0.155) * Cylinder(radius=0.082, height=0.068)
-    hub_cap = Pos(0, 0, 0.194) * Cylinder(radius=0.034, height=0.016)
-    hub_bezel = Pos(0, 0, 0.192) * Torus(major_radius=0.036, minor_radius=0.005)
-    part = part + hub_core + hub_cap + hub_bezel
+    # Center hub bell (front face cleanly at Z = 0.186, center cap bore r = 0.036 down to Z = 0.168)
+    hub_core = Pos(0, 0, 0.152) * Cylinder(radius=0.082, height=0.068)  # Z = 0.118 .. 0.186
+    body = body + hub_core
 
-    # 10 sculpted concave forged Y-paired spokes sweeping outward from hub (Z=0.165) to rim lip (Z=0.244)
+    # 10 sculpted concave forged Y-paired spokes joining cleanly into outer hub skirt (clear of flat hub face!)
     for k in range(10):
         ang_deg = k * 36.0 + (4.5 if k % 2 == 0 else -4.5)
-        ang = math.radians(ang_deg)
-        # Angled tapered spoke beam
         spoke = (
             Rot(0, 0, ang_deg)
-            * Pos(0.162, 0.0, 0.205)
-            * Rot(0, -19.0, 0)
-            * Box(0.205, 0.021, 0.024)
+            * Pos(0.168, 0.0, 0.200)
+            * Rot(0, -18.0, 0)
+            * Box(0.194, 0.021, 0.022)
         )
-        # Decorative milled side pocket rib
-        part = part + spoke
+        body = body + spoke
 
-    # 5 recessed lug-bolt pockets + hex lug nuts around center bolt circle (R = 0.058)
+    # Center bore recess + 5 recessed lug-bolt pockets cleanly cut into flat hub face (Z_top = 0.186)
+    center_bore = Pos(0, 0, 0.178) * Cylinder(radius=0.036, height=0.022)  # Z = 0.167 .. 0.189
+    body = body - center_bore
     for k in range(5):
         ang = math.radians(k * 72.0 + 18.0)
         lx, ly = 0.058 * math.cos(ang), 0.058 * math.sin(ang)
-        pocket = Pos(lx, ly, 0.188) * Cylinder(radius=0.0135, height=0.026)
-        lug = Pos(lx, ly, 0.184) * Cylinder(radius=0.0085, height=0.018)
-        part = (part - pocket) + lug
+        pocket = Pos(lx, ly, 0.178) * Cylinder(radius=0.0135, height=0.022)  # Z = 0.167 .. 0.189
+        body = body - pocket
 
-    # Valve stem boss anchored solidly into inner rim barrel wall (zero detached island!)
+    # Valve stem boss anchored solidly into inner rim barrel wall
     valve = Pos(r_in + 0.002, 0.0, w - 0.036) * Rot(0, 75, 0) * Cylinder(radius=0.006, height=0.034)
-    part = part + valve
-    part = part - Pos(0, 0, -0.20) * Box(1.0, 1.0, 0.4)
-    return part
+    body = (body + valve) - Pos(0, 0, -0.20) * Box(1.0, 1.0, 0.4)
+
+    # 2. Separate Billet Center Cap (`r = 0.032` -> 4.0 mm radial clearance inside `r = 0.036` bore;
+    #    bottom `0.156` embeds 11 mm below bore floor `0.167`, crown `0.198` sits 12 mm proud of hub `0.186`!)
+    cap_base = Pos(0, 0, 0.176) * Cylinder(radius=0.032, height=0.040)    # Z = 0.156 .. 0.196
+    cap_crown = Pos(0, 0, 0.1985) * Cylinder(radius=0.027, height=0.005)  # Z = 0.196 .. 0.201
+    center_cap = cap_base + cap_crown
+
+    # 3. Separate 5 Chrome Lug Nuts seated inside lug pockets (`r = 0.008` -> 5.5 mm radial clearance;
+    #    bottom `0.156` embeds 11 mm below pocket floor `0.167`, top `0.182` sits 4.0 mm below hub `0.186`!)
+    lugs = None
+    for k in range(5):
+        ang = math.radians(k * 72.0 + 18.0)
+        lx, ly = 0.058 * math.cos(ang), 0.058 * math.sin(ang)
+        lug = Pos(lx, ly, 0.169) * Cylinder(radius=0.008, height=0.026)  # Z = 0.156 .. 0.182
+        lugs = lug if lugs is None else (lugs + lug)
+
+    return {
+        "WheelBody": {"shape": body, "color": "#C8A85C", "metallic": 0.92, "roughness": 0.22, "max_tris": 7400},
+        "CenterCap": {"shape": center_cap, "color": "#1E2228", "metallic": 0.55, "roughness": 0.28, "max_tris": 800},
+        "LugNuts": {"shape": lugs, "color": "#D4D8DE", "metallic": 0.95, "roughness": 0.16, "max_tris": 1000},
+    }
 
 
 def build_drilled_brake_rotor():
-    """410 mm ventilated cross-drilled performance brake disc + 6-piston monoblock caliper (axis=+Z, Z_min=0)."""
+    """410 mm ventilated cross-drilled performance brake rotor + floating hat + 6-piston caliper assembly.
+
+    Returns a named 4-part assembly (`RotorDisc`, `CenterHat`, `HatBobbins`, `Caliper`) with >= 3.0 mm
+    axial/radial clearance between every stacked sub-part -> ZERO starburst shading & ZERO caliper clip!
+    """
     r_disc = 0.205
-    t_disc = 0.036
-    z_mid = 0.026
+    r_disc_in = 0.116
+    t_disc = 0.034
+    z_mid = 0.028  # Rotor disc Z = 0.011 .. 0.045
 
-    # Main friction disc + center raised billet hat
+    # 1. Cross-Drilled Hollow Annular Friction Rotor Disc (crisp circular inner rim at r = 0.116!)
     disc = Pos(0, 0, z_mid) * Cylinder(radius=r_disc, height=t_disc)
-    hat = Pos(0, 0, 0.038) * Cylinder(radius=0.106, height=0.068)
-    bore = Pos(0, 0, 0.040) * Cylinder(radius=0.036, height=0.120)
-    # Center radial vent groove around outer edge of rotor
-    vent_groove = Pos(0, 0, z_mid) * Torus(major_radius=r_disc + 0.003, minor_radius=0.007)
-    part = (disc + hat) - bore - vent_groove
-
-    # 10 floating rotor-hat bobbin pins
-    for k in range(10):
-        ang = math.radians(k * 36.0)
-        bx, by = 0.112 * math.cos(ang), 0.112 * math.sin(ang)
-        pin = Pos(bx, by, z_mid + 0.015) * Cylinder(radius=0.008, height=0.016)
-        part = part + pin
-
-    # Cross-drilled cooling holes (12 spiral groups x 3 radial holes = 36 crisp drilled bores!)
+    disc = disc - Pos(0, 0, z_mid) * Cylinder(radius=r_disc_in, height=t_disc + 0.02)
+    vent_groove = Pos(0, 0, z_mid) * Torus(major_radius=r_disc + 0.003, minor_radius=0.006)
+    disc = disc - vent_groove
     for grp in range(12):
         base_ang = grp * 30.0
         for step, rad in enumerate((0.138, 0.162, 0.186)):
             ang = math.radians(base_ang + step * 5.2)
             hx, hy = rad * math.cos(ang), rad * math.sin(ang)
             hole = Pos(hx, hy, z_mid) * Cylinder(radius=0.0042, height=t_disc + 0.02)
-            part = part - hole
+            disc = disc - hole
 
-    # Sculpted 6-piston monoblock performance caliper straddling upper +Y arc (clean non-tangent overlap -> 0 back-to-back!)
-    cal_outer = Pos(0.0, 0.174, z_mid + 0.014) * Box(0.195, 0.092, 0.090)
-    cal_trim_l = Pos(-0.078, 0.162, z_mid + 0.014) * Cylinder(radius=0.036, height=0.078)
-    cal_trim_r = Pos(0.078, 0.162, z_mid + 0.014) * Cylinder(radius=0.036, height=0.078)
-    # 3 visible piston boss bulges on outer face
+    # 2. Separate Forged Black Anodized Rotor Hat Bell (`r_out = 0.109` -> 7.0 mm radial gap to RotorDisc!)
+    hat_flange = Pos(0, 0, 0.028) * Cylinder(radius=0.109, height=0.044)  # Z = 0.006 .. 0.050
+    hat_bell = Pos(0, 0, 0.058) * Cylinder(radius=0.084, height=0.028)    # Z = 0.044 .. 0.072
+    bore = Pos(0, 0, 0.040) * Cylinder(radius=0.036, height=0.120)
+    center_hat = (hat_flange + hat_bell) - bore
+
+    # 3. Separate 10 Stainless Floating Hat Flange Bobbins w/ Inner Carrier Bridge (`z = 0.020 .. 0.036` inside disc
+    #    thickness `0.011..0.045` -> physically ties CenterHat `r=0.109` to RotorDisc `r=0.116`, zero floating island!)
+    bobbins = None
+    for k in range(10):
+        ang = math.radians(k * 36.0)
+        bx, by = 0.099 * math.cos(ang), 0.099 * math.sin(ang)
+        pin = Pos(bx, by, 0.040) * Cylinder(radius=0.006, height=0.032)  # Z = 0.024 .. 0.056
+        bridge = Rot(0, 0, k * 36.0) * Pos(0.112, 0.0, 0.028) * Box(0.022, 0.010, 0.014)  # Z = 0.021 .. 0.035
+        unit = pin + bridge
+        bobbins = unit if bobbins is None else (bobbins + unit)
+
+    # 4. Separate 6-Piston Monoblock Performance Caliper WITH TRUE ROTOR CLEARANCE SLOT + Rear Mounting Bracket!
+    #    Rotor occupies Z = 0.011 .. 0.045; caliper slot cuts Z = 0.007 .. 0.049 (>= 4.0 mm clearance on BOTH faces!)
+    cal_outer = Pos(0.0, 0.178, z_mid + 0.008) * Box(0.194, 0.088, 0.084)
+    cal_trim_l = Pos(-0.078, 0.168, z_mid + 0.008) * Cylinder(radius=0.034, height=0.074)
+    cal_trim_r = Pos(0.078, 0.168, z_mid + 0.008) * Cylinder(radius=0.034, height=0.074)
     caliper = cal_outer + cal_trim_l + cal_trim_r
     for px in (-0.056, 0.0, 0.056):
-        caliper = caliper + Pos(px, 0.174, z_mid + 0.056) * Cylinder(radius=0.022, height=0.014)
+        caliper = caliper + Pos(px, 0.178, 0.080) * Cylinder(radius=0.021, height=0.012)
+    # Cut true rotor channel slot inside caliper (leaves outer bridge at Y > 0.210 connecting front & rear jaws!)
+    rotor_slot = Pos(0.0, 0.0, z_mid) * Cylinder(radius=r_disc + 0.004, height=t_disc + 0.008)  # Z = 0.007 .. 0.049
+    caliper = caliper - rotor_slot
+    # Rear radial mounting bracket arm (`Z = 0.000 .. 0.0065` -> 4.5 mm clear behind rotor disc, connects to CenterHat!)
+    cal_arm = Pos(0.0, 0.125, 0.00325) * Box(0.044, 0.120, 0.0065)
+    cal_post = Pos(0.0, 0.075, 0.009) * Cylinder(radius=0.014, height=0.018)
+    caliper = (caliper + cal_arm + cal_post) - Pos(0, 0, -0.20) * Box(1.0, 1.0, 0.4)
 
-    part = part + caliper
-    part = part - Pos(0, 0, -0.20) * Box(1.0, 1.0, 0.4)
-    return part
+    return {
+        "RotorDisc": {"shape": disc, "color": "#8E949C", "metallic": 0.85, "roughness": 0.28, "max_tris": 3400},
+        "CenterHat": {"shape": center_hat, "color": "#1E2228", "metallic": 0.50, "roughness": 0.34, "max_tris": 1200},
+        "HatBobbins": {"shape": bobbins, "color": "#D4D8DE", "metallic": 0.95, "roughness": 0.18, "max_tris": 800},
+        "Caliper": {"shape": caliper, "color": "#00A6B8", "metallic": 0.45, "roughness": 0.22, "max_tris": 1600},
+    }
 
 
 def build_floor_trench_grate():
@@ -330,16 +369,32 @@ def main(argv: list[str] | None = None) -> int:
     for name, fn, color, met, rgh, part_cap in jobs:
         print(f"[CAD] Building {name} (detail_tier={detail_tier}, cap={part_cap}) ...")
         shape = fn()
-        res = export_cad_part(
-            shape,
-            CAD_OUT,
-            name,
-            detail_tier=detail_tier,
-            max_tris=part_cap,
-            color=color,
-            metallic=met,
-            roughness=rgh,
-        )
+        if isinstance(shape, dict):
+            # Scale per-subpart max_tris cleanly by tier_scale
+            scaled_parts = {}
+            for pname, pentry in shape.items():
+                pe = dict(pentry)
+                if "max_tris" in pe and pe["max_tris"]:
+                    pe["max_tris"] = max(200, int(pe["max_tris"] * tier_scale))
+                scaled_parts[pname] = pe
+            res = export_cad_assembly(
+                scaled_parts,
+                CAD_OUT,
+                name,
+                detail_tier=detail_tier,
+                max_tris=part_cap,
+            )
+        else:
+            res = export_cad_part(
+                shape,
+                CAD_OUT,
+                name,
+                detail_tier=detail_tier,
+                max_tris=part_cap,
+                color=color,
+                metallic=met,
+                roughness=rgh,
+            )
         insp = res["inspection"]
         tot = insp.get("totals", {})
         tris_cnt = tot.get("tris", "?")

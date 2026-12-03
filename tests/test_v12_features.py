@@ -1029,6 +1029,242 @@ class TestVelumForgeV13OptInAndDetailTiers(unittest.TestCase):
             srv.server_close()
 
 
+class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
+    def test_compose_sheet_generates_arch_audit_sheet_and_updates_qa_report(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            tiles = {}
+            for key, lbl, proj in (
+                ("hero", "HERO 3/4", "PERSP"),
+                ("front", "FRONT (ORTHO)", "ORTHO"),
+                ("side", "SIDE (ORTHO)", "ORTHO"),
+                ("back", "BACK (ORTHO)", "ORTHO"),
+                ("top", "TOP (ORTHO)", "ORTHO"),
+                ("rear_34", "REAR 3/4", "PERSP"),
+                ("diag_wire", "WIREFRAME", "PERSP"),
+                ("diag_parts", "PARTS", "PERSP"),
+                ("diag_normals", "NORMALS", "PERSP"),
+                ("diag_bottom", "BOTTOM", "PERSP"),
+            ):
+                p = _make_sample_png(d / f"tile_{key}.png", (70, 90, 120), lbl)
+                tiles[key] = {"path": str(p), "label": lbl, "projection": proj, "ortho_scale_m": 12.0 if proj == "ORTHO" else None}
+
+            arch_audit_tiles = []
+            for key, section, lbl, col in (
+                ("elev_front", "elevations", "FRONT (+Y) ELEVATION", (60, 100, 140)),
+                ("elev_back", "elevations", "BACK (-Y) ELEVATION [MANDATORY]", (140, 80, 60)),
+                ("elev_left", "elevations", "LEFT (-X) ELEVATION", (70, 110, 90)),
+                ("elev_right", "elevations", "RIGHT (+X) ELEVATION", (90, 90, 130)),
+                ("door_rear_ext", "doors", "[REAR] Workshop Door — EXTERIOR", (120, 90, 60)),
+                ("door_rear_int", "doors", "[REAR] Workshop Door — INTERIOR", (80, 100, 110)),
+                ("bay_t0", "bay_doors", "BAY DOOR t=0.0 CLOSED", (65, 85, 115)),
+                ("bay_t5", "bay_doors", "BAY DOOR t=0.5 MID-BEND", (75, 95, 125)),
+                ("bay_t1", "bay_doors", "BAY DOOR t=1.0 OPEN", (85, 105, 135)),
+                ("macro_vents", "macros", "REAR VENTS & BELT COURSE", (100, 90, 80)),
+                ("macro_hvac", "macros", "ROOFTOP HVAC SHROUD & HUB", (90, 100, 110)),
+                ("macro_parapet", "macros", "STEPPED PARAPET & COPING", (110, 105, 95)),
+                ("macro_plinth", "macros", "PLINTH & PILASTER BASE", (95, 95, 95)),
+            ):
+                p = _make_sample_png(d / f"arch_{key}.png", col, lbl)
+                arch_audit_tiles.append(
+                    {
+                        "key": key,
+                        "section": section,
+                        "label": lbl,
+                        "path": str(p),
+                        "projection": "ORTHO" if section == "elevations" else "PERSP",
+                    }
+                )
+
+            manifest = {
+                "asset_name": "AutoBayMiami",
+                "tiles": tiles,
+                "arch_audit_tiles": arch_audit_tiles,
+            }
+            qa = {
+                "pass": True,
+                "asset_name": "AutoBayMiami",
+                "profile": "game",
+                "detail_tier": "standard",
+                "renderer": "Cycles OPTIX",
+                "total_tris": 145000,
+                "object_count": 48,
+                "size_m": [24.5, 16.0, 7.2],
+                "ground_z": 0.0,
+                "errors": [],
+                "warnings": [],
+            }
+            man_p = d / "render_manifest.json"
+            qa_p = d / "qa_report.json"
+            man_p.write_text(json.dumps(manifest), encoding="utf-8")
+            qa_p.write_text(json.dumps(qa), encoding="utf-8")
+
+            out_mat = d / "contact_sheet_material.png"
+            out_diag = d / "contact_sheet_diagnostic.png"
+            expected_arch = d / "contact_sheet_arch_audit.png"
+
+            rc = subprocess.call(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "engine" / "cad" / "compose_sheet.py"),
+                    "--manifest", str(man_p),
+                    "--qa-json", str(qa_p),
+                    "--out-material", str(out_mat),
+                    "--out-diagnostic", str(out_diag),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(expected_arch.is_file())
+            with Image.open(expected_arch) as im:
+                self.assertGreaterEqual(im.width, 3360)
+                self.assertGreater(im.height, 2000)
+
+            qa_after = json.loads(qa_p.read_text(encoding="utf-8"))
+            self.assertEqual(Path(qa_after["arch_audit_sheet"]).resolve(), expected_arch.resolve())
+
+            # Explicit --out-arch-audit override also updates qa_report.json
+            custom_arch = d / "custom_arch_audit.png"
+            rc2 = subprocess.call(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "engine" / "cad" / "compose_sheet.py"),
+                    "--manifest", str(man_p),
+                    "--qa-json", str(qa_p),
+                    "--out-material", str(out_mat),
+                    "--out-diagnostic", str(out_diag),
+                    "--out-arch-audit", str(custom_arch),
+                ]
+            )
+            self.assertEqual(rc2, 0)
+            self.assertTrue(custom_arch.is_file())
+            qa_after2 = json.loads(qa_p.read_text(encoding="utf-8"))
+            self.assertEqual(Path(qa_after2["arch_audit_sheet"]).resolve(), custom_arch.resolve())
+
+    def test_cad_bridge_mesh_hygiene_and_assembly_clearances(self) -> None:
+        import importlib.util
+        import numpy as np
+
+        cb_path = REPO_ROOT / "engine" / "cad" / "cad_bridge.py"
+        spec = importlib.util.spec_from_file_location("_test_cad_bridge", str(cb_path))
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        cad_bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cad_bridge)
+
+        self.assertAlmostEqual(cad_bridge.MIN_STACKED_PART_CLEARANCE_M, 0.002, places=6)
+
+        class _SimpleMesh:
+            def __init__(self, verts: np.ndarray, faces: np.ndarray) -> None:
+                self.vertices = np.asarray(verts, dtype=np.float64)
+                self.faces = np.asarray(faces, dtype=np.int64)
+                self.bounds = np.array([self.vertices.min(axis=0), self.vertices.max(axis=0)], dtype=np.float64)
+
+        def _make_plate(z0: float, z1: float, xy: float = 0.05) -> _SimpleMesh:
+            verts = np.array(
+                [
+                    [-xy, -xy, z0], [xy, -xy, z0], [xy, xy, z0], [-xy, xy, z0],
+                    [-xy, -xy, z1], [xy, -xy, z1], [xy, xy, z1], [-xy, xy, z1],
+                ],
+                dtype=np.float64,
+            )
+            faces = np.array(
+                [
+                    [0, 2, 1], [0, 3, 2],
+                    [4, 5, 6], [4, 6, 7],
+                    [0, 1, 5], [0, 5, 4],
+                    [1, 2, 6], [1, 6, 5],
+                    [2, 3, 7], [2, 7, 6],
+                    [3, 0, 4], [3, 4, 7],
+                ],
+                dtype=np.int64,
+            )
+            return _SimpleMesh(verts, faces)
+
+        # 1. Clean mesh passes check_mesh_hygiene with zero warnings
+        clean_plate = _make_plate(0.0, 0.01)
+        hyg_clean = cad_bridge.check_mesh_hygiene(clean_plate, part_name="CleanHub")
+        self.assertEqual(hyg_clean["degenerate_tris"], 0)
+        self.assertEqual(hyg_clean["coplanar_overlap_pairs"], 0)
+        self.assertEqual(hyg_clean["warnings"], [])
+
+        # 2. Mesh with zero-area degenerate tri + coplanar overlapping faces is flagged
+        bad_verts = np.vstack([clean_plate.vertices, [[0.0, 0.0, 0.01]]])
+        bad_faces = np.vstack(
+            [
+                clean_plate.faces,
+                [[4, 5, 6], [4, 6, 7]],  # duplicate coplanar top face (z-fighting!)
+                [[8, 8, 5]],             # degenerate zero-area triangle
+            ]
+        )
+        hyg_bad = cad_bridge.check_mesh_hygiene(_SimpleMesh(bad_verts, bad_faces), part_name="BadRotor")
+        self.assertGreaterEqual(hyg_bad["degenerate_tris"], 1)
+        self.assertGreaterEqual(hyg_bad["coplanar_overlap_pairs"], 1)
+        self.assertTrue(len(hyg_bad["warnings"]) >= 2)
+
+        # 3. Stacked multi-material CAD sub-parts with 0.5 mm gap (< 2 mm) MUST fail check_assembly_clearances
+        rotor = _make_plate(0.000, 0.010, xy=0.015)
+        hub_too_close = _make_plate(0.0105, 0.0205, xy=0.015)  # 0.5 mm gap!
+        clr_bad = cad_bridge.check_assembly_clearances({"Rotor": rotor, "Hub": hub_too_close})
+        self.assertEqual(len(clr_bad["violations"]), 1)
+        self.assertLess(clr_bad["violations"][0]["measured_clearance_m"], 0.002)
+        self.assertTrue(len(clr_bad["warnings"]) == 1)
+
+        # 4. Stacked CAD sub-parts with 3.0 mm gap (>= 2 mm) MUST pass cleanly
+        hub_clear = _make_plate(0.013, 0.023, xy=0.015)  # 3.0 mm gap!
+        clr_ok = cad_bridge.check_assembly_clearances({"Rotor": rotor, "Hub": hub_clear})
+        self.assertEqual(clr_ok["violations"], [])
+        self.assertEqual(clr_ok["warnings"], [])
+
+    def test_universal_rules_skills_and_docs_codify_arch_audit_and_new_apis(self) -> None:
+        arch_audit_docs = [
+            REPO_ROOT / "AGENTS.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "rules" / "AGENTS.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-3d-workflow" / "SKILL.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-architecture-environments" / "SKILL.md",
+            REPO_ROOT / "docs" / "AI_AGENT_PLAYBOOK.md",
+            REPO_ROOT / "README.md",
+        ]
+        for doc_path in arch_audit_docs:
+            txt = doc_path.read_text(encoding="utf-8")
+            for needle in (
+                "contact_sheet_arch_audit.png",
+                "arch_audit_sheet",
+                "BACK",
+                "-Y",
+                "[REAR]",
+                "add_rooftop_hvac_unit",
+                "add_plinth",
+                "build_parapet_coping",
+                "audit_sectional_doors",
+                "audit_door_openings",
+                "audit_trim_and_opening_clearances",
+                "audit_cad_sharp_creases",
+                "_run_fast_zfighting_check",
+            ):
+                self.assertIn(needle, txt, msg=f"Missing {needle!r} in {doc_path.relative_to(REPO_ROOT)}")
+
+        cad_skill = (REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-cad-brep" / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        for needle in (
+            "apply_cad_shading_hygiene",
+            "import_cad_glb",
+            "MIN_STACKED_PART_CLEARANCE_M",
+            "check_assembly_clearances",
+            "check_mesh_hygiene",
+            "audit_cad_sharp_creases",
+        ):
+            self.assertIn(needle, cad_skill)
+
+        bake_skill = (REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-pbr-bake-lods" / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("ARMATURE", bake_skill)
+        self.assertIn("vertex groups", bake_skill)
+        self.assertIn("_Frame", bake_skill)
+        self.assertIn("_Glass", bake_skill)
+
+
 if __name__ == "__main__":
     import urllib.parse
 

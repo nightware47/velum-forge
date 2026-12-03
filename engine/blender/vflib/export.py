@@ -16,7 +16,7 @@ import json
 import os
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 from . import core, gameready, palette
 
@@ -141,6 +141,9 @@ def export_animated_glb(
     """Export selected meshes & armatures to 1:1m glTF 2.0 (`.glb`) preserving Blender 5.x Slotted NLA clips."""
     core.ensure_object_mode()
     os.makedirs(os.path.dirname(os.path.abspath(out_glb)), exist_ok=True)
+    sc = bpy.context.scene
+    saved_frame = sc.frame_current
+    saved_subframe = sc.frame_subframe
     objs = [o for o in objects if o is not None]
     for o in bpy.context.view_layer.objects:
         o.select_set(False)
@@ -169,6 +172,8 @@ def export_animated_glb(
     finally:
         for o in objs:
             o.select_set(False)
+        sc.frame_set(saved_frame, subframe=saved_subframe)
+        bpy.context.view_layer.update()
     return str(out_glb)
 
 
@@ -223,9 +228,14 @@ def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary
                 ob.name = spec["name"]
                 ob.data.name = spec["name"]
                 ob.parent = exp_arm
-                ob.location = src_ob.location.copy()
-                ob.rotation_euler = src_ob.rotation_euler.copy()
-                ob.scale = src_ob.scale.copy()
+                ob.matrix_parent_inverse = Matrix.Identity(4)
+                ob.location = (0.0, 0.0, 0.0)
+                ob.rotation_euler = (0.0, 0.0, 0.0)
+                ob.scale = (1.0, 1.0, 1.0)
+                ob.lock_location = (True, True, True)
+                ob.lock_rotation = (True, True, True)
+                ob.lock_rotation_w = True
+                ob.lock_scale = (True, True, True)
                 for m in ob.modifiers:
                     if m.type == "ARMATURE":
                         m.object = exp_arm
