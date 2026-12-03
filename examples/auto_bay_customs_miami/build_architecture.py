@@ -305,13 +305,44 @@ def build_main_shell(
             blade_pitch_deg=32.0,
             flange_overlap=0.024,
             frame_t=0.042,
-            mats=[m["metal_black"], m["metal_steel"]],
+            mats={"frame": m["metal_black"], "blades": m["metal_steel"], "baffle": m["metal_black"]},
             wall_builder=ws,
             register_exclusion=True,
             asset_set="hero",
         )
         sc.tag_asset(ob_vent, part=ob_vent.name, asset_set="hero", detail_class="secondary_prop")
         objs.append(ob_vent)
+
+    # ------------------------------------------------------------------
+    # 1C-bis. Universal Monolithic Pure-Quad Bay Portal Frames (`vflib.arch.add_portal_frame`)
+    #         Built BEFORE `add_plinth` so `opening.meta["casing_overlap"]` tucks `AutoBay_Base_Plinth`
+    #         8 mm cleanly BEHIND every bay portal casing (`0` plinth clash, `0` stacked corner notch!)
+    # ------------------------------------------------------------------
+    for idx_b, bname in enumerate(sc.BAY_NAMES, start=1):
+        ob_bp = arch.add_portal_frame(
+            col_arch,
+            bay_openings[bname],
+            f"AutoBay_BayPortal_{idx_b:02d}",
+            jamb_w=0.045,
+            head_h=0.042,
+            wall_embed=0.024,
+            sill_embed=0.008,
+            emit_casing=True,
+            casing_overlap=0.052,
+            casing_head_overlap=0.088,
+            casing_proj=0.064,
+            interior_wall_inset=0.014,
+            emit_interior_casing=False,
+            emit_threshold=True,
+            threshold_h=0.004,
+            threshold_embed=0.014,
+            threshold_inset=0.032,
+            mats={"frame": m["metal_black"], "threshold": m["metal_steel"]},
+            detail_tier=tier.name,
+            asset_set="hero",
+        )
+        sc.tag_asset(ob_bp, part=ob_bp.name, asset_set="hero", detail_class="secondary_prop")
+        objs.append(ob_bp)
 
     # ------------------------------------------------------------------
     # 1D. Universal Flush-Grounded Base Plinth (`vflib.arch.add_plinth`)
@@ -497,7 +528,7 @@ def build_main_shell(
         )
 
     # Continuous swept stone window sill ledge wrapping East -> SE Curved Corner -> Front showroom glass!
-    # Extended cleanly past vertical curtain-wall jamb casings (`-5.62` .. `6.18`), stepped cleanly below sill -> 0 ZF!
+    # Top at `z_g0 + 0.004` seats vertical jamb casings (`Z >= z_g0`) cleanly into stone sill -> 0 gap, 0 ZF!
     fp_sill = arch.Footprint2D.from_corners(
         [(x1, -5.62, 0.0), (x1, y1, sc.CORNER_RAD), (6.18, y1, 0.0)],
         closed=False,
@@ -506,7 +537,7 @@ def build_main_shell(
     arch.sweep_profile_along_path(
         bm_tr,
         fp_sill,
-        [(-wt - 0.028, 0.0), (0.044, 0.0), (0.048, 0.008), (0.048, 0.040), (0.040, 0.046), (-wt - 0.028, 0.046)],
+        [(-wt - 0.028, 0.0), (0.044, 0.0), (0.048, 0.008), (0.048, 0.048), (0.040, 0.054), (-wt - 0.028, 0.054)],
         closed_path=False,
         up_lock="+Z",
         mat_idx=5,
@@ -603,15 +634,8 @@ def build_main_shell(
         if rx < 1.56:
             qf.add_box_bounds(bm_tr, rx - 0.032, rx + 0.032, y1 + 0.044, y1 + 0.090, sc.z_abs(4.80), sc.z_abs(6.28), mat_idx=3)
 
-    # Full-Depth Anodized Steel Bay Portal Rabbet Frames + Steel Floor Threshold Plates
-    # Stopped strictly inside masonry depth (`y1 - wt + 0.014`) -> 24 mm clear of interior `BayDoor_*_Frame` (0 B2B)!
-    for bx in sc.BAY_CENTERS:
-        bx0 = bx - sc.BAY_WIDTH * 0.5
-        bx1 = bx + sc.BAY_WIDTH * 0.5
-        qf.add_box_bounds(bm_tr, bx0 - 0.055, bx0 + 0.045, y1 - wt + 0.014, y1 + 0.036, sc.Z_FLOOR_SHOP + 0.008, sc.Z_BAY_TOP - 0.036, mat_idx=3, bevel=0.005)
-        qf.add_box_bounds(bm_tr, bx1 - 0.045, bx1 + 0.055, y1 - wt + 0.014, y1 + 0.036, sc.Z_FLOOR_SHOP + 0.008, sc.Z_BAY_TOP - 0.036, mat_idx=3, bevel=0.005)
-        qf.add_box_bounds(bm_tr, bx0 - 0.062, bx1 + 0.062, y1 - wt + 0.010, y1 + 0.044, sc.Z_BAY_TOP - 0.042, sc.Z_BAY_TOP + 0.095, mat_idx=3, bevel=0.005)
-        qf.add_box_bounds(bm_tr, bx0 + 0.032, bx1 - 0.032, y1 - wt + 0.016, y1 - 0.012, sc.Z_FLOOR_SHOP - 0.014, sc.Z_FLOOR_SHOP + 0.004, mat_idx=4)
+    # Note: Monolithic pure-quad Bay Portal Frames (`AutoBay_BayPortal_01..03`) are built via
+    # `vflib.arch.add_portal_frame` in Section 1C-bis above!
 
     # Stepped Miami Art Deco Central Marquee Tower (X = 1.70 .. 5.45, Z up to Z_PARAPET_TOWER)
     qf.add_box_bounds(bm_tr, tx0, tx1, y1 - wt - 0.055, y1 + 0.245, sc.Z_CANOPY_WALL - 0.012, sc.z_abs(7.52), mat_idx=0, bevel=0.012)
@@ -817,22 +841,53 @@ def build_main_shell(
     objs.append(ob_can)
 
     # ------------------------------------------------------------------
-    # 6. Rooftop Skylight Monitors & Exhaust Stacks (DECOUPLED from CAD HVAC Units -> 0 intra-mesh mixing!)
+    # 6. Linked Monolithic Skylight Monitors (`vflib.arch.add_skylight_bmesh`)
+    #    + Rooftop HVAC Curbs, Plenum Ducts & Exhaust Stacks (DECOUPLED from CAD HVAC!)
     # ------------------------------------------------------------------
+    z_rf = sc.Z_ROOF_DECK
+    bm_sky = bmesh.new()
+    sky_mats = [m["metal_black"], m["glass_clear"]]
+    arch.add_skylight_bmesh(
+        bm_sky,
+        location=(0.0, 0.0, 0.0),
+        width=2.70,
+        depth=4.00,
+        curb_h=0.34,
+        cap_h=0.10,
+        roof_embed=0.04,
+        wall_t=0.08,
+        cap_overhang=0.050,
+        mullion_cols=0,
+        mullion_rows=3,
+        mullion_w=0.060,
+        glass_t=0.022,
+        glass_embed=0.018,
+        mat_frame=0,
+        mat_glass=1,
+    )
+    sky_mesh = sc.clean_finalize_mesh(
+        bm_sky, "Mesh_AutoBay_Skylight", mats=sky_mats, smooth=True, sharp_angle=35.0, triangulate=False
+    )
+    for idx_s, bx in enumerate(sc.BAY_CENTERS, start=1):
+        ob_sky = qf.spawn_instance(
+            f"AutoBay_Skylight_{idx_s:02d}",
+            sky_mesh,
+            col_arch,
+            loc=(bx, -3.80, z_rf),
+            asset_set="hero",
+            instanced=True,
+        )
+        ob_sky["vf_arch_role"] = "skylight"
+        ob_sky["vf_monolithic_frame"] = True
+        ob_sky["vf_window_role"] = "skylight"
+        sc.tag_asset(ob_sky, part=ob_sky.name, asset_set="hero", detail_class="arch_shell", instanced=True)
+        objs.append(ob_sky)
+
     bm_r = bmesh.new()
     roof_mats = [
         m["metal_steel"],    # 0 galvanized ducts & exhaust stacks
-        m["metal_black"],    # 1 skylight frames & curbs
-        m["glass_clear"],    # 2 skylight glazing
+        m["metal_black"],    # 1 HVAC & exhaust curbs
     ]
-    z_rf = sc.Z_ROOF_DECK
-    for bx in sc.BAY_CENTERS:
-        qf.add_box_bounds(bm_r, bx - 1.35, bx + 1.35, -5.80, -1.80, z_rf - 0.04, z_rf + 0.34, mat_idx=1, bevel=0.010)
-        qf.add_box_bounds(bm_r, bx - 1.40, bx + 1.40, -5.85, -1.75, z_rf + 0.32, z_rf + 0.44, mat_idx=1, bevel=0.008)
-        qf.add_box_bounds(bm_r, bx - 1.28, bx + 1.28, -5.72, -1.88, z_rf + 0.415, z_rf + 0.448, mat_idx=2)
-        for smy in (-4.8, -3.8, -2.8):
-            qf.add_box_bounds(bm_r, bx - 1.36, bx + 1.36, smy - 0.03, smy + 0.03, z_rf + 0.435, z_rf + 0.475, mat_idx=1)
-
     # Curb pads under separate linked parametric HVAC units + galvanized main plenum ducts (ZERO HVAC clipping!)
     hvac_locs = ((-11.2, -8.2), (-6.8, -8.2))
     for hx, hy in hvac_locs:
@@ -856,9 +911,9 @@ def build_main_shell(
         qf.add_cylinder(bm_r, (sx, sy, z_rf + 1.96), (sx, sy, z_rf + 2.18), 0.36, 0.04, segs=24, mat_idx=0)
 
     ob_roof = sc.clean_finalize_part(
-        bm_r, "AutoBay_Rooftop_Skylights", col_arch, mats=roof_mats, smooth=True, sharp_angle=35.0, asset_set="hero"
+        bm_r, "AutoBay_Rooftop_Ducts", col_arch, mats=roof_mats, smooth=True, sharp_angle=35.0, triangulate=False, asset_set="hero"
     )
-    sc.tag_asset(ob_roof, part="AutoBay_Rooftop_Skylights", asset_set="hero", detail_class="secondary_prop")
+    sc.tag_asset(ob_roof, part="AutoBay_Rooftop_Ducts", asset_set="hero", detail_class="secondary_prop")
     objs.append(ob_roof)
 
     # Separate Linked Zero-Z-Fighting Parametric Rooftop HVAC Units (`vflib.arch.add_rooftop_hvac_bmesh`)

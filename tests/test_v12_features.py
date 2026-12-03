@@ -1478,6 +1478,152 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         self.assertIn("audit_site_ground_continuity", qa_src)
         self.assertIn("site-ground-audit", qa_src)
 
+    def test_wave4_portal_skylight_t_junction_baffle_and_integrity_gates(self) -> None:
+        import ast
+
+        # 1. arch.py defines & exports portal frame, skylight, and T-junction welding APIs
+        arch_path = REPO_ROOT / "engine" / "blender" / "vflib" / "arch.py"
+        arch_src = arch_path.read_text(encoding="utf-8")
+        arch_tree = ast.parse(arch_src, filename=str(arch_path))
+
+        top_funcs = {
+            node.name: node
+            for node in arch_tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        expected_arch_fns = (
+            "add_portal_frame",
+            "add_portal_frame_bmesh",
+            "add_skylight",
+            "add_skylight_bmesh",
+            "weld_t_junctions_bmesh",
+        )
+        for fn_name in expected_arch_fns:
+            self.assertIn(fn_name, top_funcs, msg=f"arch.py missing function {fn_name!r}")
+
+        all_exports: set[str] = set()
+        for node in arch_tree.body:
+            if isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id == "__all__" and isinstance(node.value, (ast.List, ast.Tuple)):
+                        for elt in node.value.elts:
+                            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                                all_exports.add(elt.value)
+        for fn_name in expected_arch_fns:
+            self.assertIn(fn_name, all_exports, msg=f"arch.py __all__ missing export {fn_name!r}")
+
+        # Verify portal frame exposes sill_embed, interior_wall_inset & casing_overlap
+        portal_fn = top_funcs["add_portal_frame_bmesh"]
+        portal_params = [a.arg for a in portal_fn.args.args] + [a.arg for a in portal_fn.args.kwonlyargs]
+        for param in ("sill_embed", "interior_wall_inset", "casing_overlap"):
+            self.assertIn(param, portal_params, msg=f"add_portal_frame_bmesh missing parameter {param!r}")
+        portal_src = ast.get_source_segment(arch_src, portal_fn) or ""
+        self.assertIn("_emit_cell_grid_bmesh", portal_src)
+        self.assertIn('opening.meta["casing_overlap"]', portal_src)
+
+        # Verify skylight builds via _emit_cell_grid_bmesh and embeds glass
+        sky_fn = top_funcs["add_skylight_bmesh"]
+        sky_src = ast.get_source_segment(arch_src, sky_fn) or ""
+        self.assertIn("_emit_cell_grid_bmesh", sky_src)
+        self.assertIn("glass_embed", sky_src)
+
+        # 2. add_wall_louver_vent 2-mat fallback assigns idx_baffle to 0 (mat_frame), NEVER idx_blades
+        vent_fn = top_funcs["add_wall_louver_vent"]
+        baffle_assigns: list[ast.expr] = []
+        for sub in ast.walk(vent_fn):
+            if isinstance(sub, ast.Assign):
+                if any(isinstance(t, ast.Name) and t.id == "idx_baffle" for t in sub.targets):
+                    baffle_assigns.append(sub.value)
+        self.assertTrue(baffle_assigns, msg="add_wall_louver_vent missing idx_baffle assignments")
+        has_zero_fallback = False
+        has_list_zero_fallback = False
+        for expr in baffle_assigns:
+            # Must NEVER assign idx_blades to idx_baffle
+            for inner in ast.walk(expr):
+                if isinstance(inner, ast.Name):
+                    self.assertNotEqual(
+                        inner.id,
+                        "idx_blades",
+                        msg="add_wall_louver_vent must never fall back idx_baffle to idx_blades",
+                    )
+            if isinstance(expr, ast.Constant) and expr.value == 0:
+                has_zero_fallback = True
+            if (
+                isinstance(expr, ast.IfExp)
+                and isinstance(expr.orelse, ast.Constant)
+                and expr.orelse.value == 0
+            ):
+                has_list_zero_fallback = True
+        self.assertTrue(has_zero_fallback, msg="add_wall_louver_vent missing dict fallback idx_baffle = 0")
+        self.assertTrue(has_list_zero_fallback, msg="add_wall_louver_vent missing list/tuple fallback ... else 0")
+
+        # 3. scaffold.py and generator.py pass margin=None on arch.add_plinth (no margin=0.028)
+        for rel in ("velum_forge/scaffold.py", "velum_forge/generator.py"):
+            src_txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("margin=0.028", src_txt, msg=f"{rel} must not hardcode margin=0.028 on add_plinth")
+            self.assertIn("arch.add_plinth(", src_txt, msg=f"{rel} missing arch.add_plinth call")
+            self.assertIn("margin=None", src_txt, msg=f"{rel} must pass margin=None for automatic casing tuck")
+        with tempfile.TemporaryDirectory() as td:
+            sc_b = Path(scaffold.scaffold_asset("building", "plinth_scaf", td)["build_script"]).read_text(encoding="utf-8")
+            gen_b = Path(
+                generator.generate_parametric_scripts(
+                    Path(td) / "plinth_gen",
+                    slug="plinth_gen",
+                    title="Plinth Gen",
+                    kind="building",
+                    prompt="Modern shop",
+                    length_m=14.0,
+                    references=[],
+                )["build_script"]
+            ).read_text(encoding="utf-8")
+            for lbl, bsrc in (("scaffold", sc_b), ("generator", gen_b)):
+                self.assertIn("margin=None", bsrc, msg=f"Generated {lbl} build script missing margin=None")
+                self.assertNotIn("margin=0.028", bsrc, msg=f"Generated {lbl} build script regressed to margin=0.028")
+
+        # 4. integrity.py checks portal_frame/skylight/non_manifold, sill support, and Pass 3 site tears
+        integ_path = REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py"
+        integ_src = integ_path.read_text(encoding="utf-8")
+        integ_tree = ast.parse(integ_src, filename=str(integ_path))
+        integ_funcs = {
+            node.name: node
+            for node in integ_tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+
+        frame_src = ast.get_source_segment(integ_src, integ_funcs["audit_frame_integrity"]) or ""
+        for needle in ("portal_frame", "skylight", "non-manifold", "len(e.link_faces) != 2"):
+            self.assertIn(needle, frame_src, msg=f"audit_frame_integrity missing {needle!r}")
+
+        win_src = ast.get_source_segment(integ_src, integ_funcs["audit_window_openings"]) or ""
+        for needle in ("sill_support_bvh", "sill_casing", "sill ledge"):
+            self.assertIn(needle, win_src, msg=f"audit_window_openings missing {needle!r}")
+
+        site_src = ast.get_source_segment(integ_src, integ_funcs["audit_site_ground_continuity"]) or ""
+        for needle in ("Pass 3", "pavement_nm_viols", "non-manifold site pavement tear"):
+            self.assertIn(needle, site_src, msg=f"audit_site_ground_continuity missing {needle!r}")
+
+        # 5. Documentation codifies Wave 4 monolithic portal/skylight/T-junction/non-manifold guarantees
+        wave4_docs = [
+            REPO_ROOT / "AGENTS.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "rules" / "AGENTS.md",
+            REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-architecture-environments" / "SKILL.md",
+            REPO_ROOT / "docs" / "AI_AGENT_PLAYBOOK.md",
+            REPO_ROOT / "docs" / "ARCHITECTURE.md",
+            REPO_ROOT / "README.md",
+        ]
+        for doc_path in wave4_docs:
+            dtxt = doc_path.read_text(encoding="utf-8")
+            for needle in (
+                "add_portal_frame",
+                "add_skylight",
+                "weld_t_junctions_bmesh",
+                "idx_baffle=0",
+                "portal_frame",
+                "non_manifold_edges",
+                "Pass 3",
+            ):
+                self.assertIn(needle, dtxt, msg=f"Missing Wave 4 doc contract {needle!r} in {doc_path.relative_to(REPO_ROOT)}")
+
 
 if __name__ == "__main__":
     import urllib.parse

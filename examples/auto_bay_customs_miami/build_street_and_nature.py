@@ -229,11 +229,12 @@ def build_road_and_sidewalks(col_street: bpy.types.Collection, m: dict) -> list[
     for k in range(n_arc + 1):
         a = (0.5 * math.pi) * (k / n_arc)
         corner_pts.append((ccx + r_sw * math.cos(a), ccy + r_sw * math.sin(a)))
+    corner_pts.append((ccx, 7.42))
     fp_sw_corner = arch.Footprint2D(corner_pts, closed=True, is_ccw=True)
     arch.add_site_pavement_slab(bm_sw, fp_sw_corner, sc.Z_SW, z_bot=z_sw_bot, mat_top=1, mat_bot=1, mat_side=1)
 
-    # Remove the 2 internal opposing vertical seam faces along (X=ccx, Y in [ccy, y_sw_front]) and
-    # (Y=ccy, X in [ccx, x_sw_east]) and merge shared vertices into ONE monolithic 2-manifold sidewalk slab!
+    # Remove the internal opposing vertical seam faces along (X=ccx, Y in [ccy, y_sw_front]) and
+    # (Y=ccy, X in [ccx, x_sw_east]) and weld T-junctions -> ONE monolithic 0-non-manifold sidewalk slab!
     bm_sw.normal_update()
     internal_seam_faces = []
     for f in bm_sw.faces:
@@ -247,6 +248,7 @@ def build_road_and_sidewalks(col_street: bpy.types.Collection, m: dict) -> list[
     if internal_seam_faces:
         bmesh.ops.delete(bm_sw, geom=internal_seam_faces, context="FACES")
     bmesh.ops.remove_doubles(bm_sw, verts=list(bm_sw.verts), dist=1e-4)
+    arch.weld_t_junctions_bmesh(bm_sw, tol=1e-4)
 
     for bx in sc.BAY_CENTERS:
         qf.add_box_bounds(bm_sw, bx - 1.98, bx - 1.88, 3.70, 7.20, sc.Z_SW - 0.003, sc.Z_SW + 0.0035, mat_idx=2)
@@ -255,7 +257,7 @@ def build_road_and_sidewalks(col_street: bpy.types.Collection, m: dict) -> list[
 
     ob_sw = sc.clean_finalize_part(
         bm_sw, "Street_SidewalksAndApron", col_street, mats=sw_mats, smooth=True, sharp_angle=35.0,
-        triangulate=False, asset_set="street",
+        triangulate=False, asset_set="street", weld_tol=0.0,
     )
     ob_sw["vf_arch_role"] = "site_ground"
     sc.tag_asset(ob_sw, part="Street_SidewalksAndApron", asset_set="street", detail_class="site_ground")

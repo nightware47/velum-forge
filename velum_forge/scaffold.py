@@ -257,7 +257,7 @@ def build_all(
     plinth_ob = arch.add_plinth(
         col_arch, ws, "Base_Plinth",
         ground_z=z_sw, height=0.32, projection=0.055, embed_wall=0.020,
-        embed_below=(0.010 if include_roads else 0.0), mat=m_plinth, margin=0.028, asset_set="facade",
+        embed_below=(0.010 if include_roads else 0.0), mat=m_plinth, margin=None, asset_set="facade",
     )
     coping_ob, _cop_info = arch.build_parapet_coping(
         col_arch, ws, "Parapet_Coping", mat=m_metal, asset_set="facade",
