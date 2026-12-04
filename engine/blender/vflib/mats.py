@@ -229,3 +229,80 @@ def assign(ob, mats):
             ob.data.materials.append(m)
     return ob
 
+
+def make_wall_aligned_coords(nt, tex_coord_node=None, *, source="Object"):
+    """Build world/object wall-aligned `(U = X + Y, V = Z, 0)` coordinates for 2D procedural shaders.
+
+    Prevents the classic Blender `ShaderNodeTexBrick` / `ShaderNodeTexChecker` vertical-wall bug where
+    raw XY `Object`/`Generated` coords produce vertical stripes on `±X` walls and flat solid smears
+    on `±Y` walls. Works seamlessly on North/South (`±Y`), East/West (`±X`), and L-corner walls!
+    """
+    tc = tex_coord_node if tex_coord_node is not None else nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(sock(tc, source, output=True), sock(sep, "Vector"))
+    add_xy = nt.nodes.new("ShaderNodeMath")
+    add_xy.operation = "ADD"
+    nt.links.new(sock(sep, "X", output=True), add_xy.inputs[0])
+    nt.links.new(sock(sep, "Y", output=True), add_xy.inputs[1])
+    comb = nt.nodes.new("ShaderNodeCombineXYZ")
+    nt.links.new(sock(add_xy, "Value", output=True), sock(comb, "X"))
+    nt.links.new(sock(sep, "Z", output=True), sock(comb, "Y"))
+    return sock(comb, "Vector", output=True)
+
+
+def wall_subway_tile(
+    name,
+    col_a="#F2EDE4",
+    col_b="#E7E0D4",
+    col_grout="#A8A094",
+    *,
+    scale=3.2,
+    brick_width=0.72,
+    row_height=0.24,
+    mortar_size=0.016,
+    mortar_smooth=0.18,
+    roughness=0.20,
+    coat=0.65,
+    bump_strength=0.14,
+):
+    """Universal horizontal staggered ceramic subway-tile / masonry wall PBR material.
+
+    Uses `make_wall_aligned_coords()` so horizontal brick courses wrap cleanly around every
+    `±X` and `±Y` wall without vertical striping or flat-wall smearing.
+    """
+    mat, b = _new_node_material(name)
+    nt = mat.node_tree
+    vec_out = make_wall_aligned_coords(nt, source="Object")
+
+    brick = nt.nodes.new("ShaderNodeTexBrick")
+    brick.offset = 0.5
+    set_in(brick, "Scale", scale)
+    set_in(brick, "Brick Width", brick_width)
+    set_in(brick, "Row Height", row_height)
+    set_in(brick, "Mortar Size", mortar_size)
+    set_in(brick, "Mortar Smooth", mortar_smooth)
+    set_in(brick, "Color1", linear(col_a) + (1.0,))
+    set_in(brick, "Color2", linear(col_b) + (1.0,))
+    set_in(brick, "Mortar", linear(col_grout) + (1.0,))
+    nt.links.new(vec_out, sock(brick, "Vector"))
+
+    nt.links.new(sock(brick, "Color", output=True), sock(b, "Base Color"))
+    set_in(b, "Roughness", roughness)
+    set_in(b, ("Coat Weight", "Clearcoat"), coat)
+    set_in(b, ("Coat Roughness", "Clearcoat Roughness"), 0.08)
+
+    bump = nt.nodes.new("ShaderNodeBump")
+    set_in(bump, "Strength", bump_strength)
+    set_in(bump, "Distance", 0.003)
+    nt.links.new(sock(brick, "Fac", output=True), sock(bump, "Height"))
+    nt.links.new(sock(bump, "Normal", output=True), sock(b, "Normal"))
+
+    srgb = parse_color(col_a)
+    mat["sc_srgb"] = list(srgb)
+    mat["sc_roughness"] = float(roughness)
+    mat["sc_metallic"] = 0.0
+    mat["sc_role"] = "solid"
+    mat["vf_wall_aligned_tile"] = True
+    return mat
+
+

@@ -22,10 +22,11 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFont
 
 DEFAULT_RUBRIC_WEIGHTS: dict[str, float] = {
-    "silhouette_proportions": 0.20,
-    "reference_fidelity": 0.25,
-    "detail_craft": 0.20,
-    "materials_lighting": 0.15,
+    "silhouette_proportions": 0.15,
+    "reference_fidelity": 0.15,
+    "prop_craft": 0.20,
+    "texture_fidelity": 0.20,
+    "detail_craft": 0.10,
     "geometric_qa": 0.10,
     "scene_continuity": 0.10,
 }
@@ -33,10 +34,30 @@ DEFAULT_RUBRIC_WEIGHTS: dict[str, float] = {
 RUBRIC_LABELS: dict[str, str] = {
     "silhouette_proportions": "Silhouette, Massing & Real-World Scale",
     "reference_fidelity": "Reference Fidelity (Matched Angles & Proportions)",
-    "detail_craft": "Secondary Detail Craft (Hardware, Trim, Foliage/Anatomy)",
-    "materials_lighting": "Materials, PBR Realism & Legible Signage",
-    "geometric_qa": "Geometric QA Gate (Normals, Contacts, UVs, Budgets)",
-    "scene_continuity": "Grounding, Seam Transitions & Edge Clearance",
+    "prop_craft": "3D Asset Props & Products (Sculpted Silhouettes — Zero Basic Shapes)",
+    "texture_fidelity": "Texture, Label & Bake Fidelity (Printed Packaging, Wall Tiles, Texel Density)",
+    "detail_craft": "Secondary Architectural Craft (Hardware, Trim, Doors, Lighting)",
+    "geometric_qa": "Geometric QA Gate (Normals, Contacts, UVs, Budgets, Audits)",
+    "scene_continuity": "Grounding, Seam Transitions & Interior Window Clearances",
+}
+
+RUBRIC_ALIASES: dict[str, str] = {
+    "silhouette": "silhouette_proportions",
+    "proportions": "silhouette_proportions",
+    "reference": "reference_fidelity",
+    "props": "prop_craft",
+    "prop_geometry": "prop_craft",
+    "products": "prop_craft",
+    "interior_props": "prop_craft",
+    "interior_realism": "prop_craft",
+    "materials": "texture_fidelity",
+    "materials_lighting": "texture_fidelity",
+    "textures": "texture_fidelity",
+    "texture_quality": "texture_fidelity",
+    "architecture": "detail_craft",
+    "detail_consistency": "detail_craft",
+    "qa": "geometric_qa",
+    "continuity": "scene_continuity",
 }
 
 DEFAULT_REVIEW_CONFIG: dict[str, Any] = {
@@ -444,7 +465,13 @@ def snapshot_iteration_renders(asset_dir: str | Path, iteration: int | None = No
 
     # Pick the best representative thumbnail for this iteration
     primary_thumb = None
-    for preferred in ("ref_comparison.png", "qa_contact_material.png", "variants_lineup.png", "baked_closeup.png"):
+    for preferred in (
+        "ref_comparison.png",
+        "interior_and_hero_sheet.png",
+        "baked_closeup.png",
+        "qa_contact_material.png",
+        "variants_lineup.png",
+    ):
         cand = snap_dir / preferred
         if cand.is_file():
             primary_thumb = str(cand.resolve())
@@ -655,8 +682,23 @@ def compose_iteration_progression_sheet(asset_dir: str | Path) -> str | None:
         draw.rounded_rectangle([px0, py0, px0 + pw, py0 + ph], radius=8, fill=pill_col)
         draw.text((px0 + 12, py0 + (ph - sh) // 2 - 1), score_txt, fill=_INK, font=f_pill)
 
-        # Image tile
+        # Image tile (with universal fallback discovery inside archived reviews/iter_XX/)
         img_path = it.get("primary_image") or ""
+        if not (img_path and os.path.isfile(img_path)):
+            cand_dir = ad / "reviews" / f"iter_{int(it.get('iteration', 0)):02d}"
+            if cand_dir.is_dir():
+                for pref in (
+                    "ref_comparison.png",
+                    "interior_and_hero_sheet.png",
+                    "qa_contact_material.png",
+                    "hero_front_34.png",
+                    "blender-render-check.png",
+                    "baked_closeup.png",
+                ):
+                    cand = cand_dir / pref
+                    if cand.is_file():
+                        img_path = str(cand.resolve())
+                        break
         if img_path and os.path.isfile(img_path):
             with Image.open(img_path) as im:
                 tile = _fit_image(im.convert("RGB"), tile_w - 4, tile_h)
@@ -688,11 +730,16 @@ def compose_iteration_progression_sheet(asset_dir: str | Path) -> str | None:
 
     out_path = ad / "reviews" / "iteration_progression.png"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out_path, format="PNG")
+    tmp_path = out_path.with_suffix(".tmp.png")
+    canvas.save(tmp_path, format="PNG")
+    os.replace(tmp_path, out_path)
     # Also mirror into renders/ so Showroom thumbnail strip shows it automatically
     renders_copy = ad / "renders" / "iteration_progression.png"
     if (ad / "renders").is_dir():
-        shutil.copy2(out_path, renders_copy)
+        try:
+            shutil.copy2(out_path, renders_copy)
+        except OSError:
+            pass
     return str(out_path.resolve())
 
 
@@ -721,25 +768,49 @@ def record_iteration_review(
     else:
         it_num = max(1, int(iteration))
 
-    snap = snapshot_iteration_renders(ad, iteration=it_num) if snapshot_renders else {
-        "iteration": it_num,
-        "snapshot_dir": str((ad / "reviews" / f"iter_{it_num:02d}").resolve()),
-        "images": [],
-        "primary_image": None,
-        "qa_report": None,
-    }
+    if snapshot_renders:
+        snap = snapshot_iteration_renders(ad, iteration=it_num)
+    else:
+        # Still discover already-archived renders & qa_report.json in reviews/iter_XX/ (from `vforge qa --snapshot-iteration`)
+        snap_dir = ad / "reviews" / f"iter_{it_num:02d}"
+        arch_imgs = (
+            [str(p.resolve()) for p in sorted(snap_dir.glob("*.png")) if p.name != "iteration_progression.png"]
+            if snap_dir.is_dir()
+            else []
+        )
+        prim = None
+        for pref in ("ref_comparison.png", "interior_and_hero_sheet.png", "baked_closeup.png", "qa_contact_material.png", "variants_lineup.png"):
+            cand = snap_dir / pref
+            if cand.is_file():
+                prim = str(cand.resolve())
+                break
+        if not prim and arch_imgs:
+            prim = arch_imgs[0]
+        arch_qa = snap_dir / "qa_report.json"
+        snap = {
+            "iteration": it_num,
+            "snapshot_dir": str(snap_dir.resolve()),
+            "images": arch_imgs,
+            "primary_image": prim,
+            "qa_report": str(arch_qa.resolve()) if arch_qa.is_file() else None,
+        }
 
     # Load QA report
     qa_file = Path(qa_report_path) if qa_report_path else (Path(snap["qa_report"]) if snap.get("qa_report") else find_latest_qa_report(ad))
     qa_data = _load_json(qa_file) if (qa_file and qa_file.is_file()) else None
     qa_snap = score_qa_report(qa_data, cfg)
 
-    # Normalize rubric scores & compute rating
+    # Normalize rubric scores (supporting canonical keys + friendly aliases) & compute rating
     clean_rubric: dict[str, float] = {}
     if isinstance(rubric_scores, dict) and rubric_scores:
-        for k in DEFAULT_RUBRIC_WEIGHTS:
-            if k in rubric_scores and rubric_scores[k] is not None:
-                clean_rubric[k] = round(max(0.0, min(10.0, float(rubric_scores[k]))), 1)
+        for raw_k, raw_v in rubric_scores.items():
+            if raw_v is None:
+                continue
+            rk = str(raw_k).strip().lower()
+            canon = rk if rk in DEFAULT_RUBRIC_WEIGHTS else RUBRIC_ALIASES.get(rk)
+            if canon:
+                val = round(max(0.0, min(10.0, float(raw_v))), 1)
+                clean_rubric[canon] = min(clean_rubric[canon], val) if canon in clean_rubric else val
     if qa_snap["available"] and "geometric_qa" not in clean_rubric:
         clean_rubric["geometric_qa"] = qa_snap["qa_score"]
 
@@ -756,9 +827,19 @@ def record_iteration_review(
     parsed_defects = [parse_defect_spec(d) for d in (defects or []) if d]
     clean_strengths = [str(s).strip() for s in (strengths or []) if str(s).strip()]
 
-    # Apply objective QA gate cap + unresolved-defect cap so broken or flawed builds never claim 10/10
+    # Apply objective QA gate cap + subscore parity cap + unresolved-defect cap so flawed builds NEVER claim 10/10
     final_rating = min(raw_rating, qa_snap["rating_cap"])
     cap_reason = qa_snap["cap_reason"] if final_rating < raw_rating else ""
+
+    low_subs = sorted(k for k, v in clean_rubric.items() if float(v) < 10.0)
+    if low_subs and final_rating >= 10.0:
+        final_rating = min(final_rating, 9.5)
+        s_msg = (
+            f"Capped at 9.5/10 because rubric subscore(s) {', '.join(low_subs)} are below 10.0 — "
+            "all 3D props, textures, and architecture must genuinely reach 10.0/10."
+        )
+        cap_reason = f"{cap_reason} {s_msg}".strip()
+
     if parsed_defects and final_rating >= 10.0:
         final_rating = 9.5
         d_msg = "Capped at 9.5/10 because unresolved defect(s) remain — fix all defects before approving 10.0/10."
@@ -931,10 +1012,11 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
         "(1) **continuous welded walls, parapets & mitered trim (`vflib.arch`)** (zero `±4 mm` box-stacking ledges, zero open parapet step-down cavities, zero curved-corner slab poke-throughs, zero checkerboard breeze blocks, zero pole/LED streetlight arm clips), "
         "(2) **real through-wall openings & usable doors (`vflib.doors`)** (zero backdoors pasted onto solid walls, separate hinge-pivot entry leaves with `3–4 mm` gap + overlapping T-astragal, animated multi-panel sectional bay doors that bend around the elbow and seal flush shut), "
         "(3) **patio/bistro chairs, couches/banquettes & balcony seating** (use `vflib.quadflow.add_parisian_bistro_chair`, `add_parisian_bistro_table`, `add_swivel_barstool`, `add_lounge_armchair`, `add_channel_tufted_banquette` — verify `hypot(leg_x, leg_y) == R_seat` with curved legs entering the seat hoop cleanly, ZERO floating seat-to-leg air gaps, ZERO flat chopped top stubs, ZERO blocky brick couches or stick-wire frames, and NEVER merged into wall/window meshes), "
-        "(4) **every light/lamp** (glowing bulb/lens/flame MUST be a separate mesh object tagged `sc_role=\"neon\"` for Roblox `Neon`, and canopies/downlights/sconces MUST mount flush with zero ceiling or wall clipping), and "
-        "(5) **3D stepped framed paintings & bar joints** (`add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic fine-art prints; 4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges).\n"
+        "(4) **every light/lamp** (glowing bulb/lens/flame MUST be a separate mesh object tagged `sc_role=\"neon\"` for Roblox `Neon`, and canopies/downlights/sconces MUST mount flush with zero ceiling or wall clipping), "
+        "(5) **3D stepped framed paintings & bar joints** (`add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic fine-art prints; 4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges), and "
+        "(6) **ALL 3D asset props, retail products & textured materials** (NEVER approve `10.0/10` if ANY merchandise/shelf/counter/bar/kitchen products are basic untextured cubes, flat cylinders, or smooth spheres — use `vflib.props` sculpted bottles/cans/cartons/jugs/pouches/produce/bakery with crisp printed label atlases; use `vflib.mats.make_wall_aligned_coords()` on vertical brick/subway-tile walls; isolate small high-detail tile backsplashes into dedicated `vf_asset_set`s so 2K baking stays razor-sharp; and verify ZERO interior hoods/cabinets/fixtures overlap architectural window apertures!).\n"
         if is_arch
-        else "- **Mandatory Close-Up Inspection:** Inspect macro close-ups of joints, thin walls, separate emissive bulb meshes (`sc_role=\"neon\"` on any lights), grounding (`Z=0.0000 m`), and seams before approving `10.0 / 10`.\n"
+        else "- **Mandatory Close-Up Inspection:** Inspect macro close-ups of EVERY 3D prop's sculpted silhouette & printed/PBR texture fidelity (zero basic untextured cubes/cylinders/spheres), joints, thin walls, separate emissive bulb meshes (`sc_role=\"neon\"` on any lights), grounding (`Z=0.0000 m`), and seams before approving `10.0 / 10`.\n"
     )
 
     if not iters:

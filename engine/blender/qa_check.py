@@ -743,6 +743,21 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in cad_crease_viols:
         flag("arch", f"cad-sharp-crease: {msg}")
 
+    shader_map_viols = vf_integrity.audit_shader_mappings(obs)
+    for msg in shader_map_viols:
+        flag("arch", f"shader-mapping-audit: {msg}")
+
+    win_obs_viols = vf_integrity.audit_interior_window_obstructions(obs)
+    for msg in win_obs_viols:
+        flag("arch", f"window-obstruction-audit: {msg}")
+
+    prop_qual_res = vf_integrity.audit_prop_and_texture_quality(obs)
+    prop_craft_viols = list(prop_qual_res.get("errors") or [])
+    for msg in prop_craft_viols:
+        flag("arch", f"prop-craft-audit: {msg}")
+    for msg in prop_qual_res.get("warnings") or []:
+        warnings.append(f"prop-craft-audit: {msg}")
+
     # Discover ALL sectional bay door armatures (even if their Frame/Glass lost its ARMATURE modifier!)
     obs_set = set(obs)
     obs_bay_ids = {vf_integrity._bay_door_id(o) for o in obs if o.type == "MESH"}
@@ -798,6 +813,9 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         "wall_continuity": wall_viols,
         "site_ground_continuity": site_ground_viols,
         "cad_sharp_creases": cad_crease_viols,
+        "shader_mappings": shader_map_viols,
+        "window_obstructions": win_obs_viols,
+        "prop_craft": prop_craft_viols,
     }
 
     # ---- ALWAYS run fast curved/planar Z-fighting check (prototype-dedup + AABB-filtered -> < 10s even at 1.2M tris!) ----

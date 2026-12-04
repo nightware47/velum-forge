@@ -6582,3 +6582,553 @@ def audit_detail_consistency(
         "class_counts": class_counts,
         "objects": per_obj,
     }
+
+
+def _mat_has_image_base_color(mat: bpy.types.Material | None) -> bool:
+    """Return True if `mat` drives Base Color with a loaded `ShaderNodeTexImage` or is tagged as a label material."""
+    if mat is None:
+        return False
+    if bool(mat.get("vf_product_label_mat")):
+        return True
+    nt = getattr(mat, "node_tree", None)
+    if nt is None:
+        return False
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is None:
+        return False
+    bc = bsdf.inputs.get("Base Color")
+    if bc is None or not bc.is_linked:
+        return False
+    visited = set()
+    stack = [lk.from_node for lk in bc.links]
+    while stack:
+        node = stack.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        if node.type == "TEX_IMAGE" and getattr(node, "image", None) is not None:
+            return True
+        for inp in node.inputs:
+            if inp.is_linked:
+                for lk in inp.links:
+                    stack.append(lk.from_node)
+    return False
+
+
+def audit_shader_mappings(objs) -> list[str]:
+    """Universal Hard-Surface Shader Mapping Audit (HARD QA ERROR).
+
+    Catches 2D procedural masonry/tile nodes (`ShaderNodeTexBrick`, `ShaderNodeTexChecker`)
+    fed raw XY `Object`/`Generated` coordinates on vertical wall faces (`±X` / `±Y`), which
+    causes vertical stripes on `±X` walls and flat solid smears on `±Y` walls.
+    Require `vflib.mats.make_wall_aligned_coords()` (`U=X+Y, V=Z`), rotated mapping, or UV coords!
+    """
+    violations: list[str] = []
+    seen_mats: set[tuple[int, str]] = set()
+    dg = bpy.context.evaluated_depsgraph_get()
+
+    def _trace_vector_alignment(vec_sock, depth: int = 8) -> tuple[bool, str]:
+        """Return `(is_wall_safe, source_desc)`. True if UV, Z-swapped CombineXYZ, or X/Y-rotated Mapping."""
+        if not vec_sock.is_linked:
+            return False, "unlinked Generated XY"
+        if depth <= 0:
+            return True, "complex"
+        lk = vec_sock.links[0]
+        node = lk.from_node
+        out_name = lk.from_socket.name
+        if node.type == "UVMAP":
+            return True, "UVMap"
+        if node.type == "TEX_COORD":
+            if out_name == "UV":
+                return True, "TexCoord.UV"
+            return False, f"TexCoord.{out_name}"
+        if node.type == "NEW_GEOMETRY":
+            return False, f"Geometry.{out_name}"
+        if node.type == "COMBXYZ":
+            # Wall-aligned if Y (or X) receives Z from a SeparateXYZ node!
+            for ch in ("X", "Y"):
+                ch_inp = node.inputs.get(ch)
+                if ch_inp and ch_inp.is_linked:
+                    src_n = ch_inp.links[0].from_node
+                    src_s = ch_inp.links[0].from_socket.name
+                    if src_n.type == "SEPXYZ" and src_s == "Z":
+                        return True, "WallAligned(Z)"
+                    # Also accept Math chain fed by SepXYZ.Z
+                    sub_stack = [src_n]
+                    sub_seen = set()
+                    while sub_stack:
+                        sn = sub_stack.pop()
+                        if sn in sub_seen:
+                            continue
+                        sub_seen.add(sn)
+                        for sinp in sn.inputs:
+                            if sinp.is_linked:
+                                flk = sinp.links[0]
+                                if flk.from_node.type == "SEPXYZ" and flk.from_socket.name == "Z":
+                                    return True, "WallAligned(Z)"
+                                sub_stack.append(flk.from_node)
+            return False, "CombineXYZ(no Z)"
+        if node.type == "MAPPING":
+            rot = node.inputs.get("Rotation")
+            if rot is not None and not rot.is_linked:
+                rx, ry, _rz = rot.default_value
+                if abs(float(rx)) >= math.radians(15.0) or abs(float(ry)) >= math.radians(15.0):
+                    return True, "RotatedMapping"
+            v_in = node.inputs.get("Vector")
+            if v_in is not None:
+                return _trace_vector_alignment(v_in, depth - 1)
+            return False, "Mapping(unlinked)"
+        # Any other vector transform: trace upstream Vector input if present
+        v_in = node.inputs.get("Vector")
+        if v_in is not None:
+            return _trace_vector_alignment(v_in, depth - 1)
+        return True, node.type
+
+    seen_data: set[int] = set()
+    for ob in objs:
+        if ob is None or ob.type != "MESH" or ob.data is None:
+            continue
+        me = ob.data
+        ptr = me.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        # Quick pre-check: does object even use any TexBrick or TexChecker material?
+        cand_slots: dict[int, bpy.types.Material] = {}
+        for si, slot in enumerate(ob.material_slots):
+            mat = slot.material
+            if mat is None or getattr(mat, "node_tree", None) is None:
+                continue
+            if any(n.type in ("TEX_BRICK", "TEX_CHECKER") for n in mat.node_tree.nodes):
+                cand_slots[si] = mat
+        if not cand_slots:
+            continue
+
+        # Measure vertical (±X / ±Y) vs total face area per candidate material in world space
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            vert_area_by_slot: dict[int, float] = {}
+            tot_area_by_slot: dict[int, float] = {}
+            for f in bm.faces:
+                if f.material_index not in cand_slots:
+                    continue
+                fa = float(f.calc_area())
+                tot_area_by_slot[f.material_index] = tot_area_by_slot.get(f.material_index, 0.0) + fa
+                fn = f.normal
+                if fn.length < 0.5:
+                    continue
+                if abs(fn.z) < 0.35 and (abs(fn.x) > 0.70 or abs(fn.y) > 0.70):
+                    vert_area_by_slot[f.material_index] = vert_area_by_slot.get(f.material_index, 0.0) + fa
+        finally:
+            bm.free()
+
+        for si, mat in cand_slots.items():
+            v_a = vert_area_by_slot.get(si, 0.0)
+            t_a = max(tot_area_by_slot.get(si, 0.0), 1e-6)
+            # Only flag vertical-wall materials (ignore horizontal floor/ceiling slabs whose thin perimeter edges happen to be vertical!)
+            if v_a < 0.50 or (v_a / t_a) < 0.35:
+                continue
+            key = (ptr, mat.name)
+            if key in seen_mats:
+                continue
+            seen_mats.add(key)
+            for node in mat.node_tree.nodes:
+                if node.type not in ("TEX_BRICK", "TEX_CHECKER"):
+                    continue
+                if not any(out.is_linked for out in node.outputs):
+                    continue
+                vec_inp = node.inputs.get("Vector")
+                if vec_inp is None:
+                    continue
+                is_safe, src_desc = _trace_vector_alignment(vec_inp)
+                if not is_safe:
+                    violations.append(
+                        f"{mat.name} on {ob.name}: {node.type} uses raw XY ({src_desc}) on vertical wall faces "
+                        f"({vert_area_by_slot[si]:.1f}m² — causes vertical stripes on ±X walls & flat smears on ±Y walls; "
+                        f"use vflib.mats.make_wall_aligned_coords() or UV coordinates!)"
+                    )
+    return violations
+
+
+def audit_interior_window_obstructions(objs) -> list[str]:
+    """Universal Interior Fixture vs. Architectural Window Clearance Audit (HARD QA ERROR).
+
+    Detects solid interior wall-mounted appliances, range hoods, cabinets, racks, or counters
+    that overlap the glazed interior daylight aperture of an architectural window or clerestory
+    within `0.38 m` of the interior window face (blocking `>= 12 cm` in both tangent & Z and
+    `>= 10%` of the window aperture area). Cleanly ignores intentional storefront window posters/neon!
+    """
+    violations: list[str] = []
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    if not meshes:
+        return []
+
+    def _obj_world_aabb(o: bpy.types.Object) -> tuple[Vector, Vector]:
+        pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        return (
+            Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts))),
+            Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts))),
+        )
+
+    # Locate architectural windows (excluding skylights, doors, coolers & glass furniture)
+    windows: list[dict] = []
+    wall_centers: list[Vector] = []
+    for ob in meshes:
+        if _is_wall_shell_candidate(ob):
+            lo, hi = _obj_world_aabb(ob)
+            wall_centers.append(0.5 * (lo + hi))
+        wrole = str(ob.get("vf_window_role") or "").strip().lower()
+        arole = _arch_role(ob)
+        low = ob.name.lower()
+        if wrole in ("window", "curtain_wall") or arole == "window":
+            if "skylight" in low or arole == "skylight" or "transom" in low:
+                continue
+            lo, hi = _obj_world_aabb(ob)
+            dims = hi - lo
+            if dims.z < 0.35 or max(dims.x, dims.y) < 0.45:
+                continue
+            # Identify thin wall normal axis (X if dx < dy else Y)
+            if dims.x < dims.y:
+                axis = "X"
+                u0, u1 = float(lo.y) + 0.06, float(hi.y) - 0.06
+                n_lo, n_hi = float(lo.x), float(hi.x)
+            else:
+                axis = "Y"
+                u0, u1 = float(lo.x) + 0.06, float(hi.x) - 0.06
+                n_lo, n_hi = float(lo.y), float(hi.y)
+            z0, z1 = float(lo.z) + 0.06, float(hi.z) - 0.06
+            if u1 <= u0 + 0.15 or z1 <= z0 + 0.15:
+                continue
+            windows.append(
+                {
+                    "ob": ob,
+                    "axis": axis,
+                    "u0": u0,
+                    "u1": u1,
+                    "z0": z0,
+                    "z1": z1,
+                    "n_lo": n_lo,
+                    "n_hi": n_hi,
+                    "center": 0.5 * (lo + hi),
+                }
+            )
+
+    if not windows:
+        return []
+
+    bldg_center = (
+        sum(wall_centers, Vector((0.0, 0.0, 0.0))) / len(wall_centers)
+        if wall_centers
+        else sum((w["center"] for w in windows), Vector((0.0, 0.0, 0.0))) / len(windows)
+    )
+
+    # Determine interior-facing half-space for each window
+    for w in windows:
+        if w["axis"] == "X":
+            w["in_sign"] = -1.0 if w["center"].x >= bldg_center.x else 1.0
+            w["in_face"] = w["n_lo"] if w["in_sign"] < 0 else w["n_hi"]
+        else:
+            w["in_sign"] = -1.0 if w["center"].y >= bldg_center.y else 1.0
+            w["in_face"] = w["n_lo"] if w["in_sign"] < 0 else w["n_hi"]
+
+    skip_kw = (
+        "shell", "wall", "plinth", "pilaster", "parapet", "coping", "canopy", "sign", "marquee",
+        "awning", "poster", "neon", "bulb", "light", "lamp", "window", "glaz", "curtain", "storefront",
+        "door", "transom", "skylight", "vent", "louver", "hvac", "roof", "site", "road", "sidewalk",
+        "palm", "tree", "hedge", "botanical", "blind", "shade", "interior_arch", "floor", "ceiling",
+        "trim", "conduit", "utilities",
+    )
+    fixture_objs: list[bpy.types.Object] = []
+    for ob in meshes:
+        if bool(ob.get("vf_window_decor")) or bool(ob.get("vf_is_bulb")):
+            continue
+        if _is_wall_shell_candidate(ob) or str(ob.get("vf_window_role") or ""):
+            continue
+        if str(ob.get("sc_role") or "").lower() in ("neon", "glass"):
+            continue
+        if str(ob.get("vf_asset_set") or "").lower() in ("signage", "lighting", "neon_bulbs", "hero", "bay_doors", "rooftop_hvac"):
+            continue
+        low = ob.name.lower()
+        if any(k in low for k in skip_kw):
+            continue
+        fixture_objs.append(ob)
+
+    for fob in fixture_objs:
+        flo, fhi = _obj_world_aabb(fob)
+        # Fast AABB pre-filter against each window
+        cand_wins = []
+        for w in windows:
+            if fhi.z < w["z0"] + 0.10 or flo.z > w["z1"] - 0.10:
+                continue
+            if w["axis"] == "X":
+                if fhi.y < w["u0"] + 0.10 or flo.y > w["u1"] - 0.10:
+                    continue
+                if w["in_sign"] < 0:
+                    if flo.x > w["in_face"] + 0.06 or fhi.x < w["in_face"] - 0.38:
+                        continue
+                else:
+                    if fhi.x < w["in_face"] - 0.06 or flo.x > w["in_face"] + 0.38:
+                        continue
+            else:
+                if fhi.x < w["u0"] + 0.10 or flo.x > w["u1"] - 0.10:
+                    continue
+                if w["in_sign"] < 0:
+                    if flo.y > w["in_face"] + 0.06 or fhi.y < w["in_face"] - 0.38:
+                        continue
+                else:
+                    if fhi.y < w["in_face"] - 0.06 or flo.y > w["in_face"] + 0.38:
+                        continue
+            cand_wins.append(w)
+
+        if not cand_wins:
+            continue
+
+        # Check individual solid islands of `fob` so unrelated islands (e.g. hanging ceiling rods) don't false-hit!
+        bm = _world_bmesh(fob, dg=dg, evaluated=True)
+        try:
+            _, isls = _connected_islands_data(bm)
+        finally:
+            bm.free()
+
+        for w in cand_wins:
+            win_u_span = w["u1"] - w["u0"]
+            win_z_span = w["z1"] - w["z0"]
+            win_area = max(1e-6, win_u_span * win_z_span)
+            for isl in isls:
+                ilo, ihi = isl["lo"], isl["hi"]
+                idims = isl["dims"]
+                # Skip thin rods/wires/slender hangers (< 5 cm in two axes)
+                if sorted((float(idims.x), float(idims.y), float(idims.z)))[1] < 0.055:
+                    continue
+                if w["axis"] == "X":
+                    # Must sit on the INTERIOR side within 0.38 m of the window plane
+                    if w["in_sign"] < 0:
+                        if float(ilo.x) > w["in_face"] + 0.04 or float(ihi.x) < w["in_face"] - 0.38:
+                            continue
+                    else:
+                        if float(ihi.x) < w["in_face"] - 0.04 or float(ilo.x) > w["in_face"] + 0.38:
+                            continue
+                    ov_u = min(float(ihi.y), w["u1"]) - max(float(ilo.y), w["u0"])
+                else:
+                    if w["in_sign"] < 0:
+                        if float(ilo.y) > w["in_face"] + 0.04 or float(ihi.y) < w["in_face"] - 0.38:
+                            continue
+                    else:
+                        if float(ihi.y) < w["in_face"] - 0.04 or float(ilo.y) > w["in_face"] + 0.38:
+                            continue
+                    ov_u = min(float(ihi.x), w["u1"]) - max(float(ilo.x), w["u0"])
+                ov_z = min(float(ihi.z), w["z1"]) - max(float(ilo.z), w["z0"])
+                if ov_u >= 0.14 and ov_z >= 0.14 and (ov_u * ov_z) / win_area >= 0.08:
+                    violations.append(
+                        f"{fob.name}: interior fixture overlaps glazed aperture of window {w['ob'].name} "
+                        f"by {ov_u:.2f}m x {ov_z:.2f}m ({100.0 * (ov_u * ov_z) / win_area:.0f}% of window area — "
+                        f"relocate window opening or shift fixture cleanly clear of glazing!)"
+                    )
+                    break
+
+    return violations
+
+
+def audit_prop_and_texture_quality(objs) -> dict[str, list[str]]:
+    """Universal 3D Prop Silhouette & Texture/Texel-Density Quality Audit.
+
+    Enforces two universal quality gates across ALL buildings & prop assets:
+    1. **Basic-Shape / Untextured Merchandise Detector (HARD QA ERROR):**
+       Audits retail, shelf, cooler, display, grocery, produce, bakery, bar, and merchandise
+       fixtures. Flags meshes whose compact product-sized islands (`0.045..0.44 m`) are built
+       from untextured basic primitives (blank plain boxes, constant-radius flat cylinders, or
+       smooth spheres with zero sculpted silhouette detail and zero printed `ShaderNodeTexImage`
+       packaging/label artwork).
+    2. **Architectural Tile / Pattern Baked Texel-Density Guard (QA WARNING):**
+       Flags large architectural/interior meshes (`>= 40 m²`) where a detailed procedural tile/brick
+       material covers `< 8%` of total mesh area (which causes subway tile/brick detail to blur out
+       when baked onto a shared 2K atlas; split into its own dedicated mesh & `vf_asset_set`!).
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    if not meshes:
+        return {"errors": errors, "warnings": warnings}
+
+    merch_kw = (
+        "gondola", "cooler", "merchandise", "product", "products", "grocery", "produce",
+        "bakery", "deli_display", "displaycase", "display_case", "pantry", "liquor",
+        "bar_bottles", "shelfstock", "shelf_stock", "retail_display", "store_display",
+        "snack_rack", "beverage_rack",
+    )
+    merch_excl = (
+        "cartcorral", "shoppingcart", "checkout", "palletrack", "pallet_rack", "hood",
+        "menu", "slicer", "scale", "bollard", "bumper", "backprep", "vending", "ice_merch",
+        "shell", "wall", "door", "window", "lighting", "hvac", "skylight",
+    )
+    packaged_kw = ("gondola", "cooler", "merchandise", "product", "grocery", "pantry", "shelfstock", "shelf_stock", "liquor", "bar_bottles")
+
+    seen_data: set[int] = set()
+    for ob in meshes:
+        me = ob.data
+        ptr = me.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        low = ob.name.lower()
+        aset = str(ob.get("vf_asset_set") or "").lower()
+        cls = _infer_detail_class(ob)
+
+        # ---- Check 2: Architectural / interior tile texel-density starvation warning ----
+        if cls in ("arch_shell", "secondary_prop"):
+            tile_slots = {}
+            for si, slot in enumerate(ob.material_slots):
+                mat = slot.material
+                if mat is None or getattr(mat, "node_tree", None) is None:
+                    continue
+                if bool(mat.get("vf_wall_aligned_tile")) or any(
+                    n.type == "TEX_BRICK" and "tile" in mat.name.lower() and "floor" not in mat.name.lower() and "ceil" not in mat.name.lower()
+                    for n in mat.node_tree.nodes
+                ):
+                    tile_slots[si] = mat
+            if tile_slots:
+                bm_a = _world_bmesh(ob, dg=dg, evaluated=True)
+                try:
+                    tot_area = sum(float(f.calc_area()) for f in bm_a.faces)
+                    if tot_area >= 40.0:
+                        for si, mat in tile_slots.items():
+                            m_area = sum(float(f.calc_area()) for f in bm_a.faces if f.material_index == si)
+                            if m_area >= 0.50:
+                                pct = 100.0 * m_area / tot_area
+                                if pct < 8.0:
+                                    warnings.append(
+                                        f"texel-density: {ob.name} material {mat.name} covers only {pct:.1f}% "
+                                        f"({m_area:.1f}m² of {tot_area:.1f}m²) — split detailed tile wall into its own "
+                                        f"dedicated mesh & vf_asset_set so 2K baking preserves crisp grout joints!"
+                                    )
+                finally:
+                    bm_a.free()
+
+        # ---- Check 1: Merchandise / Product Basic-Shape & Untextured Prop Detector ----
+        explicit_prod = bool(ob.get("vf_has_products"))
+        is_merch = explicit_prod or (
+            any(k in low or k in aset for k in merch_kw) and not any(ex in low for ex in merch_excl)
+        )
+        if not is_merch:
+            continue
+        is_packaged = explicit_prod or any(k in low or k in aset for k in packaged_kw)
+
+        slot_has_img = [_mat_has_image_base_color(s.material) for s in ob.material_slots]
+        slot_is_glass = [
+            (s.material is not None and ("glass" in s.material.name.lower() or str(s.material.get("sc_role") or "").lower() == "glass"))
+            for s in ob.material_slots
+        ]
+
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            _, isls = _connected_islands_data(bm)
+            prod_count = 0
+            textured_count = 0
+            basic_untextured = 0
+            basic_shapes = 0
+
+            for isl in isls:
+                dims = isl["dims"]
+                max_d = max(float(dims.x), float(dims.y), float(dims.z))
+                min_d = min(float(dims.x), float(dims.y), float(dims.z))
+                if not (0.045 <= max_d <= 0.44 and min_d >= 0.022):
+                    continue
+                ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                iverts = [bm.verts[vi] for vi in isl["verts"] if 0 <= vi < len(bm.verts)]
+                if len(ifaces) < 4 or not iverts:
+                    continue
+                # Ignore glass panes
+                if all(0 <= f.material_index < len(slot_is_glass) and slot_is_glass[f.material_index] for f in ifaces):
+                    continue
+
+                prod_count += 1
+                has_img = any(0 <= f.material_index < len(slot_has_img) and slot_has_img[f.material_index] for f in ifaces)
+                if has_img:
+                    textured_count += 1
+
+                # Classify whether this island is a basic primitive shape (plain box, constant-radius cylinder, or smooth ellipsoid)
+                tot_f_area = sum(float(f.calc_area()) for f in ifaces)
+                if tot_f_area < 1e-7:
+                    continue
+
+                # (a) Basic plain cuboid/box: >= 82% area strictly axis-aligned & single-tier silhouette (<= 32 verts & <= 30 faces)
+                ortho_area = sum(
+                    float(f.calc_area()) for f in ifaces
+                    if f.normal.length > 0.5 and max(abs(f.normal.x), abs(f.normal.y), abs(f.normal.z)) > 0.96
+                )
+                is_basic_box = (ortho_area / tot_f_area >= 0.82) and (len(iverts) <= 32) and (len(ifaces) <= 30)
+
+                # (b) Basic constant-radius flat cylinder: vertical sides have uniform radial distance from centerline
+                is_basic_cyl = False
+                if not is_basic_box and float(dims.z) >= 0.05:
+                    lo_z, hi_z = float(isl["lo"].z), float(isl["hi"].z)
+                    cx_i, cy_i = 0.5 * (float(isl["lo"].x) + float(isl["hi"].x)), 0.5 * (float(isl["lo"].y) + float(isl["hi"].y))
+                    side_rads = []
+                    mid_verts = 0
+                    for v in iverts:
+                        fz = (float(v.co.z) - lo_z) / max(1e-6, hi_z - lo_z)
+                        rr = math.hypot(float(v.co.x) - cx_i, float(v.co.y) - cy_i)
+                        if rr > 0.004:
+                            side_rads.append((fz, rr))
+                        if 0.12 < fz < 0.88:
+                            mid_verts += 1
+                    # A plain cylinder has 0 intermediate silhouette rings between z=0 and z=1, OR constant radius across all rings
+                    if side_rads:
+                        r_max = max(r for _, r in side_rads)
+                        r_min = min(r for _, r in side_rads)
+                        if (mid_verts == 0 and (r_max - r_min) / max(r_max, 1e-6) < 0.05) or (
+                            len(iverts) <= 38 and (r_max - r_min) / max(r_max, 1e-6) < 0.04
+                        ):
+                            # Confirm it actually has top/bottom horizontal caps (flat cylinder)
+                            cap_area = sum(float(f.calc_area()) for f in ifaces if abs(f.normal.z) > 0.95)
+                            if cap_area / tot_f_area >= 0.12:
+                                is_basic_cyl = True
+
+                # (c) Basic smooth UV-sphere/ellipsoid on produce/food (every vertex satisfies (dx/rx)^2+(dy/ry)^2+(dz/rz)^2 ~= 1)
+                is_basic_sphere = False
+                if not is_basic_box and not is_basic_cyl and any(k in low for k in ("produce", "fruit", "deli", "bakery")):
+                    rx = max(0.01, 0.5 * float(dims.x))
+                    ry = max(0.01, 0.5 * float(dims.y))
+                    rz = max(0.01, 0.5 * float(dims.z))
+                    cen = 0.5 * (isl["lo"] + isl["hi"])
+                    errs_q = []
+                    for v in iverts:
+                        q = ((float(v.co.x) - cen.x) / rx) ** 2 + ((float(v.co.y) - cen.y) / ry) ** 2 + ((float(v.co.z) - cen.z) / rz) ** 2
+                        errs_q.append(abs(math.sqrt(max(q, 0.0)) - 1.0))
+                    if errs_q and (sum(errs_q) / len(errs_q)) < 0.025 and max(errs_q) < 0.06:
+                        is_basic_sphere = True
+
+                if is_basic_box or is_basic_cyl or is_basic_sphere:
+                    basic_shapes += 1
+                    if not has_img:
+                        basic_untextured += 1
+
+            if prod_count >= 6:
+                if basic_untextured >= 6 and (basic_untextured / prod_count) >= 0.30:
+                    errors.append(
+                        f"{ob.name}: {basic_untextured}/{prod_count} product/prop islands are untextured basic primitives "
+                        f"(plain boxes/flat cylinders/smooth spheres) — replace with sculpted vflib.props silhouettes "
+                        f"(bottles w/ necks & caps, beaded cans, gabled cartons, handled jugs, sculpted produce/bakery) "
+                        f"and printed label textures!"
+                    )
+                elif is_packaged and textured_count == 0:
+                    errors.append(
+                        f"{ob.name}: 0/{prod_count} retail merchandise items use printed label/packaging textures — "
+                        f"map products onto a crisp vflib.props label atlas (ShaderNodeTexImage) instead of blank flat plastic!"
+                    )
+                elif is_packaged and basic_shapes >= 6 and (basic_shapes / prod_count) >= 0.55:
+                    errors.append(
+                        f"{ob.name}: {basic_shapes}/{prod_count} merchandise items are plain basic boxes/flat cylinders "
+                        f"without sculpted packaging silhouettes (necks, caps, chime rims, gables, handles, or tucked seams)!"
+                    )
+        finally:
+            bm.free()
+
+    return {"errors": errors, "warnings": warnings}
+

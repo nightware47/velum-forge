@@ -1788,6 +1788,96 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
                 self.assertIn("detail.set_active_tier(DETAIL_TIER)", bsrc, msg=f"{lbl} must set active tier")
                 self.assertNotIn("segs=24", bsrc, msg=f"{lbl} must not hardcode segs=24")
 
+    def test_wave5_universal_prop_craft_shader_window_and_review_gates(self) -> None:
+        """Verify universal vflib.props sculpted/textured prop library, wall-aligned tile helpers,
+        universal QA detectors (prop-craft, shader-mapping, window-obstruction), and strict
+        10/10 review subscore parity + archived snapshot discovery."""
+        import ast
+
+        # 1. Pure-Python PIL atlas generator in vflib/props.py works outside Blender & emits 2048x2048 PNG
+        props_py = REPO_ROOT / "engine" / "blender" / "vflib" / "props.py"
+        spec_p = importlib.util.spec_from_file_location("_vf_props_wave5_test", str(props_py))
+        assert spec_p is not None and spec_p.loader is not None
+        vf_props = importlib.util.module_from_spec(spec_p)
+        spec_p.loader.exec_module(vf_props)
+        with tempfile.TemporaryDirectory() as td:
+            atlas_p = Path(td) / "atlas.png"
+            vf_props.generate_product_label_atlas(str(atlas_p), size=512)
+            self.assertTrue(atlas_p.is_file())
+            with Image.open(atlas_p) as im:
+                self.assertEqual(im.size, (512, 512))
+            u0, v0, u1, v1 = vf_props.label_uv_rect(0)
+            self.assertTrue(0.0 <= u0 < u1 <= 0.25 and 0.75 <= v0 < v1 <= 1.0)
+
+        # 2. Verify sculpted prop builders & wall-aligned tile helpers exist in AST
+        props_tree = ast.parse(props_py.read_text(encoding="utf-8"), filename=str(props_py))
+        props_fns = {n.name for n in props_tree.body if isinstance(n, ast.FunctionDef)}
+        for fn in (
+            "generate_product_label_atlas",
+            "make_product_label_material",
+            "add_sculpted_box_package",
+            "add_sculpted_beverage_bottle",
+            "add_sculpted_tin_can",
+            "add_sculpted_handled_jug",
+            "add_sculpted_gable_carton",
+            "add_sculpted_standup_pouch",
+            "add_sculpted_multipack_carrier",
+            "add_sculpted_fruit",
+            "add_sculpted_bakery_item",
+        ):
+            self.assertIn(fn, props_fns, msg=f"vflib/props.py missing {fn!r}")
+
+        mats_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "mats.py").read_text(encoding="utf-8")
+        self.assertIn("def make_wall_aligned_coords(", mats_src)
+        self.assertIn("def wall_subway_tile(", mats_src)
+
+        # 3. Verify universal QA audits wired into integrity.py and qa_check.py
+        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
+        for fn in ("audit_shader_mappings", "audit_interior_window_obstructions", "audit_prop_and_texture_quality"):
+            self.assertIn(f"def {fn}(", integ_src)
+            self.assertIn(f"vf_integrity.{fn}(", qa_src)
+
+        # 4. Strict 10/10 review gate caps score if ANY prop_craft / texture_fidelity subscore < 10.0,
+        #    AND discovers already-archived iter_XX snapshots even when snapshot_renders=False!
+        self.assertIn("prop_craft", review.DEFAULT_RUBRIC_WEIGHTS)
+        self.assertIn("texture_fidelity", review.DEFAULT_RUBRIC_WEIGHTS)
+        with tempfile.TemporaryDirectory() as td:
+            ad = Path(td) / "wave5_store"
+            iter1_dir = ad / "reviews" / "iter_01"
+            _make_sample_png(iter1_dir / "qa_contact_material.png", (44, 82, 74), "Iter 1 Archived")
+            (iter1_dir / "qa_report.json").write_text(
+                json.dumps({"pass": True, "total_tris": 42000, "errors": [], "warnings": []}),
+                encoding="utf-8",
+            )
+            # Claiming 10.0 while prop_craft=7.5 MUST be capped at 9.5 & stay ITERATE!
+            it1 = review.record_iteration_review(
+                ad,
+                honest_rating=10.0,
+                rubric_scores={"prop_craft": 7.5, "texture_fidelity": 8.0, "silhouette": 10.0},
+                summary="Good shell, but shelf products are still basic shapes.",
+                snapshot_renders=False,
+                iteration=1,
+            )
+            self.assertEqual(it1["honest_rating"], 9.5)
+            self.assertEqual(it1["verdict"], "ITERATE")
+            self.assertIn("prop_craft", it1["cap_reason"])
+            # Archived render in iter_01 must be discovered automatically even with snapshot_renders=False!
+            self.assertIsNotNone(it1["primary_image"])
+            self.assertTrue(Path(it1["primary_image"]).is_file())
+
+            # Once ALL rubric subscores including prop_craft & texture_fidelity reach 10.0 -> APPROVED!
+            it2 = review.record_iteration_review(
+                ad,
+                honest_rating=10.0,
+                rubric_scores={"prop_craft": 10.0, "texture_fidelity": 10.0, "silhouette": 10.0},
+                summary="All sculpted textured props and architecture verified 10/10.",
+                snapshot_renders=False,
+                iteration=2,
+            )
+            self.assertEqual(it2["honest_rating"], 10.0)
+            self.assertEqual(it2["verdict"], "APPROVED")
+
 
 if __name__ == "__main__":
     import urllib.parse
