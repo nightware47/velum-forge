@@ -471,6 +471,7 @@ def _compose_arch_audit_sheet(
         ("doors", "2. HINGED DOORS — EXTERIOR & INTERIOR CLOSE-UPS (INCLUDING EVERY REAR DOOR)", 3, 4.0 / 3.0),
         ("bay_doors", "3. SECTIONAL BAY DOOR ANIMATION STRIP (t=0.0 CLOSED  |  t=0.5 MID-BEND  |  t=1.0 OPEN)", 3, 4.0 / 3.0),
         ("macros", "4. ARCHITECTURAL DETAIL MACROS (VENTS & BELT / ROOFTOP HVAC / STEPPED PARAPET / PLINTH & PILASTER)", 3, 4.0 / 3.0),
+        ("prop_macros", "5. HERO PROP & PRODUCT CLOSE-UP MACROS [MANDATORY 10/10 VISUAL PROOF]", 3, 4.0 / 3.0),
     ]
 
     canvas_w = 3360
@@ -739,8 +740,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         if composed_arch:
             abs_arch = os.path.abspath(composed_arch)
-            if qa.get("arch_audit_sheet") != abs_arch:
+            prop_macros_n = sum(1 for t in arch_audit_tiles if str(t.get("section") or "") == "prop_macros")
+            if qa.get("arch_audit_sheet") != abs_arch or qa.get("prop_macro_count") != prop_macros_n:
                 qa["arch_audit_sheet"] = abs_arch
+                qa["prop_macro_count"] = prop_macros_n
                 try:
                     with open(args.qa_json, "w", encoding="utf-8") as fh:
                         json.dump(qa, fh, indent=2)

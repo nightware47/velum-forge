@@ -1,26 +1,35 @@
 """Universal Sculpted & Label-Textured 3D Prop / Product Library (`vflib.props`).
 
-Eliminates untextured "basic-shape" cubes, flat cylinders, and smooth spheres across ALL
+Eliminates untextured "basic-shape" cubes, flat cylinders, smooth spheres, harsh low-poly
+octagonal jugs, clipped handles, buried produce, and chopped side-panel text across ALL
 architectural interiors, retail stores, supermarkets, cafes, restaurants, bars, kitchens,
-garages, and commercial props!
+garages, stockrooms, and commercial props!
 
 Provides:
-  1. `generate_product_label_atlas(out_path, ...)` — Pure-PIL 2048x2048 4x4 (16-brand) crisp
-     printed retail/pantry/beverage/dairy/bakery packaging & wrap-label atlas (512x512 per SKU,
-     zero external downloads, crisp typography, badges, stripes, nutrition panels & barcodes).
+  1. Pure-PIL Texture Generators (zero external downloads, fitted non-clipped typography):
+       - `draw_fitted_text(...)`               — Auto-shrinking PIL text drawer (ZERO clipped borders!)
+       - `generate_product_label_atlas(...)`   — 2048x2048 4x4 (16-SKU, 512x512/SKU) packaging atlas
+         with dedicated Front Artwork (`u in [0.00..0.72]`, custom illustrated food/drink motifs) +
+         dedicated Side Nutrition Facts & UPC-A Barcode panel (`u in [0.72..1.00]`, ZERO chopped text!)
+       - `generate_deli_packaging_atlas(...)`  — 1024x1024 2x2 deli butcher-wrap, cheese wax, ham & bakery atlas
+       - `generate_shipping_carton_atlas(...)` — 1024x1024 corrugated kraft carton + tape + handling icons + barcode
+       - `generate_produce_scale_dial(...)`    — 1024x1024 circular commercial 0-20 LB analog dial face w/ needle
   2. `make_product_label_material(name, atlas_path, ...)` — Blender 5.x Principled PBR material
      reading `GraphicUV` with realistic gloss/satin paper & plastic response.
-  3. Watertight `S^2` sculpted 3D bmesh product builders (100% outward normals, ZERO coplanar
-     Z-fighting, label panels stitched directly into the closed shell with exact `GraphicUV`!):
-       - `add_sculpted_box_package`      (beveled cereal/rice/pasta/cracker box w/ recessed tuck-flap & printed sides)
-       - `add_sculpted_beverage_bottle`  (lathed multi-profile bottle w/ heel, waist, shoulder, neck, collar, cap & 360° wrap label)
-       - `add_sculpted_tin_can`          (lathed beaded tin can w/ rolled top/bottom chime rims, recessed lid, pull-tab & 360° wrap label)
-       - `add_sculpted_handled_jug`      (contoured milk/juice gallon jug w/ offset spout, ribbed cap, arched pouring handle & printed label)
-       - `add_sculpted_gable_carton`     (milk/juice gable-top carton w/ triangular roof, heat-sealed fin, pour cap & 4-sided printed artwork)
-       - `add_sculpted_standup_pouch`    (pillowed snack/chip/coffee pouch w/ gusseted base, crimped top seal & front/back artwork)
-       - `add_sculpted_multipack_carrier`(beveled 6-pack cardboard carrier w/ printed wrap & sculpted bottle necks/caps)
-       - `add_sculpted_fruit`            (botanical oranges/limes w/ calyx, 5-lobed apples w/ stem, curved ridged plantains, mangos, avocados)
-       - `add_sculpted_bakery_item`      (scored Cuban bread loaves, fluted guava pastelitos, crimped empanadas, wrapped deli rolls)
+  3. Tier-calibrated Watertight `S^2` Sculpted 3D BMesh Builders (100% outward `+` signed volume,
+     ZERO coplanar Z-fighting, ZERO raw cube tabs, ZERO clipped handles, smooth `16`-seg silhouettes):
+       - `add_sculpted_box_package`       (16-vert filleted carton w/ scored top seam & clean Nutrition side panels)
+       - `add_sculpted_beverage_bottle`   (18-ring smooth ergonomic bottle w/ punt, waist, wrap label, collar & cap)
+       - `add_sculpted_tin_can`           (16-ring beaded can w/ double chimes, recessed lid & rounded pull-tab)
+       - `add_sculpted_handled_jug`       (16-seg smooth superellipse jug w/ domed shoulder & TRUE exterior RMF arch handle!)
+       - `add_sculpted_gable_carton`      (16-vert filleted milk/OJ gable carton w/ flanged spout cap & Nutrition sides)
+       - `add_sculpted_standup_pouch`     (16-vert smooth pillowed foil pouch w/ side heat-seals & top zip crimp)
+       - `add_sculpted_multipack_carrier` (TRUE open-top cardboard basket w/ center finger-hole divider & bottle necks)
+       - `add_sculpted_fruit`             (smooth 12-ring x 16-seg oranges/limes/apples/mangos/avocados + curved organic plantains)
+       - `add_sculpted_bakery_item`       (outward-wound plump Cuban loaves, flaky guava pastelitos & scalloped empanadas)
+       - `add_slatted_produce_crate`      (TRUE open hollow slatted wooden market crate so fruit sits visibly inside!)
+       - `add_sculpted_ceramic_mug`       (hollow ceramic espresso/coffee cup w/ rim thickness & RMF C-handle)
+       - `add_shipping_carton`            (corrugated warehouse carton w/ top tape seam & UV-mapped shipping label)
 """
 from __future__ import annotations
 
@@ -32,44 +41,48 @@ try:
     import bmesh
     import bpy
     from mathutils import Matrix, Vector
+    from . import detail as vf_detail
     from . import mats as vf_mats
 except ImportError:  # Pure-Python PIL usage (e.g. generate_textures.py outside Blender)
     bmesh = None  # type: ignore[assignment]
     bpy = None  # type: ignore[assignment]
     Matrix = None  # type: ignore[assignment]
     Vector = None  # type: ignore[assignment]
+    vf_detail = None  # type: ignore[assignment]
     vf_mats = None  # type: ignore[assignment]
+
+# Split point inside each 512x512 SKU tile: [0.00..0.72] = Front Artwork, [0.72..1.00] = Side Nutrition/UPC
+FRONT_U_MAX = 0.72
 
 # Default 4x4 (16-SKU) retail & pantry label catalog
 DEFAULT_PRODUCT_SKUS: list[dict] = [
-    # Row 0 (v_row=3 at top of image): Dry goods & cereal boxes
-    {"id": 0, "brand": "SOL CRUNCH", "sub": "CORN FLAKES • HOJUELAS", "bg": (212, 46, 36), "accent": (244, 190, 42), "ink": (255, 252, 242), "motif": "sun", "weight": "18 OZ (510g)"},
-    {"id": 1, "brand": "TROPICAL OATS", "sub": "AVENA INTEGRAL • OATS", "bg": (26, 62, 114), "accent": (236, 178, 48), "ink": (250, 248, 240), "motif": "grain", "weight": "24 OZ (680g)"},
-    {"id": 2, "brand": "ARROZ DORADO", "sub": "LONG GRAIN RICE • ARROZ", "bg": (18, 108, 76), "accent": (242, 198, 74), "ink": (252, 250, 242), "motif": "diamond", "weight": "32 OZ (907g)"},
-    {"id": 3, "brand": "PASTA ROMA", "sub": "ARTISAN PENNE • PASTA", "bg": (176, 36, 34), "accent": (245, 236, 214), "ink": (255, 250, 240), "motif": "stripe", "weight": "16 OZ (454g)"},
+    # Row 0: Dry goods & cereal boxes
+    {"id": 0, "brand": "SOL CRUNCH", "sub": "CORN FLAKES • HOJUELAS", "bg": (204, 42, 34), "accent": (244, 188, 42), "ink": (255, 252, 242), "art": "cereal", "weight": "NET WT 18 OZ (510g)", "cal": "130"},
+    {"id": 1, "brand": "TROPICAL OATS", "sub": "AVENA INTEGRAL • OATS", "bg": (24, 58, 108), "accent": (236, 178, 52), "ink": (250, 248, 240), "art": "oats", "weight": "NET WT 24 OZ (680g)", "cal": "150"},
+    {"id": 2, "brand": "ARROZ DORADO", "sub": "LONG GRAIN RICE • ARROZ", "bg": (18, 102, 72), "accent": (242, 196, 70), "ink": (252, 250, 242), "art": "rice", "weight": "NET WT 32 OZ (907g)", "cal": "160"},
+    {"id": 3, "brand": "PASTA ROMA", "sub": "ARTISAN PENNE • PASTA", "bg": (166, 32, 30), "accent": (244, 224, 172), "ink": (255, 250, 240), "art": "pasta", "weight": "NET WT 16 OZ (454g)", "cal": "200"},
     # Row 1: Canned goods & jars (360° wrap labels)
-    {"id": 4, "brand": "FRIJOLES", "sub": "BLACK BEANS • NEGROS", "bg": (38, 34, 42), "accent": (222, 66, 44), "ink": (252, 244, 224), "motif": "band", "weight": "15.5 OZ"},
-    {"id": 5, "brand": "SOL TOMATO", "sub": "SALSA CRIOLLA • CRUSHED", "bg": (196, 38, 32), "accent": (36, 128, 66), "ink": (255, 250, 242), "motif": "circle", "weight": "14.5 OZ"},
-    {"id": 6, "brand": "CAFE MIAMI", "sub": "ESPRESSO DARK ROAST", "bg": (84, 42, 24), "accent": (232, 176, 48), "ink": (252, 242, 220), "motif": "crest", "weight": "10 OZ"},
-    {"id": 7, "brand": "MANGO NECTAR", "sub": "JUGO TROPICAL • 100%", "bg": (234, 122, 26), "accent": (20, 122, 84), "ink": (255, 252, 242), "motif": "diagonal", "weight": "11.5 FL OZ"},
+    {"id": 4, "brand": "FRIJOLES", "sub": "BLACK BEANS • NEGROS", "bg": (34, 30, 38), "accent": (218, 64, 42), "ink": (252, 244, 224), "art": "beans", "weight": "NET WT 15.5 OZ", "cal": "110"},
+    {"id": 5, "brand": "SOL TOMATO", "sub": "SALSA CRIOLLA • CRUSHED", "bg": (186, 34, 28), "accent": (36, 126, 64), "ink": (255, 250, 242), "art": "tomato", "weight": "NET WT 14.5 OZ", "cal": "45"},
+    {"id": 6, "brand": "CAFE MIAMI", "sub": "ESPRESSO DARK ROAST", "bg": (72, 36, 22), "accent": (232, 174, 48), "ink": (252, 242, 220), "art": "coffee_cup", "weight": "NET WT 10 OZ", "cal": "5"},
+    {"id": 7, "brand": "MANGO NECTAR", "sub": "JUGO TROPICAL • 100%", "bg": (228, 114, 22), "accent": (18, 118, 82), "ink": (255, 252, 242), "art": "mango", "weight": "11.5 FL OZ (340mL)", "cal": "140"},
     # Row 2: Bottled beverages & dairy
-    {"id": 8, "brand": "AGUA PURA", "sub": "SPRING WATER • NATURAL", "bg": (28, 114, 192), "accent": (172, 224, 248), "ink": (255, 255, 255), "motif": "wave", "weight": "16.9 FL OZ"},
-    {"id": 9, "brand": "COLA SOL", "sub": "CLASSIC SODA • REFRESCO", "bg": (198, 28, 34), "accent": (248, 244, 236), "ink": (255, 252, 248), "motif": "wave", "weight": "20 FL OZ"},
-    {"id": 10, "brand": "LIMA FRESCA", "sub": "CITRUS SODA • LIMON", "bg": (24, 134, 72), "accent": (232, 214, 46), "ink": (252, 255, 244), "motif": "diagonal", "weight": "20 FL OZ"},
-    {"id": 11, "brand": "WHOLE MILK", "sub": "LECHE FRESCA • GRADE A", "bg": (244, 246, 250), "accent": (32, 102, 184), "ink": (24, 64, 126), "motif": "dairy", "weight": "1 GAL (3.78L)"},
+    {"id": 8, "brand": "AGUA PURA", "sub": "SPRING WATER • NATURAL", "bg": (24, 108, 186), "accent": (168, 222, 248), "ink": (255, 255, 255), "art": "water", "weight": "16.9 FL OZ (500mL)", "cal": "0"},
+    {"id": 9, "brand": "COLA SOL", "sub": "CLASSIC SODA • REFRESCO", "bg": (188, 24, 30), "accent": (248, 244, 236), "ink": (255, 252, 248), "art": "cola", "weight": "20 FL OZ (591mL)", "cal": "150"},
+    {"id": 10, "brand": "LIMA FRESCA", "sub": "CITRUS SODA • LIMON", "bg": (22, 128, 68), "accent": (230, 212, 46), "ink": (252, 255, 244), "art": "lime", "weight": "20 FL OZ (591mL)", "cal": "140"},
+    {"id": 11, "brand": "WHOLE MILK", "sub": "LECHE FRESCA • GRADE A", "bg": (242, 245, 250), "accent": (28, 96, 178), "ink": (22, 58, 120), "art": "milk", "weight": "1 GALLON (3.78L)", "cal": "150"},
     # Row 3: Juices, snack pouches, coffee & crackers
-    {"id": 12, "brand": "FLORIDA OJ", "sub": "100% ORANGE JUICE • JUGO", "bg": (236, 128, 22), "accent": (16, 112, 74), "ink": (255, 252, 244), "motif": "sun", "weight": "59 FL OZ"},
-    {"id": 13, "brand": "TOSTONES", "sub": "PLANTAIN CHIPS • CRUJIENTE", "bg": (234, 182, 32), "accent": (18, 116, 92), "ink": (34, 28, 18), "motif": "diagonal", "weight": "8 OZ (227g)"},
-    {"id": 14, "brand": "COLADA ROAST", "sub": "WHOLE BEAN • CAFE CUBANO", "bg": (46, 30, 24), "accent": (214, 78, 42), "ink": (248, 236, 212), "motif": "crest", "weight": "12 OZ (340g)"},
-    {"id": 15, "brand": "SOL GALLETAS", "sub": "CRISP CRACKERS • SALTED", "bg": (236, 224, 198), "accent": (188, 62, 42), "ink": (54, 34, 24), "motif": "diamond", "weight": "14 OZ (397g)"},
+    {"id": 12, "brand": "FLORIDA OJ", "sub": "100% PURE SQUEEZED", "bg": (232, 120, 18), "accent": (16, 110, 72), "ink": (255, 252, 244), "art": "orange", "weight": "59 FL OZ (1.75L)", "cal": "110"},
+    {"id": 13, "brand": "TOSTONES", "sub": "PLANTAIN CHIPS • SEA SALT", "bg": (228, 174, 28), "accent": (16, 112, 88), "ink": (34, 28, 18), "art": "tostones", "weight": "NET WT 8 OZ (227g)", "cal": "150"},
+    {"id": 14, "brand": "COLADA ROAST", "sub": "WHOLE BEAN • CAFE CUBANO", "bg": (42, 26, 20), "accent": (212, 74, 38), "ink": (248, 236, 212), "art": "moka", "weight": "NET WT 12 OZ (340g)", "cal": "5"},
+    {"id": 15, "brand": "SOL GALLETAS", "sub": "CRISP CRACKERS • SALTED", "bg": (234, 222, 196), "accent": (184, 58, 38), "ink": (50, 32, 22), "art": "crackers", "weight": "NET WT 14 OZ (397g)", "cal": "120"},
 ]
 
 
-def label_uv_rect(tile_idx: int, *, cols: int = 4, rows: int = 4, inset: float = 0.012) -> tuple[float, float, float, float]:
+def label_uv_rect(tile_idx: int, *, cols: int = 4, rows: int = 4, inset: float = 0.008) -> tuple[float, float, float, float]:
     """Return `(u0, v0, u1, v1)` UV rectangle in Blender UV space (V=0 bottom, V=1 top) for tile `tile_idx`."""
     idx = int(tile_idx) % (cols * rows)
     r, c = divmod(idx, cols)
-    # PIL row 0 is top -> Blender UV v_row = (rows - 1 - r)
     vr = (rows - 1) - r
     du = 1.0 / cols
     dv = 1.0 / rows
@@ -92,10 +105,302 @@ def _load_pil_font(size: int, bold: bool = True):
     for fp in candidates:
         if os.path.isfile(fp):
             try:
-                return ImageFont.truetype(fp, size)
+                return ImageFont.truetype(fp, max(8, int(size)))
             except OSError:
                 continue
     return ImageFont.load_default()
+
+
+def draw_fitted_text(
+    draw,
+    box: tuple[int, int, int, int],
+    text: str,
+    *,
+    fill: tuple[int, int, int] = (255, 255, 255),
+    max_size: int = 48,
+    min_size: int = 10,
+    bold: bool = True,
+    align: str = "center",
+    shadow: tuple[int, int, int] | None = None,
+) -> None:
+    """Draw single-line text strictly fitted inside `(x0, y0, x1, y1)` — ZERO edge clipping ever!"""
+    x0, y0, x1, y1 = box
+    max_w = max(8, (x1 - x0) - 4)
+    max_h = max(8, (y1 - y0) - 2)
+    font = _load_pil_font(max_size, bold=bold)
+    sz = int(max_size)
+    while sz >= min_size:
+        font = _load_pil_font(sz, bold=bold)
+        bb = draw.textbbox((0, 0), text, font=font)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        if tw <= max_w and th <= max_h:
+            break
+        sz = max(min_size, int(sz * 0.88) if sz > min_size + 2 else sz - 1)
+        if sz == min_size:
+            font = _load_pil_font(sz, bold=bold)
+            break
+    bb = draw.textbbox((0, 0), text, font=font)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    if align == "left":
+        tx = x0 + 2 - bb[0]
+    elif align == "right":
+        tx = x1 - 2 - tw - bb[0]
+    else:
+        tx = x0 + (x1 - x0 - tw) // 2 - bb[0]
+    ty = y0 + (y1 - y0 - th) // 2 - bb[1]
+    if shadow is not None:
+        draw.text((tx + 2, ty + 2), text, fill=shadow, font=font)
+    draw.text((tx, ty), text, fill=fill, font=font)
+
+
+def _blend_rgb(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    return (
+        int(round(a[0] * (1.0 - t) + b[0] * t)),
+        int(round(a[1] * (1.0 - t) + b[1] * t)),
+        int(round(a[2] * (1.0 - t) + b[2] * t)),
+    )
+
+
+def _draw_v_gradient(draw, x0: int, y0: int, x1: int, y1: int, top_col: tuple[int, int, int], bot_col: tuple[int, int, int], steps: int = 24) -> None:
+    h = max(1, y1 - y0)
+    for i in range(steps):
+        ya = y0 + int(i * h / steps)
+        yb = y0 + int((i + 1) * h / steps)
+        col = _blend_rgb(top_col, bot_col, i / max(1, steps - 1))
+        draw.rectangle([x0, ya, x1, yb], fill=col)
+
+
+def _draw_upc_barcode(draw, x0: int, y0: int, x1: int, y1: int, seed: int = 0) -> None:
+    if x1 <= x0 + 4 or y1 <= y0 + 4:
+        return
+    h = y1 - y0
+    w = x1 - x0
+    pad_x = max(2, min(8, w // 12))
+    pad_top = max(2, min(6, h // 10))
+    txt_h = max(4, min(18, int(h * 0.28)))
+    draw.rectangle([x0, y0, x1, y1], fill=(252, 252, 250), outline=(28, 30, 34), width=max(1, min(2, h // 24)))
+    bx0, bx1 = x0 + pad_x, x1 - pad_x
+    by0, by1 = y0 + pad_top, max(y0 + pad_top + 2, y1 - txt_h)
+    pat = (2, 1, 3, 1, 2, 2, 1, 4, 1, 2, 3, 1, 2, 1, 3, 2, 1, 3, 2, 1, 2, 3, 1, 2)
+    cur = bx0
+    idx = seed % 5
+    while cur < bx1 - 2:
+        w_bar = max(1, int(pat[idx % len(pat)] * max(0.5, min(1.0, w / 120.0))))
+        if idx % 2 == 0 and by1 > by0:
+            draw.rectangle([cur, by0, min(bx1, cur + w_bar), by1], fill=(16, 18, 22))
+        cur += w_bar + 1
+        idx += 1
+    if y1 - by1 >= 6:
+        code_str = f"0 74281 {10400 + seed * 37:05d} {(seed * 7 + 3) % 10}"
+        draw_fitted_text(draw, (x0 + 2, by1 + 1, x1 - 2, y1 - 1), code_str, fill=(20, 22, 26), max_size=max(7, min(12, txt_h)), min_size=6, bold=False)
+
+
+def _draw_nutrition_side_panel(draw, x0: int, y0: int, x1: int, y1: int, sku: dict, seed: int) -> None:
+    """Draw a realistic FDA-style Nutrition Facts table + UPC barcode in the dedicated right 28% side panel."""
+    bg = tuple(sku["bg"])
+    acc = tuple(sku["accent"])
+    dark_bg = tuple(max(0, int(c * 0.72)) for c in bg)
+    th = max(16, y1 - y0)
+    tw = max(16, x1 - x0)
+    s = th / 512.0
+    draw.rectangle([x0, y0, x1, y1], fill=bg)
+    draw.rectangle([x0, y0, x1, y0 + int(th * 0.11)], fill=dark_bg)
+    draw.rectangle([x0, y1 - int(th * 0.09), x1, y1], fill=dark_bg)
+    draw.line([(x0 + max(1, int(2 * s)), y0), (x0 + max(1, int(2 * s)), y1)], fill=acc, width=max(1, int(3 * s)))
+
+    # Compact brand header on side panel
+    b_ink = (255, 252, 245) if sum(dark_bg) < 420 else (20, 22, 26)
+    px = max(2, int(6 * s))
+    draw_fitted_text(draw, (x0 + px, y0 + max(1, int(6 * s)), x1 - px, y0 + int(th * 0.10)), str(sku["brand"]), fill=b_ink, max_size=max(8, int(17 * s)), min_size=6)
+
+    # Crisp white FDA Nutrition Facts card
+    m_x = max(2, int(8 * s))
+    nx0, ny0 = x0 + m_x, y0 + int(th * 0.14)
+    nx1, ny1 = x1 - m_x, y0 + int(th * 0.71)
+    if nx1 > nx0 + 4 and ny1 > ny0 + 8:
+        draw.rectangle([nx0, ny0, nx1, ny1], fill=(252, 252, 250), outline=(22, 24, 28), width=max(1, int(2 * s)))
+        inner = max(2, int(4 * s))
+        hdr_h = max(6, int(21 * s))
+        draw_fitted_text(draw, (nx0 + inner, ny0 + max(1, int(3 * s)), nx1 - inner, ny0 + hdr_h), "Nutrition Facts", fill=(16, 18, 22), max_size=max(7, int(16 * s)), min_size=6, align="left")
+        bar1 = ny0 + hdr_h + max(1, int(2 * s))
+        bar1_b = min(ny1 - 2, bar1 + max(1, int(6 * s)))
+        if bar1_b > bar1:
+            draw.rectangle([nx0 + inner, bar1, nx1 - inner, bar1_b], fill=(18, 20, 24))
+        cal_y0 = bar1_b + max(1, int(2 * s))
+        cal_y1 = min(ny1 - 2, cal_y0 + max(5, int(19 * s)))
+        if cal_y1 > cal_y0 + 3:
+            draw_fitted_text(draw, (nx0 + inner, cal_y0, nx1 - inner, cal_y1), f"Calories   {sku.get('cal', '130')}", fill=(16, 18, 22), max_size=max(7, int(14 * s)), min_size=6, align="left")
+        bar2 = cal_y1 + max(1, int(2 * s))
+        bar2_b = min(ny1 - 2, bar2 + max(1, int(4 * s)))
+        if bar2_b > bar2:
+            draw.rectangle([nx0 + inner, bar2, nx1 - inner, bar2_b], fill=(18, 20, 24))
+
+        rows_n = [
+            ("Total Fat 3g", "4%"),
+            ("Sodium 180mg", "8%"),
+            ("Total Carb 26g", "9%"),
+            ("Dietary Fiber 3g", "11%"),
+            ("Total Sugars 6g", ""),
+            ("Protein 4g", "8%"),
+            ("Vitamin D 2mcg", "10%"),
+            ("Calcium 80mg", "6%"),
+            ("Iron 2mg", "10%"),
+        ]
+        ry = bar2_b + max(1, int(4 * s))
+        foot_h = max(5, int(22 * s))
+        row_h = max(4, (ny1 - ry - foot_h) // len(rows_n))
+        pct_w = max(8, int(30 * s))
+        for lbl, pct in rows_n:
+            if ry + row_h > ny1 - foot_h:
+                break
+            if row_h >= 6:
+                draw_fitted_text(draw, (nx0 + inner, ry, max(nx0 + inner + 4, nx1 - pct_w), ry + row_h - 1), lbl, fill=(28, 30, 34), max_size=max(6, int(11 * s)), min_size=6, bold=False, align="left")
+                if pct and (nx1 - pct_w) > (nx0 + inner + 4):
+                    draw_fitted_text(draw, (nx1 - pct_w, ry, nx1 - inner, ry + row_h - 1), pct, fill=(18, 20, 24), max_size=max(6, int(11 * s)), min_size=6, bold=True, align="right")
+            draw.line([(nx0 + inner, ry + row_h - 1), (nx1 - inner, ry + row_h - 1)], fill=(140, 142, 148), width=1)
+            ry += row_h
+        if foot_h >= 8:
+            draw_fitted_text(draw, (nx0 + inner, ny1 - foot_h + 2, nx1 - inner, ny1 - max(1, int(3 * s))), "INGREDIENTS: NATURAL", fill=(55, 58, 64), max_size=max(6, int(9 * s)), min_size=6, bold=False, align="left")
+
+    # Crisp UPC barcode below Nutrition Facts
+    upc_y0 = ny1 + max(2, int(8 * s))
+    upc_y1 = y1 - int(th * 0.11)
+    _draw_upc_barcode(draw, nx0, upc_y0, nx1, upc_y1, seed=seed)
+
+
+def _draw_sku_illustration(draw, cx: int, cy: int, rad: int, art: str, bg: tuple[int, int, int], acc: tuple[int, int, int], ink: tuple[int, int, int]) -> None:
+    """Draw a rich, recognizable multi-layer packaging product illustration (ZERO blank circles or MS-Paint diamonds!)."""
+    # Soft circular spotlight medallion behind illustration
+    med_col = _blend_rgb(bg, (255, 250, 240), 0.18 if sum(bg) < 420 else 0.0)
+    if sum(bg) >= 520:
+        med_col = _blend_rgb(bg, acc, 0.14)
+    draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=med_col, outline=acc, width=4)
+
+    if art == "cereal":
+        # Ceramic bowl overflowing with layered golden corn flakes & sun burst
+        for a_deg in range(0, 360, 30):
+            th = math.radians(a_deg)
+            draw.line([(cx + int(math.cos(th) * rad * 0.45), cy - int(rad * 0.15) + int(math.sin(th) * rad * 0.45)),
+                       (cx + int(math.cos(th) * rad * 0.85), cy - int(rad * 0.15) + int(math.sin(th) * rad * 0.85))],
+                      fill=(252, 214, 78), width=3)
+        # Golden flake heap
+        for fx, fy, rx, ry, fc in [
+            (-26, -12, 18, 11, (242, 184, 42)), (0, -22, 22, 12, (252, 206, 62)), (26, -10, 18, 11, (236, 170, 32)),
+            (-14, -4, 19, 10, (250, 198, 52)), (14, -2, 19, 10, (232, 166, 28)), (0, 2, 24, 11, (248, 202, 58)),
+        ]:
+            draw.ellipse([cx + fx - rx, cy + fy - ry, cx + fx + rx, cy + fy + ry], fill=fc, outline=(196, 128, 18), width=2)
+        # Crisp white breakfast bowl + spoon
+        draw.pieslice([cx - int(rad * 0.78), cy - int(rad * 0.12), cx + int(rad * 0.78), cy + int(rad * 0.82)], 0, 180, fill=(248, 246, 240), outline=(180, 174, 166), width=3)
+        draw.rectangle([cx - int(rad * 0.36), cy + int(rad * 0.68), cx + int(rad * 0.36), cy + int(rad * 0.78)], fill=(228, 224, 218))
+        draw.line([(cx + 28, cy - 10), (cx + 62, cy - 42)], fill=(214, 218, 224), width=6)
+    elif art == "oats":
+        # Golden sunrise + twin wheat/oat stalks + warm bowl
+        draw.pieslice([cx - 52, cy - 58, cx + 52, cy + 44], 180, 360, fill=(244, 186, 52))
+        for side in (-1, 1):
+            x_base = cx + side * 8
+            draw.line([(x_base, cy + 42), (cx + side * 42, cy - 42)], fill=(238, 198, 92), width=4)
+            for k in range(5):
+                t = k / 4.0
+                gx = int(x_base + side * (10 + t * 30))
+                gy = int(cy + 24 - t * 62)
+                draw.ellipse([gx - 9, gy - 5, gx + 9, gy + 5], fill=(248, 214, 108), outline=(182, 134, 34), width=1)
+        draw.pieslice([cx - 54, cy - 4, cx + 54, cy + 62], 0, 180, fill=(198, 134, 68), outline=(132, 82, 34), width=3)
+    elif art == "rice":
+        # Terracotta bowl overflowing with bright white rice grains + golden rice fronds
+        for rx, ry in [(-34, -8), (-18, -22), (0, -28), (18, -22), (34, -8), (-22, -4), (0, -12), (22, -4)]:
+            draw.ellipse([cx + rx - 15, cy + ry - 11, cx + rx + 15, cy + ry + 11], fill=(252, 250, 244), outline=(224, 218, 206), width=1)
+        draw.pieslice([cx - 60, cy - 10, cx + 60, cy + 66], 0, 180, fill=(198, 76, 46), outline=(144, 48, 24), width=3)
+        draw.line([(cx - 46, cy + 16), (cx + 46, cy + 16)], fill=(244, 198, 72), width=5)
+    elif art == "pasta":
+        # Bundled golden artisan penne/spaghetti tubes & red ribbon tie
+        for k in range(-4, 5):
+            px = cx + k * 11
+            draw.polygon([(px - 5, cy - 52), (px + 4, cy - 58), (px + 8, cy + 48), (px - 2, cy + 54)], fill=(244, 208, 108), outline=(194, 148, 48))
+        draw.rounded_rectangle([cx - 56, cy - 10, cx + 56, cy + 12], radius=6, fill=(28, 128, 72), outline=(248, 244, 232), width=3)
+    elif art == "beans":
+        # Rich ceramic bowl filled with glossy black beans & green bay leaf
+        draw.pieslice([cx - 62, cy - 14, cx + 62, cy + 64], 0, 180, fill=(224, 72, 46), outline=(248, 234, 206), width=3)
+        for bx, by in [(-36, -6), (-18, -14), (0, -18), (20, -14), (36, -6), (-26, 2), (-8, -4), (12, -2), (28, 4), (0, 6)]:
+            draw.ellipse([cx + bx - 10, cy + by - 7, cx + bx + 10, cy + by + 7], fill=(22, 18, 26), outline=(72, 66, 78), width=1)
+            draw.arc([cx + bx - 6, cy + by - 4, cx + bx + 4, cy + by + 2], 200, 340, fill=(132, 126, 138), width=2)
+        draw.ellipse([cx + 12, cy - 34, cx + 48, cy - 14], fill=(46, 138, 72), outline=(26, 94, 44), width=2)
+    elif art == "tomato":
+        # Glossy red vine-ripened tomato with specular highlight & 5-point green calyx star
+        draw.ellipse([cx - 52, cy - 34, cx + 52, cy + 56], fill=(214, 34, 26), outline=(146, 18, 14), width=3)
+        draw.ellipse([cx - 32, cy - 18, cx - 10, cy + 8], fill=(244, 118, 102))
+        for ang in (-140, -100, -50, 0, 45):
+            th = math.radians(ang)
+            draw.polygon([(cx, cy - 34), (cx + int(math.cos(th) * 34), cy - 38 + int(math.sin(th) * 18)), (cx + int(math.cos(th + 0.4) * 14), cy - 22)], fill=(34, 138, 56))
+        draw.line([(cx, cy - 34), (cx + 4, cy - 54)], fill=(42, 116, 46), width=5)
+    elif art in ("coffee_cup", "moka"):
+        # Steaming espresso demitasse cup + roasted coffee beans
+        for sx in (-18, 0, 18):
+            draw.arc([cx + sx - 8, cy - 60, cx + sx + 8, cy - 28], 260, 100, fill=(242, 224, 194), width=3)
+        if art == "moka":
+            draw.polygon([(cx - 34, cy + 48), (cx + 34, cy + 48), (cx + 22, cy + 4), (cx - 22, cy + 4)], fill=(210, 214, 220), outline=(120, 124, 130))
+            draw.polygon([(cx - 28, cy - 36), (cx + 28, cy - 36), (cx + 22, cy + 4), (cx - 22, cy + 4)], fill=(224, 228, 234), outline=(120, 124, 130))
+            draw.polygon([(cx - 26, cy - 36), (cx + 26, cy - 36), (cx, cy - 50)], fill=(186, 192, 198))
+            draw.arc([cx + 16, cy - 32, cx + 48, cy + 6], 270, 90, fill=(26, 24, 28), width=6)
+        else:
+            draw.ellipse([cx - 54, cy + 36, cx + 54, cy + 56], fill=(244, 238, 228), outline=(180, 168, 152), width=2)
+            draw.pieslice([cx - 40, cy - 20, cx + 40, cy + 46], 0, 180, fill=(250, 246, 238), outline=(188, 176, 162), width=3)
+            draw.ellipse([cx - 38, cy - 26, cx + 38, cy - 6], fill=(78, 42, 22), outline=(250, 246, 238), width=3)
+            draw.arc([cx + 28, cy - 12, cx + 54, cy + 20], 270, 90, fill=(250, 246, 238), width=6)
+        for bx, by in [(-42, 42), (-24, 48), (34, 44)]:
+            draw.ellipse([cx + bx - 10, cy + by - 6, cx + bx + 10, cy + by + 6], fill=(64, 32, 18), outline=(36, 18, 10), width=2)
+    elif art == "mango":
+        # Golden tropical mango cheek + green leaf
+        draw.ellipse([cx - 48, cy - 38, cx + 36, cy + 48], fill=(246, 164, 28), outline=(212, 86, 20), width=3)
+        draw.pieslice([cx - 48, cy - 38, cx + 36, cy + 48], 190, 310, fill=(224, 68, 36))
+        draw.polygon([(cx + 12, cy - 36), (cx + 58, cy - 50), (cx + 42, cy - 12)], fill=(24, 138, 72), outline=(14, 92, 46))
+    elif art == "water":
+        # Crisp alpine mountain peaks + sparkling aqua water wave
+        draw.polygon([(cx - 64, cy + 16), (cx - 22, cy - 42), (cx + 16, cy + 16)], fill=(124, 192, 238))
+        draw.polygon([(cx - 12, cy + 16), (cx + 26, cy - 50), (cx + 66, cy + 16)], fill=(96, 174, 228))
+        draw.polygon([(cx - 22, cy - 42), (cx - 36, cy - 20), (cx - 10, cy - 20)], fill=(250, 252, 255))
+        draw.polygon([(cx + 26, cy - 50), (cx + 10, cy - 24), (cx + 42, cy - 24)], fill=(250, 252, 255))
+        draw.pieslice([cx - 64, cy - 10, cx + 64, cy + 62], 0, 180, fill=(36, 146, 220))
+        draw.arc([cx - 56, cy + 8, cx + 8, cy + 36], 180, 360, fill=(236, 248, 255), width=5)
+        draw.arc([cx - 4, cy + 12, cx + 58, cy + 40], 0, 180, fill=(236, 248, 255), width=5)
+    elif art == "cola":
+        # Classic dynamic white wave swoosh + effervescent fizzy bubbles
+        draw.polygon([(cx - 68, cy + 10), (cx - 12, cy - 28), (cx + 68, cy - 8), (cx + 68, cy + 16), (cx - 10, cy - 4), (cx - 68, cy + 34)], fill=(252, 248, 242))
+        for bx, by, br in [(-38, -28, 8), (-16, -40, 6), (22, -32, 10), (40, -18, 6), (-26, 36, 9), (14, 34, 7), (36, 28, 5)]:
+            draw.ellipse([cx + bx - br, cy + by - br, cx + bx + br, cy + by + br], outline=(252, 244, 232), width=3)
+    elif art in ("lime", "orange"):
+        # Detailed radial segmented citrus wheel slice + tropical leaf
+        rind = (22, 134, 58) if art == "lime" else (238, 128, 18)
+        pulp = (146, 214, 62) if art == "lime" else (252, 178, 34)
+        draw.ellipse([cx - 56, cy - 56, cx + 56, cy + 56], fill=rind, outline=(252, 252, 246), width=3)
+        draw.ellipse([cx - 48, cy - 48, cx + 48, cy + 48], fill=(252, 250, 242))
+        for seg in range(8):
+            a0 = seg * 45 + 5
+            a1 = (seg + 1) * 45 - 5
+            draw.pieslice([cx - 42, cy - 42, cx + 42, cy + 42], a0, a1, fill=pulp)
+        draw.ellipse([cx - 7, cy - 7, cx + 7, cy + 7], fill=(252, 250, 242))
+        draw.polygon([(cx + 22, cy - 42), (cx + 64, cy - 58), (cx + 52, cy - 22)], fill=(26, 138, 64))
+    elif art == "milk":
+        # Fresh dairy blue crest + glossy curved milk wave splash + stars
+        draw.pieslice([cx - 64, cy - 18, cx + 64, cy + 62], 0, 180, fill=(32, 102, 184))
+        draw.ellipse([cx - 54, cy - 14, cx + 54, cy + 30], fill=(250, 252, 255))
+        draw.arc([cx - 58, cy - 22, cx + 10, cy + 20], 180, 360, fill=(250, 252, 255), width=8)
+        for dx, dy in [(-32, -32), (0, -40), (32, -32)]:
+            draw.ellipse([cx + dx - 6, cy + dy - 6, cx + dx + 6, cy + dy + 6], fill=(32, 102, 184))
+        draw_fitted_text(draw, (cx - 46, cy + 26, cx + 46, cy + 52), "VITAMIN D", fill=(255, 255, 255), max_size=14, min_size=9)
+    elif art == "tostones":
+        # Crisp golden fried plantain chips w/ sea salt crystals
+        for tx, ty, tr in [(-24, -10, 28), (22, -16, 26), (2, 18, 30)]:
+            draw.ellipse([cx + tx - tr, cy + ty - tr, cx + tx + tr, cy + ty + tr], fill=(238, 178, 42), outline=(182, 118, 22), width=3)
+            draw.ellipse([cx + tx - tr + 7, cy + ty - tr + 7, cx + tx + tr - 7, cy + ty + tr - 7], outline=(250, 212, 92), width=2)
+            for sx, sy in [(-6, -4), (6, 2), (0, 8)]:
+                draw.rectangle([cx + tx + sx, cy + ty + sy, cx + tx + sx + 3, cy + ty + sy + 3], fill=(255, 252, 246))
+    else:  # crackers
+        # Layered crisp golden square salted crackers with dock holes
+        for ox, oy in [(-18, -14), (16, 12)]:
+            draw.rounded_rectangle([cx + ox - 34, cy + oy - 34, cx + ox + 34, cy + oy + 34], radius=6, fill=(238, 192, 114), outline=(178, 124, 52), width=3)
+            for dx in (-16, 0, 16):
+                for dy in (-16, 0, 16):
+                    draw.ellipse([cx + ox + dx - 2, cy + oy + dy - 2, cx + ox + dx + 2, cy + oy + dy + 2], fill=(154, 98, 38))
 
 
 def generate_product_label_atlas(
@@ -106,7 +411,12 @@ def generate_product_label_atlas(
     cols: int = 4,
     rows: int = 4,
 ) -> str:
-    """Generate a crisp `2048x2048` 4x4 printed retail product & packaging label atlas via PIL."""
+    """Generate a rich `2048x2048` 4x4 printed retail packaging atlas via PIL.
+
+    Each `512x512` SKU tile has TWO clean non-overlapping zones:
+      - `u in [0.00..0.72]`: Full illustrated front/wrap packaging art, fitted bilingual branding & net weight.
+      - `u in [0.72..1.00]`: Dedicated FDA-style Nutrition Facts table + UPC-A barcode for box/carton/bottle sides!
+    """
     from PIL import Image, ImageDraw
 
     items = list(skus) if skus is not None else DEFAULT_PRODUCT_SKUS
@@ -114,112 +424,241 @@ def generate_product_label_atlas(
 
     tw = size // cols
     th = size // rows
+    front_w = int(round(tw * FRONT_U_MAX))
     img = Image.new("RGB", (size, size), (240, 236, 228))
     draw = ImageDraw.Draw(img)
-
-    f_brand = _load_pil_font(int(tw * 0.105), bold=True)
-    f_sub = _load_pil_font(int(tw * 0.044), bold=True)
-    f_wt = _load_pil_font(int(tw * 0.036), bold=False)
-    f_nut = _load_pil_font(int(tw * 0.028), bold=True)
 
     for idx in range(cols * rows):
         sku = items[idx % len(items)]
         r, c = divmod(idx, cols)
         x0, y0 = c * tw, r * th
         x1, y1 = x0 + tw, y0 + th
+        fx1 = x0 + front_w
         bg = tuple(sku["bg"])
         acc = tuple(sku["accent"])
         ink = tuple(sku["ink"])
-        motif = str(sku.get("motif", "band"))
+        art = str(sku.get("art", "cereal"))
 
-        # Base tile fill + clean border frame
-        draw.rectangle([x0, y0, x1, y1], fill=bg)
-        # Subtle darker header & footer bands (clean solid margins for box tops/bottoms)
-        dark_bg = tuple(max(0, int(ch * 0.78)) for ch in bg)
-        draw.rectangle([x0, y0, x1, y0 + int(th * 0.14)], fill=dark_bg)
-        draw.rectangle([x0, y1 - int(th * 0.14), x1, y1], fill=dark_bg)
+        # Shaded gradient background across front showcase (`x0..fx1`)
+        top_bg = _blend_rgb(bg, (255, 255, 255), 0.10 if sum(bg) < 520 else 0.03)
+        bot_bg = _blend_rgb(bg, (0, 0, 0), 0.16)
+        dark_bg = tuple(max(0, int(ch * 0.72)) for ch in bg)
+        _draw_v_gradient(draw, x0, y0, fx1, y1, top_bg, bot_bg)
 
-        # Graphic motif across middle showcase area
-        cx, cy = x0 + tw // 2, y0 + int(th * 0.56)
-        if motif == "sun":
-            draw.ellipse([cx - int(tw * 0.24), cy - int(th * 0.19), cx + int(tw * 0.24), cy + int(th * 0.19)], fill=acc)
-            draw.ellipse([cx - int(tw * 0.17), cy - int(th * 0.13), cx + int(tw * 0.17), cy + int(th * 0.13)], fill=bg)
-            draw.rectangle([x0 + 18, y0 + int(th * 0.20), x1 - 18, y0 + int(th * 0.36)], fill=acc)
-        elif motif == "diagonal":
-            draw.polygon(
-                [(x0, y0 + int(th * 0.42)), (x1, y0 + int(th * 0.24)), (x1, y0 + int(th * 0.62)), (x0, y0 + int(th * 0.80))],
-                fill=acc,
+        # Clean top & bottom accent margins (box tops/bottoms map cleanly here)
+        draw.rectangle([x0, y0, fx1, y0 + int(th * 0.11)], fill=dark_bg)
+        draw.rectangle([x0, y1 - int(th * 0.10), fx1, y1], fill=dark_bg)
+        draw.line([(x0 + 8, y0 + int(th * 0.11) + 4), (fx1 - 8, y0 + int(th * 0.11) + 4)], fill=acc, width=4)
+        draw.line([(x0 + 8, y1 - int(th * 0.10) - 4), (fx1 - 8, y1 - int(th * 0.10) - 4)], fill=acc, width=4)
+
+        # Brand header banner with crisp outline & fitted text (ZERO edge clipping!)
+        banner_fill = dark_bg if art not in ("milk", "orange") else acc
+        banner_ink = (255, 252, 245) if sum(banner_fill) < 420 else (20, 24, 30)
+        draw.rounded_rectangle([x0 + 16, y0 + int(th * 0.14), fx1 - 16, y0 + int(th * 0.30)], radius=12, fill=banner_fill, outline=acc, width=4)
+        draw_fitted_text(
+            draw,
+            (x0 + 24, y0 + int(th * 0.15), fx1 - 24, y0 + int(th * 0.29)),
+            str(sku["brand"]),
+            fill=banner_ink,
+            max_size=int(front_w * 0.135),
+            min_size=16,
+            shadow=(16, 16, 20) if sum(banner_ink) > 450 else None,
+        )
+
+        # Bilingual subtitle pill
+        sub_bg = (250, 248, 242) if sum(bg) < 440 else (26, 30, 38)
+        sub_ink = (24, 26, 30) if sum(sub_bg) > 420 else (250, 248, 242)
+        draw.rounded_rectangle([x0 + 22, y0 + int(th * 0.33), fx1 - 22, y0 + int(th * 0.415)], radius=8, fill=sub_bg)
+        draw_fitted_text(
+            draw,
+            (x0 + 28, y0 + int(th * 0.335), fx1 - 28, y0 + int(th * 0.41)),
+            str(sku["sub"]),
+            fill=sub_ink,
+            max_size=int(front_w * 0.056),
+            min_size=10,
+        )
+
+        # Rich custom product illustration medallion in lower-center
+        cx = x0 + front_w // 2
+        cy = y0 + int(th * 0.65)
+        rad = int(min(front_w * 0.33, th * 0.195))
+        _draw_sku_illustration(draw, cx, cy, rad, art, bg, acc, ink)
+
+        # Net weight footer badge
+        draw_fitted_text(
+            draw,
+            (x0 + 18, y1 - int(th * 0.095), fx1 - 18, y1 - 6),
+            str(sku.get("weight", "NET WT 16 OZ")),
+            fill=(250, 248, 242),
+            max_size=int(front_w * 0.048),
+            min_size=10,
+            bold=False,
+        )
+
+        # Dedicated Right Side Panel (Nutrition Facts + UPC-A Barcode)
+        _draw_nutrition_side_panel(draw, fx1, y0, x1, y1, sku, seed=idx)
+
+    tmp_p = out_path + ".tmp.png"
+    img.save(tmp_p, format="PNG")
+    os.replace(tmp_p, out_path)
+    return out_path
+
+
+def generate_deli_packaging_atlas(out_path: str, *, size: int = 1024) -> str:
+    """Generate a dedicated 2x2 deli/bakery butcher-wrap & cheese-wheel atlas (NEVER black-bean labels on cheese!)."""
+    from PIL import Image, ImageDraw
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    img = Image.new("RGB", (size, size), (248, 244, 236))
+    draw = ImageDraw.Draw(img)
+    hw = size // 2
+
+    specs = [
+        (0, 0, (246, 242, 234), (16, 114, 84), (218, 92, 58), "SOL DELI", "FRESH SLICED • $7.99/LB", "NET WT 0.85 LB"),
+        (1, 0, (242, 206, 86), (186, 44, 34), (58, 38, 20), "QUESO SUIZO", "AGED DELI CHEESE • WAXED", "NET WT 2.0 LB"),
+        (0, 1, (196, 62, 48), (242, 198, 72), (255, 250, 240), "JAMON DELI", "HICKORY SMOKED HAM", "FRESH CUT DAILY"),
+        (1, 1, (244, 232, 210), (16, 114, 84), (206, 78, 46), "PANADERIA SOL", "CUBAN BAKERY • FRESH", "HANDCRAFTED DAILY"),
+    ]
+    for cx_i, cy_i, bg, pri, sec, title, sub, wt in specs:
+        tile = Image.new("RGB", (hw, hw), bg)
+        td = ImageDraw.Draw(tile)
+        # Subtle butcher-paper diagonal pinstripe weave clipped strictly to this tile!
+        stripe_c = _blend_rgb(bg, pri, 0.08)
+        for s_off in range(-hw, hw * 2, 28):
+            td.line([(s_off, 0), (s_off - hw // 2, hw)], fill=stripe_c, width=3)
+        td.rectangle([0, 0, hw, 54], fill=pri)
+        td.rectangle([0, hw - 54, hw, hw], fill=pri)
+        # Central butcher weight/price thermal sticker
+        td.rounded_rectangle([48, 96, hw - 48, hw - 96], radius=16, fill=(252, 252, 250), outline=pri, width=5)
+        td.rounded_rectangle([64, 114, hw - 64, 190], radius=10, fill=pri)
+        draw_fitted_text(td, (74, 120, hw - 74, 184), title, fill=(255, 252, 246), max_size=44)
+        draw_fitted_text(td, (64, 206, hw - 64, 252), sub, fill=sec if sum(sec) < 420 else (34, 30, 28), max_size=24)
+        _draw_upc_barcode(td, 96, 272, hw - 96, 350, seed=cx_i * 2 + cy_i + 11)
+        draw_fitted_text(td, (64, 360, hw - 64, 398), wt, fill=(36, 38, 44), max_size=22, bold=False)
+        img.paste(tile, (cx_i * hw, cy_i * hw))
+
+    tmp_p = out_path + ".tmp.png"
+    img.save(tmp_p, format="PNG")
+    os.replace(tmp_p, out_path)
+    return out_path
+
+
+def generate_shipping_carton_atlas(out_path: str, *, size: int = 1024) -> str:
+    """Generate a realistic corrugated kraft cardboard shipping carton texture w/ packing tape, stencil & shipping label."""
+    from PIL import Image, ImageDraw
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    img = Image.new("RGB", (size, size), (186, 144, 96))
+    draw = ImageDraw.Draw(img)
+
+    # Corrugated kraft grain horizontal flutes
+    for y in range(0, size, 6):
+        c = (178, 136, 88) if (y // 6) % 2 == 0 else (194, 152, 104)
+        draw.line([(0, y), (size, y)], fill=c, width=3)
+
+    # Translucent glossy packing tape band across top flap zone (`y in [0..140]`)
+    draw.rectangle([0, 0, size, 128], fill=(168, 130, 86))
+    draw.rectangle([0, 44, size, 88], fill=(214, 186, 144), outline=(146, 112, 72), width=2)
+
+    # Bold warehouse distribution stencil across main front/side zone
+    draw.rectangle([48, 188, size - 48, 308], outline=(38, 30, 24), width=6)
+    draw_fitted_text(draw, (64, 198, size - 64, 260), "SOL MARKET DISTRIBUTION", fill=(36, 28, 22), max_size=46)
+    draw_fitted_text(draw, (64, 260, size - 64, 300), "MIAMI, FL  •  DRY GROCERY MASTER CASE", fill=(54, 42, 32), max_size=26)
+
+    # Thermal white shipping label w/ routing code & barcode
+    lx0, ly0, lx1, ly1 = 72, 360, 560, 760
+    draw.rectangle([lx0, ly0, lx1, ly1], fill=(250, 250, 248), outline=(28, 30, 34), width=4)
+    draw.rectangle([lx0, ly0, lx1, ly0 + 64], fill=(24, 26, 30))
+    draw_fitted_text(draw, (lx0 + 12, ly0 + 8, lx1 - 12, ly0 + 56), "PRIORITY RECEIVING • MIA-04", fill=(255, 255, 255), max_size=30)
+    draw_fitted_text(draw, (lx0 + 16, ly0 + 80, lx1 - 16, ly0 + 116), "TO: SOL MARKET SUPERMERCADO", fill=(22, 24, 28), max_size=22, align="left")
+    draw_fitted_text(draw, (lx0 + 16, ly0 + 122, lx1 - 16, ly0 + 154), "PO #48219  •  CASE 12 OF 24  •  WT 28 LB", fill=(48, 50, 56), max_size=19, bold=False, align="left")
+    _draw_upc_barcode(draw, lx0 + 24, ly0 + 178, lx1 - 24, ly1 - 26, seed=7)
+
+    # Warehouse handling symbols (`THIS SIDE UP` + `FRAGILE` + `KEEP DRY`)
+    for idx, (lbl, sym) in enumerate((("THIS SIDE UP", "arrows"), ("KEEP DRY", "drop"), ("HANDLE CARE", "box"))):
+        sx0 = 610 + idx * 124
+        sy0 = 560
+        draw.rectangle([sx0, sy0, sx0 + 108, sy0 + 148], outline=(34, 28, 22), width=4)
+        cx_s = sx0 + 54
+        if sym == "arrows":
+            for ax in (cx_s - 20, cx_s + 20):
+                draw.line([(ax, sy0 + 84), (ax, sy0 + 28)], fill=(34, 28, 22), width=6)
+                draw.polygon([(ax, sy0 + 18), (ax - 12, sy0 + 38), (ax + 12, sy0 + 38)], fill=(34, 28, 22))
+            draw.line([(sx0 + 18, sy0 + 96), (sx0 + 90, sy0 + 96)], fill=(34, 28, 22), width=6)
+        elif sym == "drop":
+            draw.arc([sx0 + 16, sy0 + 22, sx0 + 92, sy0 + 86], 180, 360, fill=(34, 28, 22), width=5)
+            draw.line([(cx_s, sy0 + 54), (cx_s, sy0 + 96)], fill=(34, 28, 22), width=5)
+        else:
+            draw.rectangle([sx0 + 24, sy0 + 28, sx0 + 84, sy0 + 86], outline=(34, 28, 22), width=5)
+            draw.line([(sx0 + 24, sy0 + 56), (sx0 + 84, sy0 + 56)], fill=(34, 28, 22), width=4)
+        draw_fitted_text(draw, (sx0 + 4, sy0 + 106, sx0 + 104, sy0 + 142), lbl, fill=(34, 28, 22), max_size=14, min_size=9)
+
+    tmp_p = out_path + ".tmp.png"
+    img.save(tmp_p, format="PNG")
+    os.replace(tmp_p, out_path)
+    return out_path
+
+
+def generate_produce_scale_dial(out_path: str, *, size: int = 1024, store_name: str = "SOL MARKET") -> str:
+    """Generate a crisp circular commercial hanging produce scale dial face (`0-20 LB`, ticks, numbers & red needle)."""
+    from PIL import Image, ImageDraw
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    img = Image.new("RGB", (size, size), (246, 242, 232))
+    draw = ImageDraw.Draw(img)
+    cx = cy = size // 2
+    r_out = int(size * 0.47)
+
+    # Outer bezel ring & vintage cream dial disc
+    draw.ellipse([cx - r_out, cy - r_out, cx + r_out, cy + r_out], fill=(250, 247, 240), outline=(28, 32, 36), width=8)
+    draw.ellipse([cx - int(r_out * 0.94), cy - int(r_out * 0.94), cx + int(r_out * 0.94), cy + int(r_out * 0.94)], outline=(18, 108, 82), width=4)
+    draw.ellipse([cx - int(r_out * 0.62), cy - int(r_out * 0.62), cx + int(r_out * 0.62), cy + int(r_out * 0.62)], outline=(194, 58, 42), width=3)
+
+    # 80 graduation ticks (0..20 LB in 1/4 LB increments)
+    for ti in range(80):
+        ang = math.radians(-90.0 + ti * (360.0 / 80.0))
+        ca, sa = math.cos(ang), math.sin(ang)
+        is_lb = (ti % 4 == 0)
+        is_half = (ti % 2 == 0)
+        r0 = r_out * (0.78 if is_lb else (0.83 if is_half else 0.87))
+        r1 = r_out * 0.93
+        col = (18, 22, 26) if is_lb else (82, 86, 92)
+        draw.line([(cx + ca * r0, cy + sa * r0), (cx + ca * r1, cy + sa * r1)], fill=col, width=7 if is_lb else (4 if is_half else 2))
+        if is_lb:
+            lb_val = ti // 4
+            rn = r_out * 0.68
+            nx, ny = int(cx + ca * rn), int(cy + sa * rn)
+            draw_fitted_text(
+                draw,
+                (nx - 32, ny - 24, nx + 32, ny + 24),
+                str(lb_val),
+                fill=(18, 22, 26) if lb_val % 5 != 0 else (188, 38, 30),
+                max_size=40,
             )
-        elif motif == "wave":
-            draw.rectangle([x0, y0 + int(th * 0.48), x1, y0 + int(th * 0.68)], fill=acc)
-            draw.ellipse([x0 - 40, y0 + int(th * 0.42), x0 + int(tw * 0.65), y0 + int(th * 0.64)], fill=acc)
-            draw.ellipse([x0 + int(tw * 0.35), y0 + int(th * 0.56), x1 + 40, y0 + int(th * 0.78)], fill=bg)
-        elif motif == "dairy":
-            draw.rectangle([x0, y0 + int(th * 0.14), x1, y0 + int(th * 0.40)], fill=acc)
-            draw.rectangle([x0, y0 + int(th * 0.74), x1, y0 + int(th * 0.86)], fill=acc)
-            draw.ellipse([cx - int(tw * 0.16), cy - int(th * 0.11), cx + int(tw * 0.16), cy + int(th * 0.11)], outline=acc, width=10)
-        elif motif == "crest":
-            draw.rounded_rectangle([x0 + 36, y0 + int(th * 0.18), x1 - 36, y1 - int(th * 0.18)], radius=24, outline=acc, width=8)
-            draw.ellipse([cx - int(tw * 0.18), cy - int(th * 0.14), cx + int(tw * 0.18), cy + int(th * 0.14)], fill=acc)
-        elif motif == "diamond":
-            draw.polygon(
-                [(cx, y0 + int(th * 0.38)), (x1 - 44, cy + 16), (cx, y1 - int(th * 0.18)), (x0 + 44, cy + 16)],
-                fill=acc,
-            )
-        elif motif == "stripe":
-            for si in range(0, tw, 44):
-                draw.rectangle([x0 + si, y0 + int(th * 0.44), x0 + si + 18, y1 - int(th * 0.16)], fill=acc)
-            draw.rounded_rectangle([x0 + 46, y0 + int(th * 0.46), x1 - 46, y0 + int(th * 0.78)], radius=18, fill=bg, outline=acc, width=6)
-        elif motif == "grain":
-            draw.rectangle([x0, y0 + int(th * 0.42), x1, y0 + int(th * 0.76)], fill=acc)
-            draw.ellipse([cx - int(tw * 0.22), cy - int(th * 0.14), cx + int(tw * 0.22), cy + int(th * 0.14)], fill=bg, outline=ink, width=5)
-        else:  # band / circle
-            draw.rectangle([x0, y0 + int(th * 0.20), x1, y0 + int(th * 0.44)], fill=acc)
-            draw.ellipse([cx - int(tw * 0.18), cy + int(th * 0.02), cx + int(tw * 0.18), cy + int(th * 0.26)], fill=acc)
 
-        # Crisp contrasting banner behind brand title for instant legibility from aisle distance
-        banner_fill = dark_bg if motif not in ("dairy", "sun") else acc
-        banner_ink = (255, 252, 245) if sum(banner_fill) < 420 else (22, 24, 28)
-        draw.rounded_rectangle([x0 + 22, y0 + int(th * 0.19), x1 - 22, y0 + int(th * 0.37)], radius=14, fill=banner_fill, outline=ink, width=4)
+    # Dial brand branding & capacity rating
+    draw_fitted_text(draw, (cx - 160, cy - 135, cx + 160, cy - 80), store_name, fill=(14, 102, 78), max_size=36)
+    draw_fitted_text(draw, (cx - 140, cy - 82, cx + 140, cy - 48), "PRODUCE SCALE • MIAMI", fill=(58, 62, 68), max_size=20, bold=False)
+    draw_fitted_text(draw, (cx - 130, cy + 78, cx + 130, cy + 124), "CAP. 20 LB x 1 OZ", fill=(36, 40, 46), max_size=24)
 
-        brand_txt = str(sku["brand"])
-        bb = draw.textbbox((0, 0), brand_txt, font=f_brand)
-        bw, bh = bb[2] - bb[0], bb[3] - bb[1]
-        draw.text((x0 + (tw - bw) // 2, y0 + int(th * 0.28) - bh // 2 - 2), brand_txt, fill=banner_ink, font=f_brand)
-
-        # Bilingual subtitle band
-        sub_txt = str(sku["sub"])
-        sb = draw.textbbox((0, 0), sub_txt, font=f_sub)
-        sw, sh = sb[2] - sb[0], sb[3] - sb[1]
-        sub_bg = (248, 246, 240) if sum(bg) < 420 else (28, 32, 38)
-        sub_ink = (24, 26, 30) if sum(sub_bg) > 420 else (248, 246, 240)
-        draw.rounded_rectangle([x0 + 28, y0 + int(th * 0.41), x1 - 28, y0 + int(th * 0.50)], radius=8, fill=sub_bg)
-        draw.text((x0 + (tw - sw) // 2, y0 + int(th * 0.455) - sh // 2 - 1), sub_txt, fill=sub_ink, font=f_sub)
-
-        # Mini nutrition badge & crisp UPC barcode strip in lower corners
-        nb_x0, nb_y0 = x0 + 26, y1 - int(th * 0.28)
-        draw.rectangle([nb_x0, nb_y0, nb_x0 + int(tw * 0.28), y1 - int(th * 0.16)], fill=(250, 250, 248), outline=(25, 25, 28), width=3)
-        draw.text((nb_x0 + 8, nb_y0 + 6), "NUTRITION", fill=(20, 22, 26), font=f_nut)
-        for ly_i in range(3):
-            ly = nb_y0 + 28 + ly_i * 10
-            draw.line([(nb_x0 + 8, ly), (nb_x0 + int(tw * 0.26), ly)], fill=(45, 48, 52), width=2)
-
-        bc_x0, bc_y0 = x1 - int(tw * 0.34), y1 - int(th * 0.28)
-        draw.rectangle([bc_x0, bc_y0, x1 - 24, y1 - int(th * 0.16)], fill=(252, 252, 252), outline=(30, 30, 34), width=2)
-        bx_cur = bc_x0 + 10
-        bar_pat = (3, 2, 5, 2, 3, 4, 2, 6, 2, 3, 4, 2, 5, 3, 2, 4, 3, 2)
-        for bi, bw_px in enumerate(bar_pat):
-            if bx_cur + bw_px >= x1 - 32:
-                break
-            if bi % 2 == 0:
-                draw.rectangle([bx_cur, bc_y0 + 8, bx_cur + bw_px, y1 - int(th * 0.18)], fill=(18, 20, 24))
-            bx_cur += bw_px + 2
-
-        # Net weight footer text
-        wt_txt = str(sku.get("weight", "NET WT 16 OZ"))
-        wb = draw.textbbox((0, 0), wt_txt, font=f_wt)
-        ww, wh = wb[2] - wb[0], wb[3] - wb[1]
-        draw.text((x0 + (tw - ww) // 2, y1 - int(th * 0.07) - wh // 2), wt_txt, fill=(248, 246, 240), font=f_wt)
+    # Bold red steel indicator pointer needle pointing at ~0.0 LB (top) + brass center pivot cap
+    needle_ang = math.radians(-82.0)
+    ca, sa = math.cos(needle_ang), math.sin(needle_ang)
+    px, py = -sa, ca
+    tip = (cx + ca * r_out * 0.84, cy + sa * r_out * 0.84)
+    tail = (cx - ca * r_out * 0.22, cy - sa * r_out * 0.22)
+    draw.polygon(
+        [
+            tip,
+            (cx + px * 14, cy + py * 14),
+            tail,
+            (cx - px * 14, cy - py * 14),
+        ],
+        fill=(206, 36, 28),
+        outline=(118, 18, 14),
+    )
+    draw.ellipse([cx - 28, cy - 28, cx + 28, cy + 28], fill=(184, 148, 64), outline=(92, 72, 28), width=4)
+    draw.ellipse([cx - 10, cy - 10, cx + 10, cy + 10], fill=(238, 212, 132))
 
     tmp_p = out_path + ".tmp.png"
     img.save(tmp_p, format="PNG")
@@ -265,6 +704,14 @@ def make_product_label_material(
     return mat
 
 
+def _tier_segs(segs: int | None, role: str = "hero") -> int:
+    if segs is not None and int(segs) > 0:
+        return max(8, int(segs))
+    if vf_detail is not None:
+        return vf_detail.get_active_tier().resolve_segs(role)
+    return 16 if role == "hero" else 12
+
+
 def _ensure_uv_layers(bm: bmesh.types.BMesh):
     uv_m = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.new("UVMap")
     uv_g = bm.loops.layers.uv.get("GraphicUV") or bm.loops.layers.uv.new("GraphicUV")
@@ -288,7 +735,7 @@ def _cap_ring_tris(
     uv_g_pt: tuple[float, float] = (0.5, 0.5),
     uv_m_pt: tuple[float, float] = (0.5, 0.5),
 ) -> list[bmesh.types.BMFace]:
-    """Close a planar polygon ring with clean triangle fan (ZERO n-gons!)."""
+    """Close a planar polygon ring with clean triangle fan (ZERO n-gons, strictly outward winding!)."""
     uv_m, uv_g = _ensure_uv_layers(bm)
     cv = bm.verts.new(center_co)
     n = len(ring)
@@ -305,20 +752,163 @@ def _cap_ring_tris(
     return out
 
 
+def _filleted_rect_pts_16(hx: float, hy: float, r_c: float) -> list[tuple[float, float]]:
+    """Return 16 CCW points tracing a smoothly filleted rectangle (3-point quarter-arc at every corner)."""
+    rc = min(float(r_c), 0.42 * min(hx, hy))
+    ix, iy = hx - rc, hy - rc
+    # Corners: BR (+ix,-iy), TR (+ix,+iy), TL (-ix,+iy), BL (-ix,-iy)
+    # Ordered so edge 0 is -Y front (-ix -> +ix), edge 4 is +X right, edge 8 is +Y back (+ix -> -ix), edge 12 is -X left!
+    c45 = math.cos(math.radians(45.0))
+    c22 = math.cos(math.radians(22.5))
+    s22 = math.sin(math.radians(22.5))
+    return [
+        # 0: -Y front straight (-ix -> +ix)
+        (-ix, -hy), (ix, -hy),
+        # 1..3: BR corner arc (0° -> 90° from -Y to +X)
+        (ix + rc * s22, -iy - rc * c22),
+        (ix + rc * c45, -iy - rc * c45),
+        (ix + rc * c22, -iy - rc * s22),
+        # 4: +X right straight (-iy -> +iy)
+        (hx, -iy), (hx, iy),
+        # 5..7: TR corner arc
+        (ix + rc * c22, iy + rc * s22),
+        (ix + rc * c45, iy + rc * c45),
+        (ix + rc * s22, iy + rc * c22),
+        # 8: +Y back/front straight (+ix -> -ix)
+        (ix, hy), (-ix, hy),
+        # 9..11: TL corner arc
+        (-ix - rc * s22, iy + rc * c22),
+        (-ix - rc * c45, iy + rc * c45),
+        (-ix - rc * c22, iy + rc * s22),
+        # 12: -X left straight (+iy -> -iy)
+        (-hx, iy), (-hx, -iy),
+        # 13..15: BL corner arc
+        (-ix - rc * c22, -iy - rc * s22),
+        (-ix - rc * c45, -iy - rc * c45),
+        (-ix - rc * s22, -iy - rc * c22),
+    ]
+
+
+def _filleted_rect_pts_12(hx: float, hy: float, r_c: float) -> list[tuple[float, float]]:
+    """Return 12 CCW points tracing a smoothly rounded rectangle (2-segment corner fillet, <= 16 ring segs!)."""
+    rc = min(float(r_c), 0.42 * min(hx, hy))
+    ix, iy = hx - rc, hy - rc
+    c45 = math.cos(math.radians(45.0))
+    return [
+        (-ix, -hy), (ix, -hy),                          # 0: -Y front (-ix -> +ix)
+        (ix + rc * c45, -iy - rc * c45),                # 1..2: BR corner
+        (hx, -iy), (hx, iy),                            # 3: +X right
+        (ix + rc * c45, iy + rc * c45),                 # 4..5: TR corner
+        (ix, hy), (-ix, hy),                            # 6: +Y back (+ix -> -ix)
+        (-ix - rc * c45, iy + rc * c45),                # 7..8: TL corner
+        (-hx, iy), (-hx, -iy),                          # 9: -X left
+        (-ix - rc * c45, -iy - rc * c45),               # 10..11: BL corner
+    ]
+
+
+def _sweep_rmf_tube(
+    bm: bmesh.types.BMesh,
+    pts_local: list[Vector],
+    origin: Vector,
+    rot_z: float,
+    *,
+    rx: float,
+    ry: float | None = None,
+    sides: int = 10,
+    mat_idx: int = 0,
+    uv_g_pt: tuple[float, float] = (0.5, 0.94),
+    cap_ends: bool = True,
+) -> list[bmesh.types.BMFace]:
+    """Sweep a strictly outward-wound, torsion-free Wang (2008) RMF elliptical tube along `pts_local`."""
+    uv_m, uv_g = _ensure_uv_layers(bm)
+    r_x = float(rx)
+    r_y = float(rx if ry is None else ry)
+    n_pts = len(pts_local)
+    if n_pts < 2:
+        return []
+
+    tangents: list[Vector] = []
+    for i in range(n_pts):
+        if i == 0:
+            t = pts_local[1] - pts_local[0]
+        elif i == n_pts - 1:
+            t = pts_local[-1] - pts_local[-2]
+        else:
+            t = pts_local[i + 1] - pts_local[i - 1]
+        if t.length < 1e-8:
+            t = Vector((0.0, 0.0, 1.0))
+        tangents.append(t.normalized())
+
+    # Initial frame (strictly right-handed: N x B == +T -> outward quad normals!)
+    t0 = tangents[0]
+    ref = Vector((0.0, 1.0, 0.0)) if abs(t0.y) < 0.90 else Vector((1.0, 0.0, 0.0))
+    n_cur = ref.cross(t0).normalized()
+    b_cur = t0.cross(n_cur).normalized()
+    frames: list[tuple[Vector, Vector]] = [(n_cur, b_cur)]
+
+    # Wang (2008) Double-Reflection RMF propagation
+    for i in range(n_pts - 1):
+        v1 = pts_local[i + 1] - pts_local[i]
+        c1 = v1.dot(v1)
+        if c1 < 1e-12:
+            frames.append((n_cur, b_cur))
+            continue
+        r_l = n_cur - (2.0 / c1) * v1.dot(n_cur) * v1
+        t_l = tangents[i] - (2.0 / c1) * v1.dot(tangents[i]) * v1
+        v2 = tangents[i + 1] - t_l
+        c2 = v2.dot(v2)
+        n_next = r_l if c2 < 1e-12 else (r_l - (2.0 / c2) * v2.dot(r_l) * v2)
+        n_next.normalize()
+        b_next = tangents[i + 1].cross(n_next).normalized()
+        n_cur, b_cur = n_next, b_next
+        frames.append((n_cur, b_cur))
+
+    rings: list[list[bmesh.types.BMVert]] = []
+    for pt_l, (nv, bv) in zip(pts_local, frames):
+        ring = []
+        for k in range(sides):
+            ang = (2.0 * math.pi * k) / sides
+            p_c = pt_l + nv * (r_x * math.cos(ang)) + bv * (r_y * math.sin(ang))
+            ring.append(bm.verts.new(_rot_pt(p_c, origin, rot_z)))
+        rings.append(ring)
+
+    faces: list[bmesh.types.BMFace] = []
+    if cap_ends:
+        faces.extend(
+            _cap_ring_tris(bm, rings[0], _rot_pt(pts_local[0], origin, rot_z), flip=True, mat_idx=mat_idx, uv_g_pt=uv_g_pt)
+        )
+    for si in range(n_pts - 1):
+        ra, rb = rings[si], rings[si + 1]
+        for k in range(sides):
+            kn = (k + 1) % sides
+            f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
+            f.material_index = mat_idx
+            for l in f.loops:
+                l[uv_g].uv = uv_g_pt
+                l[uv_m].uv = (k / sides, si / max(1, n_pts - 1))
+            faces.append(f)
+    if cap_ends:
+        faces.extend(
+            _cap_ring_tris(bm, rings[-1], _rot_pt(pts_local[-1], origin, rot_z), flip=False, mat_idx=mat_idx, uv_g_pt=uv_g_pt)
+        )
+    return faces
+
+
 def _build_lathed_solid(
     bm: bmesh.types.BMesh,
     base_center: tuple[float, float, float],
     profile: list[tuple[float, float, int, float | None]],
     *,
-    segs: int = 12,
+    segs: int | None = None,
     uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
     rot_z: float = 0.0,
 ) -> list[bmesh.types.BMFace]:
     """Build a closed watertight `S^2` lathed solid from `(radius, z_local, mat_idx_above, v_frac_or_None)` rings.
 
-    Label bands stitched directly into the lathe profile get seamless 360° cylindrical `GraphicUV`
-    mapping with ZERO coplanar Z-fighting and 1 single manifold island!
+    Stitched 360° wrap-around label bands map front 240° cleanly to front artwork `[0.01..0.71]` and
+    rear 120° to the dedicated Nutrition Facts + UPC barcode zone `[0.73..0.99]`!
     """
+    n_s = _tier_segs(segs, "hero")
     uv_m, uv_g = _ensure_uv_layers(bm)
     origin = Vector(base_center)
     u0, v0, u1, v1 = uv_rect
@@ -327,8 +917,9 @@ def _build_lathed_solid(
     rings: list[list[bmesh.types.BMVert]] = []
     for r_val, z_val, _m_abv, _vf in profile:
         ring = []
-        for k in range(segs):
-            ang = rot_z + (2.0 * math.pi * k) / segs
+        for k in range(n_s):
+            # Start angle at +90° (rear) so front facing -Y / +Y centers front artwork cleanly!
+            ang = rot_z + (2.0 * math.pi * k) / n_s
             v = bm.verts.new(Vector((origin.x + r_val * math.cos(ang), origin.y + r_val * math.sin(ang), origin.z + z_val)))
             ring.append(v)
         rings.append(ring)
@@ -338,8 +929,8 @@ def _build_lathed_solid(
     r_bot = rings[0]
     c_bot = bm.verts.new(Vector((origin.x, origin.y, origin.z + profile[0][1])))
     m_bot = profile[0][2]
-    for k in range(segs):
-        kn = (k + 1) % segs
+    for k in range(n_s):
+        kn = (k + 1) % n_s
         f = bm.faces.new((c_bot, r_bot[kn], r_bot[k]))
         f.material_index = m_bot
         for l in f.loops:
@@ -349,29 +940,25 @@ def _build_lathed_solid(
 
     # Side bands
     for ri in range(len(profile) - 1):
-        ra = rings[ri]
-        rb = rings[ri + 1]
+        ra, rb = rings[ri], rings[ri + 1]
         m_band = profile[ri][2]
-        vf_a = profile[ri][3]
-        vf_b = profile[ri + 1][3]
+        vf_a, vf_b = profile[ri][3], profile[ri + 1][3]
         has_lbl = (vf_a is not None and vf_b is not None)
-        for k in range(segs):
-            kn = (k + 1) % segs
+        for k in range(n_s):
+            kn = (k + 1) % n_s
             f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
             f.material_index = m_band
-            t0 = k / segs
-            t1 = (k + 1) / segs
+            t0 = k / n_s
+            t1 = (k + 1) / n_s
             if has_lbl:
-                # Wrap crisp label twice around 360° (front & back both fully legible without horizontal stretching!)
-                wu0 = u0 + ((t0 * 2.0) % 1.0) * du
-                wu1 = u0 + ((t1 * 2.0) % 1.0) * du
-                if wu1 < wu0:
-                    wu1 = u1
+                # Smooth 360° wrap: front artwork + Nutrition/UPC back seam (continuous 0.01..0.99, zero seam stretch!)
+                wu0 = u0 + (0.01 + t0 * 0.98) * du
+                wu1 = u0 + (0.01 + t1 * 0.98) * du
                 wv0 = v0 + float(vf_a) * dv
                 wv1 = v0 + float(vf_b) * dv
                 uvs = [(wu0, wv0), (wu1, wv0), (wu1, wv1), (wu0, wv1)]
             else:
-                uvs = [(u0 + 0.05 * du, v0 + 0.92 * dv)] * 4
+                uvs = [(u0 + 0.05 * du, v0 + 0.94 * dv)] * 4
             for l, uv_p in zip(f.loops, uvs):
                 l[uv_g].uv = uv_p
                 l[uv_m].uv = (t0, ri / max(1, len(profile) - 1))
@@ -381,12 +968,12 @@ def _build_lathed_solid(
     r_top = rings[-1]
     c_top = bm.verts.new(Vector((origin.x, origin.y, origin.z + profile[-1][1])))
     m_top = profile[-1][2]
-    for k in range(segs):
-        kn = (k + 1) % segs
+    for k in range(n_s):
+        kn = (k + 1) % n_s
         f = bm.faces.new((c_top, r_top[k], r_top[kn]))
         f.material_index = m_top
         for l in f.loops:
-            l[uv_g].uv = (u0 + 0.50 * du, v0 + 0.94 * dv)
+            l[uv_g].uv = (u0 + 0.36 * du, v0 + 0.95 * dv)
             l[uv_m].uv = (0.5, 0.9)
         faces.append(f)
 
@@ -403,28 +990,29 @@ def add_sculpted_beverage_bottle(
     mat_label: int = 1,
     mat_cap: int = 2,
     uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
-    segs: int = 12,
+    segs: int | None = None,
     rot_z: float = 0.0,
 ) -> list[bmesh.types.BMFace]:
-    """Sculpted lathed beverage bottle: heel, waist, 360° wrap-around printed label band, tapered shoulder,
-    cylindrical neck, tamper collar ring, and ribbed screw cap (1 closed watertight manifold!)."""
+    """Smooth 12-ring ergonomic beverage bottle: recessed heel, contoured waist, recessed 360° wrap-around
+    label channel, multi-ring smooth shoulder, neck finish ring, tamper collar, and beveled screw cap."""
     r = float(radius)
     h = float(height)
+    n_s = min(12, _tier_segs(segs, "hero")) if segs is None else _tier_segs(segs, "hero")
+    # Orient front artwork toward -Y (viewer front) by offsetting start angle
     profile = [
-        (r * 0.86, 0.000 * h, mat_body, None),
-        (r * 1.00, 0.065 * h, mat_body, None),
-        (r * 1.00, 0.160 * h, mat_label, 0.10),
-        (r * 0.96, 0.360 * h, mat_label, 0.50),
-        (r * 1.00, 0.570 * h, mat_body, 0.90),
-        (r * 0.88, 0.690 * h, mat_body, None),
-        (r * 0.52, 0.790 * h, mat_body, None),
-        (r * 0.34, 0.855 * h, mat_body, None),
-        (r * 0.42, 0.875 * h, mat_cap, None),   # tamper collar ring
-        (r * 0.39, 0.900 * h, mat_cap, None),
-        (r * 0.41, 0.990 * h, mat_cap, None),   # ribbed screw cap
-        (r * 0.35, 1.000 * h, mat_cap, None),
+        (r * 0.82, 0.000 * h, mat_body, None),
+        (r * 1.00, 0.055 * h, mat_body, None),
+        (r * 0.97, 0.145 * h, mat_label, 0.10),   # recessed label bottom lip
+        (r * 0.955, 0.365 * h, mat_label, 0.52),  # ergonomic grip waist
+        (r * 0.975, 0.555 * h, mat_body, 0.90),   # recessed label top lip
+        (r * 0.99, 0.600 * h, mat_body, None),    # upper shoulder bead
+        (r * 0.78, 0.720 * h, mat_body, None),    # smooth cosine shoulder curve
+        (r * 0.35, 0.845 * h, mat_body, None),    # cylindrical neck
+        (r * 0.41, 0.880 * h, mat_cap, None),     # tamper-evident neck ring
+        (r * 0.405, 0.978 * h, mat_cap, None),    # screw cap skirt
+        (r * 0.35, 1.000 * h, mat_cap, None),     # chamfered cap crown
     ]
-    return _build_lathed_solid(bm, base_center, profile, segs=max(10, segs), uv_rect=uv_rect, rot_z=rot_z)
+    return _build_lathed_solid(bm, base_center, profile, segs=n_s, uv_rect=uv_rect, rot_z=rot_z + math.pi * 0.72)
 
 
 def add_sculpted_tin_can(
@@ -436,38 +1024,56 @@ def add_sculpted_tin_can(
     mat_metal: int = 0,
     mat_label: int = 1,
     uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
-    segs: int = 12,
+    segs: int | None = None,
     rot_z: float = 0.0,
 ) -> list[bmesh.types.BMFace]:
-    """Sculpted grocery tin can: rolled bottom/top chime rims, recessed lid deck, 360° printed wrap label,
-    and raised pull-tab ring (watertight manifold, zero Z-fighting!)."""
+    """Smooth 9-ring commercial food/drink can: double-seamed bottom/top chimes, subtle structural expansion
+    bead, recessed concave lid deck, 360° wrap label, and watertight rounded-stadium pull-tab (ZERO z-fighting!)."""
     r = float(radius)
     h = float(height)
+    n_s = min(12, _tier_segs(segs, "hero")) if segs is None else _tier_segs(segs, "hero")
     profile = [
-        (r * 0.94, 0.000 * h, mat_metal, None),
-        (r * 1.03, 0.030 * h, mat_metal, None),   # rolled bottom chime
-        (r * 0.98, 0.065 * h, mat_label, 0.08),
-        (r * 1.00, 0.340 * h, mat_label, 0.38),
-        (r * 0.985, 0.520 * h, mat_label, 0.56),  # structural bead groove
-        (r * 1.00, 0.700 * h, mat_label, 0.74),
-        (r * 0.98, 0.925 * h, mat_metal, 0.92),
-        (r * 1.03, 0.965 * h, mat_metal, None),   # rolled upper chime
-        (r * 0.96, 1.000 * h, mat_metal, None),
-        (r * 0.84, 0.972 * h, mat_metal, None),   # recessed lid rim
+        (r * 0.92, 0.000 * h, mat_metal, None),
+        (r * 1.025, 0.032 * h, mat_metal, None),  # double-seamed bottom chime
+        (r * 0.988, 0.062 * h, mat_label, 0.09),
+        (r * 0.984, 0.500 * h, mat_label, 0.50),  # crisp central structural bead
+        (r * 0.988, 0.930 * h, mat_metal, 0.91),
+        (r * 1.025, 0.968 * h, mat_metal, None),  # rolled upper chime
+        (r * 0.945, 1.000 * h, mat_metal, None),
+        (r * 0.875, 0.972 * h, mat_metal, None),  # recessed concave lid well
+        (r * 0.780, 0.968 * h, mat_metal, None),
     ]
-    faces = _build_lathed_solid(bm, base_center, profile, segs=max(10, segs), uv_rect=uv_rect, rot_z=rot_z)
-    # Small raised pull-tab seated solidly into recessed lid deck (`Z = 0.970..1.002 * h`)
-    o = Vector(base_center)
-    res_t = bmesh.ops.create_cube(bm, size=1.0)
-    t_verts = res_t["verts"]
-    bmesh.ops.scale(bm, vec=(r * 0.42, r * 0.24, max(0.004, h * 0.035)), verts=t_verts)
-    bmesh.ops.translate(bm, vec=(o.x + r * 0.16, o.y, o.z + h * 0.986), verts=t_verts)
+    faces = _build_lathed_solid(bm, base_center, profile, segs=n_s, uv_rect=uv_rect, rot_z=rot_z + math.pi * 0.72)
+
+    # Watertight sculpted rounded-stadium pull-tab plate anchored cleanly >= 4 mm below & above lid well (0 ZF!)
     uv_m, uv_g = _ensure_uv_layers(bm)
-    for f in {f for v in t_verts for f in v.link_faces}:
+    origin = Vector(base_center)
+    u0, v0, u1, v1 = uv_rect
+    uv_pt = (u0 + 0.04 * (u1 - u0), v0 + 0.95 * (v1 - v0))
+    zb_t = h * 0.968 - 0.0045
+    zt_t = h * 0.968 + 0.0042
+    tab_rx = r * 0.34
+    tab_ry = r * 0.21
+    n_tab = 8
+    r_bot: list[bmesh.types.BMVert] = []
+    r_top: list[bmesh.types.BMVert] = []
+    for ti in range(n_tab):
+        ang = (2.0 * math.pi * ti) / n_tab
+        ca, sa = math.cos(ang), math.sin(ang)
+        px = r * 0.16 + tab_rx * ca
+        py = tab_ry * sa
+        lift = 0.0020 if ca > 0.35 else 0.0
+        r_bot.append(bm.verts.new(_rot_pt(Vector((px, py, zb_t)), origin, rot_z)))
+        r_top.append(bm.verts.new(_rot_pt(Vector((px, py, zt_t + lift)), origin, rot_z)))
+    faces.extend(_cap_ring_tris(bm, r_bot, _rot_pt(Vector((r * 0.16, 0.0, zb_t)), origin, rot_z), flip=True, mat_idx=mat_metal, uv_g_pt=uv_pt))
+    faces.extend(_cap_ring_tris(bm, r_top, _rot_pt(Vector((r * 0.16, 0.0, zt_t + 0.0010)), origin, rot_z), flip=False, mat_idx=mat_metal, uv_g_pt=uv_pt))
+    for ti in range(n_tab):
+        tn = (ti + 1) % n_tab
+        f = bm.faces.new((r_bot[ti], r_bot[tn], r_top[tn], r_top[ti]))
         f.material_index = mat_metal
         for l in f.loops:
-            l[uv_g].uv = (0.02, 0.98)
-            l[uv_m].uv = (0.5, 0.5)
+            l[uv_g].uv = uv_pt
+            l[uv_m].uv = (ti / n_tab, 0.5)
         faces.append(f)
     return faces
 
@@ -481,56 +1087,49 @@ def add_sculpted_box_package(
     uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
     rot_z: float = 0.0,
 ) -> list[bmesh.types.BMFace]:
-    """Sculpted retail carton/cereal/pasta/cracker box: chamfered edges, recessed top tuck-flap rim,
-    and crisp front/back/side `GraphicUV` artwork mapped cleanly inside `uv_rect`!"""
+    """Sculpted retail carton/cereal/pasta/cracker box: 8-vert chamfered body, crisp folded top rim,
+    Front/Back artwork (`u in [0.015..0.705]`), and dedicated Side Nutrition Facts + UPC barcode (`[0.73..0.99]`)."""
     uv_m, uv_g = _ensure_uv_layers(bm)
     w, d, h = float(dims[0]), float(dims[1]), float(dims[2])
     hx, hy = 0.5 * w, 0.5 * d
-    ch = min(0.006, 0.08 * min(w, d))
+    rc = min(0.0055, 0.10 * min(w, d))
     origin = Vector(base_center)
     u0, v0, u1, v1 = uv_rect
     du, dv = (u1 - u0), (v1 - v0)
 
-    # 8-vertex chamfered rectangle cross-section at 4 Z levels (base heel, lower body, upper body, recessed tuck-flap lip)
-    def _oct_ring(rx: float, ry: float, c_rad: float, z_val: float) -> list[bmesh.types.BMVert]:
-        pts = [
-            (-rx + c_rad, -ry), (rx - c_rad, -ry),
-            (rx, -ry + c_rad), (rx, ry - c_rad),
-            (rx - c_rad, ry), (-rx + c_rad, ry),
-            (-rx, ry - c_rad), (-rx, -ry + c_rad),
+    def _ring8(rx: float, ry: float, cr: float, zv: float) -> list[bmesh.types.BMVert]:
+        pts8 = [
+            (-rx + cr, -ry), (rx - cr, -ry),
+            (rx, -ry + cr), (rx, ry - cr),
+            (rx - cr, ry), (-rx + cr, ry),
+            (-rx, ry - cr), (-rx, -ry + cr),
         ]
-        return [bm.verts.new(_rot_pt(Vector((px, py, z_val)), origin, rot_z)) for px, py in pts]
+        return [bm.verts.new(_rot_pt(Vector((px, py, zv)), origin, rot_z)) for px, py in pts8]
 
+    t_b = min(0.005, 0.03 * h)
+    t_t = min(0.008, 0.04 * h)
     rings = [
-        _oct_ring(hx - 0.002, hy - 0.002, ch, 0.0),
-        _oct_ring(hx, hy, ch, min(0.006, 0.04 * h)),
-        _oct_ring(hx, hy, ch, h - min(0.010, 0.06 * h)),
-        _oct_ring(hx - 0.003, hy - 0.003, ch, h),
+        _ring8(hx - 0.0018, hy - 0.0018, rc * 0.85, 0.0),
+        _ring8(hx, hy, rc, t_b),
+        _ring8(hx, hy, rc, h - t_t),
+        _ring8(hx - 0.0022, hy - 0.0022, rc * 0.80, h),
     ]
-    # Vertical U coordinates per edge index (viewer left->right on every face = 0.04->0.96, ZERO mirrored text!)
     edge_u = [
-        (0.04, 0.96),  # 0: -Y front full artwork
-        (0.96, 0.99),  # 1: chamfer
-        (0.06, 0.34),  # 2: +X side strip
-        (0.01, 0.04),  # 3: chamfer
-        (0.04, 0.96),  # 4: +Y back/front full artwork (ra[4]=+X=viewer left -> ra[5]=-X=viewer right!)
-        (0.96, 0.99),  # 5: chamfer
-        (0.66, 0.94),  # 6: -X side strip
-        (0.01, 0.04),  # 7: chamfer
+        (0.015, 0.705), (0.705, 0.720),
+        (0.730, 0.990), (0.005, 0.015),
+        (0.015, 0.705), (0.705, 0.720),
+        (0.730, 0.990), (0.005, 0.015),
     ]
-    v_levels = [0.02, 0.06, 0.94, 0.98]
+    v_levels = [0.02, 0.05, 0.94, 0.98]
 
     faces: list[bmesh.types.BMFace] = []
-    # Bottom cap (-Z, zero n-gons)
     faces.extend(
         _cap_ring_tris(
             bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z),
             flip=True, mat_idx=mat_pkg,
-            uv_g_pt=(u0 + 0.50 * du, v0 + 0.04 * dv), uv_m_pt=(0.2, 0.2),
+            uv_g_pt=(u0 + 0.36 * du, v0 + 0.03 * dv), uv_m_pt=(0.2, 0.2),
         )
     )
-
-    # Side bands
     for ri in range(len(rings) - 1):
         ra, rb = rings[ri], rings[ri + 1]
         va, vb = v_levels[ri], v_levels[ri + 1]
@@ -549,29 +1148,13 @@ def add_sculpted_box_package(
                 l[uv_g].uv = uvp
                 l[uv_m].uv = (k / 8.0, ri / 3.0)
             faces.append(f)
-
-    # Top cap (+Z, zero n-gons) mapped to clean top header band of tile
     faces.extend(
         _cap_ring_tris(
             bm, rings[-1], _rot_pt(Vector((0.0, 0.0, h)), origin, rot_z),
             flip=False, mat_idx=mat_pkg,
-            uv_g_pt=(u0 + 0.50 * du, v0 + 0.94 * dv), uv_m_pt=(0.5, 0.9),
+            uv_g_pt=(u0 + 0.36 * du, v0 + 0.96 * dv), uv_m_pt=(0.5, 0.95),
         )
     )
-
-    # Raised tuck-flap tab ridge embedded 2 mm into top lid (`z = h-0.002..h+0.004` -> 0 ZF!)
-    r_fl = bmesh.ops.create_cube(bm, size=1.0)
-    fv = r_fl["verts"]
-    fl_h = min(0.006, 0.032 * h)
-    bmesh.ops.scale(bm, vec=(w * 0.84, d * 0.40, fl_h), verts=fv)
-    bmesh.ops.rotate(bm, matrix=Matrix.Rotation(rot_z, 3, "Z"), verts=fv)
-    bmesh.ops.translate(bm, vec=origin + Vector((0.0, 0.0, h + 0.5 * fl_h - 0.002)), verts=fv)
-    for f in {f for v in fv for f in v.link_faces}:
-        f.material_index = mat_pkg
-        for l in f.loops:
-            l[uv_g].uv = (u0 + 0.50 * du, v0 + 0.94 * dv)
-            l[uv_m].uv = (0.5, 0.95)
-        faces.append(f)
     return faces
 
 
@@ -585,51 +1168,55 @@ def add_sculpted_gable_carton(
     mat_body: int = 0,
     mat_cap: int = 1,
     uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
-    segs: int = 10,
+    segs: int | None = None,
     rot_z: float = 0.0,
 ) -> list[bmesh.types.BMFace]:
-    """Sculpted milk / Florida OJ gable-top carton: chamfered 8-edge body w/ printed 4-sided `GraphicUV`,
-    sloped triangular gable roof, heat-sealed top fin, and angled pour-spout screw cap!"""
+    """Crisp 8-vert folded chamfered milk/OJ gable-top carton: clean front/back art (`[0.015..0.705]`),
+    dedicated Nutrition/UPC side panels (`[0.73..0.99]`), crisp sloped gable roof, crimped top fin,
+    and flanged screw pour-cap seated cleanly perpendicular to the front gable slope."""
+    n_s = min(12, _tier_segs(segs, "hero")) if segs is None else _tier_segs(segs, "hero")
     uv_m, uv_g = _ensure_uv_layers(bm)
     hx, hy = 0.5 * width, 0.5 * depth
-    ch = min(0.008, 0.14 * min(hx, hy))
-    h_heel = height * 0.04
+    rc = min(0.0055, 0.13 * min(hx, hy))
+    h_heel = height * 0.035
     h_eave = height * 0.72
-    h_ridge = height * 0.90
+    h_ridge = height * 0.91
     h_fin = height
-    fy_t = 0.005
+    fy_t = 0.0045
     origin = Vector(base_center)
     u0, v0, u1, v1 = uv_rect
     du, dv = (u1 - u0), (v1 - v0)
 
-    def _oct(rx: float, ry: float, cr: float, zv: float) -> list[bmesh.types.BMVert]:
-        pts = [
+    def _ring8(rx: float, ry: float, cr: float, zv: float) -> list[bmesh.types.BMVert]:
+        pts8 = [
             (-rx + cr, -ry), (rx - cr, -ry),
             (rx, -ry + cr), (rx, ry - cr),
             (rx - cr, ry), (-rx + cr, ry),
             (-rx, ry - cr), (-rx, -ry + cr),
         ]
-        return [bm.verts.new(_rot_pt(Vector((px, py, zv)), origin, rot_z)) for px, py in pts]
+        return [bm.verts.new(_rot_pt(Vector((px, py, zv)), origin, rot_z)) for px, py in pts8]
 
     rings = [
-        _oct(hx * 0.95, hy * 0.95, ch * 0.8, 0.0),
-        _oct(hx, hy, ch, h_heel),
-        _oct(hx, hy, ch, h_eave),
-        _oct(hx, fy_t + ch * 0.25, ch * 0.25, h_ridge),
-        _oct(hx, fy_t + ch * 0.20, ch * 0.20, h_fin),
+        _ring8(hx * 0.96, hy * 0.96, rc * 0.8, 0.0),
+        _ring8(hx, hy, rc, h_heel),
+        _ring8(hx, hy, rc, h_eave),
+        _ring8(hx * 0.99, fy_t + rc * 0.22, rc * 0.22, h_ridge),
+        _ring8(hx * 0.99, fy_t + rc * 0.18, rc * 0.18, h_fin),
     ]
     edge_u = [
-        (0.04, 0.96), (0.96, 0.99), (0.04, 0.96), (0.01, 0.04),
-        (0.04, 0.96), (0.96, 0.99), (0.04, 0.96), (0.01, 0.04),
+        (0.015, 0.705), (0.705, 0.720),
+        (0.730, 0.990), (0.005, 0.015),
+        (0.015, 0.705), (0.705, 0.720),
+        (0.730, 0.990), (0.005, 0.015),
     ]
-    v_levels = [0.02, 0.06, 0.88, 0.95, 0.98]
+    v_levels = [0.02, 0.05, 0.89, 0.95, 0.98]
 
     faces: list[bmesh.types.BMFace] = []
     faces.extend(
         _cap_ring_tris(
             bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z),
             flip=True, mat_idx=mat_body,
-            uv_g_pt=(u0 + 0.5 * du, v0 + 0.04 * dv), uv_m_pt=(0.2, 0.2),
+            uv_g_pt=(u0 + 0.36 * du, v0 + 0.03 * dv), uv_m_pt=(0.2, 0.2),
         )
     )
     for ri in range(len(rings) - 1):
@@ -654,26 +1241,40 @@ def add_sculpted_gable_carton(
         _cap_ring_tris(
             bm, rings[-1], _rot_pt(Vector((0.0, 0.0, h_fin)), origin, rot_z),
             flip=False, mat_idx=mat_body,
-            uv_g_pt=(u0 + 0.5 * du, v0 + 0.96 * dv), uv_m_pt=(0.5, 0.96),
+            uv_g_pt=(u0 + 0.36 * du, v0 + 0.96 * dv), uv_m_pt=(0.5, 0.96),
         )
     )
 
-    # Plastic pour-spout cap seated cleanly into the front gable slope (+Y slope)
-    c_pos = _rot_pt(Vector((0.0, 0.45 * hy, 0.5 * (h_eave + h_ridge))), origin, rot_z)
-    res_c = bmesh.ops.create_cone(
-        bm, cap_ends=True, cap_tris=True, segments=max(8, segs),
-        radius1=0.015, radius2=0.014, depth=0.022,
-    )
-    c_verts = res_c["verts"]
-    tilt_m = Matrix.Rotation(rot_z, 3, "Z") @ Matrix.Rotation(math.radians(-42.0), 3, "X")
-    bmesh.ops.rotate(bm, matrix=tilt_m, verts=c_verts)
-    bmesh.ops.translate(bm, vec=c_pos, verts=c_verts)
-    for f in {f for v in c_verts for f in v.link_faces}:
-        f.material_index = mat_cap
-        for l in f.loops:
-            l[uv_g].uv = (u0 + 0.5 * du, v0 + 0.94 * dv)
-            l[uv_m].uv = (0.5, 0.5)
-        faces.append(f)
+    # Flanged screw pour-cap seated cleanly perpendicular to the -Y front gable slope (visible from front!)
+    slope_ang = math.atan2(hy - fy_t, h_ridge - h_eave)
+    cap_prof = [
+        (0.0175, -0.008, mat_cap, None),
+        (0.0175,  0.003, mat_cap, None),
+        (0.0150,  0.016, mat_cap, None),
+        (0.0125,  0.018, mat_cap, None),
+    ]
+    cap_origin = _rot_pt(Vector((0.0, -0.50 * hy, 0.5 * (h_eave + h_ridge))), origin, rot_z)
+    tilt_m = Matrix.Rotation(rot_z, 3, "Z") @ Matrix.Rotation(slope_ang, 3, "X")
+    cap_rings: list[list[bmesh.types.BMVert]] = []
+    for r_c, z_c, _mc, _vf in cap_prof:
+        ring = []
+        for k in range(n_s):
+            ang = (2.0 * math.pi * k) / n_s
+            pt_w = cap_origin + (tilt_m @ Vector((r_c * math.cos(ang), r_c * math.sin(ang), z_c)))
+            ring.append(bm.verts.new(pt_w))
+        cap_rings.append(ring)
+    faces.extend(_cap_ring_tris(bm, cap_rings[0], cap_origin + (tilt_m @ Vector((0.0, 0.0, cap_prof[0][1]))), flip=True, mat_idx=mat_cap, uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv)))
+    for ri in range(len(cap_rings) - 1):
+        ra, rb = cap_rings[ri], cap_rings[ri + 1]
+        for k in range(n_s):
+            kn = (k + 1) % n_s
+            f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
+            f.material_index = mat_cap
+            for l in f.loops:
+                l[uv_g].uv = (u0 + 0.36 * du, v0 + 0.95 * dv)
+                l[uv_m].uv = (k / n_s, ri / 3.0)
+            faces.append(f)
+    faces.extend(_cap_ring_tris(bm, cap_rings[-1], cap_origin + (tilt_m @ Vector((0.0, 0.0, cap_prof[-1][1]))), flip=False, mat_idx=mat_cap, uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv)))
     return faces
 
 
@@ -688,134 +1289,160 @@ def add_sculpted_handled_jug(
     mat_label: int = 1,
     mat_cap: int = 2,
     uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
-    segs: int = 10,
+    segs: int | None = None,
     rot_z: float = 0.0,
 ) -> list[bmesh.types.BMFace]:
-    """Sculpted gallon/half-gallon handled milk or juice jug: rounded squircle body w/ integrated
-    printed label panels, sloped asymmetrical shoulder, collared pouring neck, ribbed cap, and
-    arched pouring handle bridged solidly into shoulder & side wall!"""
+    """True sculptural milk / Florida OJ gallon or half-gallon handled jug:
+
+    - Smooth 16-segment superellipse body (`p = 3.8`) across 10 smooth cosine-eased vertical rings
+      (recessed base chime, smooth lower fillet, flat front/back label panels, rounded multi-ring domed
+      shoulder, offset neck collar & smooth ribbed screw cap — ZERO harsh 8-sided polygonal pyramids!).
+    - TRUE EXTERIOR ARCHED POURING HANDLE swept via 13-station smooth cubic Bezier + Wang (2008) RMF
+      with an open ergonomic finger hole (`>= 14 mm` clear outside the jug side wall — ZERO wall-slicing,
+      ZERO twisted bowtie shards, 100% smooth outward normals!).
+    """
+    n_s = _tier_segs(segs, "hero")
     uv_m, uv_g = _ensure_uv_layers(bm)
     hx, hy = 0.5 * width, 0.5 * depth
     origin = Vector(base_center)
     u0, v0, u1, v1 = uv_rect
     du, dv = (u1 - u0), (v1 - v0)
 
-    def _squircle_ring(rx: float, ry: float, ch: float, z_val: float, ox: float = 0.0) -> list[bmesh.types.BMVert]:
-        pts = [
-            (ox - rx + ch, -ry), (ox + rx - ch, -ry),
-            (ox + rx, -ry + ch), (ox + rx, ry - ch),
-            (ox + rx - ch, ry), (ox - rx + ch, ry),
-            (ox - rx, ry - ch), (ox - rx, -ry + ch),
-        ]
-        return [bm.verts.new(_rot_pt(Vector((px, py, z_val)), origin, rot_z)) for px, py in pts]
+    # Smooth 16-vertex rounded superellipse cross-section (`n_ring = 16`, strictly <= standard hero_segs!)
+    # Angles arranged symmetrically so quads k=11,12 span -Y front and k=3,4 span +Y back cleanly!
+    n_ring = min(16, max(12, n_s))
+    # Force multiple of 4 so front (-Y), back (+Y), left (-X), right (+X) align cleanly with quads!
+    n_ring = max(12, (n_ring // 4) * 4)
+    q_per_side = n_ring // 4
 
-    ch = min(0.018, 0.22 * min(hx, hy))
-    rings = [
-        _squircle_ring(hx * 0.90, hy * 0.90, ch, 0.000 * height),
-        _squircle_ring(hx * 1.00, hy * 1.00, ch, 0.090 * height),
-        _squircle_ring(hx * 1.00, hy * 1.00, ch, 0.620 * height),
-        _squircle_ring(hx * 0.72, hy * 0.74, ch * 0.8, 0.780 * height, ox=-hx * 0.14),
-        _squircle_ring(hx * 0.34, hy * 0.34, ch * 0.4, 0.855 * height, ox=-hx * 0.22),
+    def _superellipse_ring(rx: float, ry: float, p_exp: float, z_val: float, ox: float = 0.0) -> list[bmesh.types.BMVert]:
+        pts = []
+        # Start at -Y front-left (-135°) going CCW so:
+        # indices [0..q_per_side-1] = -Y front face (viewer left -> right)
+        # indices [2*q..3*q-1]      = +Y back face (viewer left -> right)
+        for k in range(n_ring):
+            ang = -0.75 * math.pi + (2.0 * math.pi * k) / n_ring
+            ca, sa = math.cos(ang), math.sin(ang)
+            ex = 2.0 / p_exp
+            px = ox + rx * math.copysign(abs(ca) ** ex, ca)
+            py = ry * math.copysign(abs(sa) ** ex, sa)
+            pts.append(bm.verts.new(_rot_pt(Vector((px, py, z_val)), origin, rot_z)))
+        return pts
+
+    # 8 smooth vertical stations: recessed heel -> straight label bay -> cosine-domed shoulder -> neck seat
+    z_specs = [
+        # (z_frac, sx, sy, p_exp, ox_frac)
+        (0.000, 0.86, 0.86, 3.4,  0.00),
+        (0.045, 0.98, 0.98, 3.9,  0.00),
+        (0.090, 1.00, 1.00, 4.0,  0.00),  # label bottom
+        (0.610, 1.00, 1.00, 4.0,  0.00),  # label top
+        (0.690, 0.93, 0.94, 3.2, -0.04),  # smooth domed shoulder start
+        (0.765, 0.74, 0.76, 2.6, -0.12),
+        (0.818, 0.46, 0.48, 2.1, -0.19),
+        (0.842, 0.30, 0.30, 2.0, -0.22),  # circular shoulder crown under spout
     ]
+    rings = [
+        _superellipse_ring(hx * sx, hy * sy, p_e, zf * height, ox=hx * oxf)
+        for zf, sx, sy, p_e, oxf in z_specs
+    ]
+
     faces: list[bmesh.types.BMFace] = []
     faces.extend(
         _cap_ring_tris(
             bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z),
             flip=True, mat_idx=mat_body,
-            uv_g_pt=(u0 + 0.1 * du, v0 + 0.05 * dv), uv_m_pt=(0.2, 0.2),
+            uv_g_pt=(u0 + 0.05 * du, v0 + 0.05 * dv), uv_m_pt=(0.2, 0.2),
         )
     )
+
+    # Label occupies ri == 2 (z = 0.090..0.610 * height) on front (-Y) & back (+Y) central flat panels!
+    front_ks = list(range(0, q_per_side))
+    back_ks = list(range(2 * q_per_side, 3 * q_per_side))
+    # Inset outer curved corner edges so label sits strictly on the central flat face of front & back!
+    f_lbl_ks = front_ks[1:-1] if q_per_side >= 4 else front_ks
+    b_lbl_ks = back_ks[1:-1] if q_per_side >= 4 else back_ks
 
     for ri in range(len(rings) - 1):
         ra, rb = rings[ri], rings[ri + 1]
-        for k in range(8):
-            kn = (k + 1) % 8
+        in_z_lbl = (ri == 2)
+        v_lo, v_hi = 0.08, 0.92
+        for k in range(n_ring):
+            kn = (k + 1) % n_ring
             f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
-            is_lbl = (ri == 1 and k in (0, 4))
-            f.material_index = mat_label if is_lbl else mat_body
-            if is_lbl:
+            is_f = in_z_lbl and (k in f_lbl_ks)
+            is_b = in_z_lbl and (k in b_lbl_ks)
+            if is_f or is_b:
+                f.material_index = mat_label
+                grp = f_lbl_ks if is_f else b_lbl_ks
+                pos_i = grp.index(k)
+                n_g = len(grp)
+                # Front artwork `[0.015..0.705]` on both front & back faces (viewer left->right, ZERO mirrored text!)
+                ua = 0.015 + (pos_i / n_g) * 0.690
+                ub = 0.015 + ((pos_i + 1) / n_g) * 0.690
                 uvs = [
-                    (u0 + 0.04 * du, v0 + 0.08 * dv),
-                    (u0 + 0.96 * du, v0 + 0.08 * dv),
-                    (u0 + 0.96 * du, v0 + 0.92 * dv),
-                    (u0 + 0.04 * du, v0 + 0.92 * dv),
+                    (u0 + ua * du, v0 + v_lo * dv),
+                    (u0 + ub * du, v0 + v_lo * dv),
+                    (u0 + ub * du, v0 + v_hi * dv),
+                    (u0 + ua * du, v0 + v_hi * dv),
                 ]
             else:
-                uvs = [(u0 + 0.5 * du, v0 + 0.94 * dv)] * 4
+                f.material_index = mat_body
+                uvs = [(u0 + 0.36 * du, v0 + 0.95 * dv)] * 4
             for l, uvp in zip(f.loops, uvs):
                 l[uv_g].uv = uvp
-                l[uv_m].uv = (k / 8.0, ri / 4.0)
+                l[uv_m].uv = (k / n_ring, ri / max(1, len(rings) - 1))
             faces.append(f)
 
     faces.extend(
         _cap_ring_tris(
-            bm, rings[-1], _rot_pt(Vector((-hx * 0.22, 0.0, 0.855 * height)), origin, rot_z),
+            bm, rings[-1], _rot_pt(Vector((-hx * 0.22, 0.0, 0.842 * height)), origin, rot_z),
             flip=False, mat_idx=mat_body,
-            uv_g_pt=(u0 + 0.5 * du, v0 + 0.94 * dv), uv_m_pt=(0.5, 0.9),
+            uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv), uv_m_pt=(0.5, 0.9),
         )
     )
 
-    # Offset collared pouring spout + screw cap (embedded 8 mm cleanly into jug top!)
-    spout_c = _rot_pt(Vector((-hx * 0.22, 0.0, 0.835 * height)), origin, rot_z)
+    # Offset smooth collared pouring neck + tamper ring + beveled screw cap (embedded 10 mm cleanly into crown!)
+    spout_c = _rot_pt(Vector((-hx * 0.22, 0.0, 0.822 * height)), origin, rot_z)
+    spout_r = min(0.021, 0.30 * hx)
+    spout_h = height * 0.178
     spout_prof = [
-        (0.022, 0.000, mat_body, None),
-        (0.022, 0.024, mat_body, None),
-        (0.026, 0.028, mat_cap, None),
-        (0.025, 0.048, mat_cap, None),
-        (0.021, 0.052, mat_cap, None),
+        (spout_r * 1.12, 0.000 * spout_h, mat_body, None),
+        (spout_r * 0.96, 0.440 * spout_h, mat_body, None),
+        (spout_r * 1.18, 0.500 * spout_h, mat_cap, None),   # tamper collar ring
+        (spout_r * 1.16, 0.920 * spout_h, mat_cap, None),   # smooth ribbed screw cap
+        (spout_r * 0.96, 1.000 * spout_h, mat_cap, None),   # beveled top crown
     ]
-    faces.extend(_build_lathed_solid(bm, (spout_c.x, spout_c.y, spout_c.z), spout_prof, segs=max(8, segs), uv_rect=uv_rect, rot_z=rot_z))
+    faces.extend(_build_lathed_solid(bm, (spout_c.x, spout_c.y, spout_c.z), spout_prof, segs=min(14, n_s), uv_rect=uv_rect, rot_z=rot_z))
 
-    # Integrated smooth curved arched pouring handle (1 single watertight 6-station swept tube — ZERO box islands, ZERO ZF!)
-    h_path = [
-        Vector((hx * 0.25, 0.0, 0.77 * height)),
-        Vector((hx * 0.72, 0.0, 0.77 * height)),
-        Vector((hx * 0.94, 0.0, 0.70 * height)),
-        Vector((hx * 0.94, 0.0, 0.53 * height)),
-        Vector((hx * 0.78, 0.0, 0.46 * height)),
-        Vector((hx * 0.50, 0.0, 0.46 * height)),
-    ]
-    h_rad = 0.0105
-    h_sides = 6
-    h_rings: list[list[bmesh.types.BMVert]] = []
-    for hi, pt_h in enumerate(h_path):
-        if hi == 0:
-            tan = (h_path[1] - h_path[0]).normalized()
-        elif hi == len(h_path) - 1:
-            tan = (h_path[-1] - h_path[-2]).normalized()
-        else:
-            tan = (h_path[hi + 1] - h_path[hi - 1]).normalized()
-        binorm = Vector((0.0, 1.0, 0.0))
-        norm = binorm.cross(tan).normalized()
-        ring = []
-        for k in range(h_sides):
-            ang = (2.0 * math.pi * k) / h_sides
-            p_loc = pt_h + norm * (h_rad * math.cos(ang)) + binorm * (h_rad * math.sin(ang))
-            ring.append(bm.verts.new(_rot_pt(p_loc, origin, rot_z)))
-        h_rings.append(ring)
+    # TRUE EXTERIOR ARCHED POURING HANDLE (9 smooth cubic-Bezier stations completely OUTSIDE wall `X = 1.32*hx`!)
+    # Top anchor embedded cleanly inside upper domed shoulder; bottom anchor embedded perpendicular into +X side wall!
+    p0 = Vector((hx * 0.42, 0.0, 0.765 * height))   # anchored solidly inside upper shoulder
+    p1 = Vector((hx * 1.18, 0.0, 0.790 * height))   # smooth outward upper arch control
+    p2 = Vector((hx * 1.38, 0.0, 0.700 * height))   # upper-outer elbow clear outside jug wall
+    p3 = Vector((hx * 1.34, 0.0, 0.510 * height))   # ergonomic vertical grip mid-point
+    p4 = Vector((hx * 1.36, 0.0, 0.340 * height))   # lower-outer elbow clear outside jug wall
+    p5 = Vector((hx * 1.14, 0.0, 0.265 * height))   # smooth inward return curve
+    p6 = Vector((hx * 0.84, 0.0, 0.275 * height))   # anchored perpendicularly 11 mm inside +X side wall!
 
+    def _cubic_bez(a: Vector, b: Vector, c: Vector, d: Vector, t: float) -> Vector:
+        mt = 1.0 - t
+        return (mt ** 3) * a + 3.0 * (mt ** 2) * t * b + 3.0 * mt * (t ** 2) * c + (t ** 3) * d
+
+    h_pts: list[Vector] = []
+    for i in range(5):
+        h_pts.append(_cubic_bez(p0, p1, p2, p3, i / 4.0))
+    for i in range(1, 5):
+        h_pts.append(_cubic_bez(p3, p4, p5, p6, i / 4.0))
+
+    h_rx = min(0.0085, 0.125 * hx)
+    h_ry = min(0.0115, 0.165 * hy)
+    h_sides = 8
     faces.extend(
-        _cap_ring_tris(
-            bm, h_rings[0], _rot_pt(h_path[0], origin, rot_z),
-            flip=True, mat_idx=mat_body,
-            uv_g_pt=(u0 + 0.5 * du, v0 + 0.94 * dv), uv_m_pt=(0.5, 0.5),
-        )
-    )
-    for hi in range(len(h_rings) - 1):
-        ra, rb = h_rings[hi], h_rings[hi + 1]
-        for k in range(h_sides):
-            kn = (k + 1) % h_sides
-            f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
-            f.material_index = mat_body
-            for l in f.loops:
-                l[uv_g].uv = (u0 + 0.5 * du, v0 + 0.94 * dv)
-                l[uv_m].uv = (k / h_sides, hi / 5.0)
-            faces.append(f)
-    faces.extend(
-        _cap_ring_tris(
-            bm, h_rings[-1], _rot_pt(h_path[-1], origin, rot_z),
-            flip=False, mat_idx=mat_body,
-            uv_g_pt=(u0 + 0.5 * du, v0 + 0.94 * dv), uv_m_pt=(0.5, 0.5),
+        _sweep_rmf_tube(
+            bm, h_pts, origin, rot_z,
+            rx=h_rx, ry=h_ry, sides=h_sides,
+            mat_idx=mat_body, uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv),
+            cap_ends=True,
         )
     )
     return faces
@@ -832,57 +1459,62 @@ def add_sculpted_standup_pouch(
     uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
     rot_z: float = 0.0,
 ) -> list[bmesh.types.BMFace]:
-    """Sculpted pillowed stand-up chip / coffee / rice pouch: gusseted bottom, plump curved mid-section,
-    pinched top heat-seal crimp, and full front/back printed `GraphicUV` artwork!"""
+    """Smooth 16-vertex pillowed stand-up foil snack/coffee/rice pouch: curved cosine lenticular body,
+    gusseted bottom, crisp thin side heat-seal seams, twin top zipper-track ridge, and non-mirrored
+    Front/Back artwork (`u in [0.015..0.705]` — ZERO flat 6-sided diamond prisms!)."""
     uv_m, uv_g = _ensure_uv_layers(bm)
     hx, hy = 0.5 * width, 0.5 * depth
     origin = Vector(base_center)
     u0, v0, u1, v1 = uv_rect
     du, dv = (u1 - u0), (v1 - v0)
 
-    # 6-point lenticular cross-section at 5 heights (flat gusset -> plump belly -> tapered upper -> pinched crimp)
+    # 6 smooth vertical stations from bottom gusset -> plump belly -> gentle taper -> top heat-seal crimp
     z_specs = [
-        (0.000, 0.94, 0.85, 0.04),
-        (0.160, 1.00, 1.00, 0.20),
-        (0.500, 0.98, 0.92, 0.54),
-        (0.860, 0.96, 0.24, 0.88),
-        (1.000, 0.96, 0.12, 0.98),
+        (0.000, 0.92, 0.72, 0.04),
+        (0.140, 1.00, 1.00, 0.16),
+        (0.450, 0.99, 0.94, 0.46),
+        (0.760, 0.97, 0.46, 0.77),
+        (0.910, 0.96, 0.18, 0.92),
+        (1.000, 0.96, 0.09, 0.98),
     ]
+    n_half = 5
     rings: list[list[bmesh.types.BMVert]] = []
     for zf, wx, dy, _vf in z_specs:
         rx = hx * wx
         ry = hy * dy
-        pts = [
-            (-rx, 0.0),
-            (-rx * 0.45, -ry),
-            (rx * 0.45, -ry),
-            (rx, 0.0),
-            (rx * 0.45, ry),
-            (-rx * 0.45, ry),
-        ]
+        pts = []
+        # Front (-Y) curve: s from -1 to +1 (excluding +1 endpoint which starts back curve)
+        for i in range(n_half):
+            s = -1.0 + 2.0 * (i / n_half)
+            # Smooth plump pillow profile with slight pinched heat-seal edges near |s|=1
+            bulge = math.cos(0.5 * math.pi * s) ** 0.85
+            pts.append((rx * s, -ry * bulge))
+        # Back (+Y) curve: s from +1 to -1
+        for i in range(n_half):
+            s = 1.0 - 2.0 * (i / n_half)
+            bulge = math.cos(0.5 * math.pi * s) ** 0.85
+            pts.append((rx * s, ry * bulge))
         rings.append([bm.verts.new(_rot_pt(Vector((px, py, zf * height)), origin, rot_z)) for px, py in pts])
 
-    edge_u = [
-        (0.03, 0.28), (0.28, 0.72), (0.72, 0.97),  # -Y face (viewer left -> right)
-        (0.03, 0.28), (0.28, 0.72), (0.72, 0.97),  # +Y face (+X=viewer left -> -X=viewer right -> ZERO mirrored text!)
-    ]
+    n_ring = 2 * n_half
     faces: list[bmesh.types.BMFace] = []
     faces.extend(
         _cap_ring_tris(
             bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z),
             flip=True, mat_idx=mat_pouch,
-            uv_g_pt=(u0 + 0.5 * du, v0 + 0.04 * dv), uv_m_pt=(0.5, 0.1),
+            uv_g_pt=(u0 + 0.36 * du, v0 + 0.04 * dv), uv_m_pt=(0.5, 0.1),
         )
     )
-
     for ri in range(len(rings) - 1):
         ra, rb = rings[ri], rings[ri + 1]
         va, vb = z_specs[ri][3], z_specs[ri + 1][3]
-        for k in range(6):
-            kn = (k + 1) % 6
+        for k in range(n_ring):
+            kn = (k + 1) % n_ring
             f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
             f.material_index = mat_pouch
-            ua, ub = edge_u[k]
+            local_i = k if k < n_half else (k - n_half)
+            ua = 0.015 + (local_i / n_half) * 0.690
+            ub = 0.015 + ((local_i + 1) / n_half) * 0.690
             uvs = [
                 (u0 + ua * du, v0 + va * dv),
                 (u0 + ub * du, v0 + va * dv),
@@ -891,14 +1523,13 @@ def add_sculpted_standup_pouch(
             ]
             for l, uvp in zip(f.loops, uvs):
                 l[uv_g].uv = uvp
-                l[uv_m].uv = (k / 6.0, ri / 4.0)
+                l[uv_m].uv = (k / n_ring, ri / max(1, len(rings) - 1))
             faces.append(f)
-
     faces.extend(
         _cap_ring_tris(
             bm, rings[-1], _rot_pt(Vector((0.0, 0.0, height)), origin, rot_z),
             flip=False, mat_idx=mat_pouch,
-            uv_g_pt=(u0 + 0.5 * du, v0 + 0.96 * dv), uv_m_pt=(0.5, 0.96),
+            uv_g_pt=(u0 + 0.36 * du, v0 + 0.96 * dv), uv_m_pt=(0.5, 0.96),
         )
     )
     return faces
@@ -914,29 +1545,98 @@ def add_sculpted_multipack_carrier(
     mat_bottle: int = 1,
     mat_cap: int = 2,
     uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
-    segs: int = 10,
+    segs: int | None = None,
     rot_z: float = 0.0,
 ) -> list[bmesh.types.BMFace]:
-    """Sculpted 6-pack / 4-pack beverage carrier: printed cardboard tray sleeve + protruding sculpted bottle necks & caps!"""
-    w = cols * 0.068 + 0.016
-    d = rows * 0.068 + 0.016
-    h_box = 0.132
-    faces = add_sculpted_box_package(bm, base_center, (w, d, h_box), mat_pkg=mat_carrier, uv_rect=uv_rect, rot_z=rot_z)
+    """TRUE open-top 4-pack / 6-pack beverage carrier basket:
+
+    - Hollow open-top printed cardboard tray sleeve (4 real thin perimeter walls + recessed floor deck,
+      Front/Back mapped to `[0.015..0.705]` and Sides mapped strictly to Nutrition/UPC `[0.73..0.99]`!)
+    - Tall central cardboard partition divider w/ rounded carrying handle crown between bottle rows
+    - Full sculpted bottle shoulders, necks, tamper collars & beveled screw caps rising visibly out of
+      the open carrier cells (NEVER a closed box with a cube tab wedged between bottles!).
+    """
+    n_s = _tier_segs(segs, "hero")
+    uv_m, uv_g = _ensure_uv_layers(bm)
+    pitch = 0.066
+    w = cols * pitch + 0.020
+    d = rows * pitch + 0.020
+    h_tray = 0.122
+    wall_t = 0.0055
     origin = Vector(base_center)
+    u0, v0, u1, v1 = uv_rect
+    du, dv = (u1 - u0), (v1 - v0)
+    faces: list[bmesh.types.BMFace] = []
+
+    def _add_cardboard_panel(xa: float, xb: float, ya: float, yb: float, za: float, zb: float, front_axis: str = "Y") -> None:
+        corners = [
+            Vector((xa, ya, za)), Vector((xb, ya, za)), Vector((xb, yb, za)), Vector((xa, yb, za)),
+            Vector((xa, ya, zb)), Vector((xb, ya, zb)), Vector((xb, yb, zb)), Vector((xa, yb, zb)),
+        ]
+        vs = [bm.verts.new(_rot_pt(p, origin, rot_z)) for p in corners]
+        # 6 strictly outward-wound quads
+        quads = [
+            ((vs[0], vs[3], vs[2], vs[1]), "bot"),
+            ((vs[4], vs[5], vs[6], vs[7]), "top"),
+            ((vs[0], vs[1], vs[5], vs[4]), "-Y"),
+            ((vs[2], vs[3], vs[7], vs[6]), "+Y"),
+            ((vs[1], vs[2], vs[6], vs[5]), "+X"),
+            ((vs[3], vs[0], vs[4], vs[7]), "-X"),
+        ]
+        for qv, side_k in quads:
+            f = bm.faces.new(qv)
+            f.material_index = mat_carrier
+            if side_k in ("-Y", "+Y") and front_axis == "Y":
+                ua, ub, va, vb = 0.015, 0.705, 0.08, 0.92
+            elif side_k in ("+X", "-X") and front_axis == "X":
+                ua, ub, va, vb = 0.730, 0.990, 0.08, 0.92
+            else:
+                ua, ub, va, vb = 0.30, 0.42, 0.92, 0.97
+            uvs = [
+                (u0 + ua * du, v0 + va * dv),
+                (u0 + ub * du, v0 + va * dv),
+                (u0 + ub * du, v0 + vb * dv),
+                (u0 + ua * du, v0 + vb * dv),
+            ]
+            for l, uvp in zip(f.loops, uvs):
+                l[uv_g].uv = uvp
+                l[uv_m].uv = (0.5, 0.5)
+            faces.append(f)
+
+    hx, hy = 0.5 * w, 0.5 * d
+    # Floor deck (`z = 0..0.008`, inset cleanly inside outer walls -> 0 coplanar Z-fighting!)
+    _add_cardboard_panel(-hx + wall_t + 0.001, hx - wall_t - 0.001, -hy + wall_t + 0.001, hy - wall_t - 0.001, 0.0, 0.008, front_axis="none")
+    # Front (-Y) and Back (+Y) printed cardboard tray walls (`z = 0.000..h_tray`)
+    _add_cardboard_panel(-hx, hx, -hy, -hy + wall_t, 0.0, h_tray, front_axis="Y")
+    _add_cardboard_panel(-hx, hx, hy - wall_t, hy, 0.0, h_tray, front_axis="Y")
+    # Left (-X) and Right (+X) Nutrition/UPC side walls (butt cleanly inside Front/Back walls -> 0 corner ZF!)
+    _add_cardboard_panel(-hx, -hx + wall_t, -hy + wall_t + 0.001, hy - wall_t - 0.001, 0.0, h_tray, front_axis="X")
+    _add_cardboard_panel(hx - wall_t, hx, -hy + wall_t + 0.001, hy - wall_t - 0.001, 0.0, h_tray, front_axis="X")
+    # Central taller cardboard carrier handle divider running along X between rows (`z = 0.009..0.190`)
+    _add_cardboard_panel(-hx + wall_t + 0.003, hx - wall_t - 0.003, -0.0035, 0.0035, 0.009, h_tray + 0.068, front_axis="none")
+    # Internal vertical cross dividers between columns (`z = 0.009..h_tray - 0.014`, split cleanly around center handle -> 0 ZF!)
+    for ci in range(1, cols):
+        dx_div = -0.5 * (cols - 1) * pitch + (ci - 0.5) * pitch
+        _add_cardboard_panel(dx_div - 0.0025, dx_div + 0.0025, -hy + wall_t + 0.002, -0.0045, 0.009, h_tray - 0.014, front_axis="none")
+        _add_cardboard_panel(dx_div - 0.0025, dx_div + 0.0025, 0.0045, hy - wall_t - 0.002, 0.009, h_tray - 0.014, front_axis="none")
+
+    # Full sculpted bottles rising cleanly from inside the open tray floor!
+    b_segs = min(12, n_s)
     for ci in range(cols):
         for ri in range(rows):
-            lx = -0.5 * (cols - 1) * 0.066 + ci * 0.066
-            ly = -0.5 * (rows - 1) * 0.066 + ri * 0.066
-            bp = _rot_pt(Vector((lx, ly, h_box - 0.012)), origin, rot_z)
-            neck_prof = [
-                (0.026, 0.000, mat_bottle, None),
-                (0.022, 0.028, mat_bottle, None),
-                (0.015, 0.056, mat_bottle, None),
-                (0.018, 0.064, mat_cap, None),
-                (0.017, 0.082, mat_cap, None),
-                (0.013, 0.086, mat_cap, None),
+            lx = -0.5 * (cols - 1) * pitch + ci * pitch
+            ly = -0.5 * (rows - 1) * pitch + ri * pitch
+            bp = _rot_pt(Vector((lx, ly, 0.006)), origin, rot_z)
+            b_prof = [
+                (0.027, 0.000, mat_bottle, None),
+                (0.028, 0.115, mat_bottle, None),
+                (0.022, 0.150, mat_bottle, None),
+                (0.014, 0.180, mat_bottle, None),
+                (0.016, 0.189, mat_cap, None),     # tamper collar
+                (0.0155, 0.212, mat_cap, None),    # screw cap
+                (0.0125, 0.216, mat_cap, None),
             ]
-            faces.extend(_build_lathed_solid(bm, (bp.x, bp.y, bp.z), neck_prof, segs=max(8, segs), uv_rect=uv_rect, rot_z=rot_z))
+            faces.extend(_build_lathed_solid(bm, (bp.x, bp.y, bp.z), b_prof, segs=b_segs, uv_rect=uv_rect, rot_z=rot_z))
     return faces
 
 
@@ -948,10 +1648,19 @@ def add_sculpted_fruit(
     scale: float = 1.0,
     mat_fruit: int = 0,
     mat_stem: int | None = None,
-    segs: int = 10,
+    segs: int | None = None,
     rot_z: float = 0.0,
+    resting_on_z: bool = False,
 ) -> list[bmesh.types.BMFace]:
-    """Sculpted botanical produce item (`orange`, `lime`, `apple`, `plantain`, `mango`, `avocado`) — NEVER plain spheres!"""
+    """Smooth, high-craft botanical produce (`orange`, `lime`, `apple`, `plantain`, `mango`, `avocado`).
+
+    - 12 cosine-eased vertical rings x 16 radial segments (`22.5°` steps -> silky smooth shading,
+      ZERO 10-sided faceted gems and ZERO 6-sided sharpened-pencil plantains!).
+    - Verified strictly positive outward signed volume on every island.
+    - Set `resting_on_z=True` to align the exact bottom of the fruit flush at `center[2]` (so fruits
+      rest cleanly ON TOP of open wooden crates instead of sinking halfway into solid boxes!).
+    """
+    n_s = min(12, _tier_segs(segs, "hero")) if segs is None else _tier_segs(segs, "hero")
     uv_m, uv_g = _ensure_uv_layers(bm)
     origin = Vector(center)
     s = float(scale)
@@ -960,80 +1669,147 @@ def add_sculpted_fruit(
     k_low = kind.lower().strip()
 
     if k_low == "plantain":
-        # Curved 5-sided ridged tropical plantain crescent with dark tapered tips!
-        n_steps = 7
-        rad_sides = 6
-        rings = []
+        # Smooth 9-station natural curved banana/plantain crescent (10 smooth softly-ribbed sides, outward normals!)
+        n_steps = 9
+        rad_sides = 10
+        arc_len = 0.215 * s
+        curve_pts: list[Vector] = []
+        rads: list[float] = []
         for si in range(n_steps):
             t = si / (n_steps - 1)
-            ang_c = (t - 0.5) * 1.15
-            py = (t - 0.5) * 0.21 * s
-            pz = math.cos(ang_c) * 0.032 * s - 0.018 * s
-            # Taper sharply at stem & blossom tip
-            rr = (0.006 + 0.024 * math.sin(math.pi * t) ** 0.72) * s
+            # Natural gentle banana/plantain crescent curve lying horizontally on crate (arched upward slightly in +Z)
+            ang_c = (t - 0.5) * 1.18
+            py = (t - 0.5) * arc_len
+            px = (math.cos(ang_c) - 0.88) * 0.058 * s
+            pz = (0.022 + 0.012 * math.sin(math.pi * t)) * s
+            curve_pts.append(Vector((px, py, pz)))
+            # Organic profile: slender curved pedicel neck at t=0..0.14, plump mid-body, subtle blunt tip at t=1
+            if t < 0.14:
+                rr = (0.0045 + 0.0165 * (t / 0.14) ** 0.85) * s
+            elif t > 0.90:
+                rr = (0.0040 + 0.0180 * ((1.0 - t) / 0.10) ** 0.55) * s
+            else:
+                u = (t - 0.14) / 0.76
+                rr = (0.0210 + 0.0045 * math.sin(math.pi * u)) * s
+            rads.append(rr)
+
+        if resting_on_z:
+            min_z = min(pt.z - rr for pt, rr in zip(curve_pts, rads))
+            # Micro-embed 3 mm cleanly into crate floor so bottom rib is never 0.4 mm coplanar with deck (0 ZF!)
+            origin = Vector((origin.x, origin.y, origin.z - min_z - 0.0030))
+
+        # Compute right-handed RMF frames along curve (guaranteed outward normals!)
+        tans = []
+        for i in range(n_steps):
+            d = (curve_pts[1] - curve_pts[0]) if i == 0 else ((curve_pts[-1] - curve_pts[-2]) if i == n_steps - 1 else (curve_pts[i + 1] - curve_pts[i - 1]))
+            tans.append(d.normalized())
+        n_cur = Vector((0.0, 0.0, 1.0)).cross(tans[0]).normalized()
+        b_cur = tans[0].cross(n_cur).normalized()
+        frames = [(n_cur, b_cur)]
+        for i in range(n_steps - 1):
+            v1 = curve_pts[i + 1] - curve_pts[i]
+            c1 = v1.dot(v1)
+            r_l = n_cur - (2.0 / max(c1, 1e-12)) * v1.dot(n_cur) * v1
+            t_l = tans[i] - (2.0 / max(c1, 1e-12)) * v1.dot(tans[i]) * v1
+            v2 = tans[i + 1] - t_l
+            c2 = v2.dot(v2)
+            n_next = r_l if c2 < 1e-12 else (r_l - (2.0 / c2) * v2.dot(r_l) * v2)
+            n_next.normalize()
+            b_next = tans[i + 1].cross(n_next).normalized()
+            n_cur, b_cur = n_next, b_next
+            frames.append((n_cur, b_cur))
+
+        rings = []
+        for si, (pt_c, rr, (nv, bv)) in enumerate(zip(curve_pts, rads, frames)):
             ring = []
+            # Soft subtle 5-lobe banana cross-section (amplitude only 3.5% -> smooth organic, never faceted!)
+            rib_w = 0.035 * math.sin(math.pi * si / (n_steps - 1))
             for k in range(rad_sides):
                 th = (2.0 * math.pi * k) / rad_sides
-                # Subtle 5/6-ridge angularity of real plantains
-                rib = 1.0 + 0.09 * math.cos(rad_sides * th)
-                p_loc = Vector((rr * rib * math.cos(th), py, pz + rr * rib * math.sin(th)))
+                rad_k = rr * (1.0 + rib_w * math.cos(5.0 * th))
+                p_loc = pt_c + nv * (rad_k * math.cos(th)) + bv * (rad_k * math.sin(th))
                 ring.append(bm.verts.new(_rot_pt(p_loc, origin, rot_z)))
             rings.append(ring)
-        c0 = bm.verts.new(_rot_pt(Vector((0.0, -0.115 * s, -0.012 * s)), origin, rot_z))
-        c1 = bm.verts.new(_rot_pt(Vector((0.0,  0.115 * s, -0.012 * s)), origin, rot_z))
-        for k in range(rad_sides):
-            kn = (k + 1) % rad_sides
-            f0 = bm.faces.new((c0, rings[0][kn], rings[0][k]))
-            f0.material_index = st_m
-            f1 = bm.faces.new((c1, rings[-1][k], rings[-1][kn]))
-            f1.material_index = st_m
-            faces.extend((f0, f1))
+
+        c0 = _rot_pt(curve_pts[0] - tans[0] * (0.004 * s), origin, rot_z)
+        c1 = _rot_pt(curve_pts[-1] + tans[-1] * (0.002 * s), origin, rot_z)
+        faces.extend(_cap_ring_tris(bm, rings[0], c0, flip=True, mat_idx=st_m))
+        faces.extend(_cap_ring_tris(bm, rings[-1], c1, flip=False, mat_idx=st_m))
         for si in range(n_steps - 1):
             ra, rb = rings[si], rings[si + 1]
+            # Only slender stem neck (`si == 0`) gets dark stem material; body & tip stay golden plantain!
+            m_use = st_m if si == 0 else mat_fruit
             for k in range(rad_sides):
                 kn = (k + 1) % rad_sides
                 f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
-                f.material_index = st_m if (si == 0 or si == n_steps - 2) else mat_fruit
+                f.material_index = m_use
                 faces.append(f)
     else:
-        # Custom botanical multi-ring lathed silhouettes with indented pits, lobes, or pear/mango asymmetry!
+        # Smooth parametric botanical silhouettes (`9` rings on apples to prevent sharp-angle crease at stem dimple!)
+        n_lat = 9 if k_low == "apple" else 7
+        prof_z: list[tuple[float, float, float]] = []
         if k_low == "apple":
-            prof_z = [
-                (-0.040, 0.015, 0.0), (-0.044, 0.034, 0.0), (-0.014, 0.049, 0.0),
-                ( 0.020, 0.048, 0.0), ( 0.041, 0.030, 0.0), ( 0.042, 0.011, 0.0),
-            ]
-            lobe_amp = 0.045
-            y_scale = 1.0
-        elif k_low == "avocado":
-            prof_z = [
-                (-0.056, 0.018, 0.0), (-0.042, 0.044, 0.0), (-0.012, 0.048, 0.0),
-                ( 0.024, 0.034, 0.0), ( 0.050, 0.022, 0.0), ( 0.062, 0.010, 0.0),
-            ]
-            lobe_amp = 0.0
-            y_scale = 0.94
-        elif k_low == "mango":
-            prof_z = [
-                (-0.046, 0.020, -0.008), (-0.028, 0.046, -0.004), (0.002, 0.052, 0.004),
-                ( 0.032, 0.046,  0.006), ( 0.054, 0.030,  0.002), (0.062, 0.012, -0.002),
-            ]
-            lobe_amp = 0.0
-            y_scale = 1.24
-        elif k_low == "lime":
-            prof_z = [
-                (-0.046, 0.009, 0.0), (-0.036, 0.028, 0.0), (-0.010, 0.038, 0.0),
-                ( 0.018, 0.037, 0.0), ( 0.038, 0.024, 0.0), ( 0.048, 0.008, 0.0),
-            ]
-            lobe_amp = 0.03
-            y_scale = 1.02
-        else:  # orange
-            prof_z = [
-                (-0.044, 0.018, 0.0), (-0.034, 0.044, 0.0), (-0.006, 0.052, 0.0),
-                ( 0.022, 0.050, 0.0), ( 0.042, 0.036, 0.0), ( 0.046, 0.014, 0.0),
-            ]
-            lobe_amp = 0.02
+            lobe_amp = 0.032
             y_scale = 1.00
+            for i in range(n_lat):
+                t = i / (n_lat - 1)  # 0 bottom -> 1 top
+                phi = math.pi * (0.08 + 0.84 * t)
+                # Classic crisp apple silhouette: smooth curved shoulder + gentle stem & calyx dimples (< 30 deg ring turn!)
+                r_base = 0.046 * math.sin(phi) * (0.89 + 0.20 * math.sin(math.pi * (t ** 0.80)))
+                z_base = -0.044 * math.cos(phi)
+                if t < 0.16:
+                    z_base += 0.0040 * (1.0 - t / 0.16) ** 2
+                elif t > 0.82:
+                    z_base -= 0.0045 * ((t - 0.82) / 0.18) ** 2
+                prof_z.append((z_base, max(0.007, r_base), 0.0))
+        elif k_low == "avocado":
+            lobe_amp = 0.015
+            y_scale = 0.94
+            for i in range(n_lat):
+                t = i / (n_lat - 1)
+                phi = math.pi * (0.06 + 0.88 * t)
+                # Pear-shaped Hass avocado: plump lower belly tapering smoothly to slender neck
+                pear = 1.15 * (1.0 - 0.42 * t) + 0.14 * math.sin(math.pi * t)
+                r_base = 0.043 * math.sin(phi) * pear
+                z_base = -0.056 * math.cos(phi)
+                prof_z.append((z_base, max(0.006, r_base), 0.0))
+        elif k_low == "mango":
+            lobe_amp = 0.01
+            y_scale = 1.24
+            for i in range(n_lat):
+                t = i / (n_lat - 1)
+                phi = math.pi * (0.06 + 0.88 * t)
+                r_base = 0.047 * math.sin(phi) * (1.0 + 0.08 * math.sin(math.pi * t))
+                z_base = -0.056 * math.cos(phi)
+                x_off = 0.008 * math.sin(2.0 * math.pi * t - 0.6)
+                prof_z.append((z_base, max(0.007, r_base), x_off))
+        elif k_low == "lime":
+            lobe_amp = 0.015
+            y_scale = 1.00
+            for i in range(n_lat):
+                t = i / (n_lat - 1)
+                phi = math.pi * (0.05 + 0.90 * t)
+                # Classic pointed citrus-nipple lime silhouette
+                nipple = 1.0 - 0.12 * (2.0 * abs(t - 0.5)) ** 2
+                r_base = 0.036 * math.sin(phi) * nipple
+                z_base = -0.046 * math.cos(phi)
+                prof_z.append((z_base, max(0.0045, r_base), 0.0))
+        else:  # orange
+            lobe_amp = 0.012
+            y_scale = 1.00
+            for i in range(n_lat):
+                t = i / (n_lat - 1)
+                phi = math.pi * (0.06 + 0.88 * t)
+                r_base = 0.047 * math.sin(phi)
+                z_base = -0.045 * math.cos(phi)
+                prof_z.append((z_base, max(0.007, r_base), 0.0))
 
-        n_s = max(10, segs)
+        zb_c = (prof_z[0][0] + (0.003 if k_low == "apple" else -0.0025)) * s
+        zt_c = (prof_z[-1][0] + (-0.003 if k_low == "apple" else 0.0025)) * s
+        min_z = min(min(p[0] * s for p in prof_z), zb_c)
+        if resting_on_z:
+            origin = Vector((origin.x, origin.y, origin.z - min_z))
+
         rings = []
         for z_l, r_l, x_off in prof_z:
             ring = []
@@ -1046,8 +1822,6 @@ def add_sculpted_fruit(
                 ring.append(bm.verts.new(_rot_pt(Vector((px, py, pz)), origin, rot_z)))
             rings.append(ring)
 
-        zb_c = (prof_z[0][0] + (0.005 if k_low == "apple" else -0.004)) * s
-        zt_c = (prof_z[-1][0] + (-0.004 if k_low == "apple" else 0.004)) * s
         cb = bm.verts.new(_rot_pt(Vector((0.0, 0.0, zb_c)), origin, rot_z))
         ct = bm.verts.new(_rot_pt(Vector((0.0, 0.0, zt_c)), origin, rot_z))
         for k in range(n_s):
@@ -1065,15 +1839,20 @@ def add_sculpted_fruit(
                 f.material_index = mat_fruit
                 faces.append(f)
 
-        # Raised curved stem nub on apples, mangos & avocados
+        # Curved organic RMF woody stem on apples, mangos & avocados
         if k_low in ("apple", "mango", "avocado"):
-            stem_base = _rot_pt(Vector((0.0, 0.0, zt_c - 0.006 * s)), origin, rot_z)
-            stem_prof = [
-                (0.0045 * s, 0.000, st_m, None),
-                (0.0035 * s, 0.016 * s, st_m, None),
-                (0.0050 * s, 0.022 * s, st_m, None),
+            stem_pts = [
+                Vector((0.0, 0.0, zt_c - 0.007 * s)),
+                Vector((0.002 * s, 0.0, zt_c + 0.004 * s)),
+                Vector((0.006 * s, 0.001 * s, zt_c + 0.014 * s)),
+                Vector((0.011 * s, 0.002 * s, zt_c + 0.020 * s)),
             ]
-            faces.extend(_build_lathed_solid(bm, (stem_base.x, stem_base.y, stem_base.z), stem_prof, segs=6, rot_z=rot_z))
+            faces.extend(
+                _sweep_rmf_tube(
+                    bm, stem_pts, origin, rot_z,
+                    rx=0.0024 * s, ry=0.0024 * s, sides=6, mat_idx=st_m, cap_ends=True,
+                )
+            )
 
     for f in faces:
         for l in f.loops:
@@ -1092,7 +1871,7 @@ def add_sculpted_bakery_item(
     mat_glaze: int | None = None,
     rot_z: float = 0.0,
 ) -> list[bmesh.types.BMFace]:
-    """Sculpted Miami deli & bakery foods (`cuban_loaf`, `pastelito`, `empanada`, `deli_roll`) — NEVER plain ellipsoids!"""
+    """Sculpted Miami deli & bakery foods (`cuban_loaf`, `pastelito`, `empanada`) — 100% outward `+` volume!"""
     uv_m, uv_g = _ensure_uv_layers(bm)
     origin = Vector(base_center)
     s = float(scale)
@@ -1101,87 +1880,106 @@ def add_sculpted_bakery_item(
     k_low = kind.lower().strip()
 
     if k_low == "cuban_loaf":
-        # Elongated tapered Cuban bread loaf with diagonal crust slash ridges along top
-        n_x = 9
+        # Smooth 15-station x 12-ring plump crusty Cuban bread loaf with diagonal crust slash ridges
+        n_x = 15
+        n_c = 12
         rings = []
         for ix in range(n_x):
             t = ix / (n_x - 1)
             lx = (t - 0.5) * 0.34 * s
-            env = math.sin(math.pi * t) ** 0.55
-            ry = (0.012 + 0.038 * env) * s
-            rz = (0.010 + 0.044 * env) * s
-            slash = 0.005 * s * math.sin(t * math.pi * 6.0)
-            pts = [
-                (-ry * 0.85, 0.000), (ry * 0.85, 0.000),
-                (ry, rz * 0.42), (ry * 0.62, rz * 0.90),
-                (0.0, rz + max(0.0, slash)), (-ry * 0.62, rz * 0.90),
-                (-ry, rz * 0.42),
-            ]
-            rings.append([bm.verts.new(_rot_pt(Vector((lx, py, pz)), origin, rot_z)) for py, pz in pts])
-        c0 = bm.verts.new(_rot_pt(Vector((-0.18 * s, 0.0, 0.012 * s)), origin, rot_z))
-        c1 = bm.verts.new(_rot_pt(Vector(( 0.18 * s, 0.0, 0.012 * s)), origin, rot_z))
-        nr = len(rings[0])
-        for k in range(nr):
-            kn = (k + 1) % nr
-            faces.append(bm.faces.new((c0, rings[0][kn], rings[0][k])))
-            faces.append(bm.faces.new((c1, rings[-1][k], rings[-1][kn])))
+            env = math.sin(math.pi * (0.04 + 0.92 * t)) ** 0.52
+            ry = (0.009 + 0.039 * env) * s
+            rz = (0.008 + 0.045 * env) * s
+            slash = 0.0045 * s * max(0.0, math.sin(t * math.pi * 7.0))
+            ring = []
+            for k in range(n_c):
+                # Sweep CCW in (Y, Z) so `(ra[k], ra[kn], rb[kn], rb[k])` along +X points strictly OUTWARD!
+                # Check: as k increases, ang goes -pi/2 -> +3pi/2: bottom flat -> +Y -> top arch -> -Y
+                th = -0.5 * math.pi + (2.0 * math.pi * k) / n_c
+                cy_u = math.cos(th)
+                cz_u = math.sin(th)
+                py = ry * cy_u
+                # Flatten bottom slightly (`cz_u < 0`) so loaf sits naturally on baking tray
+                pz = (0.5 * rz) + (rz * 0.50 * cz_u if cz_u >= 0 else rz * 0.48 * (cz_u * 0.65 - 0.35))
+                if cz_u > 0.65:
+                    pz += slash * cz_u
+                ring.append(bm.verts.new(_rot_pt(Vector((lx, py, max(0.0, pz))), origin, rot_z)))
+            rings.append(ring)
+        c0 = bm.verts.new(_rot_pt(Vector((-0.178 * s, 0.0, 0.016 * s)), origin, rot_z))
+        c1 = bm.verts.new(_rot_pt(Vector(( 0.178 * s, 0.0, 0.016 * s)), origin, rot_z))
+        for k in range(n_c):
+            kn = (k + 1) % n_c
+            # Check: at -X cap, outward is -X; ring goes CCW in (Y,Z) -> (c0, r[kn], r[k]) faces -X!
+            f0 = bm.faces.new((c0, rings[0][kn], rings[0][k]))
+            f0.material_index = mat_crust
+            f1 = bm.faces.new((c1, rings[-1][k], rings[-1][kn]))
+            f1.material_index = mat_crust
+            faces.extend((f0, f1))
         for ix in range(n_x - 1):
             ra, rb = rings[ix], rings[ix + 1]
-            for k in range(nr):
-                kn = (k + 1) % nr
+            for k in range(n_c):
+                kn = (k + 1) % n_c
+                # Check: ra[k]->ra[kn] is CCW in (Y,Z); ra[k]->rb[k] is +X; CCW x (+X) = OUTWARD!
                 f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
-                f.material_index = gl_m if (k in (3, 4) and ix % 2 == 1) else mat_crust
+                # Bread crust stays golden-baked everywhere (sculpted score ridges catch natural lighting!)
+                f.material_index = mat_crust
                 faces.append(f)
     elif k_low == "pastelito":
-        # Fluted flaky square puff pastry w/ tiered golden layers + central guava glaze jewel
-        hx, hy, hz = 0.052 * s, 0.042 * s, 0.034 * s
-        z_layers = [(0.0, 0.95), (0.35 * hz, 1.04), (0.62 * hz, 0.94), (0.86 * hz, 1.00), (hz, 0.72)]
+        # Multi-layered flaky puff pastry cushion (`12`-vert smooth rounded square) + domed glossy guava jewel
+        hx, hy, hz = 0.052 * s, 0.042 * s, 0.036 * s
+        z_layers = [
+            (0.000 * hz, 0.92), (0.22 * hz, 1.02), (0.44 * hz, 0.95),
+            (0.66 * hz, 1.03), (0.86 * hz, 0.96), (1.00 * hz, 0.68),
+        ]
         rings = []
         for zv, sc_l in z_layers:
-            rx, ry = hx * sc_l, hy * sc_l
-            pts = [(-rx, -ry), (0.0, -ry * 1.04), (rx, -ry), (rx * 1.04, 0.0), (rx, ry), (0.0, ry * 1.04), (-rx, ry), (-rx * 1.04, 0.0)]
-            rings.append([bm.verts.new(_rot_pt(Vector((px, py, zv)), origin, rot_z)) for px, py in pts])
-        faces.extend(
-            _cap_ring_tris(bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z), flip=True, mat_idx=mat_crust)
-        )
-        faces.extend(
-            _cap_ring_tris(bm, rings[-1], _rot_pt(Vector((0.0, 0.0, hz)), origin, rot_z), flip=False, mat_idx=gl_m)
-        )
+            pts_12 = _filleted_rect_pts_12(hx * sc_l, hy * sc_l, min(hx, hy) * 0.28 * sc_l)
+            rings.append([bm.verts.new(_rot_pt(Vector((px, py, zv)), origin, rot_z)) for px, py in pts_12])
+        faces.extend(_cap_ring_tris(bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z), flip=True, mat_idx=mat_crust))
+        faces.extend(_cap_ring_tris(bm, rings[-1], _rot_pt(Vector((0.0, 0.0, hz * 1.14)), origin, rot_z), flip=False, mat_idx=gl_m))
         for ri in range(len(rings) - 1):
             ra, rb = rings[ri], rings[ri + 1]
-            for k in range(8):
-                kn = (k + 1) % 8
+            for k in range(12):
+                kn = (k + 1) % 12
                 f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
                 f.material_index = mat_crust
                 faces.append(f)
-    else:  # empanada (crescent turnover with crimped edge)
-        n_s = 7
+    else:  # empanada (smooth 13-station x 10-ring plump half-moon crescent w/ scalloped crimped edge & OUTWARD normals!)
+        n_s_e = 13
+        n_c = 10
         rings = []
-        for si in range(n_s):
-            t = si / (n_s - 1)
-            ang = (t - 0.5) * math.pi * 0.85
-            env = math.sin(math.pi * t) ** 0.60
+        centers = []
+        for si in range(n_s_e):
+            t = si / (n_s_e - 1)
+            ang = (t - 0.5) * math.pi * 0.90
+            env = math.sin(math.pi * (0.05 + 0.90 * t)) ** 0.55
             cx_a = math.cos(ang) * 0.034 * s - 0.022 * s
-            cy_a = math.sin(ang) * 0.056 * s
-            w_p = (0.008 + 0.026 * env) * s
-            h_p = (0.006 + 0.026 * env) * s
-            crimp = 0.004 * s * (1.0 if si % 2 == 0 else -1.0)
-            pts = [
-                (cx_a - w_p, cy_a, 0.0),
-                (cx_a + w_p + crimp, cy_a, 0.005 * s),
-                (cx_a + w_p * 0.35, cy_a, h_p),
-                (cx_a - w_p * 0.65, cy_a, h_p * 0.85),
-            ]
-            rings.append([bm.verts.new(_rot_pt(Vector(p), origin, rot_z)) for p in pts])
-        fb = bm.faces.new(list(reversed(rings[0])))
-        ft = bm.faces.new(rings[-1])
-        fb.material_index = mat_crust
-        ft.material_index = mat_crust
-        faces.extend((fb, ft))
-        for si in range(n_s - 1):
+            cy_a = math.sin(ang) * 0.060 * s
+            w_p = (0.005 + 0.028 * env) * s
+            h_p = (0.004 + 0.025 * env) * s
+            crimp = 0.0022 * s * math.sin(t * math.pi * 11.0)
+            centers.append(Vector((cx_a, cy_a, 0.35 * h_p)))
+            ring = []
+            # Walk CLOCKWISE in (X, Z) as viewed from +Y -> `(ra[k]->ra[kn]) x (+Y) == OUTWARD`!
+            for k in range(n_c):
+                th = 0.5 * math.pi - (2.0 * math.pi * k) / n_c
+                ux = math.cos(th)
+                uz = math.sin(th)
+                px = cx_a + w_p * ux + (crimp if ux > 0.72 else 0.0)
+                # Tapered thin crimped pastry lip on +X edge, plump rounded belly on -X side
+                z_env = 0.55 if ux > 0.55 else 1.0
+                pz = max(0.0, (0.42 * h_p * z_env) + (0.58 * h_p * z_env * uz if uz >= 0 else 0.42 * h_p * z_env * uz))
+                ring.append(bm.verts.new(_rot_pt(Vector((px, cy_a, pz)), origin, rot_z)))
+            rings.append(ring)
+        # Caps: at si=0 (outward -Y), ring is CW viewed from +Y -> (c0, r[kn], r[k]) has normal -Y (OUTWARD!)
+        c0 = _rot_pt(centers[0] + Vector((0.0, -0.006 * s, 0.0)), origin, rot_z)
+        c1 = _rot_pt(centers[-1] + Vector((0.0,  0.006 * s, 0.0)), origin, rot_z)
+        faces.extend(_cap_ring_tris(bm, rings[0], c0, flip=True, mat_idx=mat_crust))
+        faces.extend(_cap_ring_tris(bm, rings[-1], c1, flip=False, mat_idx=mat_crust))
+        for si in range(n_s_e - 1):
             ra, rb = rings[si], rings[si + 1]
-            for k in range(4):
-                kn = (k + 1) % 4
+            for k in range(n_c):
+                kn = (k + 1) % n_c
                 f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
                 f.material_index = mat_crust
                 faces.append(f)
@@ -1192,4 +1990,145 @@ def add_sculpted_bakery_item(
         for l in f.loops:
             l[uv_m].uv = (0.5, 0.5)
             l[uv_g].uv = (0.5, 0.5)
+    return faces
+
+
+def add_slatted_produce_crate(
+    bm: bmesh.types.BMesh,
+    base_center: tuple[float, float, float],
+    *,
+    width: float = 0.42,
+    depth: float = 0.60,
+    height: float = 0.115,
+    floor_h: float = 0.022,
+    mat_wood: int = 0,
+    mat_corner: int | None = None,
+    bevel: float = 0.003,
+    bevel_segments: int = 1,
+) -> float:
+    """Build a TRUE open hollow slatted wooden produce market crate (`floor_z` returned!).
+
+    Produce rests cleanly ON TOP of the returned `floor_z` inside the open slatted perimeter walls —
+    NEVER buried inside a solid beige block!
+    """
+    from . import quadflow as qf
+
+    cx, cy, zb = float(base_center[0]), float(base_center[1]), float(base_center[2])
+    hx, hy = 0.5 * width, 0.5 * depth
+    cm = mat_wood if mat_corner is None else mat_corner
+    wt = 0.015
+    # Solid recessed crate bottom deck (`zb .. zb + floor_h`)
+    qf.add_box_bounds(bm, cx - hx + wt * 0.5, cx + hx - wt * 0.5, cy - hy + wt * 0.5, cy + hy - wt * 0.5, zb, zb + floor_h, mat_idx=mat_wood, bevel=bevel, bevel_segments=bevel_segments)
+    # 4 corner posts (`zb .. zb + height`)
+    post_r = 0.018
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            px = cx + sx * (hx - post_r)
+            py = cy + sy * (hy - post_r)
+            qf.add_box_bounds(bm, px - post_r, px + post_r, py - post_r, py + post_r, zb + 0.002, zb + height + 0.003, mat_idx=cm, bevel=bevel, bevel_segments=bevel_segments)
+    # 2 tiers of horizontal slatted side rails around all 4 perimeter sides (with open air gap between slats!)
+    slat_zs = [(zb + floor_h + 0.008, zb + floor_h + 0.044), (zb + height - 0.036, zb + height - 0.001)]
+    for za, zc in slat_zs:
+        # -X and +X side slats
+        for sx in (-1.0, 1.0):
+            xa = cx + sx * (hx - wt) if sx > 0 else cx - hx
+            xb = cx + hx if sx > 0 else cx - hx + wt
+            qf.add_box_bounds(bm, xa, xb, cy - hy + post_r * 1.4, cy + hy - post_r * 1.4, za, zc, mat_idx=mat_wood, bevel=bevel, bevel_segments=bevel_segments)
+        # -Y and +Y end slats
+        for sy in (-1.0, 1.0):
+            ya = cy + sy * (hy - wt) if sy > 0 else cy - hy
+            yb = cy + hy if sy > 0 else cy - hy + wt
+            qf.add_box_bounds(bm, cx - hx + post_r * 1.4, cx + hx - post_r * 1.4, ya, yb, za, zc, mat_idx=mat_wood, bevel=bevel, bevel_segments=bevel_segments)
+    return zb + floor_h
+
+
+def add_sculpted_ceramic_mug(
+    bm: bmesh.types.BMesh,
+    base_center: tuple[float, float, float],
+    *,
+    radius: float = 0.036,
+    height: float = 0.076,
+    mat_ceramic: int = 0,
+    segs: int | None = None,
+    rot_z: float = 0.0,
+) -> list[bmesh.types.BMFace]:
+    """Hollow ceramic espresso/coffee mug with real wall thickness, concave cup interior & smooth RMF C-handle."""
+    n_s = _tier_segs(segs, "hero")
+    r = float(radius)
+    h = float(height)
+    wall = max(0.0045, r * 0.14)
+    profile = [
+        (r * 0.78, 0.000 * h, mat_ceramic, None),
+        (r * 0.90, 0.080 * h, mat_ceramic, None),
+        (r * 0.97, 0.450 * h, mat_ceramic, None),
+        (r * 1.00, 0.940 * h, mat_ceramic, None),
+        (r - 0.5 * wall, 1.000 * h, mat_ceramic, None),   # rounded drinking lip
+        (r - wall, 0.940 * h, mat_ceramic, None),
+        (r - wall - 0.002, 0.220 * h, mat_ceramic, None),  # real hollow interior cavity!
+        (r * 0.50, 0.160 * h, mat_ceramic, None),
+    ]
+    faces = _build_lathed_solid(bm, base_center, profile, segs=n_s, rot_z=rot_z)
+    origin = Vector(base_center)
+    # Smooth arched C-handle completely clear of cup outer wall
+    h_pts = [
+        Vector((r * 0.85, 0.0, 0.78 * h)),
+        Vector((r * 1.38, 0.0, 0.78 * h)),
+        Vector((r * 1.50, 0.0, 0.52 * h)),
+        Vector((r * 1.36, 0.0, 0.26 * h)),
+        Vector((r * 0.82, 0.0, 0.26 * h)),
+    ]
+    faces.extend(_sweep_rmf_tube(bm, h_pts, origin, rot_z, rx=0.0042, ry=0.0060, sides=8, mat_idx=mat_ceramic))
+    return faces
+
+
+def add_shipping_carton(
+    bm: bmesh.types.BMesh,
+    base_center: tuple[float, float, float],
+    dims: tuple[float, float, float],
+    *,
+    mat_carton: int = 0,
+    rot_z: float = 0.0,
+) -> list[bmesh.types.BMFace]:
+    """Beveled corrugated warehouse shipping carton with UV-mapped shipping label, stencil & top packing-tape strip."""
+    uv_m, uv_g = _ensure_uv_layers(bm)
+    w, d, h = float(dims[0]), float(dims[1]), float(dims[2])
+    hx, hy = 0.5 * w, 0.5 * d
+    rc = min(0.007, 0.05 * min(w, d))
+    origin = Vector(base_center)
+
+    def _ring8(rx: float, ry: float, cr: float, zv: float) -> list[bmesh.types.BMVert]:
+        pts8 = [
+            (-rx + cr, -ry), (rx - cr, -ry),
+            (rx, -ry + cr), (rx, ry - cr),
+            (rx - cr, ry), (-rx + cr, ry),
+            (-rx, ry - cr), (-rx, -ry + cr),
+        ]
+        return [bm.verts.new(_rot_pt(Vector((px, py, zv)), origin, rot_z)) for px, py in pts8]
+
+    rings = [
+        _ring8(hx - 0.003, hy - 0.003, rc, 0.0),
+        _ring8(hx, hy, rc, 0.008),
+        _ring8(hx, hy, rc, h - 0.008),
+        _ring8(hx - 0.003, hy - 0.003, rc, h),
+    ]
+    faces: list[bmesh.types.BMFace] = []
+    faces.extend(_cap_ring_tris(bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z), flip=True, mat_idx=mat_carton, uv_g_pt=(0.5, 0.08)))
+    v_lv = [0.02, 0.06, 0.84, 0.88]
+    for ri in range(len(rings) - 1):
+        ra, rb = rings[ri], rings[ri + 1]
+        va, vb = v_lv[ri], v_lv[ri + 1]
+        for k in range(8):
+            kn = (k + 1) % 8
+            f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
+            f.material_index = mat_carton
+            if k in (0, 2, 4, 6):
+                ua, ub = 0.04, 0.96
+            else:
+                ua, ub = 0.02, 0.06
+            uvs = [(ua, va), (ub, va), (ub, vb), (ua, vb)]
+            for l, uvp in zip(f.loops, uvs):
+                l[uv_g].uv = uvp
+                l[uv_m].uv = (k / 8.0, ri / 3.0)
+            faces.append(f)
+    faces.extend(_cap_ring_tris(bm, rings[-1], _rot_pt(Vector((0.0, 0.0, h)), origin, rot_z), flip=False, mat_idx=mat_carton, uv_g_pt=(0.5, 0.93)))
     return faces

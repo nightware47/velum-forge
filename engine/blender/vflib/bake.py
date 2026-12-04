@@ -488,12 +488,20 @@ def reweld_and_clamp_uvs(objs, margin=0.001, weld_dist=1e-6):
                 if len(f.loops) < 3:
                     continue
                 u0 = f.loops[0][uv_layer].uv
-                u1 = f.loops[1][uv_layer].uv
-                u2 = f.loops[2][uv_layer].uv
-                area2 = (u1.x - u0.x) * (u2.y - u0.y) - (u1.y - u0.y) * (u2.x - u0.x)
-                if abs(area2) < 1e-10:
-                    u1.x = min(hi, u1.x + 0.00015)
-                    u2.y = min(hi, u2.y + 0.00015)
+                area2 = 0.0
+                for k in range(1, len(f.loops) - 1):
+                    ua = f.loops[k][uv_layer].uv
+                    ub = f.loops[k + 1][uv_layer].uv
+                    area2 += (ua.x - u0.x) * (ub.y - u0.y) - (ua.y - u0.y) * (ub.x - u0.x)
+                if abs(area2) < 4e-9:
+                    du = 0.00035 if u0.x < 0.5 else -0.00035
+                    dv = 0.00035 if u0.y < 0.5 else -0.00035
+                    u1 = f.loops[1][uv_layer].uv
+                    u2 = f.loops[2][uv_layer].uv
+                    u1.x = min(hi, max(lo, u0.x + du))
+                    u1.y = min(hi, max(lo, u0.y))
+                    u2.x = min(hi, max(lo, u0.x))
+                    u2.y = min(hi, max(lo, u0.y + dv))
         bm.to_mesh(o.data)
         o.data.update()
         bm.free()
@@ -602,6 +610,285 @@ def prepare_sign_fixture_uvs(objs, graphic_uv_name="GraphicUV", sign_rect=(0.02,
             pack_face_subset_into_rect(o, sign_faces, sign_rect, "UVMap")
         if other_faces:
             pack_face_subset_into_rect(o, other_faces, frame_rect, "UVMap")
+    reweld_and_clamp_uvs(reps)
+
+
+def _shelf_pack_rects(
+    items: list[tuple[int, float, float]],
+    u0: float,
+    v0: float,
+    u1: float,
+    v1: float,
+    pad: float = 0.006,
+) -> dict[int, tuple[float, float, float, float]]:
+    """Deterministic shelf-packer fitting `(key, aspect_w, aspect_h)` inside `[u0, u1] x [v0, v1]` with exact aspect ratio."""
+    if not items:
+        return {}
+    W = max(1e-4, u1 - u0)
+    H = max(1e-4, v1 - v0)
+    ordered = sorted(items, key=lambda it: (-it[2], -it[1]))
+
+    def _try_layout(scale: float) -> dict[int, tuple[float, float, float, float]] | None:
+        placed: dict[int, tuple[float, float, float, float]] = {}
+        cx = u0 + pad
+        cy = v0 + pad
+        row_h = 0.0
+        for key, aw, ah in ordered:
+            rw = aw * scale
+            rh = ah * scale
+            if rw + 2.0 * pad > W or rh + 2.0 * pad > H:
+                return None
+            if cx + rw + pad > u1:
+                cx = u0 + pad
+                cy += row_h + pad
+                row_h = 0.0
+            if cy + rh + pad > v1:
+                return None
+            placed[key] = (cx, cy, cx + rw, cy + rh)
+            cx += rw + pad
+            row_h = max(row_h, rh)
+        return placed
+
+    max_w = max(it[1] for it in ordered)
+    max_h = max(it[2] for it in ordered)
+    hi_s = min(W / max(1e-5, max_w), H / max(1e-5, max_h))
+    lo_s = 1e-5
+    best: dict[int, tuple[float, float, float, float]] | None = None
+    for _ in range(28):
+        mid = 0.5 * (lo_s + hi_s)
+        lay = _try_layout(mid)
+        if lay is not None:
+            best = lay
+            lo_s = mid
+        else:
+            hi_s = mid
+    if best is None:
+        # Fallback uniform grid if extreme aspect ratios
+        n = len(ordered)
+        cols = max(1, math.ceil(math.sqrt(n)))
+        rows = max(1, math.ceil(n / cols))
+        cw, ch = W / cols, H / rows
+        best = {}
+        for idx, (key, _aw, _ah) in enumerate(ordered):
+            r, c = divmod(idx, cols)
+            best[key] = (u0 + c * cw + pad, v0 + r * ch + pad, u0 + (c + 1) * cw - pad, v0 + (r + 1) * ch - pad)
+    return best
+
+
+def prepare_mixed_graphic_atlas_uvs(
+    objs,
+    *,
+    continuous_graphic_mats: dict[str, tuple[float, float]] | None = None,
+    reserved_unbaked_mats: set[str] | None = None,
+    graphic_uv_name: str = "GraphicUV",
+    angle_deg: float = 58.0,
+    margin: float = 0.004,
+) -> None:
+    """Zero-collapse Dual-UV packer separating continuous artwork signs, regular baked geometry & reserved glass/label mats.
+
+    Prevents the classic `ZERO_UV` scale-crushing bug caused by calling `uv.pack_islands(scale=True)` on
+    mixed giant continuous artwork islands (`su = 3..4`) alongside regular bevels or shrunk glass/label faces:
+      1. Packs ONLY regular baked faces via `smart_project` + `pack_islands` into their own non-overlapping band.
+      2. Shelf-packs continuous `GraphicUV` artwork islands (`continuous_graphic_mats`) at exact aspect ratio into
+         a dedicated top band (`v in [v_split..0.99]`) so every sign stays razor-sharp without squishing regular geometry.
+      3. Parks `reserved_unbaked_mats` (transparent glass + preserved dedicated 2K label/dial atlases) in a tiny
+         non-overlapping reserved corner `[0.003..0.023]` during baking so Cycles never bakes them onto regular texels;
+         callers restore glass & full-res `GraphicUV` label UVs immediately when assigning baked materials.
+    """
+    reps = unique_mesh_reps(objs)
+    if not reps:
+        return
+    cont_map = dict(continuous_graphic_mats or {})
+    res_set = set(reserved_unbaked_mats or ())
+
+    core.ensure_object_mode()
+    for o in reps:
+        me = o.data
+        if "UVMap" not in me.uv_layers:
+            me.uv_layers.new(name="UVMap")
+        uv_m = me.uv_layers["UVMap"]
+        me.uv_layers.active = uv_m
+        me.uv_layers.active_index = list(me.uv_layers).index(uv_m)
+        split_multi_mat_edges(o)
+
+    # Pass 1: Initial smart_project on ALL faces so even sign side-bevels & glass start with valid non-zero UVs
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    for o in reps:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = reps[0]
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(angle_deg), island_margin=margin, scale_to_bounds=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Classify faces across all reps: continuous graphic islands vs reserved (glass/preserved-label) vs regular baked
+    cont_islands: list[tuple[bpy.types.Object, list[int], float, float, tuple[float, float, float, float]]] = []
+    skip_faces_by_ptr: dict[int, set[int]] = {}
+    reserved_faces_by_ptr: dict[int, list[int]] = {}
+    has_reserved = False
+
+    for ob in reps:
+        if is_skinned_mesh(ob):
+            continue
+        me = ob.data
+        ptr = me.as_pointer()
+        skip_faces_by_ptr[ptr] = set()
+        reserved_faces_by_ptr[ptr] = []
+
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.faces.ensure_lookup_table()
+        bm.faces.index_update()
+        uv_g = bm.loops.layers.uv.get(graphic_uv_name)
+
+        cont_slots = {
+            idx: cont_map[mat.name]
+            for idx, mat in enumerate(me.materials)
+            if mat is not None and mat.name in cont_map
+        }
+        res_slots = {
+            idx
+            for idx, mat in enumerate(me.materials)
+            if mat is not None and mat.name in res_set
+        }
+
+        for f in bm.faces:
+            if f.material_index in res_slots:
+                skip_faces_by_ptr[ptr].add(f.index)
+                reserved_faces_by_ptr[ptr].append(f.index)
+                has_reserved = True
+
+        if uv_g is not None and cont_slots:
+            visited: set[int] = set()
+            for f in bm.faces:
+                if f.index in visited or f.material_index not in cont_slots:
+                    continue
+                stack = [f]
+                comp = []
+                visited.add(f.index)
+                while stack:
+                    cur = stack.pop()
+                    comp.append(cur)
+                    for e in cur.edges:
+                        for nf in e.link_faces:
+                            if nf.index not in visited and nf.material_index == f.material_index:
+                                visited.add(nf.index)
+                                stack.append(nf)
+                # Keep only artwork faces with non-degenerate GraphicUV span inside the continuous island;
+                # thin bevel/edge faces fall back to regular baked packing!
+                art_faces = []
+                for cf in comp:
+                    fus = [l[uv_g].uv.x for l in cf.loops]
+                    fvs = [l[uv_g].uv.y for l in cf.loops]
+                    if (max(fus) - min(fus)) > 0.002 or (max(fvs) - min(fvs)) > 0.002:
+                        art_faces.append(cf)
+                if art_faces:
+                    g_us = [l[uv_g].uv.x for cf in art_faces for l in cf.loops]
+                    g_vs = [l[uv_g].uv.y for cf in art_faces for l in cf.loops]
+                    span_u = max(g_us) - min(g_us)
+                    span_v = max(g_vs) - min(g_vs)
+                    if span_u > 0.02 and span_v > 0.02:
+                        su, sv = cont_slots[f.material_index]
+                        f_idxs = [cf.index for cf in art_faces]
+                        for fi in f_idxs:
+                            skip_faces_by_ptr[ptr].add(fi)
+                        cont_islands.append((ob, f_idxs, float(su), float(sv), (min(g_us), min(g_vs), max(g_us), max(g_vs))))
+        bm.free()
+
+    # Pass 2: Select ONLY regular baked faces and run smart_project + pack_islands cleanly in [0, 1] x [0, 1]
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    for o in reps:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = reps[0]
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_mode(type="FACE")
+    bpy.ops.mesh.select_all(action="DESELECT")
+
+    has_regular = False
+    for ob in reps:
+        if is_skinned_mesh(ob):
+            continue
+        bm = bmesh.from_edit_mesh(ob.data)
+        bm.faces.ensure_lookup_table()
+        bm.faces.index_update()
+        sk = skip_faces_by_ptr.get(ob.data.as_pointer(), set())
+        for f in bm.faces:
+            sel = f.index not in sk
+            f.select = sel
+            if sel:
+                has_regular = True
+        bm.select_flush(True)
+        bmesh.update_edit_mesh(ob.data)
+
+    if has_regular:
+        bpy.ops.uv.smart_project(angle_limit=math.radians(angle_deg), island_margin=margin, scale_to_bounds=False)
+        bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=margin)
+        bpy.ops.uv.seams_from_islands()
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+    for o in reps:
+        o.select_set(False)
+
+    # Determine clean non-overlapping UV layout bands
+    reg_u0 = 0.032 if has_reserved else 0.010
+    reg_u1 = 0.990
+    if cont_islands:
+        v_split = 0.66 if len(cont_islands) <= 2 else 0.54
+        reg_v0, reg_v1 = 0.010, v_split - 0.010
+        art_u0, art_v0, art_u1, art_v1 = 0.010, v_split + 0.008, 0.990, 0.990
+    else:
+        reg_v0, reg_v1 = 0.010, 0.990
+        art_u0 = art_v0 = art_u1 = art_v1 = 0.0
+
+    # Remap regular faces cleanly into [reg_u0..reg_u1, reg_v0..reg_v1] and park reserved faces in [0.003..0.023]
+    du_reg, dv_reg = (reg_u1 - reg_u0), (reg_v1 - reg_v0)
+    for ob in reps:
+        if is_skinned_mesh(ob):
+            continue
+        me = ob.data
+        ptr = me.as_pointer()
+        uv_layer = me.uv_layers.get("UVMap")
+        if uv_layer is None:
+            continue
+        sk = skip_faces_by_ptr.get(ptr, set())
+        res_idxs = set(reserved_faces_by_ptr.get(ptr, []))
+        for poly in me.polygons:
+            if poly.index not in sk:
+                for li in poly.loop_indices:
+                    uv = uv_layer.data[li].uv
+                    uv.x = reg_u0 + max(0.0, min(1.0, uv.x)) * du_reg
+                    uv.y = reg_v0 + max(0.0, min(1.0, uv.y)) * dv_reg
+            elif poly.index in res_idxs:
+                for li in poly.loop_indices:
+                    uv = uv_layer.data[li].uv
+                    uv.x = 0.003 + max(0.0, min(1.0, uv.x)) * 0.020
+                    uv.y = 0.003 + max(0.0, min(1.0, uv.y)) * 0.020
+        me.update()
+
+    # Pass 3: Shelf-pack continuous artwork islands into [art_u0..art_u1, art_v0..art_v1] preserving exact aspect ratio!
+    if cont_islands:
+        pack_items = [(idx, item[2], item[3]) for idx, item in enumerate(cont_islands)]
+        rects = _shelf_pack_rects(pack_items, art_u0, art_v0, art_u1, art_v1, pad=0.006)
+        for idx, (ob, f_idxs, _su, _sv, (gu0, gv0, gu1, gv1)) in enumerate(cont_islands):
+            ru0, rv0, ru1, rv1 = rects[idx]
+            me = ob.data
+            uv_m = me.uv_layers.get("UVMap")
+            uv_g = me.uv_layers.get(graphic_uv_name)
+            if uv_m is None or uv_g is None:
+                continue
+            span_u = max(1e-6, gu1 - gu0)
+            span_v = max(1e-6, gv1 - gv0)
+            rw, rh = (ru1 - ru0), (rv1 - rv0)
+            for fi in f_idxs:
+                poly = me.polygons[fi]
+                for li in poly.loop_indices:
+                    guv = uv_g.data[li].uv
+                    uv_m.data[li].uv.x = ru0 + ((guv.x - gu0) / span_u) * rw
+                    uv_m.data[li].uv.y = rv0 + ((guv.y - gv0) / span_v) * rh
+            me.update()
+
     reweld_and_clamp_uvs(reps)
 
 

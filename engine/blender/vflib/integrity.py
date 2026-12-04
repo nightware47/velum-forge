@@ -6957,14 +6957,17 @@ def audit_prop_and_texture_quality(objs) -> dict[str, list[str]]:
         "gondola", "cooler", "merchandise", "product", "products", "grocery", "produce",
         "bakery", "deli_display", "displaycase", "display_case", "pantry", "liquor",
         "bar_bottles", "shelfstock", "shelf_stock", "retail_display", "store_display",
-        "snack_rack", "beverage_rack",
+        "snack_rack", "beverage_rack", "checkout", "stockroom", "pallet",
     )
     merch_excl = (
-        "cartcorral", "shoppingcart", "checkout", "palletrack", "pallet_rack", "hood",
+        "cartcorral", "shoppingcart", "hood",
         "menu", "slicer", "scale", "bollard", "bumper", "backprep", "vending", "ice_merch",
         "shell", "wall", "door", "window", "lighting", "hvac", "skylight",
     )
-    packaged_kw = ("gondola", "cooler", "merchandise", "product", "grocery", "pantry", "shelfstock", "shelf_stock", "liquor", "bar_bottles")
+    packaged_kw = (
+        "gondola", "cooler", "merchandise", "product", "grocery", "pantry",
+        "shelfstock", "shelf_stock", "liquor", "bar_bottles", "stockroom", "pallet",
+    )
 
     seen_data: set[int] = set()
     for ob in meshes:
@@ -7127,8 +7130,275 @@ def audit_prop_and_texture_quality(objs) -> dict[str, list[str]]:
                         f"{ob.name}: {basic_shapes}/{prod_count} merchandise items are plain basic boxes/flat cylinders "
                         f"without sculpted packaging silhouettes (necks, caps, chime rims, gables, handles, or tucked seams)!"
                     )
+
+            # (d) Buried / sunken product & produce embed audit (catches fruit/items buried > 30% inside solid wood/cabinet blocks!)
+            support_boxes = [
+                isl for isl in isls
+                if float(isl["dims"].x) >= 0.25 and float(isl["dims"].y) >= 0.25 and float(isl["dims"].z) >= 0.045
+                and len(isl["faces"]) <= 180
+            ]
+            if support_boxes and prod_count >= 4:
+                buried_cnt = 0
+                for isl in isls:
+                    d = isl["dims"]
+                    max_d = max(float(d.x), float(d.y), float(d.z))
+                    min_d = min(float(d.x), float(d.y), float(d.z))
+                    if not (0.045 <= max_d <= 0.28 and min_d >= 0.025 and float(d.z) >= 0.035):
+                        continue
+                    cx_p = 0.5 * (float(isl["lo"].x) + float(isl["hi"].x))
+                    cy_p = 0.5 * (float(isl["lo"].y) + float(isl["hi"].y))
+                    z0_p, z1_p = float(isl["lo"].z), float(isl["hi"].z)
+                    h_p = max(1e-4, z1_p - z0_p)
+                    for sb in support_boxes:
+                        if sb is isl:
+                            continue
+                        if (
+                            float(sb["lo"].x) + 0.015 <= cx_p <= float(sb["hi"].x) - 0.015
+                            and float(sb["lo"].y) + 0.015 <= cy_p <= float(sb["hi"].y) - 0.015
+                        ):
+                            z_top_s = float(sb["hi"].z)
+                            z_bot_s = float(sb["lo"].z)
+                            if z0_p < z_top_s and z1_p > z_top_s and z0_p >= z_bot_s - 0.01:
+                                embed = z_top_s - z0_p
+                                if embed > 0.016 and (embed / h_p) > 0.30:
+                                    buried_cnt += 1
+                                    break
+                if buried_cnt >= 4:
+                    errors.append(
+                        f"{ob.name}: {buried_cnt} produce/product items are buried > 30% deep inside solid support block(s) — "
+                        f"use open hollow crates (vflib.props.add_slatted_produce_crate) and seat items cleanly ON TOP (`resting_on_z=True`)!"
+                    )
+
+            # (e) Clipped / wall-embedded product handle guard (catches jug/mug handles trapped inside container body with < 8 mm finger gap!)
+            container_isls = [
+                isl for isl in isls
+                if 0.14 <= float(isl["dims"].z) <= 0.36
+                and 0.08 <= float(isl["dims"].x) <= 0.24
+                and 0.08 <= float(isl["dims"].y) <= 0.24
+                and len(isl["faces"]) >= 32
+            ]
+            if container_isls:
+                clipped_handles = 0
+                for hisl in isls:
+                    hd = hisl["dims"]
+                    h_min = min(float(hd.x), float(hd.y), float(hd.z))
+                    h_max = max(float(hd.x), float(hd.y), float(hd.z))
+                    if not (0.010 <= h_min <= 0.038 and 0.06 <= h_max <= 0.18 and 0.05 <= float(hd.z) <= 0.18 and len(hisl["faces"]) >= 20):
+                        continue
+                    h_lo, h_hi = hisl["lo"], hisl["hi"]
+                    for cisl in container_isls:
+                        if cisl is hisl:
+                            continue
+                        c_lo, c_hi = cisl["lo"], cisl["hi"]
+                        # Handle overlaps container vertically and horizontally on one side
+                        if h_hi.z < c_lo.z + 0.03 or h_lo.z > c_hi.z - 0.01:
+                            continue
+                        if h_hi.x < c_lo.x - 0.04 or h_lo.x > c_hi.x + 0.04 or h_hi.y < c_lo.y - 0.04 or h_lo.y > c_hi.y + 0.04:
+                            continue
+                        # Measure maximum outward protrusion beyond the container AABB in XY
+                        protr_x = max(float(h_hi.x - c_hi.x), float(c_lo.x - h_lo.x))
+                        protr_y = max(float(h_hi.y - c_hi.y), float(c_lo.y - h_lo.y))
+                        max_protr = max(protr_x, protr_y)
+                        # A wall-stabbed jug handle barely pokes out 2..12 mm past the wall instead of clearing >= 16 mm!
+                        if -0.005 <= max_protr < 0.014:
+                            clipped_handles += 1
+                            break
+                if clipped_handles >= 2:
+                    errors.append(
+                        f"{ob.name}: {clipped_handles} container handle(s) clip into / skim their own body wall "
+                        f"(protrusion < 14 mm — sweep exterior arched handles cleanly outside the container via vflib.props.add_sculpted_handled_jug)!"
+                    )
         finally:
             bm.free()
 
     return {"errors": errors, "warnings": warnings}
+
+
+def audit_per_island_normals_and_uvs(objs) -> list[str]:
+    """Universal Per-Island Signed-Volume Normal, Twisted-Quad & Zero-UV Collapse Audit (HARD QA ERROR).
+
+    Catches three silent asset bugs across EVERY mesh in any building or prop scene:
+      1. Any closed manifold island with negative signed volume (`vol < -1e-6`, inverted inside-out normals).
+      2. Severely twisted/bowtie non-planar quads (`dot(n1, n2) < 0.35`, collapsed handles/swept tubes).
+      3. UV-mapped / image-textured meshes where `> 8%` (`>= 25` faces) have collapsed zero UV area (`< 1e-9`).
+    """
+    violations: list[str] = []
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    seen_data: set[int] = set()
+
+    for ob in meshes:
+        me = ob.data
+        ptr = me.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        has_img_mat = any(_mat_has_image_base_color(s.material) for s in ob.material_slots)
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            _, isls = _connected_islands_data(bm)
+
+            neg_islands = 0
+            for isl in isls:
+                ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                if len(ifaces) < 4:
+                    continue
+                is_closed = all(len(e.link_faces) == 2 for f in ifaces for e in f.edges)
+                if not is_closed:
+                    continue
+                ref_p = ifaces[0].verts[0].co
+                vol = 0.0
+                for cf in ifaces:
+                    vs = [v.co - ref_p for v in cf.verts]
+                    v0 = vs[0]
+                    for i in range(1, len(vs) - 1):
+                        vol += float(v0.dot(vs[i].cross(vs[i + 1]))) / 6.0
+                if vol < -1e-8:
+                    neg_islands += 1
+            if neg_islands > 0:
+                violations.append(
+                    f"{ob.name}: {neg_islands} closed island(s) have inverted inside-out normals (negative signed volume) — "
+                    f"fix outward face winding / run ensure_all_islands_outward()!"
+                )
+
+            twisted_q = 0
+            for f in bm.faces:
+                if len(f.verts) == 4:
+                    v0, v1, v2, v3 = [v.co for v in f.verts]
+                    n1 = (v1 - v0).cross(v2 - v0)
+                    n2 = (v2 - v0).cross(v3 - v0)
+                    if n1.length > 1e-8 and n2.length > 1e-8 and float(n1.normalized().dot(n2.normalized())) < 0.35:
+                        twisted_q += 1
+            if twisted_q >= 4:
+                violations.append(
+                    f"{ob.name}: {twisted_q} severely twisted/bowtie non-planar quads (broken swept tube/handle geometry)!"
+                )
+
+            if has_img_mat and len(bm.faces) >= 40:
+                uv_lay = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.active
+                # Only check UVMap zero-area when UVMap is actually consumed by a baked/image shader (not procedural GraphicUV-only)
+                uses_uvmap = False
+                for s in ob.material_slots:
+                    m = s.material
+                    if m is None or getattr(m, "node_tree", None) is None:
+                        continue
+                    has_tex = any(n.type == "TEX_IMAGE" and getattr(n, "image", None) is not None for n in m.node_tree.nodes)
+                    uses_graphic_only = any(
+                        n.type == "UVMAP" and str(getattr(n, "uv_map", "") or "") == "GraphicUV"
+                        for n in m.node_tree.nodes
+                    )
+                    if has_tex and not uses_graphic_only:
+                        uses_uvmap = True
+                        break
+                if uses_uvmap and uv_lay is not None:
+                    zero_uv = 0
+                    for f in bm.faces:
+                        uvs = [l[uv_lay].uv for l in f.loops]
+                        if len(uvs) < 3:
+                            continue
+                        ua = 0.0
+                        for i in range(1, len(uvs) - 1):
+                            ua += abs(
+                                (uvs[i].x - uvs[0].x) * (uvs[i + 1].y - uvs[0].y)
+                                - (uvs[i + 1].x - uvs[0].x) * (uvs[i].y - uvs[0].y)
+                            ) * 0.5
+                        if ua < 1e-9:
+                            zero_uv += 1
+                    pct_z = 100.0 * zero_uv / len(bm.faces)
+                    if zero_uv >= 25 and pct_z > 8.0:
+                        violations.append(
+                            f"{ob.name}: {zero_uv}/{len(bm.faces)} faces ({pct_z:.1f}%) have collapsed ZERO UV area on UVMap — "
+                            f"fix UV packing scale ratio so small hardware/bevel islands are not crushed!"
+                        )
+        finally:
+            bm.free()
+
+    return violations
+
+
+def audit_plumbing_and_fixtures(objs) -> list[str]:
+    """Universal Gooseneck Faucet vs. Recessed Sink Basin Audit (HARD QA ERROR).
+
+    Detects counter-mounted gooseneck faucets (curved U-bend spouts rising from counter height `0.80..1.10 m`
+    with height `0.22..0.46 m` and an overhanging spout tip) and verifies that an actual recessed sink basin
+    cavity (`>= 7 cm` recessed below the counter deck) sits directly beneath the spout — preventing faucets
+    mounted over flat solid countertops or behind countertop appliances with no sink!
+    """
+    violations: list[str] = []
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    seen_data: set[int] = set()
+
+    for ob in meshes:
+        me = ob.data
+        ptr = me.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+        low = ob.name.lower()
+        if not any(k in low for k in ("prep", "sink", "kitchen", "deli", "bar", "bath", "vanity", "counter", "plumb")):
+            continue
+
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            _, isls = _connected_islands_data(bm)
+            if len(isls) < 2:
+                continue
+
+            # Build full-object BVH to raycast downward beneath candidate gooseneck faucet spouts
+            bvh = BVHTree.FromBMesh(bm, epsilon=0.0)
+            for isl in isls:
+                d = isl["dims"]
+                z0, z1 = float(isl["lo"].z), float(isl["hi"].z)
+                h = float(d.z)
+                horiz_max = max(float(d.x), float(d.y))
+                horiz_min = min(float(d.x), float(d.y))
+                # Characteristic gooseneck faucet island: sits at counter height (0.82..1.06m), tall arched U-tube
+                # (h=0.22..0.48m, reach 0.14..0.34m, slender thickness <= 0.055m!)
+                if not (0.80 <= z0 <= 1.08 and 0.22 <= h <= 0.48 and 0.13 <= horiz_max <= 0.36 and horiz_min <= 0.055):
+                    continue
+                iverts = [bm.verts[vi].co for vi in isl["verts"] if 0 <= vi < len(bm.verts)]
+                if len(iverts) < 32:
+                    continue
+                # Find base cluster (lowest 15% verts) vs overhang spout end (furthest XY from base in mid-upper band)
+                base_vs = [p for p in iverts if p.z <= z0 + 0.04]
+                if not base_vs:
+                    continue
+                bx = sum(p.x for p in base_vs) / len(base_vs)
+                by = sum(p.y for p in base_vs) / len(base_vs)
+                mid_vs = [p for p in iverts if z0 + 0.12 <= p.z <= z1 - 0.05]
+                if not mid_vs:
+                    continue
+                spout_pt = max(mid_vs, key=lambda p: math.hypot(p.x - bx, p.y - by))
+                reach = math.hypot(spout_pt.x - bx, spout_pt.y - by)
+                if reach < 0.11:
+                    continue
+                # Must actually turn downward at spout tip (verts exist below peak `z1 - 0.04` at overhang reach >= 0.11m!)
+                peak_z = z1
+                if spout_pt.z > peak_z - 0.045:
+                    continue
+
+                # Raycast strictly downward from just below the spout tip (`spout_pt.z - 0.025`) to check for a recessed basin!
+                probe = Vector((spout_pt.x, spout_pt.y, spout_pt.z - 0.025))
+                hit_loc, _hn, _ti, _dist = bvh.ray_cast(probe, Vector((0.0, 0.0, -1.0)), 0.65)
+                if hit_loc is not None:
+                    # A real sink basin floor sits at least 7 cm BELOW counter deck `z0` (`hit_loc.z <= z0 - 0.070`)!
+                    if float(hit_loc.z) > z0 - 0.065:
+                        violations.append(
+                            f"{ob.name}: gooseneck faucet spout at ({spout_pt.x:.2f},{spout_pt.y:.2f}) has NO recessed sink basin "
+                            f"beneath it (solid surface/appliance hit at Z={hit_loc.z:.3f}m vs counter Z={z0:.3f}m) — "
+                            f"carve a real recessed sink basin (>= 14cm deep) beneath the spout and keep appliances clear!"
+                        )
+                        break
+        finally:
+            bm.free()
+
+    return violations
+
 

@@ -188,10 +188,19 @@ def gen_ice_box_and_vending() -> None:
     draw.polygon(pts, fill=(214, 238, 252))
 
     f_ice = _font(["impact.ttf", "arialbd.ttf"], 144)
-    f_sub = _font(["bahnschrift.ttf", "arialbd.ttf"], 54)
     _text_center(draw, w * 0.5 + 4, 184 + 4, "ICE  •  HIELO", f_ice, (10, 52, 92))
     _text_center(draw, w * 0.5, 184, "ICE  •  HIELO", f_ice, (252, 254, 255))
-    _text_center(draw, w * 0.5, 308, "CRYSTAL CLEAR BAGGED ICE  •  7 LB & 20 LB", f_sub, (204, 236, 252))
+    # Auto-fitted subtitle strictly inside the white inner frame (`x in [36..w-36]`, ZERO left/right text clipping!)
+    sub_txt = "CRYSTAL CLEAR BAGGED ICE  •  7 LB & 20 LB"
+    sub_sz = 46
+    f_sub = _font(["bahnschrift.ttf", "arialbd.ttf"], sub_sz)
+    while sub_sz >= 20:
+        f_sub = _font(["bahnschrift.ttf", "arialbd.ttf"], sub_sz)
+        bb_s = draw.textbbox((0, 0), sub_txt, font=f_sub)
+        if (bb_s[2] - bb_s[0]) <= (w - 84):
+            break
+        sub_sz -= 2
+    _text_center(draw, w * 0.5, 308, sub_txt, f_sub, (204, 236, 252))
     img.save(OUT_DIR / "sign_ice_box.png")
 
     # Cold drink vending front graphic
@@ -345,6 +354,9 @@ def main() -> int:
     mod_p = importlib.util.module_from_spec(spec_p)
     spec_p.loader.exec_module(mod_p)
     mod_p.generate_product_label_atlas(str(OUT_DIR / "product_labels_atlas.png"))
+    mod_p.generate_deli_packaging_atlas(str(OUT_DIR / "deli_packaging_atlas.png"))
+    mod_p.generate_shipping_carton_atlas(str(OUT_DIR / "shipping_carton_atlas.png"))
+    mod_p.generate_produce_scale_dial(str(OUT_DIR / "produce_scale_dial.png"), store_name="SOL MARKET")
 
     files = sorted(p.name for p in OUT_DIR.glob("*.png"))
     print(f"[Textures] Generated {len(files)} bilingual Miami supermarket textures in {OUT_DIR}: {files}")

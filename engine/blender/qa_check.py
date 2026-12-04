@@ -758,6 +758,14 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in prop_qual_res.get("warnings") or []:
         warnings.append(f"prop-craft-audit: {msg}")
 
+    island_norm_uv_viols = vf_integrity.audit_per_island_normals_and_uvs(obs)
+    for msg in island_norm_uv_viols:
+        flag("arch", f"island-normal-uv-audit: {msg}")
+
+    plumbing_viols = vf_integrity.audit_plumbing_and_fixtures(obs)
+    for msg in plumbing_viols:
+        flag("arch", f"plumbing-fixture-audit: {msg}")
+
     # Discover ALL sectional bay door armatures (even if their Frame/Glass lost its ARMATURE modifier!)
     obs_set = set(obs)
     obs_bay_ids = {vf_integrity._bay_door_id(o) for o in obs if o.type == "MESH"}
@@ -816,6 +824,8 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         "shader_mappings": shader_map_viols,
         "window_obstructions": win_obs_viols,
         "prop_craft": prop_craft_viols,
+        "island_normals_and_uvs": island_norm_uv_viols,
+        "plumbing_and_fixtures": plumbing_viols,
     }
 
     # ---- ALWAYS run fast curved/planar Z-fighting check (prototype-dedup + AABB-filtered -> < 10s even at 1.2M tris!) ----

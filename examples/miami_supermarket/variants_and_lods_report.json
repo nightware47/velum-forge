@@ -17,6 +17,30 @@
           "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_AO.png",
           "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_ORM.png"
         },
+        "deli_packaging": {
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Color.png",
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_ORM.png"
+        },
+        "shipping_carton": {
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Color.png",
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_ORM.png"
+        },
+        "produce_scale_dial": {
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Color.png",
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_ORM.png"
+        },
         "hero": {
           "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Normal.png",
           "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Roughness.png",
@@ -126,7 +150,7 @@
   },
   "lods": {
     "LOD0": {
-      "tris": 288848,
+      "tris": 286710,
       "parts": 70,
       "screen_size": 1.0,
       "glb": "lods/miami_supermarket_LOD0.glb"
@@ -137,7 +161,7 @@
     "glb": "roblox/MiamiSupermarket.glb",
     "manifest": "roblox/MiamiSupermarket.manifest.json",
     "setup_luau": "roblox/MiamiSupermarket.studio_setup.luau",
-    "total_tris": 288848,
+    "total_tris": 286710,
     "parts": 53,
     "sockets": 9,
     "hinges": 5,

@@ -94,6 +94,8 @@ def _island_signed_volume(verts_list, faces_list):
 
 def ensure_all_islands_outward(bm):
     """Orient each disconnected closed component outward using exact 3D signed volume."""
+    bm.verts.index_update()
+    bm.faces.index_update()
     bm.faces.ensure_lookup_table()
     if not bm.faces:
         return

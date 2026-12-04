@@ -1558,6 +1558,109 @@ def _render_arch_audit_tiles(
                 clip_start=0.02,
             )
             _render_tile("macros", "macro_cad_hardware", f"MACRO: CAD HARDWARE ({cad_disp[0].name})", "PERSP", macro_rx, macro_ry, interior_light=True)
+
+        # ---- 5. HERO PROP & PRODUCT CLOSE-UP MACROS [MANDATORY 10/10 VISUAL PROOF] ----
+        # Automatically pick up to 6 diverse interior/exterior hero prop & merchandise fixtures
+        # (products, produce, deli, checkouts, CAD hardware, vending/ice) and render tight close-ups!
+        prop_cands: list[tuple[int, str, bpy.types.Object]] = []
+        seen_prop_data: set[int] = set()
+        for o in targets:
+            if o.type != "MESH" or o.data is None:
+                continue
+            ptr = o.data.as_pointer()
+            if ptr in seen_prop_data:
+                continue
+            low = o.name.lower()
+            if any(ex in low for ex in ("shell", "plinth", "pilaster", "parapet", "coping", "window", "storefront", "transom", "skylight", "door_", "bay_door", "interior_arch", "lighting", "bulb", "neon", "conduit", "duct", "louver", "vent")):
+                continue
+            prio = None
+            if any(k in low for k in ("ice_merch", "vending", "shoppingcart", "pallet")):
+                prio = 5
+            elif any(k in low for k in ("gondola", "shelf", "product")) or (bool(o.get("vf_has_products")) and "cooler" not in low):
+                prio = 0
+            elif any(k in low for k in ("produce", "fruit", "bakery")):
+                prio = 1
+            elif any(k in low for k in ("deli_backprep", "deli_display", "espresso", "kitchen", "counter", "bar")):
+                prio = 2
+            elif any(k in low for k in ("checkout", "register")):
+                prio = 3
+            elif bool(o.get("vf_cad_source")) or "cad_" in low:
+                prio = 4
+            elif "cooler" in low or bool(o.get("vf_has_products")):
+                prio = 0
+            if prio is not None:
+                seen_prop_data.add(ptr)
+                prop_cands.append((prio, o.name, o))
+
+        prop_cands.sort(key=lambda t: (t[0], t[1]))
+        # Choose up to 6 diverse props across categories (prefer 1 per bucket first, then fill up to 2/bucket)
+        selected_props: list[bpy.types.Object] = []
+        bucket_cnt: dict[int, int] = defaultdict(int)
+        for max_per_bucket in (1, 2):
+            for prio, _nm, pob in prop_cands:
+                if len(selected_props) >= 6:
+                    break
+                if pob in selected_props or bucket_cnt[prio] >= max_per_bucket:
+                    continue
+                bucket_cnt[prio] += 1
+                selected_props.append(pob)
+
+        for p_idx, pob in enumerate(selected_props):
+            plo, phi = _world_bbox([pob])
+            pc_o = (plo + phi) * 0.5
+            pd_o = phi - plo
+            low_p = pob.name.lower()
+            is_counter_top = any(k in low_p for k in ("prep", "sink", "deli", "produce", "checkout", "counter", "table", "bar"))
+            # Focus tight on the upper/product display zone (`68%` for counters/prep sinks, `58%` for tall shelves)
+            tgt_p = Vector((pc_o.x, pc_o.y, plo.z + (0.66 if is_counter_top else 0.58) * pd_o.z))
+            span = max(0.35, min(1.55, max(pd_o.x, pd_o.y, pd_o.z) * 0.62))
+            dist_p = max(0.68, min(1.75, span * 1.40))
+            is_ext_p = (
+                pc_o.x < bldg_lo.x + 0.15 or pc_o.x > bldg_hi.x - 0.15
+                or pc_o.y < bldg_lo.y + 0.15 or pc_o.y > bldg_hi.y - 0.15
+            )
+            # Prioritize viewing FROM the room interior (toward bldg_center) for interior props, with elevated top-front angle for counters/prep sinks!
+            z_el = 0.44 if is_counter_top else 0.24
+            inward = Vector((bldg_center.x - pc_o.x, bldg_center.y - pc_o.y, 0.0))
+            inward = inward.normalized() if inward.length > 0.2 else Vector((0.0, 1.0, 0.0))
+            perp = Vector((-inward.y, inward.x, 0.0))
+            cand_dirs = [
+                (inward * 0.85 + perp * 0.52 + Vector((0.0, 0.0, z_el))),
+                (inward * 0.85 - perp * 0.52 + Vector((0.0, 0.0, z_el))),
+                (inward + Vector((0.0, 0.0, z_el))),
+                Vector((0.75, 0.66, z_el)), Vector((-0.75, 0.66, z_el)),
+                Vector((0.75, -0.66, z_el)), Vector((-0.75, -0.66, z_el)),
+                Vector((-0.96, 0.0, z_el)), Vector((0.96, 0.0, z_el)),
+                Vector((0.0, 0.96, z_el)), Vector((0.0, -0.96, z_el)),
+            ]
+            best_p = None
+            for di_p, vdir in enumerate(cand_dirs):
+                vdir_n = vdir.normalized()
+                cand_c = tgt_p + vdir_n * dist_p
+                inside_ok = True
+                if not is_ext_p:
+                    inside_ok = (
+                        bldg_lo.x + 0.35 <= cand_c.x <= bldg_hi.x - 0.35
+                        and bldg_lo.y + 0.35 <= cand_c.y <= bldg_hi.y - 0.35
+                        and cand_c.z <= bldg_hi.z - 0.35
+                    )
+                clear_all, clear_nb = _check_macro_los(cand_c, tgt_p, tol=max(0.18, 0.35 * min(pd_o.x, pd_o.y)))
+                sc_p = (1 if inside_ok else 0, 2 if clear_all else (1 if clear_nb else 0), -di_p)
+                if best_p is None or sc_p > best_p[0]:
+                    best_p = (sc_p, cand_c)
+                if inside_ok and clear_all:
+                    break
+            cam_p_loc = best_p[1] if best_p is not None else (tgt_p + cand_dirs[0].normalized() * dist_p)
+            _aim_persp_cam(cam, cam_p_loc, tgt_p, lens_mm=50.0, clip_start=0.02)
+            _render_tile(
+                "prop_macros",
+                f"prop_macro_{p_idx:02d}",
+                f"PROP MACRO: {pob.name}",
+                "PERSP",
+                macro_rx,
+                macro_ry,
+                interior_light=(not is_ext_p),
+            )
     finally:
         sc.render.resolution_x = orig_rx
         sc.render.resolution_y = orig_ry

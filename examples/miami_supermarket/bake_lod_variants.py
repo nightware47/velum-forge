@@ -78,7 +78,43 @@ INSTANCED_SETS: set[str] = {
 }
 
 GLASS_MAT_NAMES: set[str] = {"SM_Glass_Clear", "SM_Glass_Cooler"}
-PRESERVED_LABEL_MAT_NAMES: set[str] = {"SM_Product_Labels"}
+
+# Dedicated razor-sharp pre-authored 2K/1K printed label & dial PBR sets preserved through baking (`GraphicUV -> UVMap`)!
+PRESERVED_LABEL_SPECS: dict[str, dict] = {
+    "SM_Product_Labels": {
+        "set_name": "product_labels",
+        "src_file": "product_labels_atlas.png",
+        "res": 2048,
+        "rough": 0.34,
+        "metallic": 0.02,
+        "spec_ior": 0.28,
+    },
+    "SM_Deli_Packaging": {
+        "set_name": "deli_packaging",
+        "src_file": "deli_packaging_atlas.png",
+        "res": 2048,
+        "rough": 0.46,
+        "metallic": 0.01,
+        "spec_ior": 0.22,
+    },
+    "SM_Shipping_Carton": {
+        "set_name": "shipping_carton",
+        "src_file": "shipping_carton_atlas.png",
+        "res": 2048,
+        "rough": 0.78,
+        "metallic": 0.00,
+        "spec_ior": 0.14,
+    },
+    "SM_Produce_Scale_Dial": {
+        "set_name": "produce_scale_dial",
+        "src_file": "produce_scale_dial.png",
+        "res": 1024,
+        "rough": 0.18,
+        "metallic": 0.02,
+        "spec_ior": 0.48,
+    },
+}
+PRESERVED_LABEL_MAT_NAMES: set[str] = set(PRESERVED_LABEL_SPECS.keys())
 
 # All 17 bilingual Dual-UV (`GraphicUV`) signage, poster, cooler, menu, aisle-marker & POS materials
 CONTINUOUS_GRAPHIC_MATS: dict[str, tuple[float, float]] = {
@@ -318,96 +354,15 @@ def _pack_into_rect(objs: list[bpy.types.Object], u0: float, v0: float, u1: floa
 
 
 def _prepare_continuous_graphic_atlas_uvs(reps: list[bpy.types.Object]) -> None:
-    core.ensure_object_mode()
-    _split_multi_mat_edges(reps)
-
-    for o in bpy.context.view_layer.objects:
-        o.select_set(False)
-    for o in reps:
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = reps[0]
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(angle_limit=math.radians(58.0), island_margin=0.004, scale_to_bounds=False)
-    bpy.ops.object.mode_set(mode="OBJECT")
-
-    for ob in reps:
-        if _is_skinned_mesh(ob):
-            continue
-        me = ob.data
-        bm = bmesh.new()
-        bm.from_mesh(me)
-        uv_m = bm.loops.layers.uv.get("UVMap")
-        uv_g = bm.loops.layers.uv.get("GraphicUV")
-        if uv_m is None:
-            bm.free()
-            continue
-
-        # Shrink transparent glass & preserved dedicated 2K product-label UVs so they consume negligible cabinet atlas area
-        for f in bm.faces:
-            mat = me.materials[f.material_index] if f.material_index < len(me.materials) else None
-            if mat is not None and (mat.name in GLASS_MAT_NAMES or mat.name in PRESERVED_LABEL_MAT_NAMES):
-                for l in f.loops:
-                    l[uv_m].uv *= 0.05
-
-        cont_slots = {
-            idx: CONTINUOUS_GRAPHIC_MATS[mat.name]
-            for idx, mat in enumerate(me.materials)
-            if mat is not None and mat.name in CONTINUOUS_GRAPHIC_MATS
-        }
-        if uv_g is not None and cont_slots:
-            bm.faces.ensure_lookup_table()
-            visited: set[int] = set()
-            island_idx = 0
-            for f in bm.faces:
-                if f.index in visited or f.material_index not in cont_slots:
-                    continue
-                stack = [f]
-                comp = []
-                visited.add(f.index)
-                while stack:
-                    cur = stack.pop()
-                    comp.append(cur)
-                    for e in cur.edges:
-                        for nf in e.link_faces:
-                            if nf.index not in visited and nf.material_index == f.material_index:
-                                visited.add(nf.index)
-                                stack.append(nf)
-                g_us = [l[uv_g].uv.x for cf in comp for l in cf.loops]
-                g_vs = [l[uv_g].uv.y for cf in comp for l in cf.loops]
-                if (max(g_us) - min(g_us)) > 0.05 and (max(g_vs) - min(g_vs)) > 0.05:
-                    su, sv = cont_slots[f.material_index]
-                    ox = 6.0 + (island_idx % 8) * 5.0
-                    oy = 6.0 + (island_idx // 8) * 5.0
-                    for cf in comp:
-                        fus = [l[uv_g].uv.x for l in cf.loops]
-                        fvs = [l[uv_g].uv.y for l in cf.loops]
-                        if (max(fus) - min(fus)) > 0.002 or (max(fvs) - min(fvs)) > 0.002:
-                            for l in cf.loops:
-                                l[uv_m].uv = (ox + l[uv_g].uv.x * su, oy + l[uv_g].uv.y * sv)
-                        else:
-                            for l in cf.loops:
-                                l[uv_m].uv = (ox - 0.5 + l[uv_m].uv.x * 0.08, oy - 0.5 + l[uv_m].uv.y * 0.08)
-                    island_idx += 1
-
-        bm.to_mesh(me)
-        bm.free()
-        me.update()
-
-    for o in bpy.context.view_layer.objects:
-        o.select_set(False)
-    for o in reps:
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = reps[0]
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.004)
-    bpy.ops.uv.seams_from_islands()
-    bpy.ops.object.mode_set(mode="OBJECT")
-    for o in reps:
-        o.select_set(False)
-
-    _reweld_and_clamp_uvs(reps)
+    """Delegate to universal zero-UV-collapse mixed graphic/regular/reserved atlas packer in `vflib.bake`."""
+    bake.prepare_mixed_graphic_atlas_uvs(
+        reps,
+        continuous_graphic_mats=CONTINUOUS_GRAPHIC_MATS,
+        reserved_unbaked_mats=(GLASS_MAT_NAMES | PRESERVED_LABEL_MAT_NAMES),
+        graphic_uv_name="GraphicUV",
+        angle_deg=58.0,
+        margin=0.004,
+    )
 
 
 def _prepare_dedicated_single_set_uvs(reps: list[bpy.types.Object], *, reweld: bool = True) -> None:
@@ -426,7 +381,7 @@ def _prepare_dedicated_single_set_uvs(reps: list[bpy.types.Object], *, reweld: b
             v0 = 0.015 + r * ch + 0.005
             v1 = 0.015 + (r + 1) * ch - 0.005
             _pack_into_rect([ob], u0, v0, u1, v1, margin=0.005)
-    _reweld_and_clamp_uvs(reps, reweld=reweld)
+    bake.reweld_and_clamp_uvs(reps, weld_dist=1e-6 if reweld else 0.0)
 
 
 def _prepare_shared_atlas_uvs(objs: list[bpy.types.Object], atlas_name: str) -> None:
@@ -436,7 +391,16 @@ def _prepare_shared_atlas_uvs(objs: list[bpy.types.Object], atlas_name: str) -> 
     if atlas_name == "bay_doors":
         _prepare_dedicated_single_set_uvs(reps, reweld=False)
         return
-    if atlas_name in ("signage", "int_arch", "checkouts", "gondolas", "coolers", "produce_deli"):
+    if atlas_name in (
+        "signage",
+        "int_arch",
+        "checkouts",
+        "gondolas",
+        "coolers",
+        "produce_deli",
+        "stockroom",
+        "cad_hardware",
+    ):
         _prepare_continuous_graphic_atlas_uvs(reps)
         return
     _prepare_dedicated_single_set_uvs(reps, reweld=True)
@@ -694,79 +658,109 @@ def make_baked_pbr_material(name: str, tex_paths: dict[str, str], *, spec_ior: f
     return mat
 
 
-def _build_product_labels_pbr_set(var_slug: str) -> tuple[bpy.types.Material, dict[str, str]]:
-    """Build dedicated razor-sharp 2048x2048 6-map PBR texture set (`product_labels`) preserving 512x512 per SKU!"""
+def _build_preserved_label_pbr_sets(var_slug: str) -> tuple[dict[str, bpy.types.Material], dict[str, dict[str, str]]]:
+    """Build dedicated razor-sharp 2K/1K 6-map PBR texture sets for all printed packaging, deli, carton & dial atlases!"""
     os.makedirs(TEX_DIR, exist_ok=True)
-    src_atlas = os.path.join(sc_const.TEX_SRC_DIR, "product_labels_atlas.png")
-    prefix = f"T_SolMarket_{var_slug}_product_labels"
-    col_p = os.path.join(TEX_DIR, f"{prefix}_Color.png")
-    shutil.copy2(src_atlas, col_p)
+    mats_by_orig_name: dict[str, bpy.types.Material] = {}
+    paths_by_set: dict[str, dict[str, str]] = {}
 
-    # Neutral clean flat normal, satin-gloss paper/plastic roughness (0.34), low metallic (0.02), clean AO (0.96)
-    res = 2048
-    norm_arr = np.empty((res, res, 4), dtype=np.float32)
-    norm_arr[..., 0] = 0.5
-    norm_arr[..., 1] = 0.5
-    norm_arr[..., 2] = 1.0
-    norm_arr[..., 3] = 1.0
-    rgh_arr = np.full((res, res, 4), 0.34, dtype=np.float32)
-    rgh_arr[..., 3] = 1.0
-    met_arr = np.full((res, res, 4), 0.02, dtype=np.float32)
-    met_arr[..., 3] = 1.0
-    ao_arr = np.full((res, res, 4), 0.96, dtype=np.float32)
-    ao_arr[..., 3] = 1.0
-    orm_arr = np.ones((res, res, 4), dtype=np.float32)
-    orm_arr[..., 0] = 0.96
-    orm_arr[..., 1] = 0.34
-    orm_arr[..., 2] = 0.02
+    for orig_mat_name, cfg in PRESERVED_LABEL_SPECS.items():
+        set_name = str(cfg["set_name"])
+        src_atlas = os.path.join(sc_const.TEX_SRC_DIR, str(cfg["src_file"]))
+        res = int(cfg["res"])
+        rough = float(cfg["rough"])
+        met = float(cfg["metallic"])
+        spec_ior = float(cfg["spec_ior"])
 
-    out = {"Color": col_p}
-    for key, arr_data in (
-        ("Normal", norm_arr),
-        ("Roughness", rgh_arr),
-        ("Metalness", met_arr),
-        ("AO", ao_arr),
-        ("ORM", orm_arr),
-    ):
-        p = os.path.join(TEX_DIR, f"{prefix}_{key}.png")
-        bake.save_png_8bit(arr_data, p, "Non-Color")
-        out[key] = p
-    bmat = make_baked_pbr_material(f"M_SolMarket_{var_slug}_product_labels_Baked", out, spec_ior=0.28, emit_glow=0.0)
-    core.log(f"[Bake] Prepared dedicated 2048x2048 product_labels PBR atlas (512x512/SKU) -> {col_p}")
-    return bmat, out
+        prefix = f"T_SolMarket_{var_slug}_{set_name}"
+        col_p = os.path.join(TEX_DIR, f"{prefix}_Color.png")
+        shutil.copy2(src_atlas, col_p)
+
+        norm_arr = np.empty((res, res, 4), dtype=np.float32)
+        norm_arr[..., 0] = 0.5
+        norm_arr[..., 1] = 0.5
+        norm_arr[..., 2] = 1.0
+        norm_arr[..., 3] = 1.0
+        rgh_arr = np.full((res, res, 4), rough, dtype=np.float32)
+        rgh_arr[..., 3] = 1.0
+        met_arr = np.full((res, res, 4), met, dtype=np.float32)
+        met_arr[..., 3] = 1.0
+        ao_arr = np.full((res, res, 4), 0.96, dtype=np.float32)
+        ao_arr[..., 3] = 1.0
+        orm_arr = np.ones((res, res, 4), dtype=np.float32)
+        orm_arr[..., 0] = 0.96
+        orm_arr[..., 1] = rough
+        orm_arr[..., 2] = met
+
+        out = {"Color": col_p}
+        for key, arr_data in (
+            ("Normal", norm_arr),
+            ("Roughness", rgh_arr),
+            ("Metalness", met_arr),
+            ("AO", ao_arr),
+            ("ORM", orm_arr),
+        ):
+            p = os.path.join(TEX_DIR, f"{prefix}_{key}.png")
+            bake.save_png_8bit(arr_data, p, "Non-Color")
+            out[key] = p
+        bmat = make_baked_pbr_material(
+            f"M_SolMarket_{var_slug}_{set_name}_Baked",
+            out,
+            spec_ior=spec_ior,
+            emit_glow=0.0,
+        )
+        mats_by_orig_name[orig_mat_name] = bmat
+        paths_by_set[set_name] = out
+        core.log(f"[Bake] Prepared dedicated {res}x{res} {set_name} PBR atlas -> {col_p}")
+
+    return mats_by_orig_name, paths_by_set
 
 
 def assign_baked_preserving_glass(
     objs: list[bpy.types.Object],
     baked_mat: bpy.types.Material,
     *,
-    preserved_label_mat: bpy.types.Material | None = None,
+    preserved_label_mats: dict[str, bpy.types.Material] | None = None,
 ) -> None:
+    pl_map = dict(preserved_label_mats or {})
     for ob in _unique_mesh_reps(objs):
         me = ob.data
         old_mats = list(me.materials)
         preserved_slot_map: dict[int, int] = {}
         label_old_slots: set[int] = set()
+        glass_old_slots: set[int] = set()
         new_mats: list[bpy.types.Material] = [baked_mat]
         for old_idx, om in enumerate(old_mats):
             if om is None:
                 continue
             if om.name in GLASS_MAT_NAMES:
                 preserved_slot_map[old_idx] = len(new_mats)
+                glass_old_slots.add(old_idx)
                 new_mats.append(om)
-            elif preserved_label_mat is not None and om.name in PRESERVED_LABEL_MAT_NAMES:
+            elif om.name in pl_map:
                 preserved_slot_map[old_idx] = len(new_mats)
                 label_old_slots.add(old_idx)
-                new_mats.append(preserved_label_mat)
+                new_mats.append(pl_map[om.name])
 
-        # Before dropping GraphicUV, copy crisp 512x512/SKU GraphicUV -> UVMap on preserved product-label polygons!
-        if label_old_slots and "GraphicUV" in me.uv_layers and "UVMap" in me.uv_layers:
-            uv_m = me.uv_layers["UVMap"].data
-            uv_g = me.uv_layers["GraphicUV"].data
-            for p in me.polygons:
-                if p.material_index in label_old_slots:
-                    for li in p.loop_indices:
-                        uv_m[li].uv = uv_g[li].uv
+        # Restore crisp full-res GraphicUV -> UVMap on preserved packaging/dial polygons, AND expand parked glass UVs!
+        uv_m_layer = me.uv_layers.get("UVMap")
+        uv_g_layer = me.uv_layers.get("GraphicUV")
+        if uv_m_layer is not None:
+            uv_m = uv_m_layer.data
+            if label_old_slots and uv_g_layer is not None:
+                uv_g = uv_g_layer.data
+                for p in me.polygons:
+                    if p.material_index in label_old_slots:
+                        for li in p.loop_indices:
+                            uv_m[li].uv = uv_g[li].uv
+            if glass_old_slots:
+                # Rescale parked [0.003..0.023] glass UVs back to generous [0.05..0.95] so ZERO_UV == 0 on glass too!
+                for p in me.polygons:
+                    if p.material_index in glass_old_slots:
+                        for li in p.loop_indices:
+                            uv = uv_m[li].uv
+                            uv.x = max(0.02, min(0.98, 0.05 + ((uv.x - 0.003) / 0.020) * 0.90))
+                            uv.y = max(0.02, min(0.98, 0.05 + ((uv.y - 0.003) / 0.020) * 0.90))
 
         poly_targets = [preserved_slot_map.get(p.material_index, 0) for p in me.polygons]
         me.materials.clear()
@@ -976,8 +970,8 @@ def main() -> int:
                         me.materials[i] = mat_by_name[mname]
 
         tex_manifest: dict[str, dict[str, str]] = {}
-        prod_lbl_mat, prod_lbl_paths = _build_product_labels_pbr_set(slug)
-        tex_manifest["product_labels"] = prod_lbl_paths
+        preserved_lbl_mats, preserved_lbl_paths = _build_preserved_label_pbr_sets(slug)
+        tex_manifest.update(preserved_lbl_paths)
 
         for aname, grp_objs in atlas_groups.items():
             atlas_res = 2048
@@ -1010,7 +1004,7 @@ def main() -> int:
                 spec_ior=sp_ior,
                 emit_glow=emit_g,
             )
-            assign_baked_preserving_glass(grp_objs, bmat, preserved_label_mat=prod_lbl_mat)
+            assign_baked_preserving_glass(grp_objs, bmat, preserved_label_mats=preserved_lbl_mats)
             tex_manifest[aname] = tpaths
 
         # Export baked finish GLB preserving ALL armatures & NLA animations (`export_animations=True`)!
@@ -1055,6 +1049,10 @@ def main() -> int:
             macro_qa.render_cam(
                 sc, st_col, (-1.05, 3.35, 1.42), (-2.50, 1.65, 1.00), 34.0,
                 os.path.join(RENDERS_DIR, "baked_macro_products.png"), w=1280, h=720, samples=56,
+            )
+            macro_qa.render_cam(
+                sc, st_col, (3.15, 2.35, 1.68), (5.20, 1.40, 1.05), 34.0,
+                os.path.join(RENDERS_DIR, "baked_macro_produce_deli.png"), w=1280, h=720, samples=56,
             )
 
         core.clear_collection(st_col)

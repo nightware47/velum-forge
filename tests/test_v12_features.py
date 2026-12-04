@@ -1878,6 +1878,238 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
             self.assertEqual(it2["honest_rating"], 10.0)
             self.assertEqual(it2["verdict"], "APPROVED")
 
+    def test_wave6_sculptural_props_normals_plumbing_uv_macros_and_strict_review(self) -> None:
+        """Verify Wave 6 universal upgrades: AAA vflib.props atlases & builders, quadflow outward-winding
+        index_update fix, cad_bridge cylinder-strip guard, vflib.bake mixed-atlas zero-UV packer,
+        new HARD QA detectors (normals/UVs, plumbing, buried produce, clipped handles), Section 5
+        prop_macros in contact_sheet_arch_audit.png, and strict anti-grade-inflation review caps."""
+        import ast
+        import subprocess
+
+        # 1. Pure-Python PIL atlas generators in vflib/props.py (product + deli + carton + scale dial)
+        props_py = REPO_ROOT / "engine" / "blender" / "vflib" / "props.py"
+        spec_p = importlib.util.spec_from_file_location("_vf_props_wave6_test", str(props_py))
+        assert spec_p is not None and spec_p.loader is not None
+        vf_props = importlib.util.module_from_spec(spec_p)
+        spec_p.loader.exec_module(vf_props)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            p_prod = td_p / "prod.png"
+            p_deli = td_p / "deli.png"
+            p_ship = td_p / "ship.png"
+            p_dial = td_p / "dial.png"
+            vf_props.generate_product_label_atlas(str(p_prod), size=512)
+            vf_props.generate_deli_packaging_atlas(str(p_deli), size=512)
+            vf_props.generate_shipping_carton_atlas(str(p_ship), size=512)
+            vf_props.generate_produce_scale_dial(str(p_dial), size=512)
+            for p_img in (p_prod, p_deli, p_ship, p_dial):
+                self.assertTrue(p_img.is_file(), msg=f"Missing generated atlas {p_img}")
+                with Image.open(p_img) as im:
+                    self.assertEqual(im.size, (512, 512))
+
+        # 2. Verify new Wave 6 functions exist in AST across props.py, quadflow.py, cad_bridge.py, bake.py, integrity.py, qa_check.py
+        props_tree = ast.parse(props_py.read_text(encoding="utf-8"), filename=str(props_py))
+        props_fns = {n.name for n in props_tree.body if isinstance(n, ast.FunctionDef)}
+        for fn in (
+            "draw_fitted_text",
+            "generate_deli_packaging_atlas",
+            "generate_shipping_carton_atlas",
+            "generate_produce_scale_dial",
+            "add_slatted_produce_crate",
+            "add_sculpted_ceramic_mug",
+            "add_shipping_carton",
+        ):
+            self.assertIn(fn, props_fns, msg=f"vflib/props.py missing Wave 6 function {fn!r}")
+
+        qf_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "quadflow.py").read_text(encoding="utf-8")
+        self.assertIn("bm.faces.index_update()", qf_src)
+
+        cad_src = (REPO_ROOT / "engine" / "cad" / "cad_bridge.py").read_text(encoding="utf-8")
+        self.assertIn("patch_is_planar", cad_src)
+
+        bake_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "bake.py").read_text(encoding="utf-8")
+        self.assertIn("def prepare_mixed_graphic_atlas_uvs(", bake_src)
+
+        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
+        for fn in ("audit_per_island_normals_and_uvs", "audit_plumbing_and_fixtures"):
+            self.assertIn(f"def {fn}(", integ_src)
+            self.assertIn(f"vf_integrity.{fn}(", qa_src)
+        self.assertIn("buried", integ_src.lower())
+        self.assertIn("protrusion", integ_src.lower())
+
+        # 3. Verify Section 5 (HERO PROP & PRODUCT CLOSE-UP MACROS) composes into contact_sheet_arch_audit.png
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            tiles = {
+                key: {
+                    "path": str(_make_sample_png(d / f"t_{key}.png", (70, 90, 120), key)),
+                    "label": key.upper(),
+                    "projection": "PERSP",
+                }
+                for key in ("hero", "front", "side", "back", "top", "rear_34", "diag_wire", "diag_parts", "diag_normals", "diag_bottom")
+            }
+            arch_tiles = [
+                {
+                    "key": "elev_front",
+                    "section": "elevations",
+                    "label": "FRONT (+Y) ELEVATION",
+                    "path": str(_make_sample_png(d / "e_f.png", (70, 95, 110), "FRONT")),
+                    "projection": "ORTHO",
+                },
+                {
+                    "key": "elev_back",
+                    "section": "elevations",
+                    "label": "BACK (-Y) ELEVATION [MANDATORY]",
+                    "path": str(_make_sample_png(d / "e_b.png", (120, 80, 70), "BACK")),
+                    "projection": "ORTHO",
+                },
+                {
+                    "key": "prop_macro_1",
+                    "section": "prop_macros",
+                    "label": "PROP MACRO: DAIRY JUGS & HANDLE",
+                    "path": str(_make_sample_png(d / "pm1.png", (95, 115, 85), "JUG MACRO")),
+                    "projection": "PERSP",
+                },
+                {
+                    "key": "prop_macro_2",
+                    "section": "prop_macros",
+                    "label": "PROP MACRO: PRODUCE CRATES & SCALE",
+                    "path": str(_make_sample_png(d / "pm2.png", (110, 90, 105), "PRODUCE MACRO")),
+                    "projection": "PERSP",
+                },
+            ]
+            man_p = d / "render_manifest.json"
+            rep_p = d / "qa_report.json"
+            man_p.write_text(json.dumps({"asset_name": "Wave6Test", "tiles": tiles, "arch_audit_tiles": arch_tiles}), encoding="utf-8")
+            rep_p.write_text(
+                json.dumps(
+                    {
+                        "pass": True,
+                        "asset_name": "Wave6Test",
+                        "profile": "game",
+                        "detail_tier": "standard",
+                        "renderer": "Cycles OPTIX",
+                        "total_tris": 68000,
+                        "object_count": 24,
+                        "size_m": [16.0, 12.0, 6.0],
+                        "ground_z": 0.0,
+                        "errors": [],
+                        "warnings": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            compose_py = REPO_ROOT / "engine" / "cad" / "compose_sheet.py"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(compose_py),
+                    "--manifest", str(man_p),
+                    "--qa-json", str(rep_p),
+                    "--out-material", str(d / "contact_sheet_material.png"),
+                    "--out-diagnostic", str(d / "contact_sheet_diagnostic.png"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            rep_after = json.loads(rep_p.read_text(encoding="utf-8"))
+            self.assertEqual(rep_after.get("prop_macro_count"), 2)
+            self.assertTrue(Path(rep_after["arch_audit_sheet"]).is_file())
+
+        # 4. Anti-grade-inflation strict review caps:
+        #    (a) >= 3 severe prop/UV/normal/fixture QA errors MUST cap <= 3.5 / 10!
+        #    (b) building/arch asset claiming 10.0 without macro audit proof MUST cap <= 8.5 / 10!
+        with tempfile.TemporaryDirectory() as td:
+            ad = Path(td) / "wave6_bldg"
+            ad.mkdir(parents=True, exist_ok=True)
+            (ad / "asset_spec.json").write_text(json.dumps({"slug": "wave6_bldg", "kind": "building"}), encoding="utf-8")
+            qa_dir = ad / "renders"
+            qa_dir.mkdir(parents=True, exist_ok=True)
+            (qa_dir / "qa_report.json").write_text(
+                json.dumps(
+                    {
+                        "pass": False,
+                        "total_tris": 120000,
+                        "errors": [
+                            "prop-craft-audit: Jug handle clipped inside body",
+                            "island-normal-uv-audit: Inverted normal island (-0.002 m^3)",
+                            "plumbing-fixture-audit: Faucet without sink basin",
+                        ],
+                        "warnings": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r_bad = review.record_iteration_review(
+                ad,
+                honest_rating=9.2,
+                rubric_scores={"prop_craft": 9.0, "texture_fidelity": 9.0},
+                summary="Inflated test rating",
+                snapshot_renders=False,
+                iteration=1,
+            )
+            self.assertLessEqual(r_bad["honest_rating"], 3.5)
+            self.assertEqual(r_bad["verdict"], "ITERATE")
+
+            # Clean QA pass, but missing macro/audit sheet for a building -> capped <= 8.5!
+            (qa_dir / "qa_report.json").write_text(
+                json.dumps({"pass": True, "total_tris": 120000, "errors": [], "warnings": []}),
+                encoding="utf-8",
+            )
+            r_no_macro = review.record_iteration_review(
+                ad,
+                honest_rating=10.0,
+                rubric_scores={"prop_craft": 10.0, "texture_fidelity": 10.0, "silhouette": 10.0},
+                summary="Clean QA but no close-up macro proof",
+                snapshot_renders=False,
+                iteration=2,
+            )
+            self.assertLessEqual(r_no_macro["honest_rating"], 8.5)
+            self.assertEqual(r_no_macro["verdict"], "ITERATE")
+
+            # Add contact_sheet_arch_audit.png + prop_macro_count >= 1 -> genuine 10.0 APPROVED!
+            _make_sample_png(qa_dir / "contact_sheet_arch_audit.png", (60, 80, 90), "Audit + Prop Macros")
+            (qa_dir / "qa_report.json").write_text(
+                json.dumps(
+                    {
+                        "pass": True,
+                        "total_tris": 120000,
+                        "errors": [],
+                        "warnings": [],
+                        "arch_audit_sheet": str(qa_dir / "contact_sheet_arch_audit.png"),
+                        "prop_macro_count": 4,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r_ok = review.record_iteration_review(
+                ad,
+                honest_rating=10.0,
+                rubric_scores={"prop_craft": 10.0, "texture_fidelity": 10.0, "silhouette": 10.0},
+                summary="Verified 10/10 with Section 5 prop macros.",
+                snapshot_renders=False,
+                iteration=3,
+            )
+            self.assertEqual(r_ok["honest_rating"], 10.0)
+            self.assertEqual(r_ok["verdict"], "APPROVED")
+
+        # 5. Verify universal docs codify Wave 6 rules
+        for rel in (
+            "AGENTS.md",
+            "plugins/velum-forge/rules/AGENTS.md",
+            "plugins/velum-forge/skills/velum-3d-workflow/SKILL.md",
+            "plugins/velum-forge/skills/velum-architecture-environments/SKILL.md",
+        ):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("audit_per_island_normals_and_uvs", txt, msg=f"{rel} missing island-normal-uv-audit")
+            self.assertIn("audit_plumbing_and_fixtures", txt, msg=f"{rel} missing plumbing-fixture-audit")
+            self.assertIn("prop_macro_count", txt, msg=f"{rel} missing Section 5 prop_macro_count")
+
 
 if __name__ == "__main__":
     import urllib.parse

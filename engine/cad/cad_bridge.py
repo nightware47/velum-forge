@@ -803,9 +803,27 @@ def apply_cad_shading_hygiene(
                 if face_patch_id[nf.index] < 0 and nf.normal.dot(ref_n) >= coplanar_cos:
                     face_patch_id[nf.index] = pid
                     stack.append(nf)
-        # A B-Rep planar face has >= 2 coplanar triangles and meaningful planar span
+        # A true B-Rep planar cap/flange/box face (NOT a 2-triangle vertical strip of a tessellated cylinder!):
+        # - Either >= 3 coplanar triangles (true polygon/disc/hub/rotor face), OR
+        # - A 2-triangle rectangular quad whose boundary edges meet neighbors at real hard creases (>= sharp_rad),
+        #   preventing tessellated cylinder wall strips (2 coplanar tris meeting neighbors at 8..25 deg) from turning flat-faceted!
         total_area = sum(pf.calc_area() for pf in patch_faces)
-        patch_is_planar.append(len(patch_faces) >= 2 and total_area >= 1e-5)
+        if len(patch_faces) >= 3 and total_area >= 1e-5:
+            is_planar = True
+        elif len(patch_faces) == 2 and total_area >= 1e-5:
+            p_set = set(patch_faces)
+            b_angles = [
+                e.calc_face_angle(0.0)
+                for pf in patch_faces
+                for e in pf.edges
+                if len(e.link_faces) == 2 and not (e.link_faces[0] in p_set and e.link_faces[1] in p_set)
+            ]
+            # True flat box/flange wall has hard creases on >= 75% of its perimeter (cylinder strip has 2 smooth vertical edges < sharp_rad!)
+            hard_cnt = sum(1 for a in b_angles if a >= sharp_rad * 0.92)
+            is_planar = bool(b_angles) and (hard_cnt / len(b_angles) >= 0.75)
+        else:
+            is_planar = False
+        patch_is_planar.append(is_planar)
 
     for f in bm.faces:
         # Flat B-Rep planar patches get exact planar normals (f.smooth = False -> ZERO Delaunay starburst bleed!),

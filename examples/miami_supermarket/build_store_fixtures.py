@@ -368,10 +368,11 @@ def build_checkout_lanes(
         m["metal_steel"],      # 4 brushed stainless scanner plate, rollers & bagging well
         m["metal_chrome"],     # 5 lane number pole & POS arm
         m["screen_pos"],       # 6 Dual-UV POS screen
-        m["terracotta_trim"],  # 7 lane sign housing & candy boxes
-        m["pkg_yellow"],       # 8 candy/impulse packs A
-        m["pkg_blue"],         # 9 candy/impulse packs B
+        m["terracotta_trim"],  # 7 lane sign housing
+        m["product_labels"],   # 8 2048x2048 printed impulse snacks/candy/drinks labels!
+        m["pkg_blue"],         # 9 impulse mini-bottle bodies
         m["pkg_green"],        # 10 grocery bags in bagging carousel
+        m["pkg_red"],          # 11 impulse mini-bottle caps
     ]
 
     # Local coords: X in [-0.44, +0.44], Y in [-1.10, +1.10] (L=2.20 m), Z in [0, 2.34]
@@ -401,13 +402,18 @@ def build_checkout_lanes(
     qf.add_box(bm, (0.30, -0.24, 0.955), (0.15, 0.19, 0.12), mat_idx=2, bevel=0.006, bevel_segments=bsegs)
     qf.add_box(bm, (0.30, -0.24, 1.028), (0.07, 0.012, 0.045), mat_idx=1, bevel=0.002, bevel_segments=bsegs)
 
-    # Stainless bagging well & divider plate (staggered bottom Z -> 0 coplanar ZF!) + bag rack arms + stocked grocery bags
+    # Stainless bagging well & divider plate + twin chrome bag-rack arms + sculpted draped grocery bag stack (ZERO solid brick!)
     qf.add_box_bounds(bm, -0.34, 0.34, 0.51, 1.04, 0.880, 0.922, mat_idx=4, bevel=0.005, bevel_segments=bsegs)
     qf.add_box_bounds(bm, -0.325, 0.325, 0.520, 0.556, 0.916, 1.03, mat_idx=4, bevel=0.004, bevel_segments=bsegs)
-    for bx_r in (-0.18, 0.18):
+    for bx_r in (-0.17, 0.17):
         qf.add_cylinder(bm, (bx_r, 0.86, 0.912), (bx_r, 0.86, 1.18), 0.011, segs=tsegs, mat_idx=5)
-    qf.add_cylinder(bm, (-0.19, 0.86, 1.18), (0.19, 0.86, 1.18), 0.011, segs=tsegs, mat_idx=5)
-    qf.add_box_bounds(bm, -0.15, 0.15, 0.79, 0.92, 0.918, 1.15, mat_idx=10, bevel=0.008, bevel_segments=bsegs)
+        # Forward hanging bag-tab hooks
+        qf.add_cylinder(bm, (bx_r, 0.78, 1.16), (bx_r, 0.87, 1.16), 0.007, segs=tsegs, mat_idx=5)
+    qf.add_cylinder(bm, (-0.18, 0.86, 1.18), (0.18, 0.86, 1.18), 0.011, segs=tsegs, mat_idx=5)
+    # Realistic slim hanging folded T-shirt bag pack (`24 mm` thin stack hanging from center tab + twin side handle straps!)
+    qf.add_box_bounds(bm, -0.155, 0.155, 0.848, 0.876, 0.920, 1.125, mat_idx=10, bevel=0.004, bevel_segments=bsegs)
+    for bx_s in (-0.135, 0.135):
+        qf.add_box_bounds(bm, bx_s - 0.022, bx_s + 0.022, 0.846, 0.878, 1.120, 1.178, mat_idx=10, bevel=0.003, bevel_segments=bsegs)
 
     # Cashier POS Terminal Pedestal, Dual-UV Monitor & Keyboard (post starts at 0.876 inside counter -> 0 ZF!)
     qf.add_cylinder(bm, (0.28, 0.24, 0.876), (0.28, 0.24, 1.24), 0.022, segs=hsegs, mat_idx=5)
@@ -423,14 +429,32 @@ def build_checkout_lanes(
         for kb_y in (0.29, 0.33, 0.37):
             qf.add_box(bm, (kb_x, kb_y, 1.158), (0.018, 0.022, 0.012), mat_idx=1, bevel=0.002, bevel_segments=bsegs)
 
-    # Customer-Side Impulse Candy/Gum Display Rack (`X = -0.57..-0.43`, shelves & packs overlapped 4 mm -> 0 ZF, 0 enclosed!)
-    qf.add_box_bounds(bm, -0.56, -0.43, -0.92, 0.02, 0.22, 0.84, mat_idx=2, bevel=0.006, bevel_segments=bsegs)
-    for row_i, rz in enumerate((0.36, 0.56, 0.76)):
-        qf.add_box_bounds(bm, -0.60, -0.54, -0.90, 0.00, rz - 0.022, rz, mat_idx=4, bevel=0.003, bevel_segments=bsegs)
+    # Customer-Side Impulse Snack/Candy/Drink Display Rack (`X = -0.60..-0.43` — REAL sculpted textured `vflib.props`, ZERO Lego blocks!)
+    qf.add_box_bounds(bm, -0.53, -0.43, -0.92, 0.02, 0.22, 0.86, mat_idx=2, bevel=0.006, bevel_segments=bsegs)
+    for row_i, rz in enumerate((0.34, 0.56, 0.78)):
+        qf.add_box_bounds(bm, -0.64, -0.52, -0.90, 0.00, rz - 0.020, rz, mat_idx=4, bevel=0.003, bevel_segments=bsegs)
         for ci in range(4):
             cy_c = -0.78 + ci * 0.215
-            c_mi = (7, 8, 9, 8)[(row_i + ci) % 4]
-            qf.add_box(bm, (-0.565, cy_c, rz + 0.048), (0.072, 0.15, 0.105), mat_idx=c_mi, bevel=0.006, bevel_segments=bsegs)
+            zb_imp = rz - 0.003
+            if row_i == 0:
+                sku_imp = (8, 9, 10, 7)[ci]
+                props.add_sculpted_beverage_bottle(
+                    bm, (-0.585, cy_c, zb_imp), radius=0.032, height=0.165,
+                    mat_body=9 if ci % 2 == 0 else 10, mat_label=8, mat_cap=11,
+                    uv_rect=props.label_uv_rect(sku_imp), segs=hsegs, rot_z=-0.5 * math.pi,
+                )
+            elif row_i == 1:
+                sku_imp = (13, 14, 15, 0)[ci]
+                props.add_sculpted_standup_pouch(
+                    bm, (-0.585, cy_c, zb_imp), width=0.125, depth=0.048, height=0.155,
+                    mat_pouch=8, uv_rect=props.label_uv_rect(sku_imp), rot_z=-0.5 * math.pi,
+                )
+            else:
+                sku_imp = (15, 0, 1, 3)[ci]
+                props.add_sculpted_box_package(
+                    bm, (-0.585, cy_c, zb_imp), (0.135, 0.056, 0.145),
+                    mat_pkg=8, uv_rect=props.label_uv_rect(sku_imp), rot_z=-0.5 * math.pi,
+                )
 
     # Tall Chrome Checkout Lane Number Pole (`X = -0.34, Y = -0.98, Z = 0.89..2.22`)
     qf.add_cylinder(bm, (-0.34, -0.98, 0.892), (-0.34, -0.98, 2.34), 0.020, segs=hsegs, mat_idx=5)
@@ -471,6 +495,7 @@ def build_grocery_gondolas(
     detail_tier: str = "standard",
 ) -> list[bpy.types.Object]:
     tier = detail.resolve_detail_tier(detail_tier, high_poly=False)
+    hsegs = tier.resolve_segs("hero")
     tsegs = tier.resolve_segs("tube")
     bsegs = tier.resolve_segs("bevel")
     objs: list[bpy.types.Object] = []
@@ -507,7 +532,7 @@ def build_grocery_gondolas(
         (0.920, 0.40, "cans"),
         (1.280, 0.36, "cereal"),
     ]
-    psegs = max(12, tsegs)
+    psegs = hsegs
 
     for s_idx, (sz, s_depth, pkind) in enumerate(shelf_levels):
         for side_s in (-1.0, 1.0):
@@ -522,14 +547,14 @@ def build_grocery_gondolas(
                 )
             # Face printed product fronts directly toward shoppers in each aisle (+X faces +X, -X faces -X)
             rot_face = 0.5 * math.pi if side_s > 0 else -0.5 * math.pi
-            n_slots = 6
+            n_slots = 5
             slot_dy = (gl - 0.36) / n_slots
             for k in range(n_slots):
                 py = -0.5 * (gl - 0.36) + (k + 0.5) * slot_dy
-                px_front = side_s * (0.045 + s_depth - 0.145)
+                px_front = side_s * (0.045 + s_depth - 0.155)
                 zb_item = sz - 0.004  # 4 mm embedded into shelf top (`0` coplanar ZF, `100%` solid contact!)
                 if pkind == "cereal":
-                    sku_i = (0, 1, 2, 15, 3, 0)[(k + (0 if side_s > 0 else 2)) % 6]
+                    sku_i = (0, 1, 2, 15, 3)[(k + (0 if side_s > 0 else 2)) % 5]
                     bh = 0.275 + 0.035 * (k % 2)
                     props.add_sculpted_box_package(
                         bm, (px_front, py, zb_item), (0.21, 0.095, bh),
@@ -553,15 +578,15 @@ def build_grocery_gondolas(
                     for dy_c in (-0.088, 0.088):
                         props.add_sculpted_tin_can(
                             bm, (px_front, py + dy_c, zb_item), radius=0.056, height=0.175,
-                            mat_metal=5, mat_label=4, uv_rect=props.label_uv_rect(sku_i), segs=psegs, rot_z=rot_face,
+                            mat_metal=5, mat_label=4, uv_rect=props.label_uv_rect(sku_i), rot_z=rot_face,
                         )
-                else:  # bottom shelf: handled jugs & sculpted bottles
+                else:  # bottom shelf: smooth superellipse exterior-handle jugs & sculpted bottles
                     if k % 2 == 0:
                         sku_i = 12 if (k // 2) % 2 == 0 else 11
                         body_m = 9 if sku_i == 12 else 6
                         cap_m = 8 if sku_i == 12 else 7
                         props.add_sculpted_handled_jug(
-                            bm, (px_front, py, zb_item), width=0.165, depth=0.155, height=0.265,
+                            bm, (px_front, py, zb_item), width=0.160, depth=0.150, height=0.265,
                             mat_body=body_m, mat_label=4, mat_cap=cap_m,
                             uv_rect=props.label_uv_rect(sku_i), segs=psegs, rot_z=rot_face,
                         )
@@ -569,11 +594,11 @@ def build_grocery_gondolas(
                         sku_i = (8, 9, 10)[(k // 2) % 3]
                         body_m = (6, 7, 8)[(k // 2) % 3]
                         cap_m = (7, 6, 9)[(k // 2) % 3]
-                        for dy_b in (-0.092, 0.092):
+                        for dy_b in (-0.095, 0.095):
                             props.add_sculpted_beverage_bottle(
                                 bm, (px_front, py + dy_b, zb_item), radius=0.054, height=0.275,
                                 mat_body=body_m, mat_label=4, mat_cap=cap_m,
-                                uv_rect=props.label_uv_rect(sku_i), segs=psegs, rot_z=rot_face,
+                                uv_rect=props.label_uv_rect(sku_i), rot_z=rot_face,
                             )
 
     # Front Promotional End-Cap Display facing Main Entry (+Y -> rot_z=pi puts printed front toward +Y!)
@@ -639,6 +664,7 @@ def _build_cooler_bank(
     detail_tier: str = "standard",
 ) -> bpy.types.Object:
     tier = detail.resolve_detail_tier(detail_tier, high_poly=False)
+    hsegs = tier.resolve_segs("hero")
     tsegs = tier.resolve_segs("tube")
     bsegs = tier.resolve_segs("bevel")
 
@@ -706,49 +732,58 @@ def _build_cooler_bank(
         facing_axis="+Y", mat_front=4, mat_back=0, uv_rect=(0.0, 0.0, 1.0, 1.0),
     )
 
-    # Interior Refrigerated Shelves (`Z = 0.40, 0.77, 1.14, 1.50`) + Sculpted Label-Textured Dairy & Beverage Products!
+    # Interior Refrigerated Shelves (`Z = 0.40, 0.77, 1.14, 1.50`) + Sculpted 16-Seg Dairy & Beverage Products!
+    hsegs = tier.resolve_segs("hero")
     shelf_zs = (0.40, 0.77, 1.14, 1.50)
-    psegs = max(12, tsegs)
+    psegs = hsegs
     for si, sz in enumerate(shelf_zs):
         qf.add_box_bounds(bm, -hx + 0.082, hx - 0.082, -hy + 0.155, hy - 0.095, sz - 0.024, sz, mat_idx=1, bevel=0.004, bevel_segments=bsegs)
         zb_i = sz - 0.004  # Embeds 4 mm cleanly into shelf top -> 0 ZF, 0 floating!
         for di in range(door_count):
             dx0 = -0.5 * door_count * door_w + di * door_w
-            for pi in range(3):
-                px = dx0 + 0.18 + pi * 0.24
-                if is_dairy:
-                    sku_i = 11 if (di + pi) % 2 == 0 else 12
-                    if si % 2 == 0:
+            if is_dairy:
+                if si % 2 == 0:
+                    # 2 generously spaced smooth superellipse exterior-handle gallon jugs per door bay (zero handle collision!)
+                    for pi in range(2):
+                        px = dx0 + 0.25 + pi * 0.34
+                        sku_i = 11 if (di + pi) % 2 == 0 else 12
                         props.add_sculpted_handled_jug(
                             bm, (px, 0.04, zb_i), width=0.148, depth=0.148, height=0.255,
                             mat_body=7 if sku_i == 11 else 8, mat_label=6,
                             mat_cap=9 if sku_i == 11 else 10,
-                            uv_rect=props.label_uv_rect(sku_i), segs=psegs, rot_z=0.0,
+                            uv_rect=props.label_uv_rect(sku_i), segs=psegs, rot_z=math.pi,
                         )
-                    else:
-                        for py_c in (-0.08, 0.12):
-                            props.add_sculpted_gable_carton(
-                                bm, (px, py_c, zb_i), width=0.105, depth=0.105, height=0.240,
-                                mat_body=6, mat_cap=10 if sku_i == 11 else 9,
-                                uv_rect=props.label_uv_rect(sku_i), segs=psegs, rot_z=0.0,
-                            )
                 else:
-                    sku_i = (8, 9, 10, 7)[(si + di + pi) % 4]
-                    b_mat = (8, 9, 10, 11)[(si + di + pi) % 4]
-                    c_mat = (9, 8, 11, 10)[(si + di + pi) % 4]
-                    if si % 2 == 0:
+                    # 3 crisp gable-top dairy/OJ cartons per door bay (`rot_z=pi` points spout cap outward through +Y glass!)
+                    for pi in range(3):
+                        px = dx0 + 0.18 + pi * 0.24
+                        sku_i = 11 if (di + pi) % 2 == 0 else 12
+                        props.add_sculpted_gable_carton(
+                            bm, (px, 0.10, zb_i), width=0.108, depth=0.108, height=0.242,
+                            mat_body=6, mat_cap=10 if sku_i == 11 else 9,
+                            uv_rect=props.label_uv_rect(sku_i), rot_z=math.pi,
+                        )
+            else:
+                if si % 2 == 0:
+                    for pi in range(3):
+                        px = dx0 + 0.18 + pi * 0.24
+                        sku_i = (8, 9, 10, 7)[(si + di + pi) % 4]
+                        b_mat = (8, 9, 10, 11)[(si + di + pi) % 4]
+                        c_mat = (9, 8, 11, 10)[(si + di + pi) % 4]
                         props.add_sculpted_beverage_bottle(
                             bm, (px, 0.08, zb_i), radius=0.050, height=0.260,
                             mat_body=b_mat, mat_label=6, mat_cap=c_mat,
-                            uv_rect=props.label_uv_rect(sku_i), segs=psegs, rot_z=0.0,
+                            uv_rect=props.label_uv_rect(sku_i), rot_z=math.pi,
                         )
-                    else:
-                        for py_c in (-0.06, 0.12):
-                            props.add_sculpted_tin_can(
-                                bm, (px, py_c, zb_i), radius=0.044, height=0.158,
-                                mat_metal=7, mat_label=6,
-                                uv_rect=props.label_uv_rect(sku_i), segs=psegs, rot_z=0.0,
-                            )
+                else:
+                    for pi in range(3):
+                        px = dx0 + 0.18 + pi * 0.24
+                        sku_i = (8, 9, 10, 7)[(si + di + pi) % 4]
+                        props.add_sculpted_tin_can(
+                            bm, (px, 0.10, zb_i), radius=0.044, height=0.158,
+                            mat_metal=7, mat_label=6,
+                            uv_rect=props.label_uv_rect(sku_i), rot_z=math.pi,
+                        )
 
     # Framed Reach-In Glass Doors (vertical stiles stepped 4 mm proud of horizontal rails -> 0 shared vertices, 0 ZF!)
     for di in range(door_count):
@@ -854,38 +889,46 @@ def build_produce_and_deli(
         ( 0.37,  0.00, 8, "mango",    1.04),
         ( 0.37,  0.72, 9, "avocado",  1.00),
     ]
-    psegs_f = max(12, tsegs)
     for fi_idx, (fx, fy, fmat, fkind, fsc) in enumerate(fruit_specs):
-        qf.add_box_bounds(bm_pr, fx - 0.21, fx + 0.21, fy - 0.31, fy + 0.31, 0.842, 0.942, mat_idx=0, bevel=0.006, bevel_segments=bsegs)
+        # TRUE open hollow slatted wooden market crate (floor_z returned; produce sits visibly INSIDE, 0% buried!)
+        z_crate_fl = props.add_slatted_produce_crate(
+            bm_pr, (fx, fy, 0.844), width=0.42, depth=0.60, height=0.112, floor_h=0.022,
+            mat_wood=0, mat_corner=2, bevel=0.003, bevel_segments=1,
+        )
+        z_seat = z_crate_fl - 0.004  # Exact 4 mm flush contact on wooden crate deck (0% buried, 0 floating!)
         if fkind == "plantain":
-            # Natural curved 5-sided ridged tropical plantains nestled cleanly into crate (`0` floating!)
             for row_k in range(2):
                 for col_k in range(3):
-                    px = fx - 0.095 + row_k * 0.190
-                    py = fy - 0.18 + col_k * 0.180
+                    px = fx - 0.068 + row_k * 0.136
+                    py = fy - 0.155 + col_k * 0.155
                     props.add_sculpted_fruit(
-                        bm_pr, (px, py, 0.944), "plantain", scale=fsc,
-                        mat_fruit=fmat, mat_stem=10, segs=psegs_f, rot_z=0.22 * (row_k - 0.5) + 0.15 * col_k,
+                        bm_pr, (px, py, z_seat), "plantain", scale=fsc * 0.98,
+                        mat_fruit=fmat, mat_stem=10,
+                        rot_z=0.16 * (row_k - 0.5) + 0.12 * (col_k - 1), resting_on_z=True,
                     )
             for k_top in (-1, 1):
                 props.add_sculpted_fruit(
-                    bm_pr, (fx, fy + k_top * 0.115, 0.954), "plantain", scale=fsc * 1.04,
-                    mat_fruit=fmat, mat_stem=10, segs=psegs_f, rot_z=0.35 * k_top,
+                    bm_pr, (fx, fy + k_top * 0.105, z_seat + 0.028), "plantain", scale=fsc * 0.98,
+                    mat_fruit=fmat, mat_stem=10,
+                    rot_z=0.45 * k_top, resting_on_z=True,
                 )
         else:
             for row_k in range(2):
                 for col_k in range(3):
-                    px = fx - 0.092 + row_k * 0.184
-                    py = fy - 0.19 + col_k * 0.190
-                    pz = 0.934 + (0.010 if (row_k + col_k) % 2 == 0 else 0.004)
+                    px = fx - 0.058 + row_k * 0.116
+                    py = fy - 0.155 + col_k * 0.155
                     props.add_sculpted_fruit(
-                        bm_pr, (px, py, pz), fkind, scale=fsc,
-                        mat_fruit=fmat, mat_stem=10, segs=psegs_f, rot_z=0.55 * (row_k * 3 + col_k),
+                        bm_pr, (px, py, z_seat), fkind, scale=fsc * 1.00,
+                        mat_fruit=fmat, mat_stem=10,
+                        rot_z=0.55 * (row_k * 3 + col_k), resting_on_z=True,
                     )
+            # Second stacked produce layer nested cleanly in the saddle of the lower fruits (0 floating, 0 buried, 0 ZF!)
+            z_layer2 = z_seat + (0.048 if fkind not in ("lime", "avocado", "mango") else (0.040 if fkind == "lime" else 0.056))
             for k_top in (-1, 0, 1):
                 props.add_sculpted_fruit(
-                    bm_pr, (fx, fy + k_top * 0.145, 0.964), fkind, scale=fsc * 1.04,
-                    mat_fruit=fmat, mat_stem=10, segs=psegs_f, rot_z=0.75 * k_top,
+                    bm_pr, (fx, fy + k_top * 0.135, z_layer2), fkind, scale=fsc * 1.00,
+                    mat_fruit=fmat, mat_stem=10,
+                    rot_z=0.75 * k_top, resting_on_z=True,
                 )
 
     qf.add_cylinder(bm_pr, (0.0, 0.82, 1.02), (0.0, 0.82, 1.38), 0.014, segs=tsegs, mat_idx=3)
@@ -904,13 +947,32 @@ def build_produce_and_deli(
         sc.tag_asset(ob_p, part=ob_p.name, asset_set="produce_deli", detail_class="hero_prop", instanced=True, movable=True)
         objs.append(ob_p)
 
-    # 6B. Hanging Precision CAD Produce Dial Scale (`Retail_CAD_ProduceScale`)
+    # 6B. Hanging Precision CAD Produce Dial Scale (`Retail_CAD_ProduceScale`) w/ Crisp Printed 0-20 LB Dial Face!
     scale_mesh = sc.build_cad_mesh(
         "produce_scale.glb",
         "Mesh_CAD_ProduceScale",
-        mats=[m["metal_steel"], m["metal_chrome"], m["emerald_canopy"], m["metal_white"]],
+        mats=[m["metal_steel"], m["metal_chrome"], m["emerald_canopy"], m["produce_scale_dial"]],
         mat_map={"pan": 0, "hardware": 1, "body": 2, "face": 3},
     )
+    # Project crisp circular planar GraphicUV onto both +Y and -Y faces of the `SM_Produce_Scale_Dial` slot (R=0.104, Z_c=0.56)!
+    dial_slot = next((i for i, mt in enumerate(scale_mesh.materials) if mt is not None and mt.name == "SM_Produce_Scale_Dial"), None)
+    if dial_slot is not None:
+        uv_g_sc = scale_mesh.uv_layers.get("GraphicUV") or scale_mesh.uv_layers.new(name="GraphicUV")
+        r_dial = 0.104
+        z_dial = 0.560
+        for poly in scale_mesh.polygons:
+            if poly.material_index == dial_slot:
+                ny_sgn = 1.0 if poly.normal.y >= 0.0 else -1.0
+                for li in poly.loop_indices:
+                    vco = scale_mesh.vertices[scale_mesh.loops[li].vertex_index].co
+                    # Viewer facing +Y sees -X on left, +X on right; viewer facing -Y sees +X on left, -X on right
+                    u_d = 0.5 + (-ny_sgn * vco.x) / (2.0 * r_dial)
+                    v_d = 0.5 + (vco.z - z_dial) / (2.0 * r_dial)
+                    uv_g_sc.data[li].uv = (max(0.01, min(0.99, u_d)), max(0.01, min(0.99, v_d)))
+            else:
+                for li in poly.loop_indices:
+                    uv_g_sc.data[li].uv = (0.05, 0.05)
+        scale_mesh.update()
     sc_x, sc_y, sc_z_bot = 4.65, 3.45, z0 + 1.56
     ob_sc = qf.spawn_instance(
         "Retail_CAD_ProduceScale",
@@ -935,8 +997,8 @@ def build_produce_and_deli(
         m["glass_clear"],      # 6 preserved transparent sneeze-guard glass!
         m["pkg_red"],          # 7 deli ham/salami showcase rolls
         m["pkg_yellow"],       # 8 swiss/cheddar deli cheese blocks
-        m["guava_glaze"],      # 9 glossy red guava pastelito glaze & loaf highlights
-        m["product_labels"],   # 10 printed deli & bakery butcher-wrap packaging labels
+        m["guava_glaze"],      # 9 glossy red guava pastelito glaze
+        m["deli_packaging"],   # 10 dedicated 2x2 deli butcher-wrap, Swiss cheese & bakery packaging atlas!
     ]
     dx0, dx1, dy0, dy1 = 6.25, 7.30, -2.70, 0.65
     # Main front showcase body + return counter leg (offset 6 mm at L-junction -> 0 coplanar ZF!)
@@ -985,10 +1047,10 @@ def build_produce_and_deli(
         if ti < 3:
             for li in range(3):
                 ly = ty - 0.15 + li * 0.15
-                # Sculpted diagonal-slashed Cuban bread loaves on lower tray (`z_bot = z0 + 0.970` embedded 4 mm into tray!)
+                # Sculpted diagonal-slashed golden Cuban bread loaves on lower tray (`mat_glaze=None` -> golden crust!)
                 props.add_sculpted_bakery_item(
                     bm_dc, (0.5 * (dx0 + dx1) - 0.075, ly, z0 + 0.970), "cuban_loaf",
-                    scale=0.98, mat_crust=5, mat_glaze=9, rot_z=0.0,
+                    scale=0.98, mat_crust=5, mat_glaze=None, rot_z=0.0,
                 )
                 # Sculpted fluted guava pastelitos on upper bakery shelf (`z_bot = z0 + 1.154` embedded 4 mm into shelf!)
                 props.add_sculpted_bakery_item(
@@ -1001,11 +1063,11 @@ def build_produce_and_deli(
                     scale=1.08, mat_crust=5, rot_z=0.18 * (li - 1),
                 )
         else:
-            # Sculpted wrapped deli ham/salami & printed bakery/deli packages (`0.175m` along Y vs `0.24m` spacing -> 65 mm clear gap!) + tapered cheese wheels
+            # Dedicated deli butcher-wrapped meat/bakery packs & waxed Swiss cheese wheels (`deli_packaging_atlas.png` 2x2!)
             for ci, cy_o in enumerate((-0.12, 0.12)):
                 props.add_sculpted_box_package(
                     bm_dc, (0.5 * (dx0 + dx1) - 0.075, ty + cy_o, z0 + 0.970), (0.175, 0.31, 0.105),
-                    mat_pkg=10, uv_rect=props.label_uv_rect(15 if ci == 0 else 6), rot_z=0.5 * math.pi,
+                    mat_pkg=10, uv_rect=props.label_uv_rect(0 if ci == 0 else 2, cols=2, rows=2), rot_z=0.5 * math.pi,
                 )
                 wheel_prof = [
                     (0.056, 0.000, 8 if ci == 0 else 7, None),
@@ -1015,7 +1077,7 @@ def build_produce_and_deli(
                 ]
                 props._build_lathed_solid(
                     bm_dc, (0.5 * (dx0 + dx1) - 0.075, ty + cy_o, z0 + 1.154), wheel_prof,
-                    segs=max(12, tsegs), uv_rect=props.label_uv_rect(15 if ci == 0 else 4),
+                    segs=hsegs, uv_rect=props.label_uv_rect(1 if ci == 0 else 3, cols=2, rows=2),
                 )
 
     # Rear employee-side chrome sliding glass door handles (pin ends at glass centerline `dx1 - 0.215`, 6 mm clear of both faces -> 0 ZF!)
@@ -1052,33 +1114,64 @@ def build_produce_and_deli(
         m["terracotta_trim"],  # 3 espresso canopy & accent trim
         m["gondola_cream"],    # 4 stacked ceramic cortadito cups
     ]
-    # Stainless back prep counter (`Y = -3.14..-0.14` — clean 20 mm separation from return counter `-0.12` -> 0 B2B warning!)
+    # Stainless back prep counter (`Y = -3.16..-0.14`) split cleanly around a REAL 18 cm recessed stainless prep sink basin!
+    # Toe-kick base (`Y = -3.12..-0.16`)
     qf.add_box_bounds(bm_bp, 9.78, 10.64, -3.12, -0.16, z0, z0 + 0.115, mat_idx=1, bevel=0.004, bevel_segments=bsegs)
-    qf.add_box_bounds(bm_bp, 9.75, 10.66, -3.14, -0.14, z0 + 0.108, z0 + 0.885, mat_idx=0, bevel=0.010, bevel_segments=bsegs)
-    qf.add_box_bounds(bm_bp, 9.72, 10.67, -3.16, -0.14, z0 + 0.878, z0 + 0.930, mat_idx=0, bevel=0.008, bevel_segments=bsegs)
-    # 4 Front stainless under-counter prep drawers w/ chrome tubular handles (`X = 9.75`)
-    for di in range(4):
-        dy_c = -2.74 + di * 0.71
+    # Main prep cabinet north of sink (`Y = -2.59..-0.14`) + full counter top (`Y = -2.60..-0.14`)
+    qf.add_box_bounds(bm_bp, 9.75, 10.66, -2.59, -0.14, z0 + 0.108, z0 + 0.885, mat_idx=0, bevel=0.010, bevel_segments=bsegs)
+    qf.add_box_bounds(bm_bp, 9.72, 10.67, -2.60, -0.14, z0 + 0.878, z0 + 0.930, mat_idx=0, bevel=0.008, bevel_segments=bsegs)
+    # Under-sink lower cabinet (`Y = -3.14..-2.58`, stops at `z0 + 0.742` beneath recessed basin!)
+    qf.add_box_bounds(bm_bp, 9.75, 10.66, -3.14, -2.592, z0 + 0.108, z0 + 0.742, mat_idx=0, bevel=0.010, bevel_segments=bsegs)
+    # Recessed commercial stainless wash basin (`X = 9.90..10.42, Y = -3.04..-2.60`, floor at `z0 + 0.750` = 18 cm deep!)
+    qf.add_box_bounds(bm_bp, 9.89, 10.43, -3.045, -2.595, z0 + 0.720, z0 + 0.750, mat_idx=0, bevel=0.003, bevel_segments=1)
+    # South counter deck, East faucet deck & West front apron framing the open sink cavity cleanly (ZERO coplanar overlap!)
+    qf.add_box_bounds(bm_bp, 9.72, 10.67, -3.16, -3.04, z0 + 0.735, z0 + 0.930, mat_idx=0, bevel=0.006, bevel_segments=bsegs)
+    qf.add_box_bounds(bm_bp, 10.42, 10.67, -3.038, -2.602, z0 + 0.735, z0 + 0.930, mat_idx=0, bevel=0.006, bevel_segments=bsegs)
+    qf.add_box_bounds(bm_bp, 9.72, 9.90, -3.038, -2.602, z0 + 0.735, z0 + 0.930, mat_idx=0, bevel=0.006, bevel_segments=bsegs)
+    # Raised rolled stainless drop-in sink rim collar framing the 18 cm basin opening cleanly (`z0 + 0.928..0.936`)
+    qf.add_box_bounds(bm_bp, 9.875, 10.445, -3.065, -3.036, z0 + 0.926, z0 + 0.936, mat_idx=2, bevel=0.002, bevel_segments=1)
+    qf.add_box_bounds(bm_bp, 9.875, 10.445, -2.604, -2.575, z0 + 0.926, z0 + 0.936, mat_idx=2, bevel=0.002, bevel_segments=1)
+    qf.add_box_bounds(bm_bp, 9.875, 9.904, -3.034, -2.606, z0 + 0.926, z0 + 0.936, mat_idx=2, bevel=0.002, bevel_segments=1)
+    qf.add_box_bounds(bm_bp, 10.416, 10.445, -3.034, -2.606, z0 + 0.926, z0 + 0.936, mat_idx=2, bevel=0.002, bevel_segments=1)
+    # Chrome stainless basket drain strainer & stopper ring at center of recessed basin (`X = 10.16, Y = -2.82`)
+    qf.add_cylinder(bm_bp, (10.16, -2.82, z0 + 0.744), (10.16, -2.82, z0 + 0.760), 0.044, segs=hsegs, mat_idx=2)
+    qf.add_cylinder(bm_bp, (10.16, -2.82, z0 + 0.754), (10.16, -2.82, z0 + 0.764), 0.022, segs=tsegs, mat_idx=1)
+
+    # 3 Front stainless under-counter prep drawers north of sink (`Y = -2.26..-0.54`) + under-sink cabinet door (`Y = -2.86`)
+    for di in range(3):
+        dy_c = -2.18 + di * 0.74
         for dz_c in (0.34, 0.66):
-            qf.add_box(bm_bp, (9.742, dy_c, z0 + dz_c), (0.024, 0.56, 0.24), mat_idx=0, bevel=0.005, bevel_segments=bsegs)
+            qf.add_box(bm_bp, (9.742, dy_c, z0 + dz_c), (0.024, 0.58, 0.24), mat_idx=0, bevel=0.005, bevel_segments=bsegs)
             qf.add_cylinder(bm_bp, (9.708, dy_c - 0.14, z0 + dz_c + 0.05), (9.708, dy_c + 0.14, z0 + dz_c + 0.05), 0.009, segs=tsegs, mat_idx=2)
             for hy_p in (-0.12, 0.12):
                 qf.add_cylinder(bm_bp, (9.708, dy_c + hy_p, z0 + dz_c + 0.05), (9.740, dy_c + hy_p, z0 + dz_c + 0.05), 0.007, segs=tsegs, mat_idx=2)
+    # Under-sink service access door (`Y = -2.86, Z = 0.20..0.68`)
+    qf.add_box(bm_bp, (9.742, -2.86, z0 + 0.44), (0.024, 0.46, 0.46), mat_idx=0, bevel=0.005, bevel_segments=bsegs)
+    qf.add_cylinder(bm_bp, (9.708, -2.72, z0 + 0.48), (9.708, -2.72, z0 + 0.60), 0.009, segs=tsegs, mat_idx=2)
+    for hz_d in (0.50, 0.58):
+        qf.add_cylinder(bm_bp, (9.708, -2.72, z0 + hz_d), (9.740, -2.72, z0 + hz_d), 0.007, segs=tsegs, mat_idx=2)
 
-    # Commercial 2-Group Cafe Cubano Espresso Machine (`X = 10.18, Y = -0.78, Z = z0 + 0.926`)
-    ex_x, ex_y, ex_z = 10.18, -0.78, z0 + 0.926
+    # Commercial 2-Group Cafe Cubano Espresso Machine (`X = 10.18, Y = -0.68, Z = z0 + 0.926`)
+    ex_x, ex_y, ex_z = 10.18, -0.68, z0 + 0.926
     qf.add_box_bounds(bm_bp, ex_x - 0.25, ex_x + 0.26, ex_y - 0.36, ex_y + 0.36, ex_z, ex_z + 0.068, mat_idx=1, bevel=0.006, bevel_segments=bsegs)
+    # Slotted chrome drip tray grate atop front of base
+    for gi_d in range(7):
+        gy_d = ex_y - 0.27 + gi_d * 0.09
+        qf.add_box(bm_bp, (ex_x - 0.215, gy_d, ex_z + 0.070), (0.072, 0.044, 0.008), mat_idx=2, bevel=0.002, bevel_segments=1)
     qf.add_box_bounds(bm_bp, ex_x - 0.19, ex_x + 0.25, ex_y - 0.34, ex_y + 0.34, ex_z + 0.060, ex_z + 0.44, mat_idx=0, bevel=0.012, bevel_segments=bsegs)
     qf.add_box_bounds(bm_bp, ex_x - 0.27, ex_x + 0.22, ex_y - 0.35, ex_y + 0.35, ex_z + 0.34, ex_z + 0.455, mat_idx=3, bevel=0.008, bevel_segments=bsegs)
-    # Twin espresso group heads, portafilters, steam wands (anchored solidly UP to `ex_z + 0.38` into canopy -> 0 floating!), brew buttons & cups!
+    # Twin espresso group heads, portafilters, steam wands & hollow sculpted ceramic espresso mugs w/ handles!
     for gy in (-0.15, 0.15):
         qf.add_cylinder(bm_bp, (ex_x - 0.22, ex_y + gy, ex_z + 0.24), (ex_x - 0.22, ex_y + gy, ex_z + 0.36), 0.042, segs=hsegs, mat_idx=2)
         qf.add_cylinder(bm_bp, (ex_x - 0.22, ex_y + gy, ex_z + 0.23), (ex_x - 0.38, ex_y + gy, ex_z + 0.20), 0.013, segs=tsegs, mat_idx=1)
         qf.add_cylinder(bm_bp, (ex_x - 0.20, ex_y + gy * 1.9, ex_z + 0.13), (ex_x - 0.24, ex_y + gy * 1.9, ex_z + 0.38), 0.008, segs=tsegs, mat_idx=2)
         for bx_btn in (-0.06, 0.0, 0.06):
             qf.add_cylinder(bm_bp, (ex_x - 0.26, ex_y + gy + bx_btn, ex_z + 0.40), (ex_x - 0.285, ex_y + gy + bx_btn, ex_z + 0.40), 0.011, segs=tsegs, mat_idx=2)
-        for cx_u in (-0.06, 0.08):
-            qf.add_cylinder(bm_bp, (ex_x + cx_u, ex_y + gy, ex_z + 0.448), (ex_x + cx_u, ex_y + gy, ex_z + 0.525), 0.036, segs=hsegs, mat_idx=4)
+        for cx_u in (-0.06, 0.09):
+            props.add_sculpted_ceramic_mug(
+                bm_bp, (ex_x + cx_u, ex_y + gy, ex_z + 0.451), radius=0.034, height=0.070,
+                mat_ceramic=4, segs=hsegs, rot_z=0.35 * (1 if cx_u > 0 else -1),
+            )
     qf.add_cylinder(bm_bp, (ex_x - 0.26, ex_y, ex_z + 0.395), (ex_x - 0.29, ex_y, ex_z + 0.395), 0.032, segs=hsegs, mat_idx=2)
     for rail_y in (-0.32, 0.32):
         qf.add_cylinder(bm_bp, (ex_x - 0.16, ex_y + rail_y, ex_z + 0.505), (ex_x + 0.20, ex_y + rail_y, ex_z + 0.505), 0.007, segs=tsegs, mat_idx=2)
@@ -1086,28 +1179,29 @@ def build_produce_and_deli(
         for ry_p in (-0.32, 0.32):
             qf.add_cylinder(bm_bp, (ex_x + rx_p, ex_y + ry_p, ex_z + 0.445), (ex_x + rx_p, ex_y + ry_p, ex_z + 0.508), 0.007, segs=tsegs, mat_idx=2)
 
-    # Commercial Coffee Bean Grinder next to Espresso Machine (`X = 10.16, Y = -1.32, Z = ex_z`) -> boosts realism & rho_norm!
-    gx_g, gy_g = 10.16, -1.32
+    # Commercial Coffee Bean Grinder next to Espresso Machine (`X = 10.16, Y = -1.24, Z = ex_z`)
+    gx_g, gy_g = 10.16, -1.24
     qf.add_box_bounds(bm_bp, gx_g - 0.10, gx_g + 0.10, gy_g - 0.12, gy_g + 0.12, ex_z, ex_z + 0.06, mat_idx=1, bevel=0.006, bevel_segments=bsegs)
     qf.add_cylinder(bm_bp, (gx_g, gy_g, ex_z + 0.05), (gx_g, gy_g, ex_z + 0.30), 0.075, segs=hsegs, mat_idx=0)
     qf.add_cylinder(bm_bp, (gx_g, gy_g, ex_z + 0.29), (gx_g, gy_g, ex_z + 0.48), 0.045, 0.105, segs=hsegs, mat_idx=1)
     qf.add_cylinder(bm_bp, (gx_g, gy_g, ex_z + 0.475), (gx_g, gy_g, ex_z + 0.500), 0.108, segs=hsegs, mat_idx=3)
-    # Commercial Cuban Sandwich Plancha / Panini Press (`X = 10.18, Y = -2.48, Z = ex_z`) -> raises BackPrep rho_norm > 440!
-    pl_x, pl_y = 10.18, -2.48
-    qf.add_box_bounds(bm_bp, pl_x - 0.19, pl_x + 0.21, pl_y - 0.22, pl_y + 0.22, ex_z, ex_z + 0.095, mat_idx=0, bevel=0.008, bevel_segments=bsegs)
-    qf.add_box_bounds(bm_bp, pl_x - 0.17, pl_x + 0.18, pl_y - 0.20, pl_y + 0.20, ex_z + 0.092, ex_z + 0.145, mat_idx=1, bevel=0.006, bevel_segments=bsegs)
-    qf.add_box_bounds(bm_bp, pl_x - 0.18, pl_x + 0.19, pl_y - 0.21, pl_y + 0.21, ex_z + 0.142, ex_z + 0.195, mat_idx=0, bevel=0.008, bevel_segments=bsegs)
+    # Commercial Cuban Sandwich Plancha / Panini Press cleanly clear north of recessed sink (`X = 10.18, Y = -2.26`)!
+    pl_x, pl_y = 10.18, -2.26
+    qf.add_box_bounds(bm_bp, pl_x - 0.19, pl_x + 0.21, pl_y - 0.21, pl_y + 0.21, ex_z, ex_z + 0.095, mat_idx=0, bevel=0.008, bevel_segments=bsegs)
+    qf.add_box_bounds(bm_bp, pl_x - 0.17, pl_x + 0.18, pl_y - 0.19, pl_y + 0.19, ex_z + 0.092, ex_z + 0.145, mat_idx=1, bevel=0.006, bevel_segments=bsegs)
+    qf.add_box_bounds(bm_bp, pl_x - 0.18, pl_x + 0.19, pl_y - 0.20, pl_y + 0.20, ex_z + 0.142, ex_z + 0.195, mat_idx=0, bevel=0.008, bevel_segments=bsegs)
     # Plancha press front handle bar + 2 thermostat control knobs
     qf.add_cylinder(bm_bp, (pl_x - 0.26, pl_y - 0.15, ex_z + 0.185), (pl_x - 0.26, pl_y + 0.15, ex_z + 0.185), 0.014, segs=hsegs, mat_idx=1)
     for hy_pl in (-0.13, 0.13):
         qf.add_cylinder(bm_bp, (pl_x - 0.26, pl_y + hy_pl, ex_z + 0.185), (pl_x - 0.17, pl_y + hy_pl, ex_z + 0.175), 0.010, segs=tsegs, mat_idx=2)
         qf.add_cylinder(bm_bp, (pl_x - 0.185, pl_y + hy_pl * 0.7, ex_z + 0.052), (pl_x - 0.215, pl_y + hy_pl * 0.7, ex_z + 0.052), 0.018, segs=hsegs, mat_idx=1)
 
-    # Gooseneck stainless commercial prep faucet (`X = 10.48, Y = -2.92`) + dual faucet control knobs
-    f_pts = [(10.48, -2.92, ex_z), (10.48, -2.92, ex_z + 0.34), (10.30, -2.92, ex_z + 0.34), (10.30, -2.92, ex_z + 0.24)]
+    # Gooseneck stainless commercial prep faucet mounted on East faucet deck (`X = 10.52, Y = -2.82`), spout squarely over recessed sink basin!
+    f_pts = [(10.52, -2.82, ex_z), (10.52, -2.82, ex_z + 0.34), (10.22, -2.82, ex_z + 0.34), (10.22, -2.82, ex_z + 0.22)]
     qf.add_spline_tube(bm_bp, f_pts, 0.014, segs=tsegs, mat_idx=2, fillet_radius=0.055, fillet_arc_segs=4)
-    for ky_f in (-3.02, -2.82):
-        qf.add_cylinder(bm_bp, (10.48, ky_f, ex_z), (10.48, ky_f, ex_z + 0.065), 0.020, segs=hsegs, mat_idx=2)
+    for ky_f in (-2.94, -2.70):
+        qf.add_cylinder(bm_bp, (10.52, ky_f, ex_z), (10.52, ky_f, ex_z + 0.062), 0.018, segs=hsegs, mat_idx=2)
+        qf.add_cylinder(bm_bp, (10.52, ky_f, ex_z + 0.054), (10.45, ky_f, ex_z + 0.054), 0.008, segs=tsegs, mat_idx=2)
 
     ob_bp = sc.clean_finalize_part(bm_bp, "Retail_Deli_BackPrep", col_ret, mats=bp_mats, smooth=True, sharp_angle=35.0, asset_set="produce_deli")
     sc.tag_asset(ob_bp, part=ob_bp.name, asset_set="produce_deli", detail_class="hero_prop", movable=True)
@@ -1148,7 +1242,7 @@ def build_produce_and_deli(
         "Retail_CAD_DeliSlicer",
         slicer_mesh,
         col_ret,
-        loc=(10.16, -1.90, z0 + 0.927),
+        loc=(10.16, -1.72, z0 + 0.927),
         rot=(0.0, 0.0, 0.5 * math.pi),
         asset_set="cad_hardware",
         instanced=True,
@@ -1179,13 +1273,13 @@ def build_stockroom_equipment(
     # 7A. Linked Industrial Selective Pallet Racking Bay w/ Real Slatted Wood Pallets & Cylindrical Beverage Cases
     bm_rk = bmesh.new()
     rk_mats = [
-        m["rack_blue"],     # 0 upright steel columns & diagonal cross bracing
-        m["rack_orange"],   # 1 horizontal load beams & connector plates
-        m["wood_pallet"],   # 2 slatted wooden pallets
-        m["cardboard"],     # 3 corrugated shipping cartons
-        m["pkg_red"],       # 4 beverage case A
-        m["pkg_blue"],      # 5 beverage case B
-        m["metal_steel"],   # 6 anchor footplates & bolts
+        m["rack_blue"],        # 0 upright steel columns & diagonal cross bracing
+        m["rack_orange"],      # 1 horizontal load beams & connector plates
+        m["wood_pallet"],      # 2 slatted wooden pallets
+        m["shipping_carton"],  # 3 printed corrugated shipping cartons w/ tape & thermal barcode labels!
+        m["pkg_red"],          # 4 beverage pail/drum accent A
+        m["pkg_blue"],         # 5 beverage pail/drum accent B
+        m["metal_steel"],      # 6 anchor footplates, bolts & pail rims
     ]
     rw, rd, rh = 2.40, 0.94, 3.16
     hx, hy = 0.5 * rw, 0.5 * rd
@@ -1204,28 +1298,33 @@ def build_stockroom_equipment(
     # 3 Orange Load Beam Levels + Slatted Wooden Pallets + Cartons & Beverage Drum Cases (4 mm embed -> 0 ZF, 0 floating!)
     for li, lz in enumerate((0.20, 1.30, 2.38)):
         for sy in (-hy + 0.016, hy - 0.016):
-            qf.add_box_bounds(bm_rk, -hx + 0.036, hx - 0.036, sy - 0.034, sy + 0.034, lz - 0.090, lz, mat_idx=1, bevel=0.006, bevel_segments=bsegs)
+            qf.add_box_bounds(bm_rk, -hx + 0.036, hx - 0.036, sy - 0.034, sy + 0.034, lz - 0.090, lz, mat_idx=1, bevel=0.005, bevel_segments=1)
             for ex_c in (-hx + 0.046, hx - 0.046):
-                qf.add_box(bm_rk, (ex_c, sy, lz - 0.045), (0.036, 0.082, 0.125), mat_idx=1, bevel=0.004, bevel_segments=bsegs)
+                qf.add_box(bm_rk, (ex_c, sy, lz - 0.045), (0.036, 0.082, 0.125), mat_idx=1, bevel=0.004, bevel_segments=1)
         for px_c in (-0.56, 0.56):
             # Real wood pallet: 3 longitudinal stringers + 5 top deck boards!
             for st_x in (-0.42, 0.0, 0.42):
-                qf.add_box_bounds(bm_rk, px_c + st_x - 0.042, px_c + st_x + 0.042, -0.44, 0.44, lz - 0.004, lz + 0.088, mat_idx=2, bevel=0.004, bevel_segments=bsegs)
+                qf.add_box_bounds(bm_rk, px_c + st_x - 0.042, px_c + st_x + 0.042, -0.44, 0.44, lz - 0.004, lz + 0.088, mat_idx=2, bevel=0.004, bevel_segments=1)
             for sl_i in range(5):
                 sy_b = -0.36 + sl_i * 0.18
-                qf.add_box_bounds(bm_rk, px_c - 0.49, px_c + 0.49, sy_b - 0.068, sy_b + 0.068, lz + 0.084, lz + 0.114, mat_idx=2, bevel=0.004, bevel_segments=bsegs)
-            # 2x2 Stack of corrugated cartons & cylindrical bulk supply pails/jugs
+                qf.add_box_bounds(bm_rk, px_c - 0.49, px_c + 0.49, sy_b - 0.068, sy_b + 0.068, lz + 0.084, lz + 0.114, mat_idx=2, bevel=0.004, bevel_segments=1)
+            # 2x2 Stack of printed corrugated shipping cartons (`add_shipping_carton`) & sculpted bulk supply drums!
             for cx_b in (-0.23, 0.23):
                 for cy_b in (-0.19, 0.19):
                     bh = 0.36 + 0.08 * ((li + int(cx_b > 0) + int(cy_b > 0)) % 2)
-                    cm = 3 if (li + int(cx_b > 0)) % 2 == 0 else (4 if cy_b < 0 else 5)
                     if li == 0 and cy_b > 0:
-                        qf.add_cylinder(bm_rk, (px_c + cx_b, cy_b, lz + 0.110), (px_c + cx_b, cy_b, lz + 0.110 + bh), 0.145, segs=hsegs, mat_idx=cm)
-                        qf.add_cylinder(bm_rk, (px_c + cx_b, cy_b, lz + 0.110 + bh - 0.01), (px_c + cx_b, cy_b, lz + 0.110 + bh + 0.025), 0.155, segs=hsegs, mat_idx=6)
+                        cm = 4 if cx_b < 0 else 5
+                        drum_prof = [
+                            (0.138, 0.000, cm, None), (0.145, 0.025, cm, None),
+                            (0.145, bh * 0.45, cm, None), (0.150, bh * 0.50, cm, None),
+                            (0.145, bh * 0.55, cm, None), (0.148, bh - 0.025, 6, None),
+                            (0.156, bh, 6, None), (0.146, bh + 0.022, 6, None),
+                        ]
+                        props._build_lathed_solid(bm_rk, (px_c + cx_b, cy_b, lz + 0.110), drum_prof, segs=hsegs)
                     else:
-                        qf.add_box_bounds(
-                            bm_rk, px_c + cx_b - 0.195, px_c + cx_b + 0.195, cy_b - 0.155, cy_b + 0.155,
-                            lz + 0.110, lz + 0.110 + bh, mat_idx=cm, bevel=0.008, bevel_segments=bsegs,
+                        props.add_shipping_carton(
+                            bm_rk, (px_c + cx_b, cy_b, lz + 0.110), (0.39, 0.31, bh),
+                            mat_carton=3, rot_z=0.0 if (li + int(cx_b > 0)) % 2 == 0 else 0.5 * math.pi,
                         )
 
     rack_mesh = sc.clean_finalize_mesh(bm_rk, "Mesh_Stockroom_PalletRack", mats=rk_mats, smooth=True, sharp_angle=35.0)
@@ -1239,15 +1338,26 @@ def build_stockroom_equipment(
         sc.tag_asset(ob_r, part=ob_r.name, asset_set="stockroom", detail_class="hero_prop", instanced=True, movable=True)
         objs.append(ob_r)
 
-    # 7B. Floor Delivery Pallet & Rolling Commercial U-Boat Restocking Cart (100% clear of Bay Door audit camera!)
+    # 7B. Floor Slatted Delivery Pallet & Rolling Commercial U-Boat Restocking Cart w/ Printed Corrugated Shipping Cartons!
     bm_st = bmesh.new()
-    st_mats = [m["wood_pallet"], m["cardboard"], m["rack_blue"], m["metal_steel"], m["rubber_black"], m["pkg_red"]]
+    st_mats = [m["wood_pallet"], m["shipping_carton"], m["rack_blue"], m["metal_steel"], m["rubber_black"], m["product_labels"]]
     px0, py0 = -8.45, -4.55
-    qf.add_box_bounds(bm_st, px0 - 0.55, px0 + 0.55, py0 - 0.48, py0 + 0.48, z0, z0 + 0.12, mat_idx=0, bevel=0.006, bevel_segments=bsegs)
+    # Real slatted wooden floor pallet (3 stringers + 5 top deck slats — ZERO solid brown slab!)
+    for st_x in (-0.44, 0.0, 0.44):
+        qf.add_box_bounds(bm_st, px0 + st_x - 0.044, px0 + st_x + 0.044, py0 - 0.46, py0 + 0.46, z0, z0 + 0.092, mat_idx=0, bevel=0.004, bevel_segments=bsegs)
+    for sl_i in range(5):
+        sy_b = py0 - 0.37 + sl_i * 0.185
+        qf.add_box_bounds(bm_st, px0 - 0.54, px0 + 0.54, sy_b - 0.068, sy_b + 0.068, z0 + 0.088, z0 + 0.120, mat_idx=0, bevel=0.004, bevel_segments=bsegs)
     for bx_o in (-0.25, 0.25):
         for by_o in (-0.21, 0.21):
-            qf.add_box_bounds(bm_st, px0 + bx_o - 0.21, px0 + bx_o + 0.21, py0 + by_o - 0.175, py0 + by_o + 0.175, z0 + 0.116, z0 + 0.52, mat_idx=1, bevel=0.008, bevel_segments=bsegs)
-            qf.add_box_bounds(bm_st, px0 + bx_o - 0.19, px0 + bx_o + 0.19, py0 + by_o - 0.155, py0 + by_o + 0.155, z0 + 0.516, z0 + 0.84, mat_idx=5 if bx_o > 0 else 1, bevel=0.008, bevel_segments=bsegs)
+            props.add_shipping_carton(bm_st, (px0 + bx_o, py0 + by_o, z0 + 0.116), (0.42, 0.35, 0.40), mat_carton=1, rot_z=0.0)
+            if bx_o > 0:
+                props.add_sculpted_box_package(
+                    bm_st, (px0 + bx_o, py0 + by_o, z0 + 0.512), (0.38, 0.31, 0.32),
+                    mat_pkg=5, uv_rect=props.label_uv_rect(0 if by_o < 0 else 2), rot_z=0.0,
+                )
+            else:
+                props.add_shipping_carton(bm_st, (px0 + bx_o, py0 + by_o, z0 + 0.512), (0.38, 0.31, 0.32), mat_carton=1, rot_z=0.5 * math.pi)
 
     # Commercial Rolling U-Boat Restocking Cart (`X = +0.55, Y = -5.85`)
     ux, uy = 0.55, -5.85
@@ -1261,10 +1371,10 @@ def build_stockroom_equipment(
         pts_u = [(ux + sx_h, uy - 0.20, z0 + 0.195), (ux + sx_h, uy - 0.20, z0 + 1.38), (ux + sx_h, uy + 0.20, z0 + 1.38), (ux + sx_h, uy + 0.20, z0 + 0.195)]
         qf.add_spline_tube(bm_st, pts_u, 0.016, segs=tsegs, mat_idx=2, fillet_radius=0.07, fillet_arc_segs=max(3, tier.resolve_segs("fillet") // 2))
         qf.add_cylinder(bm_st, (ux + sx_h, uy - 0.195, z0 + 0.78), (ux + sx_h, uy + 0.195, z0 + 0.78), 0.014, segs=tsegs, mat_idx=2)
-    # 3 Stock cartons embedded 4 mm cleanly onto U-boat deck (`0` ZF, `0` floating!)
-    qf.add_box_bounds(bm_st, ux - 0.54, ux - 0.04, uy - 0.195, uy + 0.195, z0 + 0.208, z0 + 0.58, mat_idx=1, bevel=0.008, bevel_segments=bsegs)
-    qf.add_box_bounds(bm_st, ux + 0.02, ux + 0.52, uy - 0.195, uy + 0.195, z0 + 0.208, z0 + 0.54, mat_idx=5, bevel=0.008, bevel_segments=bsegs)
-    qf.add_box_bounds(bm_st, ux - 0.42, ux + 0.16, uy - 0.175, uy + 0.175, z0 + 0.576, z0 + 0.90, mat_idx=1, bevel=0.008, bevel_segments=bsegs)
+    # 3 Printed Corrugated Stock Cartons embedded 4 mm cleanly onto U-boat deck (`0` ZF, `0` floating!)
+    props.add_shipping_carton(bm_st, (ux - 0.29, uy, z0 + 0.208), (0.50, 0.39, 0.37), mat_carton=1, rot_z=0.0)
+    props.add_sculpted_box_package(bm_st, (ux + 0.27, uy, z0 + 0.208), (0.48, 0.39, 0.34), mat_pkg=5, uv_rect=props.label_uv_rect(1), rot_z=0.0)
+    props.add_shipping_carton(bm_st, (ux - 0.13, uy, z0 + 0.574), (0.56, 0.35, 0.32), mat_carton=1, rot_z=0.0)
 
     ob_st = sc.clean_finalize_part(bm_st, "Stockroom_Pallets_And_Cart", col_stock, mats=st_mats, smooth=True, sharp_angle=35.0, asset_set="stockroom")
     sc.tag_asset(ob_st, part=ob_st.name, asset_set="stockroom", detail_class="hero_prop", movable=True)

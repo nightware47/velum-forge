@@ -368,9 +368,32 @@ def score_qa_report(qa: dict[str, Any] | None, cfg: dict[str, Any] | None = None
 
     rating_cap = 10.0
     cap_reason = ""
+    severe_asset_prefixes = (
+        "prop-craft-audit:",
+        "island-normal-uv-audit:",
+        "plumbing-fixture-audit:",
+        "shader-mapping-audit:",
+    )
+    severe_asset_errs = [
+        e for e in errors
+        if any(p in str(e).strip().lower() for p in severe_asset_prefixes)
+    ]
     if err_n > 0 and c["require_zero_qa_errors"]:
-        rating_cap = min(rating_cap, 7.9)
-        cap_reason = f"Capped at 7.9/10 because qa_report.json has {err_n} error(s)."
+        if len(severe_asset_errs) >= 3:
+            rating_cap = min(rating_cap, 3.5)
+            cap_reason = (
+                f"Capped at 3.5/10 because qa_report.json has {len(severe_asset_errs)} severe prop/UV/normal/fixture "
+                f"bug error(s) (clipped handles, buried props, inverted normals, collapsed UVs, or sinkless faucets)."
+            )
+        elif len(severe_asset_errs) >= 1:
+            rating_cap = min(rating_cap, 4.9)
+            cap_reason = (
+                f"Capped at 4.9/10 because qa_report.json has {len(severe_asset_errs)} severe prop/UV/normal/fixture "
+                f"bug error(s) — fix every bugged asset before claiming high quality."
+            )
+        else:
+            rating_cap = min(rating_cap, 7.9)
+            cap_reason = f"Capped at 7.9/10 because qa_report.json has {err_n} error(s)."
     elif warn_n > 0 and c["require_zero_qa_warnings"]:
         rating_cap = min(rating_cap, 8.9)
         cap_reason = f"Capped at 8.9/10 because qa_report.json has {warn_n} warning(s)."
@@ -840,6 +863,34 @@ def record_iteration_review(
         )
         cap_reason = f"{cap_reason} {s_msg}".strip()
 
+    # For architectural buildings/scenes (or whenever rubric scores are supplied), require explicit
+    # prop_craft AND texture_fidelity == 10.0 AND close-up macro/audit evidence before allowing 10.0/10!
+    spec_doc = _load_json(ad / "asset_spec.json")
+    is_building_asset = str(spec_doc.get("kind") or "").strip().lower() in ("building", "arch")
+    if final_rating >= 10.0 and (is_building_asset or bool(rubric_scores)):
+        missing_prop_subs = [k for k in ("prop_craft", "texture_fidelity") if k not in clean_rubric]
+        if missing_prop_subs:
+            final_rating = min(final_rating, 9.0)
+            m_msg = (
+                f"Capped at 9.0/10 because mandatory subscore(s) {', '.join(missing_prop_subs)} were not explicitly "
+                "evaluated — 10/10 reviews MUST score prop_craft and texture_fidelity after close-up inspection!"
+            )
+            cap_reason = f"{cap_reason} {m_msg}".strip()
+
+    if final_rating >= 10.0 and is_building_asset:
+        inspected_all = [str(p).lower() for p in (renders_inspected or snap.get("images") or [])]
+        has_macro_proof = (
+            bool(qa_data and (qa_data.get("arch_audit_sheet") or int(qa_data.get("prop_macro_count") or 0) > 0))
+            or any(k in p for p in inspected_all for k in ("macro", "arch_audit", "prop_macro", "interior_and_hero"))
+        )
+        if not has_macro_proof:
+            final_rating = min(final_rating, 8.5)
+            p_msg = (
+                "Capped at 8.5/10 because NO close-up prop/architectural macro audit sheet was generated or inspected — "
+                "never approve 10.0/10 from distant wide views alone!"
+            )
+            cap_reason = f"{cap_reason} {p_msg}".strip()
+
     if parsed_defects and final_rating >= 10.0:
         final_rating = 9.5
         d_msg = "Capped at 9.5/10 because unresolved defect(s) remain — fix all defects before approving 10.0/10."
@@ -958,9 +1009,15 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
     qa_flags += f" --forward-axis +Y --detail-tier {detail_tier} --snapshot-iteration"
 
     strict_rule = (
-        "\n- **Strict Always-10/10 Rule:** Rate yourself honestly from `0` to `10` until the outcome genuinely becomes a `10 out of 10`. "
-        "It should look brilliant. Do not rush, do not fake or inflate the rating, and NEVER stop, approve, or proceed to Stage 5 baking "
-        "on any rating below `10.0 / 10` (e.g., `9.0`, `9.5`, or `9.6` must keep iterating!).\n"
+        "\n- **Strict Always-10/10 & Anti-Grade-Inflation Calibration Rule:** Rate yourself brutally honestly from `0` to `10` "
+        "ONLY after inspecting close-up (`15–50 cm`) hero prop & product macro tiles (`contact_sheet_arch_audit.png` Section 5) — "
+        "NEVER score from distant room shots alone!\n"
+        "  - **`0.0–3.5 / 10`**: ANY clipped/twisted handle, buried/sunken fruit/prop (`> 30%` inside solid blocks), raw untextured Lego blocks on checkout/shelf racks, "
+        "harsh 6–10 sided faceted jugs/fruit/pouches, blank white scale dial, gooseneck faucet with NO sink basin, clipped sign text, inverted-normal island, or collapsed zero-UV faces.\n"
+        "  - **`4.0–6.5 / 10`**: Correct silhouette from room distance, but flat clip-art labels, chopped text on box sides, raw cube tabs, or coarse facets visible in close-up macros.\n"
+        "  - **`7.0–8.5 / 10`**: Clean sculpted silhouettes & illustrated labels up close with minor shading, spacing, or material polish still needed.\n"
+        "  - **`9.0–9.5 / 10`**: Near-AAA craft with 1 minor polish defect left in a close-up macro (MUST KEEP ITERATING!).\n"
+        "  - **`10.0 / 10` (STRICT)**: `0` QA errors/warnings AND EVERY single hero prop, retail product, fixture, appliance, and architectural seam looks genuinely sculpted, crisp, smooth, and bug-free in close-up macros!\n"
     )
     opt_in_lines = [
         f"  - `include_botanics`: `{'ON' if bot_on else 'OFF'}`"

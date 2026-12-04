@@ -384,11 +384,26 @@ def build_material_library(palette_override: dict | None = None) -> dict[str, bp
     m["bread_crust"] = _stucco_mat("SM_Bread_Crust", "#C88A3C", "#9C6222", rough=0.72, bump_scale=64.0, bump_str=0.18)
     m["guava_glaze"] = _plastic_or_pack_mat("SM_Guava_Glaze", "#B62228", "#8A161A", rough=0.14, coat=0.75)
 
-    # 5B. Universal 2048x2048 16-SKU Bilingual Printed Product & Packaging Label Atlas (`GraphicUV`)
+    # 5B. Universal Printed Packaging, Deli Wrap, Warehouse Shipping Carton & Produce Scale Dial Atlases (`GraphicUV`)
     atlas_p = os.path.join(TEX_SRC_DIR, "product_labels_atlas.png")
     if not os.path.isfile(atlas_p):
         props.generate_product_label_atlas(atlas_p)
     m["product_labels"] = props.make_product_label_material("SM_Product_Labels", atlas_p, rough=0.34, coat=0.22)
+
+    deli_p = os.path.join(TEX_SRC_DIR, "deli_packaging_atlas.png")
+    if not os.path.isfile(deli_p):
+        props.generate_deli_packaging_atlas(deli_p)
+    m["deli_packaging"] = props.make_product_label_material("SM_Deli_Packaging", deli_p, rough=0.46, coat=0.14)
+
+    ship_p = os.path.join(TEX_SRC_DIR, "shipping_carton_atlas.png")
+    if not os.path.isfile(ship_p):
+        props.generate_shipping_carton_atlas(ship_p)
+    m["shipping_carton"] = props.make_product_label_material("SM_Shipping_Carton", ship_p, rough=0.78, coat=0.0)
+
+    dial_p = os.path.join(TEX_SRC_DIR, "produce_scale_dial.png")
+    if not os.path.isfile(dial_p):
+        props.generate_produce_scale_dial(dial_p, store_name="SOL MARKET")
+    m["produce_scale_dial"] = props.make_product_label_material("SM_Produce_Scale_Dial", dial_p, rough=0.18, coat=0.65)
 
     # 6. Dual-UV (`GraphicUV`) Bilingual Signage & Menu Materials
     m["sign_marquee"] = _graphic_mat("SM_Sign_Marquee", "sign_main_marquee.png", rough=0.58, spec_ior=0.12, emit_strength=0.10)
