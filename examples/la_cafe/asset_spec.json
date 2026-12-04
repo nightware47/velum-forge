@@ -1,0 +1,138 @@
+{
+  "schema": "velum-forge/asset-spec/v2",
+  "slug": "la_cafe",
+  "title": "La Cafe \u2014 Miami Beach Art Deco Corner Cafe",
+  "kind": "building",
+  "prompt": "Photorealistic high-poly Miami Beach Art Deco / MiMo 3-story corner cafe named 'La Cafe' inspired by 800 Ocean Dr & 8th St, featuring pierced white breeze-block balcony and roof parapets, scalloped forest-green 'La Cafe' awnings, outdoor bistro patio seating with forest-green market umbrellas, marble tables, woven honey-rattan chairs, hostess podium and menu stand, openable dark-bronze glass storefront revealing a richly furnished interior bar with brass footrail, espresso machine, backbar bottles, quad-flow velvet barstools, channel-tufted emerald leather banquettes, 3D mitered framed wall art with brass picture lights, and realistic 3D coconut palms, shade tree, terracotta potted plants/trees, hedge beds, and cascading magenta bougainvillea.",
+  "target_length_m": 22.0,
+  "qa_profile": "game",
+  "bake_res": 2048,
+  "variants_count": 3,
+  "ortho_blueprint_grid": false,
+  "review_loop": {
+    "enabled": true,
+    "target_score": 10.0,
+    "max_iterations": 0,
+    "require_zero_qa_errors": true,
+    "require_zero_qa_warnings": true,
+    "strict_ten": true,
+    "focus_notes": "Verify authentic MiMo breeze-block corner silhouette, crisp 'La Cafe' awning and podium branding, outdoor patio spacing and tableware, fully furnished interior bar with zero-overhang brass footrail and 3D mitered framed wall art, and realistic 3D palms, potted plants, and bougainvillea.",
+    "rubric_weights": {
+      "silhouette_proportions": 0.2,
+      "reference_fidelity": 0.25,
+      "detail_craft": 0.2,
+      "materials_lighting": 0.15,
+      "geometric_qa": 0.1,
+      "scene_continuity": 0.1
+    }
+  },
+  "references": [
+    {
+      "filename": "ref_05_hero_se_corner_801.jpg",
+      "path": "references/ref_05_hero_se_corner_801.jpg",
+      "view": "hero_se_corner",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 24.0,
+        "location": [
+          16.5,
+          17.5,
+          2.3
+        ],
+        "target": [
+          0.5,
+          0.5,
+          4.6
+        ]
+      }
+    },
+    {
+      "filename": "ref_04_front_ocean_dr_800.jpg",
+      "path": "references/ref_04_front_ocean_dr_800.jpg",
+      "view": "front_ocean_dr",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 24.0,
+        "location": [
+          0.2,
+          20.5,
+          2.2
+        ],
+        "target": [
+          0.0,
+          2.2,
+          4.8
+        ]
+      }
+    },
+    {
+      "filename": "ref_03_side_8th_st_109.jpg",
+      "path": "references/ref_03_side_8th_st_109.jpg",
+      "view": "side_8th_st",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 24.0,
+        "location": [
+          21.0,
+          -2.5,
+          2.2
+        ],
+        "target": [
+          5.5,
+          -2.5,
+          4.7
+        ]
+      }
+    },
+    {
+      "filename": "ref_01_ne_quarter_804.jpg",
+      "path": "references/ref_01_ne_quarter_804.jpg",
+      "view": "ne_quarter",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 26.0,
+        "location": [
+          -15.0,
+          17.5,
+          2.2
+        ],
+        "target": [
+          0.0,
+          1.5,
+          4.6
+        ]
+      }
+    },
+    {
+      "filename": "ref_02_street_north_825.jpg",
+      "path": "references/ref_02_street_north_825.jpg",
+      "view": "street_north",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 28.0,
+        "location": [
+          -21.0,
+          22.0,
+          2.6
+        ],
+        "target": [
+          0.5,
+          1.5,
+          4.5
+        ]
+      }
+    }
+  ],
+  "workflow_commands": {
+    "qa": "vforge qa \"D:\\Blender\\Projects\\velum-forge-main\\examples\\la_cafe\\build_la_cafe.py\" --profile game --high-poly --max-tris 0 --forward-axis +Y --snapshot-iteration",
+    "bake": "vforge bake \"examples/la_cafe/bake_lod_variants.py\""
+  },
+  "high_poly_uncapped": true,
+  "qa_max_tris": 0,
+  "rate_to_ten": true
+}

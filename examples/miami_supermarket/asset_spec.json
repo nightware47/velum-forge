@@ -1,0 +1,52 @@
+{
+  "schema": "velum-forge/asset-spec/v2",
+  "slug": "miami_supermarket",
+  "title": "Sol Market — Miami Neighborhood Supermarket & Convenience Store",
+  "kind": "building",
+  "prompt": "Photorealistic standard-poly everyday Miami neighborhood convenience store and supermarket ('Sol Market — Supermercado & Deli, Miami FL') with monolithic welded CBS sand-cream stucco architecture, stepped commercial parapet with watertight metal coping, cantilevered emerald-teal & terracotta front canopy with bilingual illuminated fascia signage, commercial HVHZ impact storefront glazing with interior promotional posters and neon signs, exterior double-door ICE/HIELO merchandiser and cold-drink kiosk, usable double glazed front entry doors, rear steel service door with rain hood, interior double swinging stockroom doors, 1 animated bendable sectional overhead loading bay door on the rear dock with CAD safety bollards and laminated dock bumpers, rooftop HVAC units and skylights, and a full walkthrough interior with shopping cart corral, 3 checkout lanes with conveyors/POS/lane poles, 3 double-sided stocked grocery gondola aisles with end-caps and bilingual aisle markers, fresh tropical produce market islands with hanging CAD dial scale, perimeter glass-door refrigerated dairy & beverage cooler cases, L-shaped Miami deli/bakery & cafe cubano service counter with CAD deli slicer and backlit menu board, and partitioned rear stockroom with pallet racking and delivery pallets.",
+  "target_length_m": 22.0,
+  "detail_tier": "standard",
+  "detail_overrides": {},
+  "qa_profile": "game",
+  "qa_max_tris": 300000,
+  "high_poly_uncapped": false,
+  "include_botanics": false,
+  "include_roads": false,
+  "generate_lods": false,
+  "generate_variants": false,
+  "bake_res": 2048,
+  "variants_count": 1,
+  "review_loop": {
+    "enabled": true,
+    "target_score": 10.0,
+    "max_iterations": 10,
+    "require_zero_qa_errors": true,
+    "require_zero_qa_warnings": true,
+    "strict_ten": true,
+    "focus_notes": "Verify authentic everyday Miami neighborhood supermarket proportions, all 4 elevations (including rear -Y loading bay & service door), zero clipping/gaps/Z-fighting, crisp bilingual signage, and rich walkthrough interior.",
+    "rubric_weights": {
+      "silhouette_proportions": 0.2,
+      "reference_fidelity": 0.25,
+      "detail_craft": 0.2,
+      "materials_lighting": 0.15,
+      "geometric_qa": 0.1,
+      "scene_continuity": 0.1
+    }
+  },
+  "extracted_palette": [
+    "#EAE0CE",
+    "#0E6E58",
+    "#C93B2B",
+    "#E5A21E",
+    "#282D33",
+    "#F4F0E8"
+  ],
+  "references": [],
+  "workflow_commands": {
+    "qa": "vforge qa \"examples/miami_supermarket/build_miami_supermarket.py\" --profile game --detail-tier standard --max-tris 300000 --forward-axis +Y --snapshot-iteration",
+    "bake": "vforge bake \"examples/miami_supermarket/bake_lod_variants.py\" --cooldown 0.6"
+  },
+  "ortho_blueprint_grid": false,
+  "allow_web_research": true,
+  "rate_to_ten": true
+}
