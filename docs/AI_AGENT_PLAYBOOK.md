@@ -64,7 +64,7 @@ When `review_loop.enabled` is turned ON in `asset_spec.json` (`--iterate`, `--ra
 4. Fix every defect and **NEVER stop, approve, or proceed to Stage 5 below `10.0 / 10`** (`0` unresolved defects, `0` QA errors/warnings).
 
 ### Step E: Bake Dedicated `2048x2048` Per-Set Cycles GPU PBR Atlases & Clean Export (Opt-In Variants & LODs)
-Run `vforge bake <bake_lod_variants.py>` (routed through `safe_bake_runner.py` GPU-only guard + `isolate_for_ao=True` + Dual-UV `GraphicUV` + `preserve_uvs=True` for cylindrical RMF tubes + **strict preservation of `ARMATURE` modifiers & vertex groups on skinned bay doors**):
+Run `vforge bake <bake_lod_variants.py>` (or `vforge run <closeup_or_render.py> --blend <scene.blend> -- <args...>` for custom render scripts — **never** invoke raw `blender.exe` directly!) so every job runs through `safe_bake_runner.py` GPU-only guard + `isolate_for_ao=True` + Dual-UV `GraphicUV` + `preserve_uvs=True` for cylindrical RMF tubes + **strict preservation of `ARMATURE` modifiers & vertex groups on skinned bay doors**:
 - **Default (`generate_variants=False`, `generate_lods=False`):** Bakes **1 primary finish** (`variants_count: 1`) + exports clean **`LOD0`** (including `export_animations=True` for skinned bay doors + `bay_doors` / `hinges` / `TEXTURE_SETS` in `.studio_setup.luau`, restoring all `_src` Outliner suffixes). Visually inspect `baked_closeup.png` and `T_<Asset>_<var>_<set>_Color.png` / `_Normal.png`.
 - **When `--variants` is ON:** Reuses single-packed `UVMap` (`shared_non_color`) across 4 palettes and visually verifies `variants_lineup.png`.
 - **When `--lods` is ON:** Generates instance-aware `LOD1`–`LOD3` (`delimit={'UV', 'SEAM', 'SHARP'}`, planar `DISSOLVE`) and visually verifies `lod_comparison_sheet.png`.

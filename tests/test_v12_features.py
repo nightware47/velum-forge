@@ -347,6 +347,18 @@ class TestVelumForgeV12(unittest.TestCase):
         )
         self.assertEqual(cmd_extra[-1], "--fast")
 
+        cmd_blend = bake_guard.build_safe_blender_bake_cmd(
+            "blender.exe", "closeups.py", blend_file="asset.blend", threads=6, extra_script_args=["out_dir"]
+        )
+        self.assertLess(cmd_blend.index("-P"), cmd_blend.index("--"))
+        blend_arg = next(a for a in cmd_blend if a.endswith("asset.blend"))
+        self.assertLess(cmd_blend.index(blend_arg), cmd_blend.index("-t"))
+        self.assertEqual(cmd_blend[-2:], [str(Path("closeups.py").resolve()), "out_dir"])
+
+        parse_argv, forwarded = cli._split_script_argv(["run", "closeups.py", "--blend", "asset.blend", "--cooldown", "0.2", "--", "out_dir", "--flag"])
+        self.assertEqual(parse_argv, ["run", "closeups.py", "--blend", "asset.blend", "--cooldown", "0.2"])
+        self.assertEqual(forwarded, ["out_dir", "--flag"])
+
         cmd_addons = bake_guard.build_safe_blender_bake_cmd("blender.exe", "bake.py", threads=8, user_addons=True)
         self.assertNotIn("--factory-startup", cmd_addons)
 

@@ -33,12 +33,13 @@ Procedural Blender nodes (`TexNoise`, `TexVoronoi`, `TexWave`, `Bump`, `Mix`) re
    - Use `vor.distance = "MANHATTAN"` (never removed `.metric`), `solver="MANIFOLD"` / `"EXACT"` on Booleans (`vflib.arch.weld_wall_solids` / `apply_clean_boolean`, never removed `"FAST"`), `set_sharp_from_angle` + `WEIGHTED_NORMAL` + ngon-only triangulation (`finalize_hard_surface(..., triangulate=False, triangulate_ngons_only=True)` keeping clean quads in `.blend`, never removed `use_auto_smooth` or invalid `SMOOTH_BY_ANGLE`), and Slotted Actions (`act.slots.new` + `channelbag`, never removed `act.fcurves`).
 5. **Cloud / OneDrive Sync File-Lock Immunity & Crash-Safe Atomic Writes:**
    - Always render/save to `tempfile.gettempdir()` first and copy via `os.fsync()` + atomic `os.replace()` with retry (`vflib.bake.render_still_safe` & `vflib.bake.save_png_8bit`).
-6. **Hardware-Safe Cycles GPU-Only & GPU Denoising (Never Hybrid GPU + All-Core CPU!):**
-   - Never write `for d in prefs.devices: d.use = True`. Always call **`vflib.bake.enable_cycles_gpu(sc)`** (strictly GPU-only `d.use = (d.type == dev_type)`, GPU denoiser, `FIXED` <= `8` threads, `512 px` tiling, `1.0 s` cooldown).
-   - `vforge bake` routes scripts through `engine/blender/safe_bake_runner.py` with `--factory-startup`, `-t 8`, thread caps, `BELOW_NORMAL_PRIORITY_CLASS`, crash-safe sequential GPU lock, and optional `VELUM_GENERATE_LODS` / `VELUM_GENERATE_VARIANTS` overrides:
+6. **Hardware-Safe Cycles GPU-Only & GPU Denoising (Never Hybrid GPU + All-Core CPU or Raw `blender.exe`!):**
+   - **NEVER invoke raw `blender.exe` / `blender -b` directly for Cycles close-ups, renders, or bakes**, and **NEVER write `for d in prefs.devices: d.use = True`**. Always call **`vflib.bake.enable_cycles_gpu(sc)`** + **`vflib.bake.render_still_safe()`** inside scripts, and launch custom/close-up/bake Blender scripts exclusively via `vforge run` or `vforge bake`:
      ```powershell
-     vforge bake <script.py> [--lods] [--variants] [--threads 8] [--device auto|gpu|optix|cuda|hip|oneapi|metal|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons]
+     vforge run <custom_or_closeup.py> [--blend scene.blend] [--threads 8] [--cooldown 1.0] [-- <extra_args...>]
+     vforge bake <script.py> [--blend scene.blend] [--lods] [--variants] [--threads 8] [--device auto|gpu|optix|cuda|hip|oneapi|metal|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons] [-- <extra_args...>]
      ```
+   - Both `vforge run` and `vforge bake` route scripts through `engine/blender/safe_bake_runner.py` with `--factory-startup`, `-t 8`, thread caps, `BELOW_NORMAL_PRIORITY_CLASS`, and the crash-safe sequential GPU lock (`~/.velum-forge/gpu_bake.lock`).
 7. **Dedicated Per-Set 2K Baking, Isolated Prototype AO, Dual-UV Signage, Separate Neon Bulbs & Skinned Bay-Door Preservation:**
    - Partition by `vf_asset_set` (`2048x2048` each, `15x–45x` texel density), enable **`isolate_for_ao=True`** for instanced sets (`unique_mesh_reps`), preserve Dual-UV `GraphicUV` artwork (`prepare_sign_fixture_uvs` / `prepare_continuous_graphic_atlas_uvs`), and strip `GraphicUV` via `assign_baked_and_strip_graphic_uv`.
    - **Auto-Exclude Emissive Bulbs (`sc_role == "neon"` / `vf_is_bulb == True`):** `vflib.bake.group_objects_by_asset_set(objs, exclude_neon=True)` automatically excludes separate light bulbs/LED lenses/flames so they export cleanly with `role = "neon"` / `Enum.Material.Neon` in Roblox Studio.

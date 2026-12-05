@@ -47,6 +47,7 @@ def build_safe_blender_bake_cmd(
     blender_exe: str,
     script_path: str,
     *,
+    blend_file: str | None = None,
     threads: int | None = None,
     user_addons: bool = False,
     extra_script_args: list[str] | None = None,
@@ -57,6 +58,8 @@ def build_safe_blender_bake_cmd(
     cmd = [blender_exe, "-b"]
     if not user_addons:
         cmd.append("--factory-startup")
+    if blend_file:
+        cmd.append(os.path.abspath(blend_file))
     abs_script = os.path.abspath(script_path)
     if use_runner and SAFE_BAKE_RUNNER.is_file():
         cmd.extend(["-t", str(t_count), "--python-exit-code", "1", "-P", str(SAFE_BAKE_RUNNER), "--", abs_script])
