@@ -8355,13 +8355,23 @@ def _verify_rigged_armatures_roundtrip(label: str, *, require_bay_rig: bool = Fa
         # Measure real pose delta between start & end frames across active action or NLA strips
         ad = getattr(arm, "animation_data", None)
         actions_to_test = []
+        seen_acts: set[int] = set()
         if ad is not None:
             if ad.action is not None:
+                seen_acts.add(ad.action.as_pointer())
                 actions_to_test.append((ad.action, float(ad.action.frame_range[0]), float(ad.action.frame_range[1])))
             for tr in getattr(ad, "nla_tracks", ()):
                 for st in getattr(tr, "strips", ()):
-                    if st.action is not None:
+                    if st.action is not None and st.action.as_pointer() not in seen_acts:
+                        seen_acts.add(st.action.as_pointer())
                         actions_to_test.append((st.action, float(st.frame_start), float(st.frame_end)))
+        # Multi-armature FBX imports name each Armature's own takes `<ArmatureName>|<ActionName>`
+        # while attaching the alphabetically first take to every Armature's `ad.action`.
+        arm_prefix = f"{arm.name}|"
+        for act in bpy.data.actions:
+            if act.name.startswith(arm_prefix) and act.as_pointer() not in seen_acts:
+                seen_acts.add(act.as_pointer())
+                actions_to_test.append((act, float(act.frame_range[0]), float(act.frame_range[1])))
 
         max_delta = 0.0
         if actions_to_test and arm.pose:

@@ -1235,7 +1235,7 @@ def main() -> int:
             else:
                 sp_ior = 0.30
 
-            emit_g = 0.10 if (vspec["lighting"] == "twilight" and aname in ("signage", "showroom_counter", "gallery_art")) else (0.04 if aname == "signage" else 0.0)
+            emit_g = 0.10 if (vspec["lighting"] == "twilight" and aname in ("signage", "showroom_counter", "gallery_art")) else 0.0
             bmat = make_baked_pbr_material(
                 f"M_AutoBay_{slug}_{aname}_Baked",
                 tpaths,
