@@ -31,13 +31,14 @@ from vflib import integrity as vf_integrity  # noqa: E402
 # check -> severity per profile ("e" error, "w" warning, None skip)
 # Detail disparity (`det`) and architectural integrity (`arch`) are ALWAYS hard QA errors!
 PROFILES = {
-    #               zfight floating inverted inconsist nonmanif boundary degen dupes ngons scale uv  weights materials detail arch
-    "game":   dict(zf="e", fl="e", inv="e", inc="e", nm="w", bd=None, dg="e", dup="w", ng="w", sc="e", uv="e", wt="e", mt="e", det="e", arch="e"),
-    "render": dict(zf="e", fl="e", inv="w", inc="w", nm=None, bd=None, dg="w", dup="w", ng=None, sc="w", uv="w", wt="w", mt="e", det="e", arch="e"),
-    "print":  dict(zf="e", fl="e", inv="e", inc="e", nm="e", bd="e", dg="e", dup="e", ng=None, sc="w", uv=None, wt=None, mt=None, det="e", arch="e"),
-    "roblox": dict(zf="e", fl="e", inv="e", inc="e", nm="w", bd="w", dg="e", dup="w", ng="e", sc="e", uv="e", wt="e", mt="e", det="e", arch="e"),
+    #               zfight floating inverted inconsist nonmanif boundary degen dupes ngons scale uv  weights materials detail arch ugc
+    "game":       dict(zf="e", fl="e", inv="e", inc="e", nm="w", bd=None, dg="e", dup="w", ng="w", sc="e", uv="e", wt="e", mt="e", det="e", arch="e", ugc=None),
+    "render":     dict(zf="e", fl="e", inv="w", inc="w", nm=None, bd=None, dg="w", dup="w", ng=None, sc="w", uv="w", wt="w", mt="e", det="e", arch="e", ugc=None),
+    "print":      dict(zf="e", fl="e", inv="e", inc="e", nm="e", bd="e", dg="e", dup="e", ng=None, sc="w", uv=None, wt=None, mt=None, det="e", arch="e", ugc=None),
+    "roblox":     dict(zf="e", fl="e", inv="e", inc="e", nm="w", bd="w", dg="e", dup="w", ng="e", sc="e", uv="e", wt="e", mt="e", det="e", arch="e", ugc=None),
+    "roblox-ugc": dict(zf="e", fl="e", inv="e", inc="e", nm="e", bd="e", dg="e", dup="w", ng="e", sc="e", uv="e", wt="e", mt="e", det="e", arch="e", ugc="e"),
 }
-TRI_LIMIT = {"roblox": 20000}
+TRI_LIMIT = {"roblox": 20000, "roblox-ugc": 4000}
 
 
 DATA_INPUTS = {"Roughness", "Metallic", "Normal", "Alpha", "Specular IOR Level", "Coat Weight", "Coat Roughness",
@@ -493,8 +494,25 @@ def _is_flush_floor_rest_contact(obs, oi, n_i, oj, n_j):
     )
 
 
+def _print_sibling_table(rows):
+    if not rows:
+        print("[qa_check] Sibling class table: (0 mesh objects)", flush=True)
+        return
+    hdr = f"{'Object':34s} {'Tris':>7s} {'Isl':>4s} {'NM':>4s} {'Ngon':>5s} {'Segs':>5s} {'MinZ':>8s} {'NegV':>4s} {'0UV':>5s} {'MixG':>5s}"
+    print("[qa_check] Sibling Class Parity Table:", flush=True)
+    print(hdr, flush=True)
+    print("-" * len(hdr), flush=True)
+    for r in rows:
+        print(
+            f"{str(r['name'])[:34]:34s} {int(r['tris']):7d} {int(r['islands']):4d} {int(r['nm_edges']):4d} "
+            f"{int(r['ngons']):5d} {int(r['max_ring_segs']):5d} {float(r['min_z']):8.4f} "
+            f"{int(r['neg_vol_islands']):4d} {int(r['zero_uv_faces']):5d} {str(bool(r['mixed_glass'])):>5s}",
+            flush=True,
+        )
+
+
 def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, max_tris=300000,
-        uv=True, detail_tier="standard", detail_overrides=None, **_):
+        uv=True, detail_tier="standard", detail_overrides=None, ugc_type=None, siblings=False, **_):
     bx.object_mode()
     sev = PROFILES[profile]
     obs = [o for o in bx.objects(objects) if o.type == "MESH"]
@@ -659,7 +677,7 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
             else:
                 if m["uv_zero_area_faces"]:
                     flag("uv", f"{ob.name}: {m['uv_zero_area_faces']} zero-area UV faces")
-                if m["uv_oob_pct"] > 0 and profile in ("roblox",):
+                if m["uv_oob_pct"] > 0 and profile in ("roblox", "roblox-ugc"):
                     flag("uv", f"{ob.name}: {m['uv_oob_pct']}% UVs outside 0-1")
                 if m["uv_overlap_pct"] > 5:
                     warnings.append(f"{ob.name}: ~{m['uv_overlap_pct']}% UV overlap "
@@ -766,6 +784,48 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in plumbing_viols:
         flag("arch", f"plumbing-fixture-audit: {msg}")
 
+    glass_sep_viols = vf_integrity.audit_glass_material_separation(obs)
+    for msg in glass_sep_viols:
+        flag("arch", f"glass-separation-audit: {msg}")
+
+    uv_budget_res = vf_integrity.audit_uv_atlas_budget_and_orientation(obs) if uv else {"errors": [], "warnings": []}
+    uv_budget_viols = list(uv_budget_res.get("errors") or [])
+    for msg in uv_budget_viols:
+        flag("uv", f"uv-budget-audit: {msg}")
+    for msg in uv_budget_res.get("warnings") or []:
+        warnings.append(f"uv-budget-audit: {msg}")
+
+    ugc_audit_res = {}
+    if profile == "roblox-ugc":
+        from vflib import ugc as vf_ugc  # lazy import so roblox-ugc stays decoupled
+
+        eff_ugc_type = str(ugc_type or bpy.context.scene.get("vf_ugc_type") or "").strip()
+        if not eff_ugc_type:
+            eff_ugc_type = next((str(o.get("vf_ugc_type") or "").strip() for o in obs if o.get("vf_ugc_type")), "") or "hat"
+        dummy_col = bpy.data.collections.get("VF_UGC_Dummy_ref")
+        dummy_obs = (
+            [
+                o for o in dummy_col.all_objects
+                if o.type == "MESH"
+                and o.get("vf_ugc_dummy_part")
+                and not o.get("vf_ugc_bounds_cage")
+                and "boundscage" not in o.name.lower()
+            ]
+            if dummy_col
+            else None
+        ) or None
+        ugc_audit_res = vf_ugc.audit_ugc_compliance_and_fit(
+            obs, ugc_type=eff_ugc_type, attachment_ob=None, dummy_obs=dummy_obs
+        )
+        for msg in ugc_audit_res.get("errors") or []:
+            flag("ugc", f"ugc-audit: {msg}")
+        for msg in ugc_audit_res.get("warnings") or []:
+            warnings.append(f"ugc-audit: {msg}")
+
+    sibling_rows = vf_integrity.audit_sibling_class_parity(obs) if siblings else None
+    if sibling_rows is not None:
+        _print_sibling_table(sibling_rows)
+
     # Discover ALL sectional bay door armatures (even if their Frame/Glass lost its ARMATURE modifier!)
     obs_set = set(obs)
     obs_bay_ids = {vf_integrity._bay_door_id(o) for o in obs if o.type == "MESH"}
@@ -826,6 +886,8 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         "prop_craft": prop_craft_viols,
         "island_normals_and_uvs": island_norm_uv_viols,
         "plumbing_and_fixtures": plumbing_viols,
+        "glass_separation": glass_sep_viols,
+        "uv_budget": uv_budget_viols,
     }
 
     # ---- ALWAYS run fast curved/planar Z-fighting check (prototype-dedup + AABB-filtered -> < 10s even at 1.2M tris!) ----
@@ -853,6 +915,7 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
             errors, warnings, per, min_z, tol, zf, [], contact, (),
             skipped_zf=False, detail_tier=resolved_tier,
             detail_consistency=detail_summary, arch_audits=arch_audits,
+            ugc_audit=ugc_audit_res, sibling_parity=sibling_rows, profile=profile,
         )
 
     bvh = BVHTree.FromPolygons(verts, tris, epsilon=0.0)
@@ -961,21 +1024,28 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     return _result(
         errors, warnings, per, min_z, tol, zf, floating, contact, enclosed,
         detail_tier=resolved_tier, detail_consistency=detail_summary, arch_audits=arch_audits,
+        ugc_audit=ugc_audit_res, sibling_parity=sibling_rows, profile=profile,
     )
 
 
 def _result(errors, warnings, per, min_z, tol, zf, floating, contact, enclosed=(), skipped_zf=False,
-            detail_tier="standard", detail_consistency=None, arch_audits=None):
+            detail_tier="standard", detail_consistency=None, arch_audits=None,
+            ugc_audit=None, sibling_parity=None, profile="game"):
     ground = None if min_z == math.inf else round(min_z, 4)
-    if ground is not None and abs(ground) > max(tol, 1e-3):
+    if ground is not None and abs(ground) > max(tol, 1e-3) and profile != "roblox-ugc":
         warnings.append(f"asset lowest point z={ground} (not resting on ground plane z=0)")
-    return {"ok": True, "pass": not errors, "errors": errors, "warnings": warnings,
-            "ground_z": ground, "detail_tier": detail_tier,
-            "detail_consistency": detail_consistency or {},
-            "arch_audits": arch_audits or {},
-            "zfighting": zf, "floating": floating,
-            "zfight_floating_skipped": bool(skipped_zf),
-            "back_to_back": contact, "enclosed": list(enclosed), "objects": per}
+    res = {"ok": True, "pass": not errors, "errors": errors, "warnings": warnings,
+           "ground_z": ground, "detail_tier": detail_tier,
+           "detail_consistency": detail_consistency or {},
+           "arch_audits": arch_audits or {},
+           "zfighting": zf, "floating": floating,
+           "zfight_floating_skipped": bool(skipped_zf),
+           "back_to_back": contact, "enclosed": list(enclosed), "objects": per}
+    if ugc_audit:
+        res["ugc_audit"] = ugc_audit
+    if sibling_parity is not None:
+        res["sibling_parity"] = sibling_parity
+    return res
 
 
 if __name__ == "__main__":
@@ -985,6 +1055,8 @@ if __name__ == "__main__":
                    help="asset detail tier consistency gate (low|standard|high|ultra|off)")
     p.add_argument("--detail-overrides", default=None,
                    help="optional JSON dict of per-category/threshold detail overrides")
+    p.add_argument("--ugc-type", default=None, help="optional Roblox UGC accessory subcategory (hat|hair|face|neck|shoulder|front|back|waist)")
+    p.add_argument("--siblings", action="store_true", help="print compact sibling-class forensic parity table")
     p.add_argument("--eps", type=float, default=0.001, help="z-fight plane distance (m)")
     p.add_argument("--tol", type=float, default=0.002, help="contact tolerance for detached parts (m)")
     p.add_argument("--no-modifiers", action="store_true")

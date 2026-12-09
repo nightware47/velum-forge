@@ -484,6 +484,287 @@ def _load_asset_spec(args: argparse.Namespace) -> dict:
     return {}
 
 
+def _load_asset_brief(args: argparse.Namespace) -> dict:
+    candidates: list[str] = []
+    if getattr(args, "spec", ""):
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(args.spec)), "asset_brief.json"))
+    if args.input:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(args.input)), "asset_brief.json"))
+    if bpy.data.filepath:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(bpy.data.filepath)), "asset_brief.json"))
+    for c in candidates:
+        if c and os.path.isfile(c):
+            try:
+                with open(c, "r", encoding="utf-8-sig") as fh:
+                    return json.load(fh)
+            except Exception:
+                return {}
+    return {}
+
+
+def _extract_brief_and_actual_ratios(brief: dict, size_m: list[float]) -> tuple[dict[str, float] | None, dict[str, float] | None]:
+    if not isinstance(brief, dict) or not brief:
+        return None, None
+    props = brief.get("measured_proportions") or brief.get("proportion_ratios") or {}
+    if not isinstance(props, dict):
+        return None, None
+    brief_ratios: dict[str, float] = {}
+    for k, v in props.items():
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            brief_ratios[str(k)] = float(v)
+    if not brief_ratios or not size_m or len(size_m) < 3:
+        return None, None
+    sx, sy, sz = max(float(size_m[0]), 1e-4), max(float(size_m[1]), 1e-4), max(float(size_m[2]), 1e-4)
+    actual = {
+        "w_over_h": sx / sz,
+        "h_over_w": sz / sx,
+        "w_over_d": sx / sy,
+        "d_over_w": sy / sx,
+        "h_over_d": sz / sy,
+        "d_over_h": sy / sz,
+        "width_m": sx,
+        "depth_m": sy,
+        "height_m": sz,
+    }
+    return brief_ratios, actual
+
+
+def _composite_rgba_over_bg(rgba_png: str, out_rgb_png: str, bg_rgb: tuple[int, int, int]) -> None:
+    from vflib import ref_audit as _vf_ref
+
+    arr = _vf_ref._load_image_rgba(rgba_png)
+    a = arr[..., 3:4].astype(np.float32) / 255.0
+    bg = np.array(bg_rgb, dtype=np.float32)[None, None, :]
+    comp = np.clip(arr[..., :3].astype(np.float32) * a + bg * (1.0 - a) + 0.5, 0.0, 255.0).astype(np.uint8)
+    _vf_ref._save_png_rgba(comp, out_rgb_png)
+
+
+def _render_ugc_and_surface_tiles(
+    sc: bpy.types.Scene,
+    cam: bpy.types.Object,
+    studio_col: bpy.types.Collection,
+    targets: list[bpy.types.Object],
+    lo: Vector,
+    hi: Vector,
+    out_dir: str,
+    forward_axis: str,
+    tiles: dict[str, dict],
+    is_ugc: bool,
+    ugc_type: str,
+    res_x: int,
+    res_y: int,
+) -> tuple[list[dict], list[dict]]:
+    """Render UGC avatar-fit/bounds/cavity tiles and Top/Bottom/Rear close-ups for non-arch assets."""
+    ugc_tiles: list[dict] = []
+    surface_tiles: list[dict] = []
+
+    center = (lo + hi) * 0.5
+    size = hi - lo
+    radius = max(size.length * 0.5, 0.05)
+
+    fill_ld = bpy.data.lights.new("QA_SurfIntFill", "POINT")
+    fill_ld.energy = max(8.0, 45.0 * radius * radius)
+    fill_ld.shadow_soft_size = max(0.05, radius * 0.5)
+    fill_ob = bpy.data.objects.new("QA_SurfIntFill", fill_ld)
+    studio_col.objects.link(fill_ob)
+    fill_ob.hide_render = True
+
+    orig_rx, orig_ry = sc.render.resolution_x, sc.render.resolution_y
+    macro_rx, macro_ry = max(res_x, 640), max(res_y, 480)
+    sc.render.resolution_x = macro_rx
+    sc.render.resolution_y = macro_ry
+
+    def _snap_dir(key: str, label: str, section: str, direction: tuple[float, float, float], proj: str = "PERSP", dist_mul: float = 0.85, int_light: bool = False) -> dict:
+        d = Vector(_oriented_dir(direction, forward_axis, is_top=(abs(direction[2]) > 0.9))).normalized()
+        if proj == "ORTHO":
+            _frame_camera(cam, lo, hi, tuple(d), "ORTHO", macro_rx, macro_ry)
+            cam.data.ortho_scale = cam.data.ortho_scale * 0.92
+        else:
+            cam.data.type = "PERSP"
+            cam.data.lens = 52.0
+            fov_h = 2.0 * math.atan(cam.data.sensor_width / (2.0 * cam.data.lens))
+            dist = (radius / max(math.sin(fov_h * 0.5), 0.12)) * dist_mul
+            cam.location = center + d * dist
+            cam.rotation_euler = (center - cam.location).to_track_quat("-Z", "Y").to_euler()
+            cam.data.clip_start = max(0.002, dist / 300.0)
+            cam.data.clip_end = max(dist * 25.0, 100.0)
+        fill_ob.hide_render = not int_light
+        if int_light:
+            fill_ob.location = cam.location.copy()
+        out_p = os.path.join(out_dir, f"tile_{key}.png")
+        _render_still(sc, out_p)
+        fill_ob.hide_render = True
+        return {"section": section, "key": key, "label": label, "path": out_p, "projection": proj}
+
+    try:
+        # Mandatory Top (+Z), Bottom/Underside (-Z), Rear, and Hero Macro close-ups
+        surface_tiles.append(_snap_dir("surf_top", "TOP (+Z) CLOSE-UP", "surface_closeups", (0.0, -0.001, 1.0), "ORTHO", int_light=False))
+        surface_tiles.append(_snap_dir("surf_bottom", "BOTTOM / UNDERSIDE (-Z) CLOSE-UP", "surface_closeups", (0.0, -0.001, -1.0), "ORTHO", int_light=True))
+        surface_tiles.append(_snap_dir("surf_rear", "REAR CLOSE-UP", "surface_closeups", (0.0, 1.0, 0.18), "PERSP", dist_mul=0.92, int_light=False))
+        surface_tiles.append(_snap_dir("surf_macro", "HERO DETAIL MACRO", "surface_closeups", (0.62, -0.82, 0.34), "PERSP", dist_mul=0.68, int_light=False))
+
+        if is_ugc:
+            for k_iso, lbl_iso in (
+                ("hero", "HERO 3/4"),
+                ("front", "FRONT (ORTHO)"),
+                ("side", "SIDE (ORTHO)"),
+                ("back", "BACK (ORTHO)"),
+                ("top", "TOP (ORTHO)"),
+                ("diag_bottom", "UNDERSIDE / BOTTOM"),
+            ):
+                if k_iso in tiles and tiles[k_iso].get("path"):
+                    ugc_tiles.append({
+                        "section": "isolated",
+                        "key": f"ugc_{k_iso}",
+                        "label": lbl_iso,
+                        "path": tiles[k_iso]["path"],
+                        "projection": tiles[k_iso].get("projection", "PERSP"),
+                    })
+
+            # Underside / inner cavity & 15 cm detail macro
+            ugc_tiles.append({
+                "section": "avatar_fit",
+                "key": "ugc_underside",
+                "label": "UNDERSIDE / INNER CAVITY",
+                "path": surface_tiles[1]["path"],
+                "projection": "ORTHO",
+            })
+            # 15 cm hero detail macro
+            macro_tgt = center + Vector((0.0, -size.y * 0.25 if forward_axis == "-Y" else size.y * 0.25, 0.0))
+            macro_d = Vector(_oriented_dir((0.35, -0.92, 0.22), forward_axis)).normalized()
+            cam.data.type = "PERSP"
+            cam.data.lens = 65.0
+            m_dist = max(0.28, min(0.55, radius * 1.45))
+            cam.location = macro_tgt + macro_d * m_dist
+            cam.rotation_euler = (macro_tgt - cam.location).to_track_quat("-Z", "Y").to_euler()
+            cam.data.clip_start = 0.002
+            cam.data.clip_end = 50.0
+            m_png = os.path.join(out_dir, "tile_ugc_macro_15cm.png")
+            _render_still(sc, m_png)
+            ugc_tiles.append({
+                "section": "avatar_fit",
+                "key": "ugc_macro_15cm",
+                "label": "15 CM DETAIL MACRO",
+                "path": m_png,
+                "projection": "PERSP",
+            })
+
+            # Mount on R15 Classic, Rthro Normal & Legal Bounds Cage (if vflib.ugc is available)
+            try:
+                from vflib import core as _vf_core
+                from vflib import ugc as _vf_ugc
+
+                def _render_with_dummy(dummy_col_name: str, builder_fn, out_key: str, out_lbl: str, wire_cage: bool = False) -> None:
+                    res_d = builder_fn()
+                    if isinstance(res_d, dict):
+                        dcol = res_d.get("collection") or bpy.data.collections.get(dummy_col_name)
+                        dummy_obs = [o for o in (res_d.get("objects") or []) if getattr(o, "type", "") == "MESH"]
+                    elif isinstance(res_d, bpy.types.Object):
+                        dcol = bpy.data.collections.get(dummy_col_name)
+                        dummy_obs = [res_d] if res_d.type == "MESH" else []
+                    elif isinstance(res_d, bpy.types.Collection):
+                        dcol = res_d
+                        dummy_obs = [o for o in dcol.all_objects if o.type == "MESH"]
+                    else:
+                        dcol = bpy.data.collections.get(dummy_col_name)
+                        dummy_obs = [o for o in dcol.all_objects if o.type == "MESH"] if dcol is not None else []
+                    cage_wfs = []
+                    try:
+                        for dob in dummy_obs:
+                            dob.hide_render = False
+                            if wire_cage:
+                                wf = dob.modifiers.new("QA_UGC_CageWire", "WIREFRAME")
+                                wf.thickness = 0.004
+                                wf.use_replace = True
+                                cage_wfs.append((dob, wf))
+                        dlo, dhi = _world_bbox(targets + dummy_obs)
+                        d_center = (dlo + dhi) * 0.5
+                        d_rad = max((dhi - dlo).length * 0.5, 0.15)
+                        d_vec = Vector(_oriented_dir((0.82, -1.0, 0.38), forward_axis)).normalized()
+                        cam.data.type = "PERSP"
+                        cam.data.lens = 50.0
+                        fov_h = 2.0 * math.atan(cam.data.sensor_width / (2.0 * cam.data.lens))
+                        dist_d = d_rad / max(math.sin(fov_h * 0.5), 0.12) * 1.10
+                        cam.location = d_center + d_vec * dist_d
+                        cam.rotation_euler = (d_center - cam.location).to_track_quat("-Z", "Y").to_euler()
+                        cam.data.clip_start = 0.005
+                        cam.data.clip_end = 100.0
+                        out_d_png = os.path.join(out_dir, f"tile_{out_key}.png")
+                        _render_still(sc, out_d_png)
+                        ugc_tiles.append({
+                            "section": "avatar_fit",
+                            "key": out_key,
+                            "label": out_lbl,
+                            "path": out_d_png,
+                            "projection": "PERSP",
+                        })
+                    finally:
+                        for dob, wf in cage_wfs:
+                            if wf.name in dob.modifiers:
+                                dob.modifiers.remove(wf)
+                        if dcol is not None and dcol.name in bpy.data.collections:
+                            _vf_core.clear_collection(dcol)
+                            bpy.data.collections.remove(dcol)
+
+                # Locate canonical asset UGC attachment empty (skipping dummy/no-export empties!)
+                ugc_spec = _vf_ugc.get_ugc_spec(ugc_type or "hat")
+                att_ob = _vf_ugc._find_ugc_attachment(targets, spec=ugc_spec)
+                att_name = (
+                    str(att_ob.get("vf_ugc_attachment_name") or att_ob.get("sc_socket") or att_ob.name)
+                    if att_ob is not None
+                    else ugc_spec.get("default_attachment")
+                )
+                att_loc = tuple(float(v) for v in att_ob.matrix_world.translation) if att_ob is not None else (0.0, 0.0, 0.0)
+
+                _render_with_dummy(
+                    "VF_QA_UGC_Classic_ref",
+                    lambda: _vf_ugc.spawn_r15_reference_dummy(
+                        scale="classic",
+                        collection_name="VF_QA_UGC_Classic_ref",
+                        mount_attachment_name=att_name,
+                        mount_attachment_loc=att_loc,
+                    ),
+                    "ugc_r15_classic",
+                    "R15 CLASSIC DUMMY FIT",
+                )
+                _render_with_dummy(
+                    "VF_QA_UGC_Normal_ref",
+                    lambda: _vf_ugc.spawn_r15_reference_dummy(
+                        scale="normal",
+                        collection_name="VF_QA_UGC_Normal_ref",
+                        mount_attachment_name=att_name,
+                        mount_attachment_loc=att_loc,
+                    ),
+                    "ugc_rthro_normal",
+                    "RTHRO NORMAL DUMMY FIT",
+                )
+                _render_with_dummy(
+                    "VF_QA_UGC_Cage_ref",
+                    lambda: _vf_ugc.spawn_ugc_bounds_cage(
+                        ugc_type or "hat",
+                        scale="normal",
+                        collection_name="VF_QA_UGC_Cage_ref",
+                        attachment_loc=att_loc,
+                        attachment_name=att_name,
+                    ),
+                    "ugc_bounds_cage",
+                    f"LEGAL BOUNDS CAGE ({ugc_type.upper()})",
+                    wire_cage=True,
+                )
+            except Exception as exc:
+                print(f"[qa_pipeline] UGC dummy/cage render skipped: {exc}", flush=True)
+    finally:
+        sc.render.resolution_x = orig_rx
+        sc.render.resolution_y = orig_ry
+        fill_ob.hide_render = True
+        if fill_ob.name in bpy.data.objects:
+            bpy.data.objects.remove(fill_ob, do_unlink=True)
+        if fill_ld.name in bpy.data.lights:
+            bpy.data.lights.remove(fill_ld)
+
+    return ugc_tiles, surface_tiles
+
+
 def _discover_ref_cameras() -> list[bpy.types.Object]:
     cams = [
         o for o in bpy.data.objects
@@ -527,8 +808,14 @@ def _frame_perspective_spec(
     direction = tgt - loc
     if direction.length < 1e-6:
         direction = Vector((0.0, 1.0, 0.0))
+    from mathutils import Quaternion
+
     cam.location = loc
-    cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+    rot_q = direction.to_track_quat("-Z", "Y")
+    roll_deg = float(cam_cfg.get("roll_deg") or 0.0)
+    if abs(roll_deg) > 1e-5:
+        rot_q = rot_q @ Quaternion((0.0, 0.0, 1.0), math.radians(roll_deg))
+    cam.rotation_euler = rot_q.to_euler()
     dist_eff = max(direction.length, 0.5)
     cam.data.clip_start = max(0.01, dist_eff / 500.0)
     cam.data.clip_end = max(dist_eff * 25.0, 200.0)
@@ -1716,8 +2003,10 @@ def run_pipeline(args: argparse.Namespace) -> dict:
     os.makedirs(args.out_dir, exist_ok=True)
     spec = _load_asset_spec(args)
     is_high_poly = bool(getattr(args, "high_poly", False) or spec.get("high_poly_uncapped", False))
+    spec_kind = str(spec.get("kind") or "").strip().lower()
     if args.profile == "auto":
-        resolved_profile = str(spec.get("qa_profile") or ("game" if is_high_poly else "roblox"))
+        default_prof = "roblox-ugc" if spec_kind == "ugc" else ("game" if is_high_poly else "roblox")
+        resolved_profile = str(spec.get("qa_profile") or default_prof)
         if is_high_poly and resolved_profile == "roblox":
             resolved_profile = "game"
     else:
@@ -1729,6 +2018,8 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         resolved_max_tris = 0
     elif spec.get("qa_max_tris") is not None:
         resolved_max_tris = int(spec["qa_max_tris"])
+    elif resolved_profile == "roblox-ugc":
+        resolved_max_tris = 4000
     else:
         resolved_max_tris = 300000
 
@@ -1765,9 +2056,69 @@ def run_pipeline(args: argparse.Namespace) -> dict:
     qa["detail_tier"] = qa.get("detail_tier") or resolved_detail_tier
     qa.setdefault("detail_consistency", {})
 
-    res_x = 512 if args.fast else args.res_x
-    res_y = 384 if args.fast else args.res_y
-    use_workbench_material = args.fast or args.renderer == "workbench"
+    # ---- FAST HEADLESS QA MODE: all qa_check audits + sibling summary in <15s, ZERO Cycles rendering! ----
+    if args.fast:
+        siblings: list[dict] = []
+        try:
+            from vflib import integrity as _vf_int
+
+            if hasattr(_vf_int, "audit_sibling_class_parity"):
+                siblings = list(_vf_int.audit_sibling_class_parity(targets))
+        except Exception:
+            siblings = []
+        if not siblings:
+            for ob in targets:
+                om = (qa.get("objects") or {}).get(ob.name, {})
+                siblings.append({
+                    "name": ob.name,
+                    "tris": int(om.get("tris", 0)),
+                    "islands": int(om.get("islands", 0)),
+                    "nm_edges": int(om.get("non_manifold_edges", 0)),
+                    "ngons": int(om.get("ngons", 0)),
+                    "min_z": om.get("min_z"),
+                })
+        qa["siblings"] = siblings
+        qa["fast_mode"] = True
+        qa["renderer"] = "Headless Fast (No Render)"
+
+        print(f"[vforge-qa --fast] Sibling Class Parity ({len(siblings)} objects):", flush=True)
+        for s_row in siblings[:40]:
+            print(
+                f"  - {s_row.get('name', '?'):30s} tris={int(s_row.get('tris', 0)):6d} "
+                f"isl={int(s_row.get('islands', 0)):3d} nm={int(s_row.get('nm_edges', 0)):3d} "
+                f"ngons={int(s_row.get('ngons', 0)):3d} min_z={s_row.get('min_z')}",
+                flush=True,
+            )
+
+        qa_path = os.path.join(args.out_dir, "qa_report.json")
+        with open(qa_path, "w", encoding="utf-8") as fh:
+            json.dump(qa, fh, indent=2)
+        man_path = os.path.join(args.out_dir, "render_manifest.json")
+        with open(man_path, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "asset_name": asset_name,
+                    "fast": True,
+                    "ortho_grid": False,
+                    "size_m": metrics["size_m"],
+                    "tiles": {},
+                    "ref_pairs": [],
+                    "arch_audit_tiles": [],
+                    "ugc_audit_tiles": [],
+                    "surface_audit_tiles": [],
+                },
+                fh,
+                indent=2,
+            )
+        print(
+            f"@@QA_DONE@@ {json.dumps({'pass': qa['pass'], 'fast': True, 'tris': qa['total_tris'], 'errors': len(qa.get('errors', [])), 'warnings': len(qa.get('warnings', [])), 'qa_json': qa_path, 'manifest': man_path})}",
+            flush=True,
+        )
+        return qa
+
+    res_x = args.res_x
+    res_y = args.res_y
+    use_workbench_material = args.renderer == "workbench"
 
     sc = bpy.context.scene
     saved = {
@@ -1777,6 +2128,8 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         "pct": sc.render.resolution_percentage,
         "fp": sc.render.filepath,
         "fmt": sc.render.image_settings.file_format,
+        "cm": sc.render.image_settings.color_mode,
+        "transp": sc.render.film_transparent,
         "cam": sc.camera,
         "world": sc.world,
         "vt": sc.view_settings.view_transform,
@@ -1842,27 +2195,71 @@ def run_pipeline(args: argparse.Namespace) -> dict:
             tiles[key] = tile_meta
 
         # 1b) Matched Perspective Reference Cameras (`VF_RefCam_*` in scene OR perspective refs in asset_spec.json)
+        # Render transparent-alpha (`film_transparent=True`) model silhouettes & compute quantitative `reference_audit`!
+        import numpy as np  # local alias for studio background composite
+        from vflib import ref_audit as _vf_ref_audit
+
+        brief_data = _load_asset_brief(args)
+        brief_ratios, actual_ratios = _extract_brief_and_actual_ratios(brief_data, metrics["size_m"])
+        ref_audit_per_ref: list[dict] = []
+
+        def _render_ref_alpha_and_metrics(cam_obj: bpy.types.Object, ref_img_p: str, out_rgb_p: str, out_alpha_p: str, view_tag: str) -> dict:
+            prev_eng = sc.render.engine
+            prev_transp = sc.render.film_transparent
+            prev_cm = sc.render.image_settings.color_mode
+            prev_cam = sc.camera
+            try:
+                sc.camera = cam_obj
+                if use_workbench_material:
+                    _configure_cycles_gpu(sc, samples=12)
+                sc.render.film_transparent = True
+                sc.render.image_settings.color_mode = "RGBA"
+                _render_still(sc, out_alpha_p)
+                m_res = _vf_ref_audit.compute_pixel_verification_metrics(
+                    ref_img_p,
+                    out_alpha_p,
+                    brief_ratios=brief_ratios,
+                    actual_ratios=actual_ratios,
+                )
+                m_res["view"] = view_tag
+                m_res["ref_path"] = os.path.abspath(ref_img_p)
+                bg_c = (255, 255, 255) if m_res.get("segmentation_mode") == "studio_backdrop" else (210, 217, 227)
+                _composite_rgba_over_bg(out_alpha_p, out_rgb_p, bg_c)
+                return m_res
+            finally:
+                sc.camera = prev_cam
+                sc.render.film_transparent = prev_transp
+                sc.render.image_settings.color_mode = prev_cm
+                if use_workbench_material and prev_eng == "BLENDER_WORKBENCH":
+                    _set_workbench(sc, "MATERIAL", cavity=True)
+
         matched_ref_paths: set[str] = set()
         scene_ref_cams = _discover_ref_cameras()
         for r_idx, rcam in enumerate(scene_ref_cams[:8]):
-            sc.camera = rcam
             out_png = os.path.join(args.out_dir, f"tile_refcam_{r_idx:02d}.png")
-            _render_still(sc, out_png)
+            alpha_png = os.path.join(args.out_dir, f"tile_refcam_{r_idx:02d}_alpha.png")
             ref_img = str(rcam.get("vf_ref_image") or "")
             vw = str(rcam.get("vf_ref_view") or rcam.name)
             lens_mm = round(float(rcam.data.lens), 1)
             lbl = f"MATCHED CAM: {vw.upper()} (PERSP {lens_mm:g}mm)"
-            tiles[f"refcam_{r_idx:02d}"] = {"path": out_png, "label": lbl, "projection": "PERSP", "lens_mm": lens_mm}
             if ref_img and os.path.isfile(ref_img):
+                m_ref = _render_ref_alpha_and_metrics(rcam, ref_img, out_png, alpha_png, vw)
+                ref_audit_per_ref.append(m_ref)
                 matched_ref_paths.add(os.path.normcase(os.path.abspath(ref_img)))
                 ref_pairs.append({
                     "ref_path": os.path.abspath(ref_img),
                     "ref_label": f"REFERENCE ({os.path.basename(ref_img)}) [{vw.upper()}]",
                     "model_path": out_png,
+                    "model_alpha_path": alpha_png,
                     "model_label": f"MODEL — {lbl}",
                     "projection": "PERSP",
                     "lens_mm": lens_mm,
+                    "ref_metrics": m_ref,
                 })
+            else:
+                sc.camera = rcam
+                _render_still(sc, out_png)
+            tiles[f"refcam_{r_idx:02d}"] = {"path": out_png, "label": lbl, "projection": "PERSP", "lens_mm": lens_mm}
         sc.camera = cam
 
         # Fallback: pair any remaining spec references (perspective cameras or ortho blueprints)
@@ -1899,19 +2296,29 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 tk = ortho_key_map.get(vw, "side")
                 tile_info = tiles.get(tk) or tiles.get("side")
                 if tile_info:
+                    dir_lookup = {d_k: d_v for d_k, _l, _p, d_v in MATERIAL_VIEWS}
+                    o_dir = _oriented_dir(dir_lookup.get(tk, (1.0, 0.0, 0.0)), args.forward_axis, is_top=(tk == "top"))
+                    _frame_camera(cam, lo, hi, o_dir, "ORTHO", res_x, res_y)
+                    alpha_o_png = os.path.join(args.out_dir, f"tile_ortho_{tk}_alpha.png")
+                    m_ref = _render_ref_alpha_and_metrics(cam, rp, tile_info["path"], alpha_o_png, vw)
+                    ref_audit_per_ref.append(m_ref)
                     ref_pairs.append({
                         "ref_path": os.path.abspath(rp),
                         "ref_label": f"BLUEPRINT ({os.path.basename(rp)}) [{tk.upper()} ORTHO]",
                         "model_path": tile_info["path"],
+                        "model_alpha_path": alpha_o_png,
                         "model_label": f"MODEL — {tile_info['label']}",
                         "projection": "ORTHO",
                         "ortho_scale_m": tile_info.get("ortho_scale_m"),
+                        "ref_metrics": m_ref,
                     })
             else:
                 cam_cfg = dict(s_ref.get("camera") or {})
                 _frame_perspective_spec(cam, lo, hi, cam_cfg, res_x, res_y)
                 out_png = os.path.join(args.out_dir, f"tile_refcam_{persp_fallback_idx:02d}.png")
-                _render_still(sc, out_png)
+                alpha_png = os.path.join(args.out_dir, f"tile_refcam_{persp_fallback_idx:02d}_alpha.png")
+                m_ref = _render_ref_alpha_and_metrics(cam, rp, out_png, alpha_png, vw)
+                ref_audit_per_ref.append(m_ref)
                 lens_mm = round(float(cam.data.lens), 1)
                 lbl = f"MATCHED CAM: {vw.upper()} (PERSP {lens_mm:g}mm)"
                 tiles[f"refcam_{persp_fallback_idx:02d}"] = {"path": out_png, "label": lbl, "projection": "PERSP", "lens_mm": lens_mm}
@@ -1919,23 +2326,46 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     "ref_path": os.path.abspath(rp),
                     "ref_label": f"REFERENCE ({os.path.basename(rp)}) [{vw.upper()}]",
                     "model_path": out_png,
+                    "model_alpha_path": alpha_png,
                     "model_label": f"MODEL — {lbl}",
                     "projection": "PERSP",
                     "lens_mm": lens_mm,
+                    "ref_metrics": m_ref,
                 })
                 persp_fallback_idx += 1
 
+        if ref_audit_per_ref:
+            b_errs = [r["brief_ratio_err_pct"] for r in ref_audit_per_ref if r.get("brief_ratio_err_pct") is not None]
+            qa["reference_audit"] = {
+                "count": len(ref_audit_per_ref),
+                "min_iou": round(min(float(r["silhouette_iou"]) for r in ref_audit_per_ref), 4),
+                "max_aspect_err_pct": round(max(float(r["aspect_ratio_err_pct"]) for r in ref_audit_per_ref), 3),
+                "max_slice_10_err_pct": round(max(float(r["slice_10_width_err_pct"]) for r in ref_audit_per_ref), 3),
+                "max_plumb_err_pct": round(max(float(r["plumb_line_overhang_err_pct"]) for r in ref_audit_per_ref), 3),
+                "brief_ratio_err_pct": round(max(float(v) for v in b_errs), 3) if b_errs else None,
+                "per_ref": ref_audit_per_ref,
+            }
+
         # Underbody / Bottom in same material look
-        bottom_dir = _oriented_dir((0.75, -0.75, -0.75), args.forward_axis)
+        bottom_dir = _oriented_dir((0.35, -0.35, -0.92), args.forward_axis)
         _frame_camera(cam, lo, hi, bottom_dir, "PERSP", res_x, res_y)
         bottom_png = os.path.join(args.out_dir, "tile_diag_bottom.png")
         _render_still(sc, bottom_png)
         tiles["diag_bottom"] = {"path": bottom_png, "label": "UNDERBODY / BOTTOM", "projection": "PERSP"}
 
-        # 1c) Mandatory All-Sides, Back-Side & Architectural Macro Audit Tiles (`contact_sheet_arch_audit.png`)
+        # 1c) Mandatory All-Sides, Back-Side & Architectural Macro Audit Tiles (`contact_sheet_arch_audit.png`),
+        # OR Roblox UGC (`contact_sheet_ugc_audit.png`) + Non-Arch Top/Bottom/Rear Surface Audit (`contact_sheet_surface_audit.png`)
         arch_audit_tiles: list[dict] = []
         arch_audit_sheet_path = ""
-        if _is_architectural_scene(targets, lo, hi):
+        ugc_audit_tiles: list[dict] = []
+        ugc_audit_sheet_path = ""
+        surface_audit_tiles: list[dict] = []
+        surface_audit_sheet_path = ""
+
+        is_ugc_asset = (resolved_profile == "roblox-ugc") or (str(spec.get("kind") or "").lower() == "ugc")
+        ugc_type = str(spec.get("ugc_type") or spec.get("subcategory") or "hat").lower()
+
+        if _is_architectural_scene(targets, lo, hi) and not is_ugc_asset:
             arch_audit_tiles = _render_arch_audit_tiles(
                 sc=sc,
                 cam=cam,
@@ -1945,11 +2375,33 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 hi=hi,
                 out_dir=args.out_dir,
                 forward_axis=args.forward_axis,
-                fast=bool(args.fast),
+                fast=False,
             )
             if arch_audit_tiles:
                 arch_audit_sheet_path = os.path.abspath(os.path.join(args.out_dir, "contact_sheet_arch_audit.png"))
                 qa["arch_audit_sheet"] = arch_audit_sheet_path
+        else:
+            ugc_audit_tiles, surface_audit_tiles = _render_ugc_and_surface_tiles(
+                sc=sc,
+                cam=cam,
+                studio_col=studio_col,
+                targets=targets,
+                lo=lo,
+                hi=hi,
+                out_dir=args.out_dir,
+                forward_axis=args.forward_axis,
+                tiles=tiles,
+                is_ugc=is_ugc_asset,
+                ugc_type=ugc_type,
+                res_x=res_x,
+                res_y=res_y,
+            )
+            if ugc_audit_tiles:
+                ugc_audit_sheet_path = os.path.abspath(os.path.join(args.out_dir, "contact_sheet_ugc_audit.png"))
+                qa["ugc_audit_sheet"] = ugc_audit_sheet_path
+            if surface_audit_tiles:
+                surface_audit_sheet_path = os.path.abspath(os.path.join(args.out_dir, "contact_sheet_surface_audit.png"))
+                qa["surface_audit_sheet"] = surface_audit_sheet_path
 
         # 2) Diagnostic 1: Wireframe (Hero 3/4)
         hero_dir = _oriented_dir((0.85, -1.0, 0.45), args.forward_axis)
@@ -1973,6 +2425,14 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         wire_png = os.path.join(args.out_dir, "tile_diag_wire.png")
         _render_still(sc, wire_png)
         tiles["diag_wire"] = {"path": wire_png, "label": "WIREFRAME (HERO 3/4)", "projection": "PERSP"}
+        if is_ugc_asset:
+            ugc_audit_tiles.append({
+                "section": "isolated",
+                "key": "ugc_wireframe",
+                "label": "WIREFRAME (HERO 3/4)",
+                "path": wire_png,
+                "projection": "PERSP",
+            })
 
         for w in temp_obs:
             bpy.data.objects.remove(w, do_unlink=True)
@@ -2005,12 +2465,17 @@ def run_pipeline(args: argparse.Namespace) -> dict:
             json.dump(
                 {
                     "asset_name": asset_name,
+                    "fast": False,
                     "ortho_grid": bool(getattr(args, "ortho_grid", False) or spec.get("ortho_blueprint_grid", False)),
                     "size_m": metrics["size_m"],
                     "tiles": tiles,
                     "ref_pairs": ref_pairs,
                     "arch_audit_tiles": arch_audit_tiles,
                     "arch_audit_sheet": arch_audit_sheet_path,
+                    "ugc_audit_tiles": ugc_audit_tiles,
+                    "ugc_audit_sheet": ugc_audit_sheet_path,
+                    "surface_audit_tiles": surface_audit_tiles,
+                    "surface_audit_sheet": surface_audit_sheet_path,
                 },
                 fh,
                 indent=2,
@@ -2021,17 +2486,30 @@ def run_pipeline(args: argparse.Namespace) -> dict:
 
     finally:
         for w in temp_obs:
-            if w and w.name in bpy.data.objects:
-                bpy.data.objects.remove(w, do_unlink=True)
+            try:
+                if w and w.name in bpy.data.objects:
+                    bpy.data.objects.remove(w, do_unlink=True)
+            except ReferenceError:
+                pass
         bpy.context.view_layer.material_override = saved["mat_override"]
-        if backface_mat is not None and backface_mat.name in bpy.data.materials:
-            bpy.data.materials.remove(backface_mat)
+        if backface_mat is not None:
+            try:
+                if backface_mat.name in bpy.data.materials:
+                    bpy.data.materials.remove(backface_mat)
+            except ReferenceError:
+                pass
         for o, h in saved["hide_render"].items():
-            if o and o.name in bpy.data.objects:
-                o.hide_render = h
+            try:
+                if o and o.name in bpy.data.objects:
+                    o.hide_render = h
+            except ReferenceError:
+                pass
         for o, c in saved["obj_colors"].items():
-            if o and o.name in bpy.data.objects:
-                o.color = c
+            try:
+                if o and o.name in bpy.data.objects:
+                    o.color = c
+            except ReferenceError:
+                pass
         sc.camera = saved["cam"]
         sc.world = saved["world"]
         sc.render.engine = saved["engine"]
@@ -2040,6 +2518,8 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         sc.render.resolution_percentage = saved["pct"]
         sc.render.filepath = saved["fp"]
         sc.render.image_settings.file_format = saved["fmt"]
+        sc.render.image_settings.color_mode = saved["cm"]
+        sc.render.film_transparent = saved["transp"]
         try:
             sc.view_settings.view_transform = saved["vt"]
         except TypeError:
@@ -2069,12 +2549,12 @@ def main() -> int:
     parser.add_argument("--out-dir", required=True, help="Output directory")
     parser.add_argument("--collection", default="", help="Target collection name")
     parser.add_argument("--objects", nargs="*", default=None, help="Target object names")
-    parser.add_argument("--profile", default="roblox", choices=["auto", "roblox", "game", "render", "print"])
+    parser.add_argument("--profile", default="roblox", choices=["auto", "roblox", "roblox-ugc", "game", "render", "print"])
     parser.add_argument("--detail-tier", default="auto", choices=["auto", "low", "standard", "high", "ultra", "off"], help="Detail tier consistency check (auto = read asset_spec.json, fallback standard)")
     parser.add_argument("--max-tris", type=int, default=-1, help="BVH check tri threshold (-1 = auto from spec/300000, 0 = unlimited)")
     parser.add_argument("--high-poly", action="store_true", help="Opt-in High-Poly Uncapped Mode (no 300k BVH cap / no 20k part cap)")
     parser.add_argument("--renderer", default="auto", choices=["auto", "cycles", "workbench"])
-    parser.add_argument("--fast", action="store_true", help="Fast Workbench material render at 512x384")
+    parser.add_argument("--fast", action="store_true", help="Fast headless QA (all qa_check audits + sibling summary in <15s, zero Cycles rendering)")
     parser.add_argument("--res-x", type=int, default=640)
     parser.add_argument("--res-y", type=int, default=480)
     parser.add_argument("--asset-name", default="")

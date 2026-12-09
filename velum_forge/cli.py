@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import CAD_ENGINE_DIR, EXAMPLES_DIR, REPO_ROOT, __version__
+from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, EXAMPLES_DIR, REPO_ROOT, __version__
 from .bake_guard import (
     build_safe_blender_bake_cmd,
     build_safe_cycles_env,
@@ -18,10 +18,14 @@ from .bake_guard import (
     gpu_bake_lock,
     windows_creationflags,
 )
+from .brief import analyze_references_dir, build_asset_brief
 from .doctor import find_blender_exe, find_venv_python, install_ai_integrations, run_doctor, set_custom_blender_exe
+from .genres.registry import canonical_kind, resolve_methodology
 from .generator import build_agent_handoff_prompt, build_ai_cli_invocation, generate_parametric_scripts, slugify
 from .references import (
     VALID_DETAIL_TIERS,
+    VALID_KINDS,
+    analyze_reference_image,
     normalize_detail_overrides,
     normalize_detail_tier,
     stage_local_reference_files,
@@ -80,6 +84,8 @@ def _run_qa_cli(
         resolved_max_tris = int(max_tris)
     elif is_high_poly:
         resolved_max_tris = 0
+    elif resolved_profile == "roblox-ugc":
+        resolved_max_tris = int(spec.get("qa_max_tris") or 4000)
     elif spec.get("qa_max_tris") is not None:
         resolved_max_tris = int(spec["qa_max_tris"])
     else:
@@ -168,33 +174,34 @@ def _run_qa_cli(
     if rc != 0:
         return rc
 
-    py = find_venv_python()
-    c_cmd = [
-        py,
-        str(CAD_ENGINE_DIR / "compose_sheet.py"),
-        "--manifest",
-        str(out_d / "render_manifest.json"),
-        "--qa-json",
-        str(out_d / "qa_report.json"),
-        "--out-material",
-        str(out_d / "contact_sheet_material.png"),
-        "--out-diagnostic",
-        str(out_d / "contact_sheet_diagnostic.png"),
-        "--out-ref",
-        str(out_d / "ref_comparison.png"),
-    ]
-    if ortho_grid:
-        c_cmd.append("--ortho-grid")
-    if ref_path:
-        c_cmd.extend(["--ref", str(Path(ref_path).resolve())])
-    if (asset_dir / "references").is_dir():
-        c_cmd.extend(["--ref-dir", str(asset_dir / "references")])
-    if (asset_dir / "reviews" / "review_history.json").is_file():
-        c_cmd.extend(["--review-history", str(asset_dir / "reviews" / "review_history.json")])
+    if (not fast) and (out_d / "render_manifest.json").is_file():
+        py = find_venv_python()
+        c_cmd = [
+            py,
+            str(CAD_ENGINE_DIR / "compose_sheet.py"),
+            "--manifest",
+            str(out_d / "render_manifest.json"),
+            "--qa-json",
+            str(out_d / "qa_report.json"),
+            "--out-material",
+            str(out_d / "contact_sheet_material.png"),
+            "--out-diagnostic",
+            str(out_d / "contact_sheet_diagnostic.png"),
+            "--out-ref",
+            str(out_d / "ref_comparison.png"),
+        ]
+        if ortho_grid:
+            c_cmd.append("--ortho-grid")
+        if ref_path:
+            c_cmd.extend(["--ref", str(Path(ref_path).resolve())])
+        if (asset_dir / "references").is_dir():
+            c_cmd.extend(["--ref-dir", str(asset_dir / "references")])
+        if (asset_dir / "reviews" / "review_history.json").is_file():
+            c_cmd.extend(["--review-history", str(asset_dir / "reviews" / "review_history.json")])
 
-    rc_c = subprocess.call(c_cmd, cwd=str(REPO_ROOT))
-    if rc_c != 0:
-        return rc_c
+        rc_c = subprocess.call(c_cmd, cwd=str(REPO_ROOT))
+        if rc_c != 0:
+            return rc_c
 
     renders_dir = asset_dir / "renders"
     renders_dir.mkdir(parents=True, exist_ok=True)
@@ -293,12 +300,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # 1. GENERATE
     p_gen = sub.add_parser("generate", help="Generate a 3D asset from a prompt + optional reference images!")
-    p_gen.add_argument("name", help="Asset name or slug (e.g. 'red_snapper', 'ocean_dr_800', or 'patrol_rib_28')")
+    p_gen.add_argument("name", help="Asset name or slug (e.g. 'red_snapper', 'ocean_dr_800', or 'army_asu_cap')")
     p_gen.add_argument("--prompt", default="", help="Detailed natural-language description of proportions, parts & materials")
-    p_gen.add_argument("--kind", default="fish", choices=["fish", "boat", "building", "arch", "prop", "cad"], help="3D archetype")
-    p_gen.add_argument("--length", type=float, default=1.20, help="Target real-world length/frontage in meters (default: 1.20)")
-    p_gen.add_argument("--profile", default="auto", choices=["auto", "roblox", "game", "render", "print"], help="QA profile ('auto' uses 'game' for building/arch, 'roblox' otherwise)")
-    p_gen.add_argument("--bake-res", type=int, default=2048, help="Per-set PBR bake resolution (default: 2048)")
+    p_gen.add_argument("--kind", default="prop", choices=list(VALID_KINDS), help="3D archetype")
+    p_gen.add_argument("--subcategory", default=None, help="Genre subcategory (e.g. commercial_retail, hospitality_cafe, industrial_bay, hat, hair, back)")
+    p_gen.add_argument("--ugc-type", default=None, help="Explicit Roblox UGC accessory slot (hat, hair, face, neck, shoulder, front, back, waist)")
+    p_gen.add_argument("--length", type=float, default=None, help="Target real-world length/frontage in meters (auto-defaults per kind, 0.35 m for ugc)")
+    p_gen.add_argument("--profile", default="auto", choices=["auto", "roblox", "roblox-ugc", "game", "render", "print"], help="QA profile ('auto' uses 'game' for building/arch, 'roblox-ugc' for ugc, 'roblox' otherwise)")
+    p_gen.add_argument("--bake-res", type=int, default=None, help="Per-set PBR bake resolution (default: 1024 for ugc, 2048 otherwise)")
     p_gen.add_argument("--ref", action="append", default=[], help="Reference image path(s) — repeat --ref for multiple angles")
     p_gen.add_argument("--ref-url", action="append", default=[], help="Reference URL(s) (Google Maps, Street View, official website) — repeatable; enables web research")
     p_gen.add_argument("--web-research", action="store_true", help="Opt-in Web & Street-View Research (authorize online reference & dimension verification)")
@@ -320,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--engine", default="parametric", choices=["parametric", "claude", "codex", "gemini", "handoff"], help="Generation engine")
     p_gen.add_argument("--dir", default=str(EXAMPLES_DIR), help="Parent output directory")
 
-    # 2. ADD-REF & BRIEF
+    # 2. ADD-REF, ANALYZE-REF & BRIEF
     p_ref = sub.add_parser("add-ref", help="Attach reference image(s) to an asset folder and analyze palette/cameras")
     p_ref.add_argument("asset_dir", help="Target asset directory")
     p_ref.add_argument("images", nargs="+", help="One or more PNG/JPG/WebP reference images")
@@ -328,8 +337,17 @@ def main(argv: list[str] | None = None) -> int:
     p_ref.add_argument("--projection", default="auto", choices=["auto", "perspective", "ortho_blueprint"])
     p_ref.add_argument("--lens", type=float, default=None, help="Optional focal length in mm for perspective photos (e.g. 28, 35, 50)")
 
-    p_brf = sub.add_parser("brief", help="Print the complete AI Agent Handoff Prompt (or Next-Iteration Critique Prompt)")
+    p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px/% measurement grids & 3x crops on references/")
+    p_anref.add_argument("asset_dir", help="Target asset directory")
+
+    p_brf = sub.add_parser("brief", help="Print AI Agent Handoff Prompt or build Stage 0 asset_brief.json + PROPORTION_SHEET.md")
     p_brf.add_argument("asset_dir", help="Target asset directory")
+    p_brf.add_argument("--kind", default=None, choices=list(VALID_KINDS), help="Override/set asset archetype when building brief")
+    p_brf.add_argument("--subcategory", default=None, help="Override/set genre subcategory")
+    p_brf.add_argument("--ugc-type", default=None, help="Explicit UGC accessory type (hat, hair, face, neck, shoulder, front, back, waist)")
+    p_brf.add_argument("--prompt", default="", help="Optional prompt text for brief generation")
+    p_brf.add_argument("--write-brief", action="store_true", help="Write/refresh asset_brief.json & PROPORTION_SHEET.md")
+    p_brf.add_argument("--json", action="store_true", help="Output asset_brief.json payload instead of handoff prompt text")
     p_brf.add_argument("--next-iteration", action="store_true", help="Print the targeted Next-Iteration Defect Fix prompt instead")
     p_brf.add_argument("--rate-to-10", action=argparse.BooleanOptionalAction, default=None, help="Include or suppress strict 10/10 rating loop in printed brief")
     p_brf.add_argument("--high-poly", action=argparse.BooleanOptionalAction, default=None, help="Include or suppress High-Poly Uncapped Mode (no 300k cap) in printed brief")
@@ -339,6 +357,31 @@ def main(argv: list[str] | None = None) -> int:
     p_brf.add_argument("--lods", action=argparse.BooleanOptionalAction, default=None, help="Override LOD1-LOD3 generation opt-in status in printed brief")
     p_brf.add_argument("--variants", action=argparse.BooleanOptionalAction, default=None, help="Override Multi-Palette Variants opt-in status in printed brief")
     p_brf.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Override Detail Tier in printed brief")
+
+    p_vref = sub.add_parser("verify-ref", help="Stage 2.5 automated camera-pose solver & 4-panel Ghost/Diff reference check")
+    p_vref.add_argument("target", help="Path to build_*.py script or .blend file")
+    p_vref.add_argument("--ref", default="", help="Reference image path (auto-reads asset_spec.json when omitted)")
+    p_vref.add_argument("--out-dir", default="", help="Output directory for diff sheet & metrics JSON")
+    p_vref.add_argument("--solve-pose", action="store_true", help="Run 2-stage coarse->fine camera pose search")
+    p_vref.add_argument("--update-spec", action="store_true", help="Persist solved camera pose back into asset_spec.json")
+    p_vref.add_argument("--ref-index", type=int, default=0, help="Reference index inside asset_spec.json")
+    p_vref.add_argument("--samples", type=int, default=16, help="Cycles samples for verification render")
+    p_vref.add_argument("--res", type=int, default=420, help="Long-edge resolution for pose search / render")
+    p_vref.add_argument("--json", action="store_true", help="Print JSON summary")
+    p_vref.add_argument("--threads", type=int, default=None)
+    p_vref.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"])
+    p_vref.add_argument("--user-addons", action="store_true")
+
+    p_vexp = sub.add_parser("verify-export", help="Stage 6B post-export round-trip check on .blend/.fbx/.glb (ZERO_UV, NEG_VOL, glass, rigs)")
+    p_vexp.add_argument("target", help="Path to asset directory or .blend file")
+    p_vexp.add_argument("--fbx", default="", help="Optional explicit .fbx path")
+    p_vexp.add_argument("--glb", default="", help="Optional explicit .glb path")
+    p_vexp.add_argument("--ugc-type", default="", help="Optional UGC accessory type for bounds validation")
+    p_vexp.add_argument("--out-json", default="", help="Optional path to write verification JSON")
+    p_vexp.add_argument("--json", action="store_true", help="Emit JSON report")
+    p_vexp.add_argument("--threads", type=int, default=None)
+    p_vexp.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"])
+    p_vexp.add_argument("--user-addons", action="store_true")
 
     # 3. REVIEW (Optional Core Feature: Iterative Critic & Honest Rating Reviews)
     p_rev = sub.add_parser("review", help="Optional Iterative Critic & Honest Rating Review tools (config, snapshot, log, status, prompt)")
@@ -406,9 +449,12 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("setup-gui", help="Launch the Setup & Workflow Installer GUI")
 
-    p_new = sub.add_parser("new", help="Scaffold a blank 3D asset generator (`boat`, `fish`, `building`, `arch`, `prop`, `cad`)")
-    p_new.add_argument("kind", choices=["boat", "fish", "building", "arch", "prop", "cad"])
+    p_new = sub.add_parser("new", help="Scaffold a blank 3D asset generator (`building`, `arch`, `ugc`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`)")
+    p_new.add_argument("kind", choices=list(VALID_KINDS))
     p_new.add_argument("name", help="Asset name or slug")
+    p_new.add_argument("--subcategory", default=None, help="Optional genre subcategory (e.g. commercial_retail, hospitality_cafe, industrial_bay, hat, back)")
+    p_new.add_argument("--ugc-type", default=None, help="Optional UGC accessory slot (hat, hair, face, neck, shoulder, front, back, waist)")
+    p_new.add_argument("--prompt", default="", help="Optional prompt used to resolve subcategory methodology")
     p_new.add_argument("--dir", default=str(EXAMPLES_DIR))
     p_new.add_argument("--botanics", action="store_true", help="Opt-in: include 3D botanicals (default: OFF)")
     p_new.add_argument("--roads", action="store_true", help="Opt-in: include sidewalk apron/road datum (default: OFF — walls flush at Z=0)")
@@ -419,7 +465,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_qa = sub.add_parser("qa", help="Run the 10-view visual & geometric QA gate (+ matched perspective & multi-ref comparison)")
     p_qa.add_argument("asset", help="Path to .py, .blend, .glb, .fbx, or .step asset")
-    p_qa.add_argument("--profile", default="auto", choices=["auto", "roblox", "game", "render", "print"])
+    p_qa.add_argument("--profile", default="auto", choices=["auto", "roblox", "roblox-ugc", "game", "render", "print"])
     p_qa.add_argument("--max-tris", type=int, default=None, help="BVH check tri threshold (default: 300000 or 0 when --high-poly; auto-reads asset_spec.json)")
     p_qa.add_argument("--high-poly", action="store_true", help="Opt-in High-Poly Uncapped Mode (no 300k BVH cap / no 20k part cap)")
     p_qa.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Detail-consistency QA tier (default: auto-read from asset_spec.json or 'standard')")
@@ -473,8 +519,15 @@ def main(argv: list[str] | None = None) -> int:
         asset_dir = Path(args.dir).resolve() / slug
         staged = stage_local_reference_files(asset_dir, args.ref, view=args.ref_view) if args.ref else []
         hp_on = bool(args.high_poly)
+        c_kind = canonical_kind(args.kind)
+        meth = resolve_methodology(args.kind, subcategory=args.subcategory or args.ugc_type, prompt=args.prompt or title)
         if args.profile == "auto":
-            resolved_profile = "game" if (hp_on or args.kind in ("building", "arch")) else "roblox"
+            if c_kind == "ugc":
+                resolved_profile = "roblox-ugc"
+            elif hp_on or args.kind in ("building", "arch") or c_kind == "building":
+                resolved_profile = "game"
+            else:
+                resolved_profile = meth.qa_profile or "roblox"
         else:
             resolved_profile = args.profile
         iter_enabled = bool(args.iterate or args.rate_to_10)
@@ -493,6 +546,8 @@ def main(argv: list[str] | None = None) -> int:
             slug=slug,
             title=title,
             kind=args.kind,
+            subcategory=meth.subcategory,
+            ugc_type=args.ugc_type,
             prompt=args.prompt or title,
             length_m=args.length,
             references=staged,
@@ -524,13 +579,14 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             return subprocess.call(ai_cmd, cwd=str(asset_dir))
 
+        gen_max_tris = 0 if hp_on else (4000 if resolved_profile == "roblox-ugc" else 300000)
         rc = _run_qa_cli(
             created["build_script"],
             profile=resolved_profile,
             forward_axis="+Y",
             ortho_grid=bool(args.ortho_grid),
             snapshot_iteration=iter_enabled,
-            max_tris=(0 if hp_on else 300000),
+            max_tris=gen_max_tris,
             high_poly=hp_on,
             detail_tier=resolved_tier,
         )
@@ -556,13 +612,41 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, indent=2))
         return 0
 
+    if args.cmd == "analyze-ref":
+        ad = Path(args.asset_dir).resolve()
+        summary = analyze_references_dir(ad)
+        ref_dir = ad / "references"
+        if (ad / "asset_spec.json").is_file() and ref_dir.is_dir():
+            updated = [
+                analyze_reference_image(Path(item["source"]))
+                for item in summary.get("references") or []
+                if item.get("source") and Path(item["source"]).is_file()
+            ]
+            if updated:
+                sync_references_into_spec(ad, updated)
+        print(json.dumps(summary, indent=2))
+        return 0
+
     if args.cmd == "brief":
         ad = Path(args.asset_dir).resolve()
+        if args.write_brief or args.kind or args.subcategory or args.ugc_type or args.json or not (ad / "asset_brief.json").is_file():
+            brief_data = build_asset_brief(
+                ad,
+                kind=args.kind,
+                subcategory=args.subcategory,
+                prompt=args.prompt,
+                ugc_type=args.ugc_type,
+                run_ref_analysis=(ad / "references").is_dir(),
+            )
+            if args.json:
+                print(json.dumps(brief_data, indent=2))
+                return 0
         print(
             build_next_iteration_prompt(ad)
             if args.next_iteration
             else build_agent_handoff_prompt(
                 ad,
+                subcategory=args.subcategory,
                 rate_to_ten=args.rate_to_10,
                 high_poly=args.high_poly,
                 web_research=args.web_research,
@@ -574,6 +658,96 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+
+    if args.cmd == "verify-ref":
+        tgt = Path(args.target).resolve()
+        asset_dir = tgt if tgt.is_dir() else tgt.parent
+        spec_path = asset_dir / "asset_spec.json"
+        ref_file = args.ref
+        if not ref_file and spec_path.is_file():
+            try:
+                sp = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+                sp_refs = sp.get("references") or []
+                idx_r = max(0, min(len(sp_refs) - 1, int(args.ref_index))) if sp_refs else 0
+                if sp_refs and sp_refs[idx_r].get("path"):
+                    ref_file = str(sp_refs[idx_r]["path"])
+            except Exception:
+                ref_file = ""
+        if not ref_file and (asset_dir / "references").is_dir():
+            cands = [
+                p for p in sorted((asset_dir / "references").iterdir())
+                if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                and not p.stem.startswith(("grid_", "annotated_", "crop_"))
+            ]
+            if cands:
+                ref_file = str(cands[0])
+        if not ref_file:
+            print("ERROR: No reference image found. Pass --ref <img_path> or stage references first.", file=sys.stderr)
+            return 2
+
+        ref_script = str(BLENDER_ENGINE_DIR / "vflib" / "ref_audit.py")
+        extra_args: list[str] = []
+        blend_file: str | None = None
+        if tgt.suffix.lower() == ".blend":
+            blend_file = str(tgt)
+            extra_args.extend(["--blend", str(tgt)])
+        else:
+            extra_args.extend(["--script", str(tgt)])
+        extra_args.extend(["--ref", str(Path(ref_file).resolve())])
+        if args.out_dir:
+            extra_args.extend(["--out-dir", str(Path(args.out_dir).resolve())])
+        if spec_path.is_file():
+            extra_args.extend(["--spec", str(spec_path)])
+        extra_args.extend(["--ref-index", str(args.ref_index), "--samples", str(args.samples), "--res", str(args.res)])
+        if args.solve_pose:
+            extra_args.append("--solve-pose")
+        if args.update_spec:
+            extra_args.append("--update-spec")
+        if args.json:
+            extra_args.append("--json")
+        return _run_safe_blender_script(
+            ref_script,
+            blend_file=blend_file,
+            threads=args.threads,
+            device=args.device,
+            cooldown=0.4,
+            user_addons=args.user_addons,
+            extra_script_args=extra_args,
+        )
+
+    if args.cmd == "verify-export":
+        tgt = Path(args.target).resolve()
+        integ_script = str(BLENDER_ENGINE_DIR / "vflib" / "integrity.py")
+        extra_args = ["--verify-export", str(tgt)]
+        if args.fbx:
+            extra_args.extend(["--fbx", str(Path(args.fbx).resolve())])
+        if args.glb:
+            extra_args.extend(["--glb", str(Path(args.glb).resolve())])
+        ugc_t = args.ugc_type
+        if not ugc_t:
+            spec_cand = (tgt / "asset_spec.json") if tgt.is_dir() else (tgt.parent / "asset_spec.json")
+            if spec_cand.is_file():
+                try:
+                    sp = json.loads(spec_cand.read_text(encoding="utf-8-sig"))
+                    ugc_t = str(sp.get("ugc_type") or "")
+                except Exception:
+                    ugc_t = ""
+        if ugc_t:
+            extra_args.extend(["--ugc-type", ugc_t])
+        if args.out_json:
+            extra_args.extend(["--out-json", str(Path(args.out_json).resolve())])
+        if args.json:
+            extra_args.append("--json")
+        return _run_safe_blender_script(
+            integ_script,
+            blend_file=str(tgt) if tgt.suffix.lower() == ".blend" else None,
+            threads=args.threads,
+            device=args.device,
+            cooldown=0.0,
+            no_lock=True,
+            user_addons=args.user_addons,
+            extra_script_args=extra_args,
+        )
 
     if args.cmd == "review":
         if not args.review_cmd:
@@ -694,6 +868,9 @@ def main(argv: list[str] | None = None) -> int:
             args.kind,
             args.name,
             args.dir,
+            subcategory=args.subcategory,
+            prompt=args.prompt,
+            ugc_type=args.ugc_type,
             include_botanics=bool(args.botanics),
             include_roads=bool(args.roads),
             generate_lods=bool(args.lods),

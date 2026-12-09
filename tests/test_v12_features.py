@@ -507,7 +507,7 @@ class TestVelumForgeMergedFeatures(unittest.TestCase):
                 self.assertIn("exclude_neon=True", ktxt)
                 self.assertIn("prepare_dedicated_set_uvs", ktxt)
 
-    def test_doctor_expects_five_skills(self) -> None:
+    def test_doctor_expects_six_skills(self) -> None:
         skills_root = REPO_ROOT / "plugins" / "velum-forge" / "skills"
         found = sorted(p.name for p in skills_root.iterdir() if p.is_dir() and (p / "SKILL.md").is_file())
         self.assertEqual(
@@ -518,8 +518,13 @@ class TestVelumForgeMergedFeatures(unittest.TestCase):
                 "velum-cad-brep",
                 "velum-organic-species",
                 "velum-pbr-bake-lods",
+                "velum-ugc-accessories",
             ],
         )
+        rep = doctor.run_doctor()
+        agy_chk = next((c for c in rep.get("checks") or [] if c.get("id") == "antigravity"), None)
+        self.assertIsNotNone(agy_chk)
+        self.assertIn("6/6 skills", str(agy_chk.get("detail") or ""))
 
     def test_opt_in_web_research_reference_urls_and_arch_craft_guardrails(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -2121,6 +2126,83 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
             self.assertIn("audit_per_island_normals_and_uvs", txt, msg=f"{rel} missing island-normal-uv-audit")
             self.assertIn("audit_plumbing_and_fixtures", txt, msg=f"{rel} missing plumbing-fixture-audit")
             self.assertIn("prop_macro_count", txt, msg=f"{rel} missing Section 5 prop_macro_count")
+
+    def test_separate_window_glass_and_roblox_bay_door_animation_contracts(self) -> None:
+        import ast
+
+        # 1. vflib/arch.py: separate_glass=True default on add_window_assembly, add_curtain_wall, add_skylight
+        #    + public split_glass_from_object helper exported in __all__
+        arch_path = REPO_ROOT / "engine" / "blender" / "vflib" / "arch.py"
+        arch_src = arch_path.read_text(encoding="utf-8")
+        arch_tree = ast.parse(arch_src, filename=str(arch_path))
+        top_funcs = {n.name: n for n in arch_tree.body if isinstance(n, ast.FunctionDef)}
+        self.assertIn("split_glass_from_object", top_funcs)
+        for fn_name in ("add_window_assembly", "add_curtain_wall", "add_skylight"):
+            fn = top_funcs[fn_name]
+            kw_map = {
+                a.arg: d
+                for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults)
+                if d is not None
+            }
+            self.assertIn("separate_glass", kw_map, msg=f"arch.{fn_name} missing separate_glass kwarg")
+            self.assertIsInstance(kw_map["separate_glass"], ast.Constant)
+            self.assertIs(kw_map["separate_glass"].value, True, msg=f"arch.{fn_name} separate_glass must default True")
+        self.assertIn('"split_glass_from_object"', arch_src)
+        self.assertIn('glass_ob["sc_role"] = "glass"', arch_src)
+        self.assertIn('glass_ob["vf_window_role"] = str(window_role)', arch_src)
+
+        # 2. vflib/doors.py: build_hinged_door_assembly separates glazed leaf glass & returns glass_leaves
+        doors_path = REPO_ROOT / "engine" / "blender" / "vflib" / "doors.py"
+        doors_src = doors_path.read_text(encoding="utf-8")
+        doors_tree = ast.parse(doors_src, filename=str(doors_path))
+        door_funcs = {n.name: n for n in doors_tree.body if isinstance(n, ast.FunctionDef)}
+        hinged_fn = door_funcs["build_hinged_door_assembly"]
+        h_kw = {a.arg: d for a, d in zip(hinged_fn.args.kwonlyargs, hinged_fn.args.kw_defaults) if d is not None}
+        self.assertIn("separate_glass", h_kw)
+        self.assertIs(h_kw["separate_glass"].value, True)
+        self.assertIn('"glass_leaves": glass_leaf_obs', doors_src)
+        self.assertIn('lg_ob["vf_parent_door_leaf"] = leaf_name', doors_src)
+
+        # 3. vflib/integrity.py: handles separate window glass, leaf_glass, and fixture_glass cleanly
+        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        for needle in ("leaf_glass", "vf_door_leaf_glass", "fixture_glass", "vf_parent_window"):
+            self.assertIn(needle, integ_src, msg=f"integrity.py missing separate-glass handling for {needle!r}")
+
+        # 4. vflib/export.py: unit-scale baked armature + unmuted NLA FBX export + glass auto-split + weld_to
+        exp_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "export.py").read_text(encoding="utf-8")
+        for needle in (
+            "split_glass=True",
+            "_split_export_glass_mesh",
+            "L_vert_studs",
+            "track_right_roblox",
+            "dup_tr.mute = False",
+            "sc_cur.unit_settings.scale_length = 1.0",
+            "core._scale_armature_object(arm_dup, eff_spm",
+            "core._scale_action_fcurves([act_copy], eff_spm)",
+            "weld_to=spec.get(\"weld_to\")",
+            "_restore_renamed_sources()",
+        ):
+            self.assertIn(needle, exp_src, msg=f"export.py missing {needle!r}")
+
+        # 5. studio_setup.luau: weld_to + complete Roblox Studio BayDoorController, KeyframeSequences & ProximityPrompt
+        luau_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "templates" / "studio_setup.luau").read_text(
+            encoding="utf-8"
+        )
+        for needle in (
+            "info.weld_to",
+            "BAY_DOOR_CONTROLLER_SRC",
+            "BayDoorController",
+            "KeyframeSequence",
+            "AnimationController",
+            "ProximityPrompt",
+            "TrackFrameRelPrimary",
+            "b.Transform = restRel:Inverse() * deltaTrack * restRel",
+            "LVertStuds",
+            "TargetOpenFraction",
+        ):
+            self.assertIn(needle, luau_src, msg=f"studio_setup.luau missing {needle!r}")
+        # Ensure clean UTF-8 LF without 4-byte emojis
+        self.assertFalse(any(ord(ch) > 0xFFFF for ch in luau_src), msg="studio_setup.luau must not contain 4-byte emojis")
 
 
 if __name__ == "__main__":

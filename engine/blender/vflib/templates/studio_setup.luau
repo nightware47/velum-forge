@@ -241,12 +241,29 @@ for name, info in M.parts do
 	if info.rename then
 		p.Name = info.rename
 	end
-	if not hinged[name] and not info.skinned then
+	if not hinged[name] and not info.skinned and not info.weld_to then
 		local w = mark(Instance.new("WeldConstraint"))
 		w.Name = "Weld_" .. p.Name
 		w.Part0 = primary
 		w.Part1 = p
 		w.Parent = p
+	end
+end
+
+-- Secondary welds (e.g. separate transparent glass panes welded to their hinged door leaf)
+for name, info in M.parts do
+	if info.weld_to then
+		local p = parts[name]
+		local host = parts[info.weld_to] or primary
+		if p and host then
+			p.Massless = true
+			p.Anchored = host.Anchored
+			local w = mark(Instance.new("WeldConstraint"))
+			w.Name = "Weld_" .. p.Name
+			w.Part0 = host
+			w.Part1 = p
+			w.Parent = p
+		end
 	end
 end
 
@@ -361,7 +378,295 @@ for _, h in M.hinges do
 	hc.Parent = servos
 end
 
--- Sectional Overhead Bay Doors (track kinematics & physical collision metadata)
+-- Sectional Overhead Bay Doors (rigid-chord track kinematics, KeyframeSequences & live Roblox Studio controller)
+local BAY_DOOR_CONTROLLER_SRC = [===[
+--!nocheck
+-- Velum Forge Sectional Overhead Bay Door Runtime Controller
+-- Drives Bone_Panel_01..0N on both Frame & Glass skinned MeshParts via exact rigid-chord track kinematics.
+local RunService = game:GetService("RunService")
+
+local cfg = script.Parent
+local bayFolder = cfg and cfg.Parent
+local model = bayFolder and bayFolder.Parent
+if not (cfg and model and model:IsA("Model")) then
+	return
+end
+
+local panelCount = math.max(2, tonumber(cfg:GetAttribute("PanelCount")) or 5)
+local panelH = tonumber(cfg:GetAttribute("PanelHeightStuds")) or 2.5
+local rElbow = math.max(0.25, tonumber(cfg:GetAttribute("RElbowStuds")) or 1.6)
+local lVert = tonumber(cfg:GetAttribute("LVertStuds")) or (panelH * panelCount)
+local lArc = 0.5 * math.pi * rElbow
+local dMax = tonumber(cfg:GetAttribute("DMaxStuds")) or (lVert + lArc + 0.48)
+local animDuration = math.max(0.4, tonumber(cfg:GetAttribute("AnimDuration")) or 2.6)
+
+local frameName = tostring(cfg:GetAttribute("FrameMesh") or "")
+local glassName = tostring(cfg:GetAttribute("GlassMesh") or "")
+local armName = tostring(cfg:GetAttribute("ArmatureName") or "")
+
+local function evalTrackLocal(s)
+	if s < 0 then
+		s = 0
+	end
+	if s <= lVert then
+		return 0, s
+	elseif s <= lVert + lArc then
+		local theta = (s - lVert) / rElbow
+		return -rElbow * (1 - math.cos(theta)), lVert + rElbow * math.sin(theta)
+	else
+		local u = s - (lVert + lArc)
+		return -rElbow - u, lVert + rElbow
+	end
+end
+
+local function solvePanels(openFrac)
+	local frac = math.clamp(openFrac, 0, 1)
+	local sCur = frac * dMax
+	local states = table.create(panelCount)
+	for i = 1, panelCount do
+		local yb, zb = evalTrackLocal(sCur)
+		local lo = sCur + panelH
+		local hi = sCur + panelH * 1.6
+		while true do
+			local yt, zt = evalTrackLocal(hi)
+			if math.sqrt((yt - yb) ^ 2 + (zt - zb) ^ 2) >= panelH then
+				break
+			end
+			hi += panelH * 0.5
+		end
+		for _ = 1, 36 do
+			local mid = 0.5 * (lo + hi)
+			local ym, zm = evalTrackLocal(mid)
+			if math.sqrt((ym - yb) ^ 2 + (zm - zb) ^ 2) < panelH then
+				lo = mid
+			else
+				hi = mid
+			end
+		end
+		local sTop = 0.5 * (lo + hi)
+		local yt, zt = evalTrackLocal(sTop)
+		local dy = yt - yb
+		local dz = zt - zb
+		local pitch = math.atan2(-dy, dz)
+		states[i] = {
+			yBot = yb,
+			zBot = zb,
+			pitch = pitch,
+		}
+		sCur = sTop
+	end
+	return states
+end
+
+local function getTrackFrame()
+	local relCF = cfg:GetAttribute("TrackFrameRelPrimary")
+	local prim = model.PrimaryPart
+	if typeof(relCF) == "CFrame" and prim then
+		return prim.CFrame * relCF
+	end
+	local orig = cfg:GetAttribute("TrackOriginWorld")
+	local rightV = cfg:GetAttribute("TrackRightWorld")
+	local upV = cfg:GetAttribute("TrackUpWorld")
+	if typeof(orig) == "Vector3" and typeof(rightV) == "Vector3" and typeof(upV) == "Vector3" then
+		return CFrame.fromMatrix(orig, rightV.Unit, upV.Unit)
+	end
+	return CFrame.identity
+end
+
+-- Collect all Bone_Panel_01..0N instances belonging to this bay door (supports unified & split skeletons)
+local function collectPanelBones()
+	local hostSet = {}
+	for _, d in model:GetDescendants() do
+		if d.Name == frameName or d.Name == glassName or (armName ~= "" and d.Name == armName) then
+			hostSet[d] = true
+		end
+	end
+	local byIdx = {}
+	for i = 1, panelCount do
+		byIdx[i] = {}
+	end
+	local foundAny = false
+	for host in hostSet do
+		for _, d in host:GetDescendants() do
+			if d:IsA("Bone") then
+				local numStr = string.match(d.Name, "^Bone_Panel_(%d+)$")
+				if numStr then
+					local idx = tonumber(numStr)
+					if idx and idx >= 1 and idx <= panelCount then
+						table.insert(byIdx[idx], d)
+						foundAny = true
+					end
+				end
+			end
+		end
+	end
+	if not foundAny then
+		for _, d in model:GetDescendants() do
+			if d:IsA("Bone") then
+				local numStr = string.match(d.Name, "^Bone_Panel_(%d+)$")
+				if numStr then
+					local idx = tonumber(numStr)
+					if idx and idx >= 1 and idx <= panelCount then
+						table.insert(byIdx[idx], d)
+					end
+				end
+			end
+		end
+	end
+	return byIdx
+end
+
+local trackFrame = getTrackFrame()
+local bonesByPanel = collectPanelBones()
+local restRelByBone = {}
+for i = 1, panelCount do
+	for _, b in bonesByPanel[i] do
+		b.Transform = CFrame.identity
+	end
+end
+for i = 1, panelCount do
+	for _, b in bonesByPanel[i] do
+		restRelByBone[b] = trackFrame:ToObjectSpace(b.WorldCFrame)
+	end
+end
+
+local promptPart = cfg:FindFirstChild(cfg.Name .. "_PromptPart") or model:FindFirstChild(cfg.Name .. "_PromptPart", true)
+local prompt = promptPart and promptPart:FindFirstChildWhichIsA("ProximityPrompt")
+local collider = cfg:FindFirstChild(cfg.Name .. "_Collider") or model:FindFirstChild(cfg.Name .. "_Collider", true)
+
+local currentFrac = math.clamp(tonumber(cfg:GetAttribute("OpenFraction")) or 0, 0, 1)
+local startFrac = currentFrac
+local targetFrac = math.clamp(tonumber(cfg:GetAttribute("TargetOpenFraction")) or (if cfg:GetAttribute("IsOpen") then 1 else 0), 0, 1)
+local animElapsed = 0
+local animSpan = 0
+
+local function setTarget(newTarget)
+	local clamped = math.clamp(newTarget, 0, 1)
+	if math.abs(clamped - targetFrac) <= 1e-4 then
+		return
+	end
+	startFrac = currentFrac
+	targetFrac = clamped
+	animElapsed = 0
+	animSpan = math.max(0.15, math.abs(targetFrac - startFrac) * animDuration)
+	if prompt then
+		prompt.ActionText = if targetFrac >= 0.5 then "Close Bay Door" else "Open Bay Door"
+	end
+end
+
+local function applyPose(frac)
+	local states = solvePanels(frac)
+	for i = 1, panelCount do
+		local st = states[i]
+		local deltaTrack = CFrame.new(0, st.zBot, -st.yBot)
+			* CFrame.Angles(st.pitch, 0, 0)
+			* CFrame.new(0, -(i - 1) * panelH, 0)
+		for _, b in bonesByPanel[i] do
+			local restRel = restRelByBone[b]
+			if restRel then
+				b.Transform = restRel:Inverse() * deltaTrack * restRel
+			end
+		end
+	end
+	if collider and collider:IsA("BasePart") then
+		collider.CanCollide = frac < 0.25
+		collider.CanQuery = collider.CanCollide
+	end
+	if prompt then
+		prompt.ActionText = if targetFrac >= 0.5 then "Close Bay Door" else "Open Bay Door"
+	end
+end
+
+applyPose(currentFrac)
+
+if prompt then
+	prompt.Triggered:Connect(function()
+		local nextOpen = not (targetFrac >= 0.5)
+		cfg:SetAttribute("IsOpen", nextOpen)
+		cfg:SetAttribute("TargetOpenFraction", if nextOpen then 1 else 0)
+		setTarget(if nextOpen then 1 else 0)
+	end)
+end
+
+cfg:GetAttributeChangedSignal("IsOpen"):Connect(function()
+	local isOpen = cfg:GetAttribute("IsOpen") == true
+	local nextT = if isOpen then 1 else 0
+	if math.abs((tonumber(cfg:GetAttribute("TargetOpenFraction")) or 0) - nextT) > 1e-4 then
+		cfg:SetAttribute("TargetOpenFraction", nextT)
+	end
+	setTarget(nextT)
+end)
+
+cfg:GetAttributeChangedSignal("TargetOpenFraction"):Connect(function()
+	local v = tonumber(cfg:GetAttribute("TargetOpenFraction"))
+	if v ~= nil then
+		setTarget(v)
+	end
+end)
+
+RunService.Heartbeat:Connect(function(dt)
+	if math.abs(currentFrac - targetFrac) <= 1e-4 then
+		return
+	end
+	animElapsed += dt
+	local t = if animSpan > 1e-4 then math.clamp(animElapsed / animSpan, 0, 1) else 1
+	local eased = t * t * (3 - 2 * t)
+	currentFrac = startFrac + (targetFrac - startFrac) * eased
+	if t >= 1 then
+		currentFrac = targetFrac
+	end
+	cfg:SetAttribute("OpenFraction", currentFrac)
+	applyPose(currentFrac)
+end)
+]===]
+
+local function _evalBayTrack(s, lVert, rElbow)
+	local lArc = 0.5 * math.pi * rElbow
+	if s < 0 then
+		s = 0
+	end
+	if s <= lVert then
+		return 0, s
+	elseif s <= lVert + lArc then
+		local theta = (s - lVert) / rElbow
+		return -rElbow * (1 - math.cos(theta)), lVert + rElbow * math.sin(theta)
+	else
+		local u = s - (lVert + lArc)
+		return -rElbow - u, lVert + rElbow
+	end
+end
+
+local function _solveBayPanels(openFrac, panelCount, panelH, lVert, rElbow, dMax)
+	local sCur = math.clamp(openFrac, 0, 1) * dMax
+	local out = table.create(panelCount)
+	for i = 1, panelCount do
+		local yb, zb = _evalBayTrack(sCur, lVert, rElbow)
+		local lo = sCur + panelH
+		local hi = sCur + panelH * 1.6
+		while true do
+			local yt, zt = _evalBayTrack(hi, lVert, rElbow)
+			if math.sqrt((yt - yb) ^ 2 + (zt - zb) ^ 2) >= panelH then
+				break
+			end
+			hi += panelH * 0.5
+		end
+		for _ = 1, 36 do
+			local mid = 0.5 * (lo + hi)
+			local ym, zm = _evalBayTrack(mid, lVert, rElbow)
+			if math.sqrt((ym - yb) ^ 2 + (zm - zb) ^ 2) < panelH then
+				lo = mid
+			else
+				hi = mid
+			end
+		end
+		local sTop = 0.5 * (lo + hi)
+		local yt, zt = _evalBayTrack(sTop, lVert, rElbow)
+		out[i] = { yBot = yb, zBot = zb, pitch = math.atan2(-(yt - yb), zt - zb) }
+		sCur = sTop
+	end
+	return out
+end
+
 local bayDoorCount = 0
 if M.bay_doors and #M.bay_doors > 0 then
 	local bayFolder = model:FindFirstChild("BayDoors")
@@ -370,35 +675,199 @@ if M.bay_doors and #M.bay_doors > 0 then
 		bayFolder.Name = "BayDoors"
 		bayFolder.Parent = model
 	end
+	-- Ensure an AnimationController + Animator exist on the model for Studio Animation Editor compatibility
+	local animCtrl = model:FindFirstChildWhichIsA("AnimationController")
+	if not animCtrl then
+		animCtrl = mark(Instance.new("AnimationController"))
+		animCtrl.Name = "AnimationController"
+		animCtrl.Parent = model
+	end
+	if not animCtrl:FindFirstChildWhichIsA("Animator") then
+		local animator = mark(Instance.new("Animator"))
+		animator.Parent = animCtrl
+	end
+
 	for _, bd in M.bay_doors do
 		bayDoorCount += 1
+		local bdName = bd.name or ("BayDoor_" .. tostring(bayDoorCount))
+		local panelCount = bd.panel_count or 5
+		local panelH = (bd.panel_height_studs or 2.5) * bestScale
+		local rElbow = (bd.r_elbow_studs or 1.6) * bestScale
+		local lVert = (bd.L_vert_studs or bd.door_height_studs or (panelH * panelCount)) * bestScale
+		local doorW = (bd.door_width_studs or 12.0) * bestScale
+		local doorH = (bd.door_height_studs or (panelH * panelCount)) * bestScale
+		local dMax = (bd.d_max_studs or (lVert + 0.5 * math.pi * rElbow + 0.48 * bestScale)) * bestScale
+
+		local trackOriginWorld = if bd.track_origin_studs then toWorld(bd.track_origin_studs) else primary.Position
+		local yaw = bd.yaw_rad or 0
+		local rightLocal = if bd.track_right_roblox
+			then v3(bd.track_right_roblox)
+			else Vector3.new(math.cos(yaw), 0, -math.sin(yaw))
+		local upLocal = if bd.track_up_roblox then v3(bd.track_up_roblox) else Vector3.yAxis
+		local trackRightWorld = best:VectorToWorldSpace(rightLocal).Unit
+		local trackUpWorld = best:VectorToWorldSpace(upLocal).Unit
+		local trackFrameWorld = CFrame.fromMatrix(trackOriginWorld, trackRightWorld, trackUpWorld)
+		local trackFrameRelPrimary = primary.CFrame:ToObjectSpace(trackFrameWorld)
+
 		local cfg = mark(Instance.new("Configuration"))
-		cfg.Name = bd.name or ("BayDoor_" .. tostring(bayDoorCount))
+		cfg.Name = bdName
 		cfg:SetAttribute("OpeningName", bd.opening_name or "")
-		cfg:SetAttribute("PanelCount", bd.panel_count or 5)
-		cfg:SetAttribute("PanelHeightStuds", (bd.panel_height_studs or 0) * bestScale)
-		cfg:SetAttribute("RElbowStuds", (bd.r_elbow_studs or 0) * bestScale)
+		cfg:SetAttribute("PanelCount", panelCount)
+		cfg:SetAttribute("PanelHeightStuds", panelH)
+		cfg:SetAttribute("RElbowStuds", rElbow)
+		cfg:SetAttribute("LVertStuds", lVert)
 		cfg:SetAttribute("ZFloorStuds", (bd.z_floor_studs or 0) * bestScale)
 		cfg:SetAttribute("ZBayTopStuds", (bd.z_bay_top_studs or 0) * bestScale)
 		cfg:SetAttribute("ZOverheadStuds", (bd.z_overhead_studs or 0) * bestScale)
-		cfg:SetAttribute("DoorWidthStuds", (bd.door_width_studs or 0) * bestScale)
-		cfg:SetAttribute("DMaxStuds", (bd.d_max_studs or 0) * bestScale)
-		cfg:SetAttribute("YawRad", bd.yaw_rad or 0)
+		cfg:SetAttribute("DoorWidthStuds", doorW)
+		cfg:SetAttribute("DoorHeightStuds", doorH)
+		cfg:SetAttribute("DMaxStuds", dMax)
+		cfg:SetAttribute("YawRad", yaw)
 		cfg:SetAttribute("DefaultOpenFraction", bd.open_fraction_default or 0)
 		cfg:SetAttribute("ArmatureName", bd.armature or "")
 		cfg:SetAttribute("FrameMesh", bd.frame_mesh or "")
 		cfg:SetAttribute("GlassMesh", bd.glass_mesh or "")
 		cfg:SetAttribute("TrackMesh", bd.track_mesh or "")
-		if bd.track_origin_studs then
-			cfg:SetAttribute("TrackOriginWorld", toWorld(bd.track_origin_studs))
-		end
+		cfg:SetAttribute("TrackOriginWorld", trackOriginWorld)
+		cfg:SetAttribute("TrackRightWorld", trackRightWorld)
+		cfg:SetAttribute("TrackUpWorld", trackUpWorld)
+		cfg:SetAttribute("TrackFrameRelPrimary", trackFrameRelPrimary)
+		cfg:SetAttribute("IsOpen", false)
+		cfg:SetAttribute("OpenFraction", 0)
+		cfg:SetAttribute("TargetOpenFraction", 0)
+		cfg:SetAttribute("AnimDuration", 2.6)
 		CollectionService:AddTag(cfg, "VelumBayDoor")
 		cfg.Parent = bayFolder
+
 		for _, partKey in { bd.frame_mesh, bd.glass_mesh, bd.track_mesh } do
 			if partKey and parts[partKey] then
 				parts[partKey]:SetAttribute("BayDoorName", cfg.Name)
 			end
 		end
+
+		-- Reset bay door bones to clean closed rest pose and build Studio KeyframeSequences (Open & Close)
+		local sampleBones = {}
+		local hostList = {}
+		for _, hostName in { bd.frame_mesh, bd.glass_mesh, bd.armature } do
+			if hostName and hostName ~= "" then
+				local hObj = parts[hostName] or model:FindFirstChild(hostName, true)
+				if hObj then
+					table.insert(hostList, hObj)
+				end
+			end
+		end
+		local function scanBonesUnder(rootObj)
+			for _, d in rootObj:GetDescendants() do
+				if d:IsA("Bone") then
+					local numStr = string.match(d.Name, "^Bone_Panel_(%d+)$")
+					if numStr then
+						local idx = tonumber(numStr)
+						if idx and idx >= 1 and idx <= panelCount then
+							d.Transform = CFrame.identity
+							if not sampleBones[idx] then
+								sampleBones[idx] = trackFrameWorld:ToObjectSpace(d.WorldCFrame)
+							end
+						end
+					end
+				end
+			end
+		end
+		for _, hObj in hostList do
+			scanBonesUnder(hObj)
+		end
+		if not next(sampleBones) then
+			scanBonesUnder(model)
+		end
+
+		local animFolder = mark(Instance.new("Folder"))
+		animFolder.Name = "Animations"
+		animFolder.Parent = cfg
+		for _, clipDef in { { suffix = "Open", reverse = false }, { suffix = "Close", reverse = true } } do
+			local kfs = mark(Instance.new("KeyframeSequence"))
+			kfs.Name = bdName .. "_" .. clipDef.suffix
+			kfs.Loop = false
+			kfs.Priority = Enum.AnimationPriority.Action
+			local numFrames = 60
+			local durationSec = 2.5
+			for fIdx = 0, numFrames - 1 do
+				local u = fIdx / (numFrames - 1)
+				local eased = u * u * (3 - 2 * u)
+				local frac = if clipDef.reverse then (1 - eased) else eased
+				local kf = Instance.new("Keyframe")
+				kf.Time = u * durationSec
+				local rootPose = Instance.new("Pose")
+				rootPose.Name = "Root"
+				rootPose.CFrame = CFrame.identity
+				local states = _solveBayPanels(frac, panelCount, panelH, lVert, rElbow, dMax)
+				for i = 1, panelCount do
+					local st = states[i]
+					local deltaTrack = CFrame.new(0, st.zBot, -st.yBot)
+						* CFrame.Angles(st.pitch, 0, 0)
+						* CFrame.new(0, -(i - 1) * panelH, 0)
+					local restRel = sampleBones[i]
+					local boneCF = if restRel then (restRel:Inverse() * deltaTrack * restRel) else deltaTrack
+					local pPose = Instance.new("Pose")
+					pPose.Name = string.format("Bone_Panel_%02d", i)
+					pPose.CFrame = boneCF
+					pPose.EasingStyle = Enum.PoseEasingStyle.Linear
+					pPose.Parent = rootPose
+				end
+				rootPose.Parent = kf
+				kfs:AddKeyframe(kf)
+			end
+			kfs.Parent = animFolder
+		end
+
+		-- Invisible ProximityPrompt anchor centered at the bay opening (works from interior & exterior)
+		local promptPart = mark(Instance.new("Part"))
+		promptPart.Name = bdName .. "_PromptPart"
+		promptPart.Size = Vector3.new(math.max(2, doorW * 0.6), 2, 2)
+		promptPart.CFrame = trackFrameWorld * CFrame.new(0, math.min(5.5 * bestScale, doorH * 0.45), 0)
+		promptPart.Transparency = 1
+		promptPart.CanCollide = false
+		promptPart.CanTouch = false
+		promptPart.CanQuery = false
+		promptPart.CastShadow = false
+		promptPart.Massless = true
+		promptPart.Anchored = true
+		promptPart.Parent = cfg
+		local wPrompt = mark(Instance.new("WeldConstraint"))
+		wPrompt.Part0 = primary
+		wPrompt.Part1 = promptPart
+		wPrompt.Parent = promptPart
+
+		local prompt = mark(Instance.new("ProximityPrompt"))
+		prompt.Name = "BayDoorPrompt"
+		prompt.ActionText = "Open Bay Door"
+		prompt.ObjectText = string.gsub(bdName, "_", " ")
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 16 * bestScale
+		prompt.RequiresLineOfSight = false
+		prompt.Parent = promptPart
+
+		-- Dynamic doorway blocker collider (solid when closed, open passage when raised)
+		local collider = mark(Instance.new("Part"))
+		collider.Name = bdName .. "_Collider"
+		collider.Size = Vector3.new(math.max(1, doorW), math.max(1, doorH), math.max(0.4, 0.35 * bestScale))
+		collider.CFrame = trackFrameWorld * CFrame.new(0, 0.5 * doorH, -0.1 * bestScale)
+		collider.Transparency = 1
+		collider.CanCollide = true
+		collider.CanTouch = false
+		collider.CanQuery = true
+		collider.CastShadow = false
+		collider.Massless = true
+		collider.Anchored = true
+		collider.Parent = cfg
+		local wCol = mark(Instance.new("WeldConstraint"))
+		wCol.Part0 = primary
+		wCol.Part1 = collider
+		wCol.Parent = collider
+
+		-- Runtime Script driving smooth Bone.Transform open/close animation in Roblox Studio Play/Run
+		local ctrl = mark(Instance.new("Script"))
+		ctrl.Name = "BayDoorController"
+		ctrl.Source = BAY_DOOR_CONTROLLER_SRC
+		ctrl.Parent = cfg
 	end
 end
 

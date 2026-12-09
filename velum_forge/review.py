@@ -339,9 +339,144 @@ def find_latest_qa_report(asset_dir: str | Path) -> Path | None:
     return candidates[0]
 
 
-def score_qa_report(qa: dict[str, Any] | None, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+def _evaluate_reference_fidelity_cap(
+    qa: dict[str, Any] | None,
+    spec_doc: dict[str, Any] | None,
+    *,
+    asset_dir: str | Path | None = None,
+    renders_inspected: list[str] | None = None,
+) -> tuple[float, str, float | None]:
+    """Compute quantitative `reference_fidelity` cap & subscore when `asset_spec.json` has references."""
+    refs_list = list((spec_doc or {}).get("references") or [])
+    if not refs_list:
+        return 10.0, "", None
+
+    ref_audit = qa.get("reference_audit") if isinstance(qa, dict) else None
+    has_4panel = True
+    if isinstance(qa, dict):
+        if qa.get("ref_comparison_4panel") is False:
+            has_4panel = False
+        elif qa.get("ref_comparison_panels") is not None and int(qa["ref_comparison_panels"]) < 4:
+            has_4panel = False
+
+    if asset_dir is not None and has_4panel:
+        ad = Path(asset_dir)
+        cand_paths = [ad / "renders" / "ref_comparison.png", ad / "ref_comparison.png"]
+        if isinstance(qa, dict):
+            for k in ("ref_comparison_sheet", "ref_comparison"):
+                if qa.get(k):
+                    cand_paths.append(Path(str(qa[k])))
+        for p in renders_inspected or ():
+            if str(p).lower().endswith("ref_comparison.png"):
+                cand_paths.append(Path(p))
+        has_4panel = any(p.is_file() for p in cand_paths)
+
+    if not isinstance(ref_audit, dict) or not ref_audit or not has_4panel:
+        missing_parts = []
+        if not isinstance(ref_audit, dict) or not ref_audit:
+            missing_parts.append("reference_audit in qa_report.json")
+        if not has_4panel:
+            missing_parts.append("4-panel ref_comparison.png")
+        return (
+            8.0,
+            f"Capped at 8.0/10 because references are present but {' and '.join(missing_parts)} is missing.",
+            7.5,
+        )
+
+    def _f(val: Any) -> float | None:
+        if val is None:
+            return None
+        if isinstance(val, dict):
+            val = val.get("max", val.get("mean"))
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return None
+
+    iou = _f(ref_audit.get("silhouette_iou", ref_audit.get("min_iou")))
+    slice10 = _f(ref_audit.get("slice_10_width_err_pct", ref_audit.get("max_slice_10_err_pct")))
+    plumb = _f(ref_audit.get("plumb_line_overhang_err_pct", ref_audit.get("max_plumb_err_pct")))
+    brief_err = _f(ref_audit.get("brief_ratio_err_pct"))
+
+    kind = str((spec_doc or {}).get("kind") or "").strip().lower()
+    subcat = str((spec_doc or {}).get("subcategory") or "").strip().lower()
+    slug = str((spec_doc or {}).get("slug") or "").strip().lower()
+    has_ortho_ref = any(
+        isinstance(r, dict)
+        and (
+            str(r.get("projection") or "").lower() == "ortho_blueprint"
+            or str(r.get("view") or "").startswith("ortho_")
+        )
+        for r in refs_list
+    )
+    is_monument = subcat == "civic_monument" or any(k in slug for k in ("monument", "cairn", "statue"))
+    seg_mode = str(ref_audit.get("segmentation_mode") or ref_audit.get("mode") or "").strip().lower()
+    is_outdoor_arch = (seg_mode == "outdoor_perspective") or (
+        kind in ("building", "arch") and not is_monument and not has_ortho_ref
+    )
+
+    if is_outdoor_arch:
+        if brief_err is not None:
+            if brief_err > 8.0:
+                return (
+                    7.5,
+                    f"Capped at 7.5/10 because outdoor perspective brief_ratio_err_pct={brief_err:.1f}% > 8.0%.",
+                    7.0,
+                )
+            if brief_err > 5.0:
+                return (
+                    9.5,
+                    f"Capped at 9.5/10 because outdoor perspective brief_ratio_err_pct={brief_err:.1f}% > 5.0%.",
+                    9.0,
+                )
+        return 10.0, "", 10.0
+
+    # Isolated / product / UGC / monument / ortho reference thresholds
+    if (iou is not None and iou < 0.88) or (slice10 is not None and slice10 > 10.0):
+        reasons = []
+        if iou is not None and iou < 0.88:
+            reasons.append(f"silhouette_iou={iou:.3f} < 0.88")
+        if slice10 is not None and slice10 > 10.0:
+            reasons.append(f"slice_10_width_err_pct={slice10:.1f}% > 10.0%")
+        return (
+            7.0,
+            f"Capped at 7.0/10 due to reference silhouette mismatch ({', '.join(reasons)}).",
+            6.5,
+        )
+    if (
+        (iou is not None and iou < 0.93)
+        or (slice10 is not None and slice10 > 6.0)
+        or (plumb is not None and plumb > 3.0)
+    ):
+        reasons = []
+        if iou is not None and iou < 0.93:
+            reasons.append(f"silhouette_iou={iou:.3f} < 0.93")
+        if slice10 is not None and slice10 > 6.0:
+            reasons.append(f"slice_10_width_err_pct={slice10:.1f}% > 6.0%")
+        if plumb is not None and plumb > 3.0:
+            reasons.append(f"plumb_line_overhang_err_pct={plumb:.1f}% > 3.0%")
+        return (
+            9.5,
+            f"Capped at 9.5/10 because reference fidelity is below 10/10 gate ({', '.join(reasons)}).",
+            9.2,
+        )
+    return 10.0, "", 10.0
+
+
+def score_qa_report(
+    qa: dict[str, Any] | None,
+    cfg: dict[str, Any] | None = None,
+    *,
+    asset_spec: dict[str, Any] | None = None,
+    asset_dir: str | Path | None = None,
+    renders_inspected: list[str] | None = None,
+) -> dict[str, Any]:
     """Compute an objective 0-10 geometric QA subscore and hard rating cap from `qa_report.json`."""
     c = normalize_review_config(cfg)
+    spec_doc = asset_spec if asset_spec is not None else (_load_json(Path(asset_dir) / "asset_spec.json") if asset_dir else None)
+    ref_cap, ref_reason, ref_score = _evaluate_reference_fidelity_cap(
+        qa, spec_doc, asset_dir=asset_dir, renders_inspected=renders_inspected
+    )
     if not qa:
         return {
             "available": False,
@@ -350,8 +485,9 @@ def score_qa_report(qa: dict[str, Any] | None, cfg: dict[str, Any] | None = None
             "warnings_count": 0,
             "total_tris": 0,
             "qa_score": 7.0,
-            "rating_cap": 10.0,
-            "cap_reason": "",
+            "ref_score": ref_score,
+            "rating_cap": ref_cap,
+            "cap_reason": ref_reason,
             "errors": [],
             "warnings": [],
         }
@@ -398,6 +534,12 @@ def score_qa_report(qa: dict[str, Any] | None, cfg: dict[str, Any] | None = None
         rating_cap = min(rating_cap, 8.9)
         cap_reason = f"Capped at 8.9/10 because qa_report.json has {warn_n} warning(s)."
 
+    if ref_cap < rating_cap:
+        rating_cap = ref_cap
+        cap_reason = f"{cap_reason} {ref_reason}".strip() if cap_reason else ref_reason
+    elif ref_cap < 10.0 and ref_reason and ref_cap == rating_cap:
+        cap_reason = f"{cap_reason} {ref_reason}".strip() if cap_reason else ref_reason
+
     return {
         "available": True,
         "pass": passed,
@@ -407,6 +549,7 @@ def score_qa_report(qa: dict[str, Any] | None, cfg: dict[str, Any] | None = None
         "ground_z": qa.get("ground_z"),
         "size_m": qa.get("size_m"),
         "qa_score": score,
+        "ref_score": ref_score,
         "rating_cap": rating_cap,
         "cap_reason": cap_reason,
         "errors": errors[:12],
@@ -478,6 +621,9 @@ def snapshot_iteration_renders(asset_dir: str | Path, iteration: int | None = No
         for name_src, name_dst in (
             ("contact_sheet_material.png", "qa_contact_material.png"),
             ("contact_sheet_diagnostic.png", "qa_contact_diagnostic.png"),
+            ("contact_sheet_arch_audit.png", "contact_sheet_arch_audit.png"),
+            ("contact_sheet_ugc_audit.png", "contact_sheet_ugc_audit.png"),
+            ("crop_audit.png", "crop_audit.png"),
             ("ref_comparison.png", "ref_comparison.png"),
         ):
             src_img = qa_src.parent / name_src
@@ -818,10 +964,17 @@ def record_iteration_review(
             "qa_report": str(arch_qa.resolve()) if arch_qa.is_file() else None,
         }
 
-    # Load QA report
+    # Load QA report & asset_spec
+    spec_doc = _load_json(ad / "asset_spec.json")
     qa_file = Path(qa_report_path) if qa_report_path else (Path(snap["qa_report"]) if snap.get("qa_report") else find_latest_qa_report(ad))
     qa_data = _load_json(qa_file) if (qa_file and qa_file.is_file()) else None
-    qa_snap = score_qa_report(qa_data, cfg)
+    qa_snap = score_qa_report(
+        qa_data,
+        cfg,
+        asset_spec=spec_doc,
+        asset_dir=ad,
+        renders_inspected=renders_inspected or snap.get("images"),
+    )
 
     # Normalize rubric scores (supporting canonical keys + friendly aliases) & compute rating
     clean_rubric: dict[str, float] = {}
@@ -836,6 +989,8 @@ def record_iteration_review(
                 clean_rubric[canon] = min(clean_rubric[canon], val) if canon in clean_rubric else val
     if qa_snap["available"] and "geometric_qa" not in clean_rubric:
         clean_rubric["geometric_qa"] = qa_snap["qa_score"]
+    if qa_snap.get("ref_score") is not None and "reference_fidelity" not in clean_rubric:
+        clean_rubric["reference_fidelity"] = qa_snap["ref_score"]
 
     if honest_rating is not None:
         raw_rating = round(max(0.0, min(10.0, float(honest_rating))), 1)
@@ -865,7 +1020,6 @@ def record_iteration_review(
 
     # For architectural buildings/scenes (or whenever rubric scores are supplied), require explicit
     # prop_craft AND texture_fidelity == 10.0 AND close-up macro/audit evidence before allowing 10.0/10!
-    spec_doc = _load_json(ad / "asset_spec.json")
     is_building_asset = str(spec_doc.get("kind") or "").strip().lower() in ("building", "arch")
     if final_rating >= 10.0 and (is_building_asset or bool(rubric_scores)):
         missing_prop_subs = [k for k in ("prop_craft", "texture_fidelity") if k not in clean_rubric]

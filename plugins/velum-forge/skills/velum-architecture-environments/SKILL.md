@@ -153,3 +153,16 @@ Match architectural hero props, shop equipment (lifts, tool chests, compressors,
   4. **Unobstructed architectural & hardware macros:** **`MACRO: WINDOW-WALL JAMB SEAMS`** (upper window/curtain-wall jamb-to-masonry seal & glass containment), **`MACRO: STEPPED PARAPET & BULKHEAD T-JUNCTION`** (welded bulkhead aligned flush with stepped parapet plane, `0` low-side stub), Rear Vents & Belt Course (zero trim slicing), Rooftop HVAC Shroud & Hub (zero Z-fighting), Stepped Parapet & Coping (watertight vertical return flashing), Plinth & Pilaster Base (grounded, zero cantilevers), CAD Hardware (clean planar normals), plus light mounts/separate `sc_role="neon"` bulbs & furniture/equipment detail parity.
   5. **Section 5 — Hero Prop & Product Close-Up Macros (`HERO PROP & PRODUCT CLOSE-UP MACROS`):** unobstructed close-ups of stocked shelves/coolers, produce crates & scales, deli/prep counters & sinks, checkout impulse displays, and stockroom cartons verifying sculptural handles, unburied produce, crisp non-chopped labels, hollow mugs, and zero inverted normals or `ZERO_UV` collapse.
 - Whenever Iterative Critic / Honest Rating is active, **NEVER stop or proceed to baking below `10.0 / 10`** (`0` QA errors, `0` QA warnings, `0` unresolved defects, explicit `prop_craft == 10.0`, `texture_fidelity == 10.0`, and macro audit proof; severe prop/UV/normal/fixture failures automatically cap at `<= 3.5–4.9 / 10`), and strictly respect active opt-in toggles!
+
+---
+
+## 9. Velum Forge v2.0 First-Try Gate, Glass Separation & Post-Export Verification
+
+- **Stage 0 & Subcategory Registry:** Run `vforge analyze-ref` + `vforge brief` first and follow the resolved subcategory methodology in `velum_forge/genres/registry.py` (`commercial_retail`, `hospitality_cafe`, `industrial_bay`, `civic_monument`, `residential` — never inject Parisian bistro furniture into non-hospitality buildings!).
+- **Stage 2.5 Blockout Verification (`vforge verify-ref`):** Verify architectural proportions against `asset_brief.json` (`brief_ratio_err_pct <= 5%`) and 4-panel Ghost Overlay / Red-Cyan Diff (`ref_comparison.png`) on the cheap blockout before detailing.
+- **Pre-Bake & Export Separation (`glass-separation-audit` + `uv-budget-audit` + `vforge verify-export`):**
+  - `audit_glass_material_separation` (`glass-separation-audit`): rejects any window, door leaf, skylight, cooler, display case, or windshield mixing transparent glass with opaque frames on the same mesh (always keep pure-glass `*_Glass` meshes).
+  - `audit_uv_atlas_budget_and_orientation` (`uv-budget-audit`): enforces `>= 45%` visible UV atlas coverage, planar `(X,Y)` cap UVs (zero polar fans), and upright `+U/+V` signage/label handedness.
+  - `vforge qa --fast --siblings`: checks all sibling object classes in `< 15 s` before Cycles rendering.
+  - `vforge verify-export` (`audit_post_export_roundtrip`): verifies final `.blend` (`vf_scene_scale == 4.0`, 11 workspaces, `0 _src`), `.fbx`, and `1:1 m` `.glb` (`ZERO_UV=0`, `NEG_VOL=0`, `0` mixed glass, working bay-door Armature/Bones/VertexGroups/keyframes).
+  - For Roblox avatar accessories (`--profile roblox-ugc`), see `velum-ugc-accessories`.

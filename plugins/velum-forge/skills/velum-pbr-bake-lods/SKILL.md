@@ -75,3 +75,15 @@ Procedural Blender nodes (`TexNoise`, `TexVoronoi`, `TexWave`, `Bump`, `Mix`) re
    - Decimate at most once per unique `ob.data` (`mesh_cache` in `vflib.lod.build_lod_chain`) so linked instances share decimated meshes.
    - On `COLLAPSE` decimation (`LOD1 ~0.50`, `LOD2 ~0.25`, `LOD3 ~0.10`), set `dec.delimit = {"UV", "SEAM", "SHARP"}` so UV seams never tear.
    - Use planar `DISSOLVE` (`1.8° / 2.6° / 3.4°`, `delimit = {"UV", "SEAM", "SHARP"}`) on double-walled hulls or flat architectural windows/awnings (`planar_parts` / `planar_sets`), push thin exterior decal ribbons (`PaintPrimary`) outboard by `+3..+13 mm`, and visually inspect `lod_comparison_sheet.png`.
+
+---
+
+## Velum Forge v2.0 Pre-Bake UV/Glass Gates & Post-Export Round-Trip (`vforge verify-export`)
+
+1. **Pre-Bake & Reference Protocol (`material_vs_ref.png` + `vforge qa --fast`):**
+   - Complete `vforge analyze-ref` / `vforge brief` (`velum_forge/genres/registry.py`) -> `vforge verify-ref` blockout pose + 4-panel Ghost/Diff gate -> `material_vs_ref.png` 1:1 swatch check + `vforge qa --fast` BEFORE running a full Cycles bake (bake **once** after geometry & UVs are locked!).
+   - `qa_check.py` enforces **`uv-budget-audit`** (`audit_uv_atlas_budget_and_orientation`: catches `< 45%` `uv.pack_islands` thin-strip collapse, buried faces `> 2%`, polar-fan cap UV singularities, and inverted signage `+U/+V` handedness) and **`glass-separation-audit`** (`audit_glass_material_separation`: separates `*_Glass` from opaque frames).
+2. **Roblox UGC (`--profile roblox-ugc` / `velum-ugc-accessories`):**
+   - Bake single `Handle` meshes at `1024x1024` (`1` material, `1` UVMap in `[0,1]`) and export via `vflib.export.export_roblox_ugc` (`3.5714 studs/m`).
+3. **Mandatory Post-Export Gate (`vforge verify-export`):**
+   - Always run `vforge verify-export <asset_dir_or_blend>` (`audit_post_export_roundtrip`) after Stage 6 to confirm `ZERO_UV == 0`, `NEG_VOL == 0`, `non_manifold == 0`, `0` mixed glass+opaque meshes, `0 _src` suffixes, `1:1 m` GLB bbox sanity, and intact FBX/GLB Armature + Bone + VertexGroup + keyframe delta (`t=0 -> t=1`).

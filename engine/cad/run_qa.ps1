@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Velum Forge 1-command visual & geometric 10-view QA gate (CAD scripts, Blender scripts, .blend, GLB/FBX/OBJ/STL/STEP).
 
@@ -16,7 +16,7 @@ param(
     [string]$Collection = "",
     [string[]]$Objects = @(),
 
-    [ValidateSet("auto", "roblox", "game", "render", "print")]
+    [ValidateSet("auto", "roblox", "roblox-ugc", "game", "render", "print")]
     [string]$Profile = "auto",
 
     [ValidateSet("auto", "low", "standard", "high", "ultra", "off")]
@@ -195,34 +195,38 @@ $OutMaterial = Join-Path $OutDir "contact_sheet_material.png"
 $OutDiagnostic = Join-Path $OutDir "contact_sheet_diagnostic.png"
 $OutRef = Join-Path $OutDir "ref_comparison.png"
 
-$ComposeArgs = @(
-    $ComposeScript,
-    "--manifest", $ManifestJson,
-    "--qa-json", $QaJson,
-    "--out-material", $OutMaterial,
-    "--out-diagnostic", $OutDiagnostic,
-    "--out-ref", $OutRef
-)
-if ($OrthoGrid) { $ComposeArgs += "--ortho-grid" }
-if (Test-Path -LiteralPath $AutoReviewHist) { $ComposeArgs += @("--review-history", $AutoReviewHist) }
-if (-not [string]::IsNullOrWhiteSpace($Ref)) {
-    $RefPath = (Resolve-Path $Ref).Path
-    $ComposeArgs += @("--ref", $RefPath)
-}
-if (Test-Path -LiteralPath $AutoRefDir) {
-    $ComposeArgs += @("--ref-dir", $AutoRefDir)
-}
+if ((-not $Fast) -and (Test-Path -LiteralPath $ManifestJson)) {
+    $ComposeArgs = @(
+        $ComposeScript,
+        "--manifest", $ManifestJson,
+        "--qa-json", $QaJson,
+        "--out-material", $OutMaterial,
+        "--out-diagnostic", $OutDiagnostic,
+        "--out-ref", $OutRef
+    )
+    if ($OrthoGrid) { $ComposeArgs += "--ortho-grid" }
+    if (Test-Path -LiteralPath $AutoReviewHist) { $ComposeArgs += @("--review-history", $AutoReviewHist) }
+    if (-not [string]::IsNullOrWhiteSpace($Ref)) {
+        $RefPath = (Resolve-Path $Ref).Path
+        $ComposeArgs += @("--ref", $RefPath)
+    }
+    if (Test-Path -LiteralPath $AutoRefDir) {
+        $ComposeArgs += @("--ref-dir", $AutoRefDir)
+    }
 
-Write-Host "[vforge-qa] Composing labeled contact sheets & multi-angle reference comparisons..." -ForegroundColor Cyan
-$ecCompose = Invoke-NativeQuiet $CadPython $ComposeArgs
-if ($ecCompose -ne 0) { throw "Contact sheet composition failed." }
+    Write-Host "[vforge-qa] Composing labeled contact sheets & multi-angle reference comparisons..." -ForegroundColor Cyan
+    $ecCompose = Invoke-NativeQuiet $CadPython $ComposeArgs
+    if ($ecCompose -ne 0) { throw "Contact sheet composition failed." }
+} else {
+    Write-Host "[vforge-qa] Fast headless mode — skipped contact sheet composition." -ForegroundColor Cyan
+}
 
 # Mirror QA contact sheets, qa_report.json, matched perspective cameras (+ ref_comparison.png) into <asset_dir>/renders/!
 $AssetRendersDir = Join-Path $AssetParentDir "renders"
 if (Test-Path -LiteralPath $AssetParentDir) {
     New-Item -ItemType Directory -Force -Path $AssetRendersDir | Out-Null
-    Copy-Item -LiteralPath $OutMaterial -Destination (Join-Path $AssetRendersDir "qa_contact_material.png") -Force -ErrorAction SilentlyContinue
-    Copy-Item -LiteralPath $OutDiagnostic -Destination (Join-Path $AssetRendersDir "qa_contact_diagnostic.png") -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $OutMaterial) { Copy-Item -LiteralPath $OutMaterial -Destination (Join-Path $AssetRendersDir "qa_contact_material.png") -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $OutDiagnostic) { Copy-Item -LiteralPath $OutDiagnostic -Destination (Join-Path $AssetRendersDir "qa_contact_diagnostic.png") -Force -ErrorAction SilentlyContinue }
     Copy-Item -LiteralPath $QaJson -Destination (Join-Path $AssetRendersDir "qa_report.json") -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $OutRef) {
         Copy-Item -LiteralPath $OutRef -Destination (Join-Path $AssetRendersDir "ref_comparison.png") -Force -ErrorAction SilentlyContinue

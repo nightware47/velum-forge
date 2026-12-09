@@ -134,6 +134,7 @@ def build_hinged_door_assembly(
     open_angle_deg: float = 90.0,
     hinge_side: str = "left",
     asset_set: str = "architecture_doors",
+    separate_glass: bool = True,
 ) -> dict[str, Any]:
     """Build a usable hinged single or double door locked strictly to a pierced `OpeningRecord`.
 
@@ -331,14 +332,22 @@ def build_hinged_door_assembly(
             )
         ]
 
-    leaf_mats = [m for m in (m_leaf, m_glass, m_hw) if m is not None]
-    idx_leaf = 0
-    idx_glass = 1 if (m_glass is not None and len(leaf_mats) > 1) else 0
-    idx_hw = (len(leaf_mats) - 1) if m_hw is not None else 0
-    if m_leaf is None and m_glass is None and m_hw is None:
+    use_sep_glass = bool(separate_glass) and style_low == "glazed" and (m_glass is not None)
+    if use_sep_glass:
+        leaf_mats = [m for m in (m_leaf, m_hw) if m is not None]
+        idx_leaf = 0
+        idx_glass = 0
+        idx_hw = (len(leaf_mats) - 1) if m_hw is not None else 0
+    else:
+        leaf_mats = [m for m in (m_leaf, m_glass, m_hw) if m is not None]
+        idx_leaf = 0
+        idx_glass = 1 if (m_glass is not None and len(leaf_mats) > 1) else 0
+        idx_hw = (len(leaf_mats) - 1) if m_hw is not None else 0
+    if not leaf_mats:
         leaf_mats = None
 
     leaf_obs: list[bpy.types.Object] = []
+    glass_leaf_obs: list[bpy.types.Object] = []
     socket_obs: list[bpy.types.Object] = []
     hinge_metas: list[dict[str, Any]] = []
     actions: list[bpy.types.Action] = []
@@ -349,6 +358,7 @@ def build_hinged_door_assembly(
 
     for leaf_name, x_jamb_local, dir_x, add_astragal in leaf_specs:
         bm_lf = bmesh.new()
+        bm_lg = bmesh.new() if use_sep_glass else None
         # Local X runs from hinge pin (x=0) out along `dir_x`:
         # Leave exact 3 mm reveal gap from jamb at x = 0..dir_x*reveal
         xa = dir_x * reveal
@@ -382,11 +392,11 @@ def build_hinged_door_assembly(
             )
             # Tempered insulated glazing pane (10 mm thick, recessed into stiles & rails by 6 mm -> zero daylight leaks!)
             quadflow.add_box_bounds(
-                bm_lf,
+                bm_lg if bm_lg is not None else bm_lf,
                 x_lo + stile_w - 0.006, x_hi - stile_w + 0.006,
                 y_rel_leaf - 0.005, y_rel_leaf + 0.005,
                 z_lo + bot_rail - 0.006, z_hi - top_rail + 0.006,
-                mat_idx=idx_glass,
+                mat_idx=0 if bm_lg is not None else idx_glass,
             )
             # Exterior vertical pull handle + interior horizontal push bar (standoffs embed 4 mm into stiles!)
             x_pull = xb - dir_x * (stile_w * 0.65)
@@ -491,6 +501,38 @@ def build_hinged_door_assembly(
         col.objects.link(leaf_ob)
         leaf_obs.append(leaf_ob)
 
+        if bm_lg is not None:
+            if len(bm_lg.faces) > 0:
+                quadflow.ensure_all_islands_outward(bm_lg)
+                lg_name = f"{leaf_name}_Glass"
+                lg_me = quadflow.finalize_mesh_data(
+                    bm_lg, lg_name, mats=[m_glass], smooth=False, sharp_angle=35.0, auto_uv=True
+                )
+                lg_ob = bpy.data.objects.new(lg_name, lg_me)
+                lg_ob.parent = leaf_ob
+                lg_ob.matrix_parent_inverse = Matrix.Identity(4)
+                lg_ob.location = (0.0, 0.0, 0.0)
+                lg_ob.rotation_euler = (0.0, 0.0, 0.0)
+                lg_ob.scale = (1.0, 1.0, 1.0)
+                lg_ob["sc_part"] = lg_name
+                lg_ob["sc_role"] = "glass"
+                lg_ob["vf_door_id"] = str(name)
+                lg_ob["vf_door_role"] = "leaf_glass"
+                lg_ob["vf_door_leaf_glass"] = True
+                lg_ob["vf_parent_door_leaf"] = leaf_name
+                lg_ob["vf_parent_window"] = leaf_name
+                lg_ob["vf_window_role"] = "glass"
+                lg_ob["vf_arch_role"] = "glass"
+                lg_ob["vf_opening_id"] = str(opening.name)
+                lg_ob["vf_detail_class"] = "glazing"
+                lg_ob["vf_asset_set"] = "glazing"
+                lg_ob["vf_movable"] = True
+                col.objects.link(lg_ob)
+                leaf_ob["vf_glass_object"] = lg_name
+                glass_leaf_obs.append(lg_ob)
+            else:
+                bm_lg.free()
+
         # Compute signed swing rotation around +Z so leaf swings outward (into +Y_out) or inward (-Y_out):
         # Right-hand rule around +Z: rotating (+X) by +90 deg swings toward (+Y_out)!
         # Rotating (-X) by -90 deg swings toward (+Y_out)!
@@ -543,6 +585,7 @@ def build_hinged_door_assembly(
         "opening": opening,
         "frame": frame_ob,
         "leaves": leaf_obs,
+        "glass_leaves": glass_leaf_obs,
         "sockets": socket_obs,
         "hinges": hinge_metas,
         "actions": actions,

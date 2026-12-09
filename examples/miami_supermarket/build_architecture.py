@@ -350,6 +350,16 @@ def build_main_shell(
             movable=(dob in front_door_res["leaves"]),
         )
         objs.append(dob)
+    for gob in list(front_door_res.get("glass_leaves") or []):
+        sc.tag_asset(
+            gob,
+            part=gob.name,
+            asset_set="glazing",
+            role="glass",
+            detail_class="glazing",
+            movable=True,
+        )
+        objs.append(gob)
     hinges_all.extend(front_door_res["hinges"])
 
     rear_door_res = doors.build_hinged_door_assembly(
@@ -487,6 +497,7 @@ def build_main_shell(
             mats={"frame": m["metal_bronze"], "glass": m["glass_clear"]},
             detail_tier=tier,
             asset_set="hero",
+            separate_glass=True,
             frame_t=0.056,
             frame_d=wt + 0.024,
             wall_embed=0.020,
@@ -508,6 +519,10 @@ def build_main_shell(
         )
         sc.tag_asset(ob_cw, part=w_name, asset_set="hero", detail_class="glazing")
         objs.append(ob_cw)
+        ob_cw_g = bpy.data.objects.get(str(ob_cw.get("vf_glass_object") or ""))
+        if ob_cw_g is not None:
+            sc.tag_asset(ob_cw_g, part=ob_cw_g.name, asset_set="glazing", role="glass", detail_class="glazing")
+            objs.append(ob_cw_g)
 
     ob_transom = arch.add_window_assembly(
         col_win,
@@ -516,6 +531,7 @@ def build_main_shell(
         mats={"frame": m["metal_bronze"], "glass": m["glass_clear"]},
         detail_tier=tier,
         asset_set="hero",
+        separate_glass=True,
         frame_t=0.046,
         frame_d=wt + 0.020,
         wall_embed=0.020,
@@ -533,6 +549,10 @@ def build_main_shell(
     )
     sc.tag_asset(ob_transom, part=ob_transom.name, asset_set="hero", detail_class="glazing")
     objs.append(ob_transom)
+    ob_tr_g = bpy.data.objects.get(str(ob_transom.get("vf_glass_object") or ""))
+    if ob_tr_g is not None:
+        sc.tag_asset(ob_tr_g, part=ob_tr_g.name, asset_set="glazing", role="glass", detail_class="glazing")
+        objs.append(ob_tr_g)
 
     ob_east_win = arch.add_window_assembly(
         col_win,
@@ -541,6 +561,7 @@ def build_main_shell(
         mats={"frame": m["metal_bronze"], "glass": m["glass_clear"]},
         detail_tier=tier,
         asset_set="hero",
+        separate_glass=True,
         frame_t=0.048,
         frame_d=wt + 0.020,
         wall_embed=0.020,
@@ -558,6 +579,10 @@ def build_main_shell(
     )
     sc.tag_asset(ob_east_win, part=ob_east_win.name, asset_set="hero", detail_class="glazing")
     objs.append(ob_east_win)
+    ob_ew_g = bpy.data.objects.get(str(ob_east_win.get("vf_glass_object") or ""))
+    if ob_ew_g is not None:
+        sc.tag_asset(ob_ew_g, part=ob_ew_g.name, asset_set="glazing", role="glass", detail_class="glazing")
+        objs.append(ob_ew_g)
 
     # ------------------------------------------------------------------
     # 3A. Architectural Facade Trim (`Supermarket_Facade_Trim` — Pure Architectural Stucco/Cornice/Crown, 0 Conduit Spread!)
@@ -887,7 +912,6 @@ def build_main_shell(
     # ------------------------------------------------------------------
     z_rf = sc.Z_ROOF_DECK
     bm_sky = bmesh.new()
-    sky_mats = [m["metal_bronze"], m["glass_clear"]]
     arch.add_skylight_bmesh(
         bm_sky,
         location=(0.0, 0.0, 0.0),
@@ -906,12 +930,17 @@ def build_main_shell(
         mat_frame=0,
         mat_glass=1,
     )
+    bm_sky_glass = arch._split_bmesh_by_material_index(bm_sky, 1)
     sky_mesh = sc.clean_finalize_mesh(
-        bm_sky, "Mesh_Supermarket_Skylight", mats=sky_mats, smooth=True, sharp_angle=35.0, triangulate=False
+        bm_sky, "Mesh_Supermarket_Skylight", mats=[m["metal_bronze"]], smooth=True, sharp_angle=35.0, triangulate=False
+    )
+    sky_glass_mesh = sc.clean_finalize_mesh(
+        bm_sky_glass, "Mesh_Supermarket_Skylight_Glass", mats=[m["glass_clear"]], smooth=False, sharp_angle=35.0, triangulate=False
     )
     for idx_s, sx in enumerate((-4.60, 4.60), start=1):
+        sky_name = f"Supermarket_Skylight_{idx_s:02d}"
         ob_sky = qf.spawn_instance(
-            f"Supermarket_Skylight_{idx_s:02d}",
+            sky_name,
             sky_mesh,
             col_arch,
             loc=(sx, 0.60, z_rf),
@@ -921,8 +950,23 @@ def build_main_shell(
         ob_sky["vf_arch_role"] = "skylight"
         ob_sky["vf_monolithic_frame"] = True
         ob_sky["vf_window_role"] = "skylight"
+        ob_sky["vf_glass_object"] = f"{sky_name}_Glass"
         sc.tag_asset(ob_sky, part=ob_sky.name, asset_set="hero", detail_class="arch_shell", instanced=True)
         objs.append(ob_sky)
+
+        ob_sky_g = qf.spawn_instance(
+            f"{sky_name}_Glass",
+            sky_glass_mesh,
+            col_arch,
+            loc=(sx, 0.60, z_rf),
+            asset_set="glazing",
+            instanced=True,
+        )
+        ob_sky_g["vf_arch_role"] = "glass"
+        ob_sky_g["vf_window_role"] = "glass"
+        ob_sky_g["vf_parent_window"] = sky_name
+        sc.tag_asset(ob_sky_g, part=ob_sky_g.name, asset_set="glazing", role="glass", detail_class="glazing", instanced=True)
+        objs.append(ob_sky_g)
 
     # Rooftop HVAC Curbs, Galvanized Plenum Ducts & Deli Upblast Exhaust Fan (Zero shared box-edge vertices!)
     bm_r = bmesh.new()

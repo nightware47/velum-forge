@@ -4,14 +4,33 @@ Prevents shell poke-throughs, floating parts, and inverted normals on concave/fo
 """
 from __future__ import annotations
 
+import json
 import math
+import os
+import sys
 
-import bmesh
-import bpy
-from mathutils import Vector
-from mathutils.bvhtree import BVHTree
+try:
+    import bmesh
+    import bpy
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+except ImportError:  # Pure-Python import / test inspection outside Blender
+    bmesh = None  # type: ignore[assignment]
+    bpy = None  # type: ignore[assignment]
+    Vector = None  # type: ignore[assignment]
+    BVHTree = None  # type: ignore[assignment]
 
-from . import core
+if bpy is not None:
+    if not __package__:
+        _vflib_dir = os.path.dirname(os.path.abspath(__file__))
+        _blender_dir = os.path.dirname(_vflib_dir)
+        if _blender_dir not in sys.path:
+            sys.path.insert(0, _blender_dir)
+        import vflib  # noqa: F401
+        __package__ = "vflib"
+    from . import core
+else:
+    core = None  # type: ignore[assignment]
 
 
 def ensure_positive_signed_volume(bm: bmesh.types.BMesh) -> float:
@@ -675,7 +694,7 @@ def audit_door_openings(objs, wall_objs=None, tol: float = 0.006) -> list[str]:
     door_excl = (
         "baydoor", "bay_door", "garage", "frame", "jamb", "trim", "track", "opener",
         "motor", "handle", "knob", "threshold", "stoop", "hood", "canopy", "mat",
-        "sign", "light", "bulb", "glazing", "curtain", "mechanics",
+        "sign", "light", "bulb", "glazing", "glass", "curtain", "mechanics",
     )
 
     door_objs: list[bpy.types.Object] = []
@@ -683,6 +702,12 @@ def audit_door_openings(objs, wall_objs=None, tol: float = 0.006) -> list[str]:
     for ob in meshes:
         d_role = str(ob.get("vf_door_role") or "").strip().lower()
         low = ob.name.lower()
+        if (
+            d_role == "leaf_glass"
+            or bool(ob.get("vf_door_leaf_glass"))
+            or str(ob.get("sc_role") or "").strip().lower() == "glass"
+        ):
+            continue
         if d_role == "frame" or bool(ob.get("vf_door_frame")) or (
             "door" in low and "frame" in low and not any(k in low for k in ("baydoor", "bay_door", "garage"))
         ):
@@ -1627,9 +1652,10 @@ def audit_window_openings(objs, wall_objs=None, tol: float = 0.002) -> list[str]
         b_role = str(ob.get("vf_bay_role") or ob.get("vf_bay_door_part") or "").strip().lower()
         low = ob.name.lower()
         return (
-            d_role in ("frame", "leaf")
+            d_role in ("frame", "leaf", "leaf_glass")
             or bool(ob.get("vf_door_frame"))
             or bool(ob.get("vf_door_leaf"))
+            or bool(ob.get("vf_door_leaf_glass"))
             or b_role in ("frame", "glass", "track")
             or ob.get("vf_bay_door_id") is not None
             or bool(ob.get("vf_bay_door"))
@@ -1641,7 +1667,8 @@ def audit_window_openings(objs, wall_objs=None, tol: float = 0.002) -> list[str]
         "lamp", "light", "bulb", "neon", "sign", "vehicle", "car", "lift",
         "chair", "stool", "banquette", "umbrella", "wheel", "brake", "hvac",
         "palm", "botanical", "hedge", "street", "road", "sidewalk",
-        "awning", "canopy", "marquee",
+        "awning", "canopy", "marquee", "cooler", "fridge", "freezer",
+        "deli", "merchandiser", "vending",
     )
 
     door_leaf_aabbs: list[tuple[Vector, Vector]] = []
@@ -1664,9 +1691,17 @@ def audit_window_openings(objs, wall_objs=None, tol: float = 0.002) -> list[str]
         low = ob.name.lower()
         w_id = str(ob.get("vf_window_id") or "").strip()
         w_role = str(ob.get("vf_window_role") or "").strip().lower()
+        a_role = _arch_role(ob)
         cls = str(ob.get("vf_detail_class") or "").strip().lower()
+        if a_role == "fixture_glass":
+            continue
         if w_id or w_role in ("window", "curtain_wall"):
             window_objs.append(ob)
+            continue
+        if w_role == "glass" and str(ob.get("vf_parent_window") or "").strip():
+            parent_w = str(ob.get("vf_parent_window") or "").lower()
+            if not any(ex in parent_w for ex in non_win_excl) and "skylight" not in parent_w:
+                window_objs.append(ob)
             continue
         if any(ex in low for ex in non_win_excl):
             continue
@@ -2295,7 +2330,11 @@ def audit_frame_integrity(
 
     def _is_door_leaf(ob: bpy.types.Object) -> bool:
         d_role = str(ob.get("vf_door_role") or "").strip().lower()
-        return d_role == "leaf" or bool(ob.get("vf_door_leaf"))
+        return (
+            d_role in ("leaf", "leaf_glass")
+            or bool(ob.get("vf_door_leaf"))
+            or bool(ob.get("vf_door_leaf_glass"))
+        )
 
     non_win_excl = (
         "table", "desk", "counter", "display", "pedestal", "cabinet", "shelf",
@@ -6835,7 +6874,7 @@ def audit_interior_window_obstructions(objs) -> list[str]:
 
     skip_kw = (
         "shell", "wall", "plinth", "pilaster", "parapet", "coping", "canopy", "sign", "marquee",
-        "awning", "poster", "neon", "bulb", "light", "lamp", "window", "glaz", "curtain", "storefront",
+        "awning", "poster", "neon", "bulb", "light", "lamp", "window", "glaz", "glass", "curtain", "storefront",
         "door", "transom", "skylight", "vent", "louver", "hvac", "roof", "site", "road", "sidewalk",
         "palm", "tree", "hedge", "botanical", "blind", "shade", "interior_arch", "floor", "ceiling",
         "trim", "conduit", "utilities",
@@ -7400,5 +7439,1073 @@ def audit_plumbing_and_fixtures(objs) -> list[str]:
             bm.free()
 
     return violations
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 v2.0 Universal Audits: Glass Separation, UV Budget/Orientation,
+# Sibling Class Parity & Post-Export Round-Trip Verification
+# ---------------------------------------------------------------------------
+
+def _is_transparent_glass_material(mat) -> bool:
+    """Return True if `mat` is a transparent glass material (`SM_Glass_*` / `Alpha < 0.9` / `Transmission > 0.3`)."""
+    if mat is None:
+        return False
+    if str(mat.get("sc_role") or "").strip().lower() == "glass":
+        return True
+    low = mat.name.lower()
+    if any(ex in low for ex in ("frame", "mullion", "anodiz", "metal", "alum", "steel", "stucco", "concrete", "wood", "trim", "gasket", "seal")):
+        return False
+    if low.startswith("sm_glass") or "glass" in low or "glaz" in low or "windshield" in low:
+        return True
+    nt = getattr(mat, "node_tree", None)
+    if getattr(mat, "use_nodes", False) and nt is not None:
+        for node in nt.nodes:
+            if node.type == "BSDF_PRINCIPLED":
+                tr = node.inputs.get("Transmission Weight") or node.inputs.get("Transmission")
+                if tr is not None and not tr.is_linked and float(tr.default_value) > 0.30:
+                    return True
+                al = node.inputs.get("Alpha")
+                if al is not None and not al.is_linked and float(al.default_value) < 0.90:
+                    return True
+    return False
+
+
+def audit_glass_material_separation(objs) -> list[str]:
+    """Reject any mesh mixing transparent glass materials with opaque structural/frame materials on the SAME object.
+
+    Guarantees architectural windows, door leaves, skylights, coolers, display cases, and vehicle
+    windshields keep glass on separate pure-glass `*_Glass` meshes (respecting neon bulbs & botanicals).
+    """
+    violations: list[str] = []
+    if bpy is None:
+        return violations
+    seen_data: set[int] = set()
+    for ob in (objs or []):
+        if ob is None or ob.type != "MESH" or ob.data is None or len(ob.data.polygons) == 0:
+            continue
+        if str(ob.get("sc_role") or "").strip().lower() == "neon" or bool(ob.get("vf_is_bulb")):
+            continue
+        if _infer_detail_class(ob) == "botanical":
+            continue
+        ptr = ob.data.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        slots = ob.material_slots
+        if len(slots) < 2:
+            continue
+        n_polys = len(ob.data.polygons)
+        mat_idx = [0] * n_polys
+        ob.data.polygons.foreach_get("material_index", mat_idx)
+        used = sorted(set(mat_idx))
+        if len(used) < 2:
+            continue
+
+        glass_names: list[str] = []
+        opaque_names: list[str] = []
+        for si in used:
+            mat = slots[si].material if 0 <= si < len(slots) else None
+            if mat is None:
+                opaque_names.append(f"<empty:{si}>")
+            elif _is_transparent_glass_material(mat):
+                glass_names.append(mat.name)
+            else:
+                opaque_names.append(mat.name)
+
+        if glass_names and opaque_names:
+            violations.append(
+                f"{ob.name}: mixes transparent glass material(s) {glass_names} with opaque material(s) "
+                f"{opaque_names} on the SAME mesh object — separate glazing into a pure-glass *_Glass object (sc_role='glass')!"
+            )
+    return violations
+
+
+def _uv_layer_for_image_node(img_node) -> tuple[str | None, bool]:
+    """Return `(uv_layer_name, uses_uv_coords)` for a `ShaderNodeTexImage` node."""
+    vec_inp = img_node.inputs.get("Vector") if img_node.inputs else None
+    if vec_inp is None or not vec_inp.is_linked:
+        return ("", True)  # Default Blender UVMap
+    visited = set()
+    stack = [lk.from_socket for lk in vec_inp.links]
+    while stack:
+        sock = stack.pop()
+        node = sock.node
+        if node in visited:
+            continue
+        visited.add(node)
+        if node.type == "UVMAP":
+            return (str(getattr(node, "uv_map", "") or ""), True)
+        if node.type == "TEX_COORD":
+            if sock.name == "UV":
+                return ("", True)
+            return (None, False)  # Object / Generated / Camera / Normal
+        for inp in getattr(node, "inputs", ()):
+            if inp.is_linked:
+                for lk in inp.links:
+                    stack.append(lk.from_socket)
+    return ("", True)
+
+
+def _material_uvmap_images(mat) -> tuple[list[tuple[int, str, str]], list[tuple[int, str, str]]]:
+    """Inspect `mat` node tree -> `(uvmap_base_images, all_uv_images)` as `(img_ptr, img_name, uv_layer_name)`."""
+    if mat is None or getattr(mat, "node_tree", None) is None:
+        return [], []
+    nt = mat.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    base_nodes = set()
+    if bsdf is not None:
+        bc = bsdf.inputs.get("Base Color")
+        if bc is not None and bc.is_linked:
+            vis = set()
+            st = [lk.from_node for lk in bc.links]
+            while st:
+                nd = st.pop()
+                if nd in vis:
+                    continue
+                vis.add(nd)
+                if nd.type == "TEX_IMAGE":
+                    base_nodes.add(nd)
+                for inp in nd.inputs:
+                    if inp.is_linked:
+                        for lk in inp.links:
+                            st.append(lk.from_node)
+
+    uvmap_imgs: list[tuple[int, str, str]] = []
+    all_uv_imgs: list[tuple[int, str, str]] = []
+    for n in nt.nodes:
+        if n.type != "TEX_IMAGE" or getattr(n, "image", None) is None:
+            continue
+        uv_name, uses_uv = _uv_layer_for_image_node(n)
+        if not uses_uv:
+            continue
+        img = n.image
+        rec = (img.as_pointer(), img.name, uv_name or "")
+        all_uv_imgs.append(rec)
+        if n in base_nodes and (uv_name or "") in ("", "UVMap"):
+            uvmap_imgs.append(rec)
+    return uvmap_imgs, all_uv_imgs
+
+
+def _raster_uv_coverage_pct(uv_tris: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]], res: int = 128) -> tuple[float, float]:
+    """Return `(bbox_coverage_pct, raster_coverage_pct)` in `[0, 1]^2`."""
+    import numpy as np
+
+    if not uv_tris:
+        return 0.0, 0.0
+    occ = np.zeros((res, res), dtype=bool)
+    u_min = 1.0
+    v_min = 1.0
+    u_max = 0.0
+    v_max = 0.0
+    for p0, p1, p2 in uv_tris:
+        xs = (p0[0], p1[0], p2[0])
+        ys = (p0[1], p1[1], p2[1])
+        u0 = max(0.0, min(xs))
+        u1 = min(1.0, max(xs))
+        v0 = max(0.0, min(ys))
+        v1 = min(1.0, max(ys))
+        if u1 <= u0 or v1 <= v0:
+            continue
+        u_min = min(u_min, u0)
+        u_max = max(u_max, u1)
+        v_min = min(v_min, v0)
+        v_max = max(v_max, v1)
+        ix0 = max(0, int(u0 * res))
+        ix1 = min(res, int(u1 * res) + 1)
+        iy0 = max(0, int(v0 * res))
+        iy1 = min(res, int(v1 * res) + 1)
+        if ix0 >= ix1 or iy0 >= iy1:
+            continue
+        cx, cy = np.meshgrid((np.arange(ix0, ix1) + 0.5) / res, (np.arange(iy0, iy1) + 0.5) / res, indexing="ij")
+        d0 = (p1[0] - p0[0]) * (cy - p0[1]) - (p1[1] - p0[1]) * (cx - p0[0])
+        d1 = (p2[0] - p1[0]) * (cy - p1[1]) - (p2[1] - p1[1]) * (cx - p1[0])
+        d2 = (p0[0] - p2[0]) * (cy - p2[1]) - (p0[1] - p2[1]) * (cx - p2[0])
+        inside = ((d0 >= -1e-6) & (d1 >= -1e-6) & (d2 >= -1e-6)) | ((d0 <= 1e-6) & (d1 <= 1e-6) & (d2 <= 1e-6))
+        occ[ix0:ix1, iy0:iy1] |= inside
+
+    bbox_pct = 100.0 * max(0.0, u_max - u_min) * max(0.0, v_max - v_min) if u_max > u_min and v_max > v_min else 0.0
+    raster_pct = 100.0 * float(occ.sum()) / float(res * res)
+    return round(bbox_pct, 2), round(raster_pct, 2)
+
+
+def audit_uv_atlas_budget_and_orientation(
+    objs,
+    *,
+    min_coverage_pct: float = 45.0,
+    max_hidden_pct: float = 2.0,
+) -> dict:
+    """Universal Pre-Bake & Baked UV Atlas Budget, Polar-Cap & Signage Handedness Audit (`uv-budget-audit`).
+
+    1. Detects `uv.pack_islands` thin-strip collapse where visible UV bounding coverage `< 45%`
+       on baked/`UVMap` image-textured meshes (skips procedural untextured meshes and tiling UVs).
+    2. Detects buried/internal hidden faces wasting `> 2%` of atlas UV area.
+    3. Detects polar-fan UV singularities on flat horizontal caps (`> 8` radial tris sharing a
+       center vertex with `> 0.5` U-jump seam).
+    4. Detects inverted `+U/+V` UV handedness (`det(J) < 0`) on signage/plaque/label faces.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    per_obj: dict[str, dict] = {}
+    if bpy is None:
+        return {"errors": errors, "warnings": warnings, "objects": per_obj}
+
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    seen_data: set[int] = set()
+
+    # Shared atlas groups keyed by Base Color UVMap image pointer (so multi-object vf_asset_set bakes aggregate cleanly!)
+    atlas_groups: dict[tuple[int, str], dict] = {}
+
+    signage_kws = (
+        "sign", "signage", "fascia", "plaque", "label", "poster", "menu", "dial",
+        "decal", "emblem", "logo", "banner", "graphic", "carton", "packaging",
+    )
+    shared_catalog_kws = (
+        "product_label", "deli_pack", "shipping_carton", "scale_dial", "label_atlas",
+    )
+
+    for ob in meshes:
+        me = ob.data
+        ptr = me.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        if str(ob.get("sc_role") or "").strip().lower() in ("glass", "neon") or bool(ob.get("vf_is_bulb")):
+            continue
+
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            uv_default = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.active
+
+            # --- Check 3: Polar-fan UV singularities on flat horizontal caps ---
+            polar_caps = 0
+            if uv_default is not None:
+                for v in bm.verts:
+                    if len(v.link_faces) <= 8:
+                        continue
+                    tri_faces = [f for f in v.link_faces if len(f.verts) == 3 and f.normal.length > 0.5]
+                    if len(tri_faces) <= 8:
+                        continue
+                    if not all(abs(f.normal.z) > 0.85 for f in tri_faces):
+                        continue
+                    u_vals = [float(lp[uv_default].uv.x) for f in tri_faces for lp in f.loops if lp.vert == v]
+                    if u_vals and (max(u_vals) - min(u_vals)) > 0.50:
+                        polar_caps += 1
+            if polar_caps > 0:
+                errors.append(
+                    f"{ob.name}: {polar_caps} polar-fan UV singularity on flat horizontal cap "
+                    f"(>8 radial tris share a center vertex with >0.5 U-jump seam — use planar (X,Y) UVs for flat caps!)"
+                )
+
+            # Inspect per-slot materials for UVMap image textures & signage handedness
+            slot_uvmap_img: dict[int, tuple[int, str, str]] = {}
+            slot_all_uv_imgs: dict[int, list[tuple[int, str, str]]] = {}
+            for si, slot in enumerate(ob.material_slots):
+                mat = slot.material
+                if mat is None or _is_transparent_glass_material(mat):
+                    continue
+                base_imgs, all_imgs = _material_uvmap_images(mat)
+                if base_imgs:
+                    slot_uvmap_img[si] = base_imgs[0]
+                if all_imgs:
+                    slot_all_uv_imgs[si] = all_imgs
+
+            # --- Check 4: Inverted +U/+V UV handedness on signage/plaque/label faces ---
+            ob_low = ob.name.lower()
+            aset_low = str(ob.get("vf_asset_set") or "").lower()
+            is_sign_obj = any(k in ob_low or k in aset_low for k in signage_kws)
+            mirrored_faces = 0
+            checked_sign_area = 0.0
+            mirrored_sign_area = 0.0
+            for f in bm.faces:
+                if len(f.verts) < 3 or f.normal.length < 0.5:
+                    continue
+                si = f.material_index
+                mat = ob.material_slots[si].material if 0 <= si < len(ob.material_slots) else None
+                mat_low = mat.name.lower() if mat is not None else ""
+                imgs_here = slot_all_uv_imgs.get(si, [])
+                uses_graphic = any(uvn == "GraphicUV" for _, _, uvn in imgs_here)
+                is_sign_face = uses_graphic or (imgs_here and (is_sign_obj or any(k in mat_low for k in signage_kws)))
+                if not is_sign_face:
+                    continue
+                f_area = float(f.calc_area())
+                if f_area < 0.0005:
+                    continue
+                uv_name = next((uvn for _, _, uvn in imgs_here if uvn), "")
+                f_uv = (bm.loops.layers.uv.get(uv_name) if uv_name else None) or uv_default
+                if f_uv is None:
+                    continue
+
+                nw = f.normal.normalized()
+                if abs(nw.z) < 0.70:
+                    up_v = Vector((0.0, 0.0, 1.0)) - nw.z * nw
+                    if up_v.length < 1e-6:
+                        continue
+                    up_v.normalize()
+                    right_v = up_v.cross(nw).normalized()
+                else:
+                    right_v = Vector((1.0, 0.0, 0.0)) - nw.x * nw
+                    if right_v.length < 1e-6:
+                        right_v = Vector((0.0, 1.0, 0.0)) - nw.y * nw
+                    right_v.normalize()
+                    up_v = nw.cross(right_v).normalized()
+
+                l0, l1, l2 = f.loops[0], f.loops[1], f.loops[2]
+                p0, p1, p2 = l0.vert.co, l1.vert.co, l2.vert.co
+                uv0, uv1, uv2 = l0[f_uv].uv, l1[f_uv].uv, l2[f_uv].uv
+                r1, u1 = float((p1 - p0).dot(right_v)), float((p1 - p0).dot(up_v))
+                r2, u2 = float((p2 - p0).dot(right_v)), float((p2 - p0).dot(up_v))
+                du1, dv1 = float(uv1.x - uv0.x), float(uv1.y - uv0.y)
+                du2, dv2 = float(uv2.x - uv0.x), float(uv2.y - uv0.y)
+                det_w = r1 * u2 - r2 * u1
+                det_uv = du1 * dv2 - du2 * dv1
+                if abs(det_w) < 1e-8 or abs(det_uv) < 1e-9:
+                    continue
+                checked_sign_area += f_area
+                if (det_w * det_uv) < 0.0:
+                    mirrored_faces += 1
+                    mirrored_sign_area += f_area
+
+            if mirrored_faces > 0 and checked_sign_area > 0.0 and (mirrored_sign_area / checked_sign_area) > 0.05:
+                errors.append(
+                    f"{ob.name}: inverted/mirrored +U/+V UV handedness on {mirrored_faces} signage/plaque/label face(s) "
+                    f"(det(J) < 0 — text renders backwards!)"
+                )
+
+            # --- Check 1 & 2: Collect UV triangles for UVMap image-textured atlas groups ---
+            if slot_uvmap_img and uv_default is not None and len(bm.faces) >= 4:
+                # Sample enclosed/hidden faces quickly via raycast when mesh is multi-island or >= 12 faces
+                bvh_self = BVHTree.FromBMesh(bm, epsilon=0.0) if len(bm.faces) >= 12 else None
+                for f in bm.faces:
+                    si = f.material_index
+                    img_rec = slot_uvmap_img.get(si)
+                    if img_rec is None:
+                        continue
+                    img_ptr, img_name, _ = img_rec
+                    if any(k in img_name.lower() for k in shared_catalog_kws) or bool(ob.get("vf_has_products")):
+                        continue
+                    pts = [(float(lp[uv_default].uv.x), float(lp[uv_default].uv.y)) for lp in f.loops]
+                    if len(pts) < 3:
+                        continue
+                    grp_key = (img_ptr, img_name)
+                    grp = atlas_groups.setdefault(
+                        grp_key,
+                        {
+                            "img_name": img_name,
+                            "objects": set(),
+                            "tris": [],
+                            "total_loops": 0,
+                            "oob_loops": 0,
+                            "total_uv_area": 0.0,
+                            "hidden_uv_area": 0.0,
+                            "sample_step": 1,
+                        },
+                    )
+                    grp["objects"].add(ob.name)
+                    for px, py in pts:
+                        grp["total_loops"] += 1
+                        if px < -0.05 or py < -0.05 or px > 1.05 or py > 1.05:
+                            grp["oob_loops"] += 1
+                    face_uv_area = 0.0
+                    for k in range(1, len(pts) - 1):
+                        p0, p1, p2 = pts[0], pts[k], pts[k + 1]
+                        tri_a = 0.5 * abs((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]))
+                        face_uv_area += tri_a
+                        grp["tris"].append((p0, p1, p2))
+                    grp["total_uv_area"] += face_uv_area
+
+                    # Hidden internal face check (outward normal immediately hits back of enclosing shell within 1.5 mm)
+                    if bvh_self is not None and face_uv_area > 1e-8 and f.normal.length > 0.5:
+                        # Stride large meshes so hidden-face raycast remains < 0.5s
+                        if len(bm.faces) <= 400 or (f.index % max(1, len(bm.faces) // 400)) == 0:
+                            nrm = f.normal.normalized()
+                            cen = f.calc_center_median()
+                            hit_loc, hit_n, _hi, _dist = bvh_self.ray_cast(cen + nrm * 0.0003, nrm, 0.0018)
+                            if hit_loc is not None and hit_n is not None and float(hit_n.dot(nrm)) < -0.85:
+                                grp["hidden_uv_area"] += face_uv_area * (max(1, len(bm.faces) // 400) if len(bm.faces) > 400 else 1)
+
+            per_obj[ob.name] = {
+                "polar_caps": polar_caps,
+                "mirrored_sign_faces": mirrored_faces,
+            }
+        finally:
+            bm.free()
+
+    for (_img_ptr, img_name), grp in atlas_groups.items():
+        if not grp["tris"] or grp["total_loops"] == 0:
+            continue
+        oob_ratio = grp["oob_loops"] / max(1, grp["total_loops"])
+        if oob_ratio > 0.15:
+            # Tiling texture (UVs intentionally span outside [0, 1]) -> skip atlas packing coverage check
+            continue
+        bbox_pct, raster_pct = _raster_uv_coverage_pct(grp["tris"], res=128)
+        hidden_pct = min(100.0, 100.0 * grp["hidden_uv_area"] / max(1e-9, grp["total_uv_area"]))
+        obj_names = sorted(grp["objects"])
+        lbl = obj_names[0] if len(obj_names) == 1 else f"{obj_names[0]}(+{len(obj_names)-1} on {img_name})"
+        for oname in obj_names:
+            per_obj.setdefault(oname, {}).update(
+                {
+                    "uv_atlas": img_name,
+                    "uv_bbox_coverage_pct": bbox_pct,
+                    "uv_raster_coverage_pct": raster_pct,
+                    "uv_hidden_pct": round(hidden_pct, 2),
+                }
+            )
+        if bbox_pct < float(min_coverage_pct) or raster_pct < float(min_coverage_pct) * 0.40:
+            errors.append(
+                f"{lbl}: visible UV atlas coverage on '{img_name}' is only {bbox_pct:.1f}% bbox "
+                f"({raster_pct:.1f}% raster) < {min_coverage_pct:.0f}% — fix uv.pack_islands thin-strip collapse / repack islands cleanly!"
+            )
+        if hidden_pct > float(max_hidden_pct):
+            warnings.append(
+                f"{lbl}: {hidden_pct:.1f}% UV atlas area on '{img_name}' is wasted on buried internal faces (>{max_hidden_pct:.1f}%)"
+            )
+
+    return {"errors": errors, "warnings": warnings, "objects": per_obj}
+
+
+def audit_sibling_class_parity(objs) -> list[dict]:
+    """Fast (< 5 s) structured per-object forensic table for sibling sweeps.
+
+    Returns a list of dicts with keys:
+      `name, tris, islands, nm_edges, ngons, max_ring_segs, min_z, neg_vol_islands, zero_uv_faces, mixed_glass`.
+    """
+    rows: list[dict] = []
+    if bpy is None:
+        return rows
+    dg = bpy.context.evaluated_depsgraph_get()
+    proto_cache: dict[int, dict] = {}
+    mixed_glass_names = {msg.split(":", 1)[0].strip() for msg in audit_glass_material_separation(objs)}
+
+    for ob in (objs or []):
+        if ob is None or ob.type != "MESH" or ob.data is None:
+            continue
+        me = ob.data
+        ptr = me.as_pointer()
+        s = ob.scale
+        unmod = (len(ob.modifiers) == 0) and (s.x > 0 and s.y > 0 and s.z > 0) and (
+            abs(s.x - 1.0) < 1e-4 and abs(s.y - 1.0) < 1e-4 and abs(s.z - 1.0) < 1e-4
+        )
+        if unmod and ptr in proto_cache:
+            base = dict(proto_cache[ptr])
+            corners = [ob.matrix_world @ Vector(c) for c in ob.bound_box] if ob.bound_box else []
+            base["name"] = ob.name
+            base["min_z"] = round(min((float(c.z) for c in corners), default=0.0), 4)
+            base["mixed_glass"] = ob.name in mixed_glass_names
+            rows.append(base)
+            continue
+
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            tris = sum(max(0, len(f.verts) - 2) for f in bm.faces)
+            ngons = sum(1 for f in bm.faces if len(f.verts) > 4)
+            nm_edges = sum(1 for e in bm.edges if len(e.link_faces) > 2)
+            min_z = round(min((float(v.co.z) for v in bm.verts), default=0.0), 4)
+
+            _, isls = _connected_islands_data(bm)
+            neg_vol = 0
+            for isl in isls:
+                ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                if len(ifaces) < 4:
+                    continue
+                if not all(len(e.link_faces) == 2 for f in ifaces for e in f.edges):
+                    continue
+                ref_p = ifaces[0].verts[0].co
+                vol = 0.0
+                for cf in ifaces:
+                    vs = [v.co - ref_p for v in cf.verts]
+                    v0 = vs[0]
+                    for i in range(1, len(vs) - 1):
+                        vol += float(v0.dot(vs[i].cross(vs[i + 1]))) / 6.0
+                if vol < -1e-8:
+                    neg_vol += 1
+
+            uv_lay = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.active
+            zero_uv = 0
+            if uv_lay is not None:
+                for f in bm.faces:
+                    uvs = [lp[uv_lay].uv for lp in f.loops]
+                    if len(uvs) < 3:
+                        continue
+                    ua = 0.0
+                    for i in range(1, len(uvs) - 1):
+                        ua += 0.5 * abs(
+                            (uvs[i].x - uvs[0].x) * (uvs[i + 1].y - uvs[0].y)
+                            - (uvs[i + 1].x - uvs[0].x) * (uvs[i].y - uvs[0].y)
+                        )
+                    if ua < 1e-9:
+                        zero_uv += 1
+
+            dm = _compute_mesh_detail_metrics(bm)
+            row = {
+                "name": ob.name,
+                "tris": int(tris),
+                "islands": int(len(isls)),
+                "nm_edges": int(nm_edges),
+                "ngons": int(ngons),
+                "max_ring_segs": int(dm.get("max_ring_segs") or 0),
+                "min_z": float(min_z),
+                "neg_vol_islands": int(neg_vol),
+                "zero_uv_faces": int(zero_uv),
+                "mixed_glass": ob.name in mixed_glass_names,
+            }
+            if unmod:
+                proto_cache[ptr] = dict(row)
+            rows.append(row)
+        finally:
+            bm.free()
+
+    return rows
+
+
+def _discover_export_artifacts(target_path: str, fbx_path: str | None, glb_path: str | None) -> dict:
+    """Resolve `.blend`, `.fbx`, `.glb`, and `asset_spec.json` paths from a directory or `.blend` file."""
+    abs_t = os.path.abspath(target_path)
+    spec: dict = {}
+    if os.path.isdir(abs_t):
+        asset_dir = abs_t
+        spec_p = os.path.join(asset_dir, "asset_spec.json")
+        if os.path.isfile(spec_p):
+            try:
+                with open(spec_p, encoding="utf-8-sig") as fh:
+                    spec = json.load(fh)
+            except Exception:
+                spec = {}
+        slug = str(spec.get("slug") or os.path.basename(asset_dir))
+        blend_cand = os.path.join(asset_dir, f"{slug}.blend")
+        if not os.path.isfile(blend_cand):
+            blends = sorted(
+                f for f in os.listdir(asset_dir)
+                if f.lower().endswith(".blend") and not f.startswith(".")
+            )
+            blend_cand = os.path.join(asset_dir, blends[0]) if blends else ""
+        blend_path = blend_cand if blend_cand and os.path.isfile(blend_cand) else None
+    else:
+        blend_path = abs_t if abs_t.lower().endswith(".blend") and os.path.isfile(abs_t) else None
+        asset_dir = os.path.dirname(abs_t)
+        spec_p = os.path.join(asset_dir, "asset_spec.json")
+        if os.path.isfile(spec_p):
+            try:
+                with open(spec_p, encoding="utf-8-sig") as fh:
+                    spec = json.load(fh)
+            except Exception:
+                spec = {}
+
+    if fbx_path is None:
+        fbx_cands: list[str] = []
+        for sub in ("roblox", "export", ""):
+            d = os.path.join(asset_dir, sub) if sub else asset_dir
+            if os.path.isdir(d):
+                for fn in sorted(os.listdir(d)):
+                    if fn.lower().endswith(".fbx") and not fn.lower().endswith("_lod1.fbx"):
+                        fbx_cands.append(os.path.join(d, fn))
+        fbx_path = fbx_cands[0] if fbx_cands else None
+
+    if glb_path is None:
+        slug = str(spec.get("slug") or os.path.basename(asset_dir))
+        root_glb = os.path.join(asset_dir, f"{slug}.glb")
+        if os.path.isfile(root_glb):
+            glb_path = root_glb
+        else:
+            glb_cands: list[str] = []
+            for sub in ("", "roblox", "export"):
+                d = os.path.join(asset_dir, sub) if sub else asset_dir
+                if os.path.isdir(d):
+                    for fn in sorted(os.listdir(d)):
+                        if fn.lower().endswith(".glb"):
+                            glb_cands.append(os.path.join(d, fn))
+            glb_path = glb_cands[0] if glb_cands else None
+
+    return {
+        "asset_dir": asset_dir,
+        "spec": spec,
+        "blend_path": os.path.abspath(blend_path) if blend_path and os.path.isfile(blend_path) else None,
+        "fbx_path": os.path.abspath(fbx_path) if fbx_path and os.path.isfile(fbx_path) else None,
+        "glb_path": os.path.abspath(glb_path) if glb_path and os.path.isfile(glb_path) else None,
+    }
+
+
+def _collect_scene_audit_stats(objs, *, require_uv: bool = True, area_scale: float = 1.0) -> dict:
+    """Measure `zero_uv_faces`, `neg_vol_islands`, `non_manifold_edges`, `mixed_glass`, and `_src` names."""
+    dg = bpy.context.evaluated_depsgraph_get()
+    zero_uv = 0
+    tiny_zero_uv = 0
+    neg_vol = 0
+    nm_edges = 0
+    uv_missing_objs: list[str] = []
+    zero_uv_objs: list[str] = []
+    seen_data: set[int] = set()
+    sig_3d_area = 1e-4 * max(1.0, float(area_scale))
+
+    for ob in objs:
+        if ob is None or ob.type != "MESH" or ob.data is None:
+            continue
+        ptr = ob.data.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            nm_edges += sum(1 for e in bm.edges if len(e.link_faces) > 2)
+
+            _, isls = _connected_islands_data(bm)
+            for isl in isls:
+                ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                if len(ifaces) < 4:
+                    continue
+                if not all(len(e.link_faces) == 2 for f in ifaces for e in f.edges):
+                    continue
+                ref_p = ifaces[0].verts[0].co
+                vol = 0.0
+                for cf in ifaces:
+                    vs = [v.co - ref_p for v in cf.verts]
+                    v0 = vs[0]
+                    for i in range(1, len(vs) - 1):
+                        vol += float(v0.dot(vs[i].cross(vs[i + 1]))) / 6.0
+                if vol < -1e-8:
+                    neg_vol += 1
+
+            if require_uv and len(bm.faces) >= 4:
+                uv_lay = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.active
+                if uv_lay is None:
+                    uv_missing_objs.append(ob.name)
+                else:
+                    obj_sig_zero = 0
+                    obj_all_zero = 0
+                    for f in bm.faces:
+                        uvs = [lp[uv_lay].uv for lp in f.loops]
+                        if len(uvs) < 3:
+                            continue
+                        ua = 0.0
+                        for i in range(1, len(uvs) - 1):
+                            ua += 0.5 * abs(
+                                (uvs[i].x - uvs[0].x) * (uvs[i + 1].y - uvs[0].y)
+                                - (uvs[i + 1].x - uvs[0].x) * (uvs[i].y - uvs[0].y)
+                            )
+                        if ua < 1e-12:
+                            obj_all_zero += 1
+                        # Significant non-sliver 3D face (>= 1 cm^2 in 1:1m space) with collapsed UV area (< 1e-10)
+                        if float(f.calc_area()) >= sig_3d_area and ua < 1e-10:
+                            obj_sig_zero += 1
+                    tiny_zero_uv += obj_all_zero
+                    pct_z = 100.0 * obj_all_zero / max(1, len(bm.faces))
+                    if obj_sig_zero > 0:
+                        zero_uv += obj_sig_zero
+                        zero_uv_objs.append(f"{ob.name}({obj_sig_zero})")
+                    elif obj_all_zero >= 25 and pct_z > 8.0:
+                        zero_uv += obj_all_zero
+                        zero_uv_objs.append(f"{ob.name}({obj_all_zero}/{len(bm.faces)})")
+        finally:
+            bm.free()
+
+    mixed_glass = audit_glass_material_separation(objs)
+    src_suffixes = sorted(o.name for o in bpy.data.objects if o.name.endswith("_src"))
+    return {
+        "mesh_count": len(objs),
+        "zero_uv_faces": int(zero_uv),
+        "tiny_sliver_zero_uv": int(tiny_zero_uv),
+        "zero_uv_objs": zero_uv_objs,
+        "neg_vol_islands": int(neg_vol),
+        "non_manifold_edges": int(nm_edges),
+        "uv_missing_objs": uv_missing_objs,
+        "mixed_glass": mixed_glass,
+        "src_suffixes": src_suffixes,
+    }
+
+
+def _verify_rigged_armatures_roundtrip(label: str, *, require_bay_rig: bool = False) -> tuple[dict, list[str]]:
+    """Verify Armature scale=(1,1,1), deform bones, non-empty vertex groups, and t=0->t=1 keyframe delta."""
+    errs: list[str] = []
+    arms = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+    info = {"armatures": len(arms), "details": []}
+    if require_bay_rig and not arms:
+        errs.append(f"{label}: missing Armature for rigged bay door!")
+        return info, errs
+
+    sc = bpy.context.scene
+    all_meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    for arm in arms:
+        sc_ok = all(abs(float(x) - 1.0) <= 1e-3 for x in arm.scale)
+        if not sc_ok:
+            errs.append(f"{label}: Armature {arm.name} has unapplied scale {tuple(round(x, 4) for x in arm.scale)} != (1,1,1)")
+        deform_bones = [b.name for b in arm.data.bones if b.use_deform] if arm.data else []
+        if not deform_bones:
+            errs.append(f"{label}: Armature {arm.name} has 0 deform bones")
+
+        bound_meshes = [
+            m for m in all_meshes
+            if m.parent == arm or any(md.type == "ARMATURE" and md.object == arm for md in m.modifiers)
+        ]
+        if not bound_meshes:
+            errs.append(f"{label}: Armature {arm.name} has 0 skinned child meshes")
+        for bm_ob in bound_meshes:
+            non_empty_vgs = 0
+            for vg in bm_ob.vertex_groups:
+                gi = vg.index
+                if any(any(g.group == gi and g.weight > 1e-4 for g in v.groups) for v in bm_ob.data.vertices):
+                    non_empty_vgs += 1
+            if non_empty_vgs == 0:
+                errs.append(f"{label}: skinned mesh {bm_ob.name} has 0 non-empty vertex groups")
+
+        # Measure real pose delta between start & end frames across active action or NLA strips
+        ad = getattr(arm, "animation_data", None)
+        actions_to_test = []
+        if ad is not None:
+            if ad.action is not None:
+                actions_to_test.append((ad.action, float(ad.action.frame_range[0]), float(ad.action.frame_range[1])))
+            for tr in getattr(ad, "nla_tracks", ()):
+                for st in getattr(tr, "strips", ()):
+                    if st.action is not None:
+                        actions_to_test.append((st.action, float(st.frame_start), float(st.frame_end)))
+
+        max_delta = 0.0
+        if actions_to_test and arm.pose:
+            saved_act = ad.action if ad else None
+            saved_use_nla = bool(ad.use_nla) if ad else False
+            saved_frame = sc.frame_current
+            try:
+                for act, f0, f1 in actions_to_test:
+                    if abs(f1 - f0) < 1e-4:
+                        continue
+                    ad.use_nla = False
+                    ad.action = act
+                    if hasattr(act, "slots") and len(act.slots) > 0 and hasattr(ad, "action_slot"):
+                        try:
+                            ad.action_slot = act.slots[0]
+                        except Exception:
+                            pass
+                    sc.frame_set(int(round(f0)))
+                    bpy.context.view_layer.update()
+                    mats_0 = {pb.name: pb.matrix.copy() for pb in arm.pose.bones}
+                    sc.frame_set(int(round(f1)))
+                    bpy.context.view_layer.update()
+                    for pb in arm.pose.bones:
+                        m0 = mats_0.get(pb.name)
+                        if m0 is None:
+                            continue
+                        d_pos = (pb.matrix.translation - m0.translation).length
+                        d_rot = sum(abs(pb.matrix[r][c] - m0[r][c]) for r in range(3) for c in range(3))
+                        max_delta = max(max_delta, float(d_pos), float(d_rot) * 0.1)
+            finally:
+                if ad is not None:
+                    ad.action = saved_act
+                    ad.use_nla = saved_use_nla
+                sc.frame_set(saved_frame)
+                bpy.context.view_layer.update()
+
+        if max_delta <= 1e-3:
+            errs.append(
+                f"{label}: Armature {arm.name} has zero keyframe/pose delta across t=0->t=1 "
+                f"(actions={len(actions_to_test)}, max_delta={max_delta:.5f})"
+            )
+
+        info["details"].append(
+            {
+                "name": arm.name,
+                "deform_bones": len(deform_bones),
+                "bound_meshes": [m.name for m in bound_meshes],
+                "actions_checked": len(actions_to_test),
+                "max_pose_delta": round(max_delta, 4),
+            }
+        )
+    return info, errs
+
+
+def _run_post_export_roundtrip_in_blender(
+    asset_dir_or_blend: str,
+    *,
+    fbx_path: str | None = None,
+    glb_path: str | None = None,
+    ugc_type: str | None = None,
+) -> dict:
+    """In-Blender execution backend for `audit_post_export_roundtrip`."""
+    disc = _discover_export_artifacts(asset_dir_or_blend, fbx_path, glb_path)
+    spec = disc["spec"]
+    kind = str(spec.get("kind") or "").strip().lower()
+    eff_ugc_type = ugc_type or spec.get("ugc_type") or (spec.get("subcategory") if kind == "ugc" else None)
+    is_building = (kind in ("building", "arch")) and not eff_ugc_type
+    target_len = spec.get("target_length_m")
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    blend_stats: dict = {}
+    fbx_stats: dict = {}
+    glb_stats: dict = {}
+    has_bay_rig = False
+
+    # 1. Inspect saved .blend
+    if disc["blend_path"]:
+        bpy.ops.wm.open_mainfile(filepath=disc["blend_path"])
+        sc = bpy.context.scene
+        sc_scale = core.get_scene_scale(sc)
+        ws_count = len(bpy.data.workspaces)
+        is_bldg_effective = is_building or (abs(sc_scale - core.ARCH_SCALE) < 0.05 and not eff_ugc_type)
+        if is_bldg_effective:
+            if abs(sc_scale - core.ARCH_SCALE) > 0.05:
+                errors.append(f"blend: vf_scene_scale={sc_scale} != {core.ARCH_SCALE} on building/arch .blend")
+            if ws_count < 11:
+                errors.append(f"blend: workspace count={ws_count} < 11 Project Americas workspaces")
+        elif eff_ugc_type or kind == "ugc":
+            if abs(sc_scale - 1.0) > 0.05:
+                errors.append(f"blend: vf_scene_scale={sc_scale} != 1.0 (UGC must never receive 4x ARCH_SCALE!)")
+
+        excluded = set()
+        for col in bpy.data.collections:
+            if col.name.endswith("_ref") or col.name in ("SC_Studio", "PreviewStudio", "QA_Studio") or col.name.startswith("EXPORT_") or col.name.endswith(("_LOD1", "_LOD2", "_LOD3")):
+                excluded.update(col.all_objects)
+        blend_meshes = [o for o in sc.objects if o.type == "MESH" and o not in excluded and not o.hide_render]
+        blend_stats = _collect_scene_audit_stats(blend_meshes, require_uv=False)
+        blend_stats["vf_scene_scale"] = sc_scale
+        blend_stats["workspaces"] = ws_count
+        if blend_stats["src_suffixes"]:
+            errors.append(f"blend: leftover _src object suffix(es): {blend_stats['src_suffixes'][:5]}")
+        if blend_stats["neg_vol_islands"] > 0:
+            errors.append(f"blend: {blend_stats['neg_vol_islands']} negative-volume inverted island(s)")
+        if blend_stats["non_manifold_edges"] > 0:
+            errors.append(f"blend: {blend_stats['non_manifold_edges']} non-manifold edge(s)")
+        if blend_stats["zero_uv_faces"] > 0:
+            errors.append(f"blend: {blend_stats['zero_uv_faces']} collapsed ZERO_UV face(s)")
+        for mg in blend_stats["mixed_glass"]:
+            errors.append(f"blend glass-separation-audit: {mg}")
+
+        has_bay_rig = any(
+            o.type == "ARMATURE"
+            and (o.get("vf_bay_door_id") is not None or bool(o.get("vf_bay_door")) or "bay" in o.name.lower())
+            for o in sc.objects
+        )
+    else:
+        warnings.append("no .blend file found to audit")
+
+    # Check manifest for expected animated bay doors & studsPerMeter scale
+    fbx_spm = 4.0 if is_building else (1.0 / 0.28 if eff_ugc_type else 3.0)
+    roblox_dir = os.path.join(disc["asset_dir"], "roblox")
+    if os.path.isdir(roblox_dir):
+        for fn in os.listdir(roblox_dir):
+            if fn.endswith(".manifest.json"):
+                try:
+                    with open(os.path.join(roblox_dir, fn), encoding="utf-8-sig") as fh:
+                        man = json.load(fh)
+                    if man.get("bay_doors") or man.get("animated"):
+                        has_bay_rig = True
+                    if man.get("studsPerMeter"):
+                        fbx_spm = float(man["studsPerMeter"])
+                except Exception:
+                    pass
+
+    # 2. Re-import & audit .fbx
+    if disc["fbx_path"]:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.context.scene.unit_settings.scale_length = 1.0
+        bpy.ops.import_scene.fbx(filepath=disc["fbx_path"])
+        fbx_meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+        fbx_stats = _collect_scene_audit_stats(fbx_meshes, require_uv=True, area_scale=fbx_spm * fbx_spm)
+        if fbx_stats["src_suffixes"]:
+            errors.append(f"fbx: leftover _src suffix(es): {fbx_stats['src_suffixes'][:5]}")
+        if fbx_stats["uv_missing_objs"]:
+            errors.append(f"fbx: missing UVMap on {fbx_stats['uv_missing_objs'][:5]}")
+        if fbx_stats["zero_uv_faces"] > 0:
+            errors.append(f"fbx: {fbx_stats['zero_uv_faces']} collapsed ZERO_UV face(s)")
+        if fbx_stats["neg_vol_islands"] > 0:
+            errors.append(f"fbx: {fbx_stats['neg_vol_islands']} negative-volume inverted island(s)")
+        if fbx_stats["non_manifold_edges"] > 0:
+            errors.append(f"fbx: {fbx_stats['non_manifold_edges']} non-manifold edge(s)")
+        for mg in fbx_stats["mixed_glass"]:
+            errors.append(f"fbx glass-separation-audit: {mg}")
+        rig_info, rig_errs = _verify_rigged_armatures_roundtrip("fbx", require_bay_rig=has_bay_rig)
+        fbx_stats["rig"] = rig_info
+        errors.extend(rig_errs)
+    else:
+        warnings.append("no .fbx file found to audit")
+
+    # 3. Re-import & audit .glb (1:1 m scale sanity check + topology + rig round-trip)
+    if disc["glb_path"]:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        core.import_glb_meters(disc["glb_path"])
+        glb_meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+        glb_stats = _collect_scene_audit_stats(glb_meshes, require_uv=True)
+        lo, hi = core.world_bbox(glb_meshes)
+        dims = hi - lo
+        glb_stats["bbox_size_m"] = [round(float(dims.x), 4), round(float(dims.y), 4), round(float(dims.z), 4)]
+        max_dim = max(float(dims.x), float(dims.y), float(dims.z))
+        if target_len is not None:
+            tl = float(target_len)
+            if tl > 0.05 and (max_dim < tl * 0.25 or max_dim > tl * 4.0):
+                errors.append(
+                    f"glb: 1:1m bbox max_dim={max_dim:.3f}m mismatches target_length_m={tl:.3f}m "
+                    f"(possible 10x scale_length=0.1 export regression!)"
+                )
+        elif eff_ugc_type and max_dim > 2.5:
+            errors.append(f"glb: UGC 1:1m bbox max_dim={max_dim:.3f}m > 2.5m (not in meters!)")
+
+        if glb_stats["src_suffixes"]:
+            errors.append(f"glb: leftover _src suffix(es): {glb_stats['src_suffixes'][:5]}")
+        if glb_stats["uv_missing_objs"]:
+            errors.append(f"glb: missing UVMap on {glb_stats['uv_missing_objs'][:5]}")
+        if glb_stats["zero_uv_faces"] > 0:
+            errors.append(f"glb: {glb_stats['zero_uv_faces']} collapsed ZERO_UV face(s)")
+        if glb_stats["neg_vol_islands"] > 0:
+            errors.append(f"glb: {glb_stats['neg_vol_islands']} negative-volume inverted island(s)")
+        if glb_stats["non_manifold_edges"] > 0:
+            errors.append(f"glb: {glb_stats['non_manifold_edges']} non-manifold edge(s)")
+        for mg in glb_stats["mixed_glass"]:
+            errors.append(f"glb glass-separation-audit: {mg}")
+        rig_info, rig_errs = _verify_rigged_armatures_roundtrip("glb", require_bay_rig=has_bay_rig)
+        glb_stats["rig"] = rig_info
+        errors.extend(rig_errs)
+    else:
+        warnings.append("no .glb file found to audit")
+
+    if not disc["blend_path"] and not disc["fbx_path"] and not disc["glb_path"]:
+        errors.append(f"no .blend, .fbx, or .glb artifacts found under {asset_dir_or_blend}")
+
+    return {
+        "ok": True,
+        "pass": len(errors) == 0,
+        "asset_dir": disc["asset_dir"],
+        "blend_path": disc["blend_path"],
+        "fbx_path": disc["fbx_path"],
+        "glb_path": disc["glb_path"],
+        "blend": blend_stats,
+        "fbx": fbx_stats,
+        "glb": glb_stats,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def audit_post_export_roundtrip(
+    asset_dir_or_blend: str | os.PathLike[str],
+    *,
+    fbx_path: str | os.PathLike[str] | None = None,
+    glb_path: str | os.PathLike[str] | None = None,
+    ugc_type: str | None = None,
+) -> dict:
+    """Post-Export Round-Trip Verification (`vforge verify-export` backend).
+
+    Audits saved `.blend` + re-imported `.fbx` & `.glb` for ZERO_UV==0, NEG_VOL==0,
+    non_manifold==0, 0 mixed glass+opaque meshes, 0 `_src` suffixes, `vf_scene_scale` + 11
+    workspaces for buildings, rigged bay door Armature/Bone/VertexGroup/Keyframe round-trip,
+    and 1:1m GLB bbox sanity check. Runnable both inside Blender and from standalone Python.
+    """
+    target_str = os.fspath(asset_dir_or_blend)
+    fbx_str = os.fspath(fbx_path) if fbx_path is not None else None
+    glb_str = os.fspath(glb_path) if glb_path is not None else None
+
+    if bpy is not None:
+        return _run_post_export_roundtrip_in_blender(
+            target_str, fbx_path=fbx_str, glb_path=glb_str, ugc_type=ugc_type
+        )
+
+    # Standalone Python execution: delegate safely into Blender via `safe_bake_runner.py`
+    import subprocess
+    import tempfile
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from velum_forge import bake_guard, doctor
+
+    blender_exe = doctor.find_blender_exe()
+    if not blender_exe:
+        return {
+            "ok": False,
+            "pass": False,
+            "errors": ["Blender executable not found for post-export roundtrip verification"],
+            "warnings": [],
+        }
+
+    fd, tmp_json = tempfile.mkstemp(prefix="vf_verify_export_", suffix=".json")
+    os.close(fd)
+    try:
+        extra = ["--verify-export", target_str, "--out-json", tmp_json]
+        if fbx_str:
+            extra.extend(["--fbx", fbx_str])
+        if glb_str:
+            extra.extend(["--glb", glb_str])
+        if ugc_type:
+            extra.extend(["--ugc-type", str(ugc_type)])
+        cmd = bake_guard.build_safe_blender_bake_cmd(blender_exe, os.path.abspath(__file__), extra_script_args=extra)
+        env = bake_guard.build_safe_cycles_env(cooldown=0.0)
+        cp = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            creationflags=bake_guard.windows_creationflags(),
+        )
+        if os.path.isfile(tmp_json) and os.path.getsize(tmp_json) > 0:
+            with open(tmp_json, encoding="utf-8") as fh:
+                return json.load(fh)
+        return {
+            "ok": False,
+            "pass": False,
+            "errors": [f"Blender verify-export exited {cp.returncode} without JSON output: {(cp.stderr or cp.stdout)[-400:]}"],
+            "warnings": [],
+        }
+    finally:
+        if os.path.isfile(tmp_json):
+            try:
+                os.remove(tmp_json)
+            except OSError:
+                pass
+
+
+def _cli_main() -> int:
+    import argparse
+
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
+    p = argparse.ArgumentParser(description="Velum Forge Post-Export Round-Trip Verification (vflib.integrity)")
+    p.add_argument("target", nargs="?", default=None, help="Asset directory or .blend file")
+    p.add_argument("--verify-export", dest="verify_export", default=None, help="Asset directory or .blend file")
+    p.add_argument("--fbx", default=None, help="Optional explicit .fbx path")
+    p.add_argument("--glb", default=None, help="Optional explicit .glb path")
+    p.add_argument("--ugc-type", default=None, help="Optional UGC subcategory")
+    p.add_argument("--out-json", default=None, help="Optional file path to write JSON report")
+    p.add_argument("--json", action="store_true", help="Print JSON report cleanly")
+    args = p.parse_args(argv)
+
+    target = args.verify_export or args.target
+    if not target:
+        p.error("target asset_dir_or_blend (or --verify-export) is required")
+
+    res = audit_post_export_roundtrip(
+        target, fbx_path=args.fbx, glb_path=args.glb, ugc_type=args.ugc_type
+    )
+    if args.out_json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.out_json)), exist_ok=True)
+        with open(args.out_json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, indent=2)
+
+    if args.json:
+        print(json.dumps(res, indent=2), flush=True)
+    else:
+        status = "PASS" if res.get("pass") else "FAIL"
+        print(
+            f"[verify-export] {status} | errors={len(res.get('errors') or [])} "
+            f"warnings={len(res.get('warnings') or [])} | glb={res.get('glb_path')} | fbx={res.get('fbx_path')}",
+            flush=True,
+        )
+        for err in res.get("errors") or []:
+            print(f"  [ERROR] {err}", flush=True)
+        for warn in res.get("warnings") or []:
+            print(f"  [WARN]  {warn}", flush=True)
+    return 0 if res.get("pass") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())
 
 

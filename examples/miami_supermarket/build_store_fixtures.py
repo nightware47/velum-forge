@@ -24,7 +24,7 @@ for _p in (THIS_DIR, ENGINE_BLENDER):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from vflib import detail, props, quadflow as qf  # noqa: E402
+from vflib import arch, detail, props, quadflow as qf  # noqa: E402
 import scene_constants as sc  # noqa: E402
 
 
@@ -808,7 +808,21 @@ def _build_cooler_bank(
     ob_c.rotation_euler = (0.0, 0.0, rot_z)
     sc.tag_asset(ob_c, part=ob_c.name, asset_set="coolers", detail_class="hero_prop", movable=True)
     ob_c["vf_has_products"] = True
-    return ob_c
+    ob_c_glass = arch.split_glass_from_object(
+        ob_c,
+        col_ret,
+        glass_materials=[m["glass_cooler"]],
+        parent_tag="vf_parent_fixture",
+        window_role="glass",
+        arch_role="fixture_glass",
+        asset_set="glazing",
+        movable=True,
+    )
+    out_obs = [ob_c]
+    if ob_c_glass is not None:
+        sc.tag_asset(ob_c_glass, part=ob_c_glass.name, asset_set="glazing", role="glass", detail_class="glazing", movable=True)
+        out_obs.append(ob_c_glass)
+    return out_obs
 
 
 def build_perimeter_coolers(
@@ -818,8 +832,9 @@ def build_perimeter_coolers(
     detail_tier: str = "standard",
 ) -> list[bpy.types.Object]:
     z0 = sc.Z_PROP_FLOOR
-    return [
-        # West Wall 5-Door Cold Beverage & Beer Cooler Bank (14 mm clear of West baseboard front `-10.686` -> 0 B2B!)
+    out: list[bpy.types.Object] = []
+    # West Wall 5-Door Cold Beverage & Beer Cooler Bank (14 mm clear of West baseboard front `-10.686` -> 0 B2B!)
+    out.extend(
         _build_cooler_bank(
             "Retail_CoolerBank_Drinks",
             col_ret,
@@ -829,8 +844,10 @@ def build_perimeter_coolers(
             loc=(sc.INT_X0 + 0.484, 0.15, z0),
             rot_z=-0.5 * math.pi,
             detail_tier=detail_tier,
-        ),
-        # Rear Partition Wall 6-Door Dairy & Frozen Cooler Bank (14 mm clear of Partition baseboard front `-3.166` -> 0 B2B!)
+        )
+    )
+    # Rear Partition Wall 6-Door Dairy & Frozen Cooler Bank (14 mm clear of Partition baseboard front `-3.166` -> 0 B2B!)
+    out.extend(
         _build_cooler_bank(
             "Retail_CoolerBank_Dairy",
             col_ret,
@@ -840,8 +857,9 @@ def build_perimeter_coolers(
             loc=(-5.75, sc.PART_Y_NORTH + 0.484, z0),
             rot_z=0.0,
             detail_tier=detail_tier,
-        ),
-    ]
+        )
+    )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1104,6 +1122,19 @@ def build_produce_and_deli(
     ob_dc = sc.clean_finalize_part(bm_dc, "Retail_Deli_DisplayCase", col_ret, mats=dc_mats, smooth=True, sharp_angle=35.0, asset_set="produce_deli")
     sc.tag_asset(ob_dc, part=ob_dc.name, asset_set="produce_deli", detail_class="hero_prop", movable=True)
     objs.append(ob_dc)
+    ob_dc_glass = arch.split_glass_from_object(
+        ob_dc,
+        col_ret,
+        glass_materials=[m["glass_clear"]],
+        parent_tag="vf_parent_fixture",
+        window_role="glass",
+        arch_role="fixture_glass",
+        asset_set="glazing",
+        movable=True,
+    )
+    if ob_dc_glass is not None:
+        sc.tag_asset(ob_dc_glass, part=ob_dc_glass.name, asset_set="glazing", role="glass", detail_class="glazing", movable=True)
+        objs.append(ob_dc_glass)
 
     # 6C-2. Rear Commercial Stainless Prep Counter + Detailed 2-Group Cafe Cubano Espresso Machine + Coffee Grinder (`Retail_Deli_BackPrep`)
     bm_bp = bmesh.new()

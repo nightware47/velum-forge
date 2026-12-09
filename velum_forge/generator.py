@@ -22,7 +22,10 @@ from pathlib import Path
 from typing import Any
 
 from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, EXAMPLES_DIR, REPO_ROOT
+from .brief import build_asset_brief
+from .genres.registry import canonical_kind, resolve_methodology
 from .references import (
+    DEFAULT_KIND_LENGTHS,
     DETAIL_TIER_PRESETS,
     normalize_detail_overrides,
     normalize_detail_tier,
@@ -71,6 +74,7 @@ def detect_ai_clis() -> list[dict[str, Any]]:
 def build_agent_handoff_prompt(
     asset_dir: Path,
     *,
+    subcategory: str | None = None,
     rate_to_ten: bool | None = None,
     high_poly: bool | None = None,
     web_research: bool | None = None,
@@ -87,8 +91,12 @@ def build_agent_handoff_prompt(
     title = spec.get("title", slug)
     kind = spec.get("kind", "prop")
     prompt = spec.get("prompt", title)
-    length_m = spec.get("target_length_m", 1.2)
-    is_arch = kind in ("building", "arch")
+    c_kind = canonical_kind(kind)
+    sub_hint = subcategory or spec.get("subcategory") or (spec.get("ugc_type") if c_kind == "ugc" else None)
+    methodology = resolve_methodology(kind, subcategory=sub_hint, prompt=prompt)
+    length_m = spec.get("target_length_m", methodology.default_length_m)
+    is_arch = c_kind == "building"
+    is_ugc = c_kind == "ugc"
     hp_on = bool(spec.get("high_poly_uncapped", False)) if high_poly is None else bool(high_poly)
     bot_on = bool(spec.get("include_botanics", False)) if include_botanics is None else bool(include_botanics)
     roads_on = bool(spec.get("include_roads", False)) if include_roads is None else bool(include_roads)
@@ -103,8 +111,13 @@ def build_agent_handoff_prompt(
 
     ref_urls = list(spec.get("reference_urls") or [])
     web_on = bool(spec.get("allow_web_research", False) or ref_urls) if web_research is None else bool(web_research)
-    qa_profile = "game" if hp_on else spec.get("qa_profile", "game" if is_arch else "roblox")
-    bake_res = int(spec.get("bake_res", 2048))
+    if hp_on:
+        qa_profile = "game"
+    elif is_ugc:
+        qa_profile = str(spec.get("qa_profile") or "roblox-ugc")
+    else:
+        qa_profile = str(spec.get("qa_profile") or ("game" if is_arch else methodology.qa_profile or "roblox"))
+    bake_res = int(spec.get("bake_res", methodology.default_bake_res))
     refs = spec.get("references", [])
     pal = spec.get("extracted_palette", [])
     ortho_grid = bool(spec.get("ortho_blueprint_grid", False))
@@ -243,7 +256,11 @@ def build_agent_handoff_prompt(
     extra_skill = (
         "`velum-architecture-environments`, "
         if is_arch
-        else ("`velum-organic-species`, " if kind == "fish" else "")
+        else (
+            "`velum-ugc-accessories`, "
+            if is_ugc
+            else ("`velum-organic-species`, " if c_kind == "organic" else "")
+        )
     )
     if hp_on:
         bot_hp_line = (
@@ -271,22 +288,45 @@ def build_agent_handoff_prompt(
         base_rule = (
             f"Real-world meter scale (`+Y` forward, `+Z` up, `ground_objects_safe`), {datum_txt}, `2D` obstacle clearances, structured `FIXED` quad-flow furniture (`>= 80%` `Alt+J` quads){bot_txt}, modular Outliner instancing + `vf_asset_set` (if any object exceeds `20k` tris because repeated/separable items like 2+ stools or chairs are joined together, split them into separate linked instances or sub-parts before reducing detail), and `--profile game --max-tris 300000`."
             if is_arch
-            else "Real-world meter scale (`+Y` forward, `+Z` up, `ground_objects_safe`), `< 20,000` tris per `MeshPart` (`--profile roblox` — if any object exceeds `20k` tris because repeated/separable items like 2+ stools or props are joined together, split them into separate linked instances or sub-parts first instead of lowering detail), `>= 1.6 mm` wall thickness, positive signed volume normals, and `0` BVH shell breaches."
+            else (
+                "Author & QA strictly in `1:1 m` real physical meters (NEVER `ARCH_SCALE = 4.0x`), `<= 4,000` tris (`1,200-3,800` target) on `1` single watertight `Handle` mesh with `1` material slot, `1` UVMap in `[0, 1]` (`uv_coverage >= 45%`), `< 2 mm` details texture-only on `1024x1024` `SurfaceAppearance`, canonical Roblox Attachment, R15+Rthro bounds/fit-cage verification (`--profile roblox-ugc`), and `export_roblox_ugc` (`3.5714` studs/m)."
+                if is_ugc
+                else "Real-world meter scale (`+Y` forward, `+Z` up, `ground_objects_safe`), `< 20,000` tris per `MeshPart` (`--profile roblox` — if any object exceeds `20k` tris because repeated/separable items like 2+ stools or props are joined together, split them into separate linked instances or sub-parts first instead of lowering detail), `>= 1.6 mm` wall thickness, positive signed volume normals, and `0` BVH shell breaches."
+            )
         )
         budget_rule = (
             f"{base_rule}\n"
             "   - *(High-Poly Uncapped Mode is OFF by default. Pass `--high-poly`, toggle `High-Poly Photorealistic Mode` in Studio UI, or explicitly request High-Poly Uncapped Mode in your prompt to remove the 300k/20k tri caps and auto-bump `standard` detail tier to `high`.)*"
         )
 
-    arch_craft_rules = (
-        "\n   - **Mandatory Architectural Craft, Lighting & Separation Rules (Universal — Applies to ALL Buildings & Environments):**\n"
-        "     - **Patio/Bistro Chairs, Lounge Armchairs, Tables, Barstools & Banquettes (Canonical `vflib.quadflow` Primitives — ZERO Floating Legs or Boxy Bricks):** Use `vflib.quadflow.add_parisian_bistro_chair(...)`, `add_parisian_bistro_table(...)`, `add_swivel_barstool(...)`, `add_lounge_armchair(...)`, and `add_channel_tufted_banquette(...)` / `add_lofted_tube(...)` as your canonical architectural furniture helpers. When building any custom chair/seating, **mathematically lock leg-to-seat-hoop contact (`hypot(leg_x, leg_y) == R_seat`)** so all 4 curved legs sweep cleanly INTO the underside of the seat hoop & tuck inward (ZERO floating air gaps between legs and seat rim, ZERO flat chopped top stubs, circular stretcher ring penetrating legs directly with turned collars), give secondary/balcony/lobby lounge chairs smooth Catmull-Rom frames + lofted cushions (`add_lounge_armchair`, never kinked stick-wire + bricks), and NEVER build couches out of raw `add_quad_grid_box` bricks.\n"
-        "     - **Never Merge Movable Furniture Into Walls/Windows:** Keep EVERY chair, balcony/lobby lounge seat, couch, stool, table, and movable planter as its own separate linked furniture instance in a furniture collection — NEVER join seating into structural wall or window meshes.\n"
-        "     - **Zero Wall / Window-Reveal Holes:** Build continuous welded shells via `vflib.arch.WallShellBuilder` with real through-wall `OpeningRecord` cutouts; every window/doorway jamb, header, and sill MUST physically seal/overlap adjacent solid masonry piers and lintels (`>= 2–3 cm` overlap on all 4 sides — zero see-through air gaps and zero solid-wall backdoors!).\n"
-        "     - **Separate Emissive Bulb Object (`sc_role=\"neon\"`) & Zero Ceiling/Wall Clipping on EVERY Light/Lamp:** Use `vflib.quadflow.build_pendant_with_neon_bulb_meshes` / `build_recessed_downlight_with_neon_bulb_meshes` / `spawn_fixture_with_neon_bulb` (or equivalent pair) so every pendant, chandelier, wall sconce, picture light, recessed ceiling LED, lantern, candle flame, or streetlamp keeps its glowing bulb/lens/flame as a **separate mesh object** (`<Fixture>_Bulb`, `sc_role = \"neon\"`, `vf_is_bulb = True`, excluded automatically from PBR baking by `bake.group_objects_by_asset_set`) distinct from its housing for independent Roblox `Enum.Material.Neon` assignment — and mount canopies/bezels/backplates flush (`+0.000 m`) against `Z_CEILING_INT` or wall face (verified by `vflib.integrity.audit_lighting_fixtures`, NEVER clipping upward through the ceiling slab!).\n"
-        "     - **3D Stepped Framed Art, Connected Joints & Zero Sinking/Clipping:** Build framed art with stepped `vflib.quadflow.add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic art prints (never flat stick cartoons); lock 4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges, 360°-locked woven chair backs, and downward-pitched awnings; verify `0` sinking / `0` prop clipping via `vflib.integrity.audit_grounding_and_clearances(...)`."
-        if is_arch
-        else "\n   - **Lighting & Part Separation Rule:** If the asset includes any light source, lamp, beacon, or emissive lens, keep the glowing bulb/lens as its own separate mesh object (`sc_role = \"neon\"`, `vf_is_bulb = True`) flush-mounted with zero clipping."
+    is_hospitality = is_arch and methodology.subcategory == "hospitality_cafe"
+    if is_hospitality:
+        arch_craft_rules = (
+            "\n   - **Mandatory Architectural Craft, Lighting & Separation Rules (Hospitality / Cafe + Universal Arch):**\n"
+            "     - **Patio/Bistro Chairs, Lounge Armchairs, Tables, Barstools & Banquettes (Canonical `vflib.quadflow` Primitives — ZERO Floating Legs or Boxy Bricks):** Use `vflib.quadflow.add_parisian_bistro_chair(...)`, `add_parisian_bistro_table(...)`, `add_swivel_barstool(...)`, `add_lounge_armchair(...)`, and `add_channel_tufted_banquette(...)` / `add_lofted_tube(...)` as your canonical architectural furniture helpers. When building any custom chair/seating, **mathematically lock leg-to-seat-hoop contact (`hypot(leg_x, leg_y) == R_seat`)** so all 4 curved legs sweep cleanly INTO the underside of the seat hoop & tuck inward (ZERO floating air gaps between legs and seat rim, ZERO flat chopped top stubs, circular stretcher ring penetrating legs directly with turned collars), give secondary/balcony/lobby lounge chairs smooth Catmull-Rom frames + lofted cushions (`add_lounge_armchair`, never kinked stick-wire + bricks), and NEVER build couches out of raw `add_quad_grid_box` bricks.\n"
+            "     - **Never Merge Movable Furniture Into Walls/Windows:** Keep EVERY chair, balcony/lobby lounge seat, couch, stool, table, and movable planter as its own separate linked furniture instance in a furniture collection — NEVER join seating into structural wall or window meshes.\n"
+            "     - **Zero Wall / Window-Reveal Holes:** Build continuous welded shells via `vflib.arch.WallShellBuilder` with real through-wall `OpeningRecord` cutouts; every window/doorway jamb, header, and sill MUST physically seal/overlap adjacent solid masonry piers and lintels (`>= 2–3 cm` overlap on all 4 sides — zero see-through air gaps and zero solid-wall backdoors!).\n"
+            "     - **Separate Emissive Bulb Object (`sc_role=\"neon\"`) & Zero Ceiling/Wall Clipping on EVERY Light/Lamp:** Use `vflib.quadflow.build_pendant_with_neon_bulb_meshes` / `build_recessed_downlight_with_neon_bulb_meshes` / `spawn_fixture_with_neon_bulb` (or equivalent pair) so every pendant, chandelier, wall sconce, picture light, recessed ceiling LED, lantern, candle flame, or streetlamp keeps its glowing bulb/lens/flame as a **separate mesh object** (`<Fixture>_Bulb`, `sc_role = \"neon\"`, `vf_is_bulb = True`, excluded automatically from PBR baking by `bake.group_objects_by_asset_set`) distinct from its housing for independent Roblox `Enum.Material.Neon` assignment — and mount canopies/bezels/backplates flush (`+0.000 m`) against `Z_CEILING_INT` or wall face (verified by `vflib.integrity.audit_lighting_fixtures`, NEVER clipping upward through the ceiling slab!).\n"
+            "     - **3D Stepped Framed Art, Connected Joints & Zero Sinking/Clipping:** Build framed art with stepped `vflib.quadflow.add_mitered_frame(..., front_inset=0.007, step_depth=0.009)` + brass fillet + recessed mat + realistic art prints (never flat stick cartoons); lock 4-spoke offset torus footrest rings, zero-overhang cast T-collars, bolted backrest flanges, 360°-locked woven chair backs, and downward-pitched awnings; verify `0` sinking / `0` prop clipping via `vflib.integrity.audit_grounding_and_clearances(...)`."
+        )
+    elif is_arch:
+        arch_craft_rules = (
+            f"\n   - **Mandatory Architectural Craft, Glass Separation & Lighting Rules (`{methodology.subcategory}`):**\n"
+            "     - **Never Merge Movable Furniture/Equipment Into Walls/Windows & Separate `*_Glass`:** Keep EVERY prop/fixture separate from walls, keep every glass pane on a dedicated `*_Glass` mesh (`sc_role=\"glass\"`, `separate_glass=True` — zero mixed glass+opaque meshes!), and build all stocked props with sculpted textured `vflib.props` / `vflib.quadflow` / `cad_bridge` primitives (ZERO untextured boxes/cylinders and ZERO Parisian bistro leakage into non-hospitality buildings!).\n"
+            "     - **Zero Wall / Window-Reveal Holes:** Build continuous welded shells via `vflib.arch.WallShellBuilder` with real through-wall `OpeningRecord` cutouts; every window/doorway jamb, header, and sill MUST physically seal/overlap adjacent solid masonry piers and lintels (`>= 2–3 cm` overlap on all 4 sides — zero see-through air gaps and zero solid-wall backdoors!).\n"
+            "     - **Separate Emissive Bulb Object (`sc_role=\"neon\"`) & Zero Ceiling/Wall Clipping on EVERY Light/Lamp:** Use `vflib.quadflow.build_pendant_with_neon_bulb_meshes` / `build_recessed_downlight_with_neon_bulb_meshes` / `spawn_fixture_with_neon_bulb` so every light keeps its glowing bulb/lens as a separate `sc_role = \"neon\"`, `vf_is_bulb = True` mesh mounted flush against `Z_CEILING_INT` or wall face (verified by `vflib.integrity.audit_lighting_fixtures`)."
+        )
+    else:
+        arch_craft_rules = "\n   - **Lighting & Part Separation Rule:** If the asset includes any light source, lamp, beacon, or emissive lens, keep the glowing bulb/lens as its own separate mesh object (`sc_role = \"neon\"`, `vf_is_bulb = True`) flush-mounted with zero clipping (and keep any transparent glass separate on `*_Glass`, `sc_role = \"glass\"`)."
+
+    methodology_rules_txt = "\n".join(f"     - {r}" for r in methodology.construction_rules[:6])
+    methodology_bans_txt = "\n".join(f"     - {b}" for b in methodology.anti_pattern_banlist[:4])
+    methodology_section = (
+        f"\n   - **[SUBCATEGORY METHODOLOGY: `{methodology.kind}` / `{methodology.subcategory}` — {methodology.label}]**\n"
+        f"     - **Proportion Grammar Keys (`asset_brief.json`):** {', '.join(f'`{k}`' for k in methodology.proportion_grammar)}\n"
+        f"     - **Enabled Audits:** {', '.join(f'`{a}`' for a in methodology.enabled_audits)}\n"
+        f"     - **Construction Rules:**\n{methodology_rules_txt}\n"
+        f"     - **Anti-Pattern Banlist:**\n{methodology_bans_txt}"
     )
 
     qa_flags = f"--profile {qa_profile}"
@@ -294,6 +334,8 @@ def build_agent_handoff_prompt(
         qa_flags += " --high-poly --max-tris 0"
     elif qa_profile == "game":
         qa_flags += " --max-tris 300000"
+    elif qa_profile == "roblox-ugc":
+        qa_flags += " --max-tris 4000"
     qa_flags += f" --forward-axis +Y --detail-tier {resolved_tier}"
     if ortho_grid and ortho_refs:
         qa_flags += " --ortho-grid"
@@ -347,27 +389,31 @@ def build_agent_handoff_prompt(
         )
 
     return (
-        f"Build and refine the Velum Forge 3D asset **{title}** (`{slug}`, archetype=`{kind}`, target_length=`{length_m} m`, detail_tier=`{resolved_tier}`) "
-        f"in `{asset_dir}` following the Velum Forge 6-Gate Standard:\n\n"
+        f"Build and refine the Velum Forge 3D asset **{title}** (`{slug}`, archetype=`{kind}`, subcategory=`{methodology.subcategory}`, target_length=`{length_m} m`, detail_tier=`{resolved_tier}`) "
+        f"in `{asset_dir}` following the Velum Forge v2.0 First-Try Quality Pipeline:\n\n"
         f"{grill_me_section}"
-        f"1. **Read Spec & Inspect Every Reference Image First:**\n"
-        f"   - Spec JSON: `{spec_file}`\n"
+        f"1. **Stage 0 — Forensic Spec, `vforge analyze-ref` & Inspect Every Reference Image First:**\n"
+        f"   - Spec JSON: `{spec_file}` | Asset Brief: `{asset_dir / 'asset_brief.json'}`\n"
+        f"   - Run Stage 0: `vforge analyze-ref \"{asset_dir}\"` -> `vforge brief \"{asset_dir}\" --write-brief`\n"
         f"   - User Description: {prompt}\n"
         f"   - Extracted Reference Palette: {', '.join(pal)}\n"
-        f"   - Reference Images (visually inspect EVERY image before modeling!):\n{ref_lines}\n"
+        f"   - Reference Images (visually inspect EVERY image & `references/grid_*.png` before modeling!):\n{ref_lines}\n"
         f"{ref_strategy}\n"
         f"{opt_in_section}\n"
         f"{web_section}\n\n"
         f"2. **Read Velum Forge Skills & Guardrails (`{REPO_ROOT}`):**\n"
         f"   - Activate `velum-3d-workflow`, {extra_skill}`velum-cad-brep`, `velum-organic-species`, and `velum-pbr-bake-lods`.\n"
-        f"   - Engine imports: `sys.path.insert(0, r\"{BLENDER_ENGINE_DIR}\")` -> `from vflib import arch, bake, core, detail, doors, export, gameready, integrity, lod, mats, quadflow, refs`.\n\n"
+        f"   - Engine imports: `sys.path.insert(0, r\"{BLENDER_ENGINE_DIR}\")` -> `from vflib import arch, bake, core, detail, doors, export, gameready, integrity, lod, mats, props, quadflow, ref_audit, refs, ugc`.\n\n"
         f"3. **Author Bespoke Geometry & Shaders (`build_{slug}.py` + `bake_lod_variants.py`):**\n"
-        f"   - {budget_rule}{detail_cohesion_section}{arch_craft_rules}\n\n"
-        f"4. **Verify 10-View QA + Multi-Angle Side-by-Side Reference Comparison (`PASS` 0 Errors, 0 Warnings):**\n"
-        f"   - Run: `vforge qa \"{asset_dir / f'build_{slug}.py'}\" {qa_flags}`\n"
-        f"   - Visually inspect `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, and `renders/ref_comparison.png`!\n"
+        f"   - {budget_rule}{methodology_section}{detail_cohesion_section}{arch_craft_rules}\n\n"
+        f"4. **Stage 2.5 & Stage 4 — Blockout `verify-ref` + Fast QA + All-Sides Macro Audit (`PASS` 0 Errors, 0 Warnings):**\n"
+        f"   - Stage 2.5 Blockout Lock: `vforge verify-ref \"{asset_dir / f'build_{slug}.py'}\"`\n"
+        f"   - Stage 4A Fast Check (10 s): `vforge qa \"{asset_dir / f'build_{slug}.py'}\" {qa_flags} --fast`\n"
+        f"   - Stage 4B Full Visual QA: `vforge qa \"{asset_dir / f'build_{slug}.py'}\" {qa_flags}`\n"
+        f"   - Visually inspect `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, and 4-panel `renders/ref_comparison.png`!\n"
         f"{macro_inspect_line}\n\n"
-        f"{review_section}"
+        f"{review_section}\n"
+        f"   - Stage 6B Post-Export Verification: `vforge verify-export \"{asset_dir}\"`"
     )
 
 
@@ -378,12 +424,14 @@ def generate_parametric_scripts(
     title: str,
     kind: str,
     prompt: str,
-    length_m: float,
+    length_m: float | None = None,
+    subcategory: str | None = None,
+    ugc_type: str | None = None,
     references: list[dict[str, Any]],
     reference_urls: list[str] | str | None = None,
     allow_web_research: bool = False,
     profile: str = "auto",
-    bake_res: int = 2048,
+    bake_res: int | None = None,
     ortho_blueprint_grid: bool = False,
     review_loop: dict[str, Any] | None = None,
     rate_to_ten: bool | None = None,
@@ -395,7 +443,7 @@ def generate_parametric_scripts(
     detail_tier: str | None = None,
     detail_overrides: dict[str, Any] | list[str] | str | None = None,
 ) -> dict[str, str]:
-    """Write reference-calibrated multi-part `build_<slug>.py` + `bake_lod_variants.py` + `asset_spec.json`."""
+    """Write reference-calibrated multi-part `build_<slug>.py` + `bake_lod_variants.py` + `asset_spec.json` + `asset_brief.json`."""
     asset_dir.mkdir(parents=True, exist_ok=True)
     hp_on = bool(high_poly_uncapped)
     bot_on = bool(include_botanics)
@@ -403,8 +451,21 @@ def generate_parametric_scripts(
     lods_on = bool(generate_lods)
     variants_on = bool(generate_variants)
     resolved_tier = normalize_detail_tier(detail_tier, high_poly=hp_on)
+
+    c_kind = canonical_kind(kind)
+    sub_hint = subcategory or (ugc_type if c_kind == "ugc" else None)
+    methodology = resolve_methodology(kind, subcategory=sub_hint, prompt=prompt)
+    resolved_ugc_type = (ugc_type or methodology.subcategory) if c_kind == "ugc" else None
+    resolved_length_m = float(length_m) if length_m is not None else (0.35 if c_kind == "ugc" else DEFAULT_KIND_LENGTHS.get(kind, methodology.default_length_m))
+    resolved_bake_res = int(bake_res) if bake_res is not None else (1024 if c_kind == "ugc" else 2048)
+
     if profile == "auto":
-        resolved_profile = "game" if (hp_on or kind in ("building", "arch")) else "roblox"
+        if c_kind == "ugc":
+            resolved_profile = "roblox-ugc"
+        elif hp_on or kind in ("building", "arch") or c_kind == "building":
+            resolved_profile = "game"
+        else:
+            resolved_profile = methodology.qa_profile or "roblox"
     else:
         resolved_profile = profile
     spec_path = write_asset_spec(
@@ -412,10 +473,12 @@ def generate_parametric_scripts(
         slug=slug,
         title=title,
         kind=kind,
+        subcategory=methodology.subcategory,
+        ugc_type=resolved_ugc_type,
         prompt=prompt,
-        length_m=length_m,
+        length_m=resolved_length_m,
         profile=resolved_profile,
-        bake_res=bake_res,
+        bake_res=resolved_bake_res,
         rate_to_ten=rate_to_ten,
         high_poly_uncapped=hp_on,
         include_botanics=bot_on,
@@ -431,6 +494,16 @@ def generate_parametric_scripts(
         review_loop=review_loop,
     )
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    brief_info = build_asset_brief(
+        asset_dir,
+        kind=kind,
+        subcategory=methodology.subcategory,
+        prompt=prompt,
+        ugc_type=resolved_ugc_type,
+        run_ref_analysis=bool(references),
+    )
+    length_m = resolved_length_m
+    bake_res = resolved_bake_res
     pal = spec["extracted_palette"]
     c_primary = pal[0] if len(pal) > 0 else "#0E7490"
     c_secondary = pal[1] if len(pal) > 1 else "#EAB308"
@@ -445,7 +518,7 @@ def generate_parametric_scripts(
     build_py = asset_dir / f"build_{slug}.py"
     bake_py = asset_dir / "bake_lod_variants.py"
 
-    if kind == "fish":
+    if c_kind == "organic":
         depth_ratio = round(max(0.16, min(0.42, 0.82 / ref_aspect)), 3) if ref_aspect and ref_aspect > 1.2 else 0.24
         build_py.write_text(
             f'''"""Velum Forge Reference-Calibrated Organic Species — {title} (`{length_m} m` LOA).
@@ -632,7 +705,166 @@ if __name__ == "__main__":
 ''',
             encoding="utf-8",
         )
-    elif kind == "cad":
+    elif c_kind == "ugc":
+        ugc_sub = resolved_ugc_type or "hat"
+        build_py.write_text(
+            f'''"""Velum Forge Roblox UGC Rigid Accessory — {title} (`ugc_type={ugc_sub}`, `1:1 m`, NEVER ARCH_SCALE 4x).
+
+Prompt: {prompt}
+Reference Palette: {pal}
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+import bmesh
+import bpy
+
+THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if "{bl_engine}" not in sys.path:
+    sys.path.insert(0, "{bl_engine}")
+
+from vflib import core, detail, gameready, integrity, mats, quadflow, refs, ugc  # noqa: E402
+
+UGC_TYPE = "{ugc_sub}"
+DETAIL_TIER = "{resolved_tier}"
+
+
+def clear_scene_and_setup_units() -> None:
+    core.reset_scene_with_project_layout()
+
+
+def build_all(collection_name: str = "{pascal}", clear_scene: bool = True, mat_override: dict | None = None):
+    if clear_scene:
+        clear_scene_and_setup_units()
+    tier = detail.set_active_tier(DETAIL_TIER)
+    col = core.fresh_collection(collection_name)
+
+    spec_ugc = ugc.UGC_SPECS[UGC_TYPE]
+    att_name = spec_ugc["attachments"][0]
+    dummy_res = ugc.spawn_r15_reference_dummy(scale="normal", mount_attachment_name=att_name, mount_attachment_loc=(0.0, 0.0, 0.0))
+    ugc.spawn_ugc_bounds_cage(UGC_TYPE, scale="normal", attachment_loc=(0.0, 0.0, 0.0), attachment_name=att_name)
+
+    ov = mat_override or {{}}
+    m_main = ov.get("Handle") or mats.pbr("{pascal}_Primary", color="{c_primary}", roughness=0.42, metallic=0.08)
+
+    bm = bmesh.new()
+    if UGC_TYPE in ("hat", "hair"):
+        r_base = min(0.126, max(0.116, {float(length_m):.4f} * 0.34))
+        h_dome = min(0.125, max(0.085, {float(length_m):.4f} * 0.28))
+        profile_rz = [(r_base, -0.020), (r_base * 0.96, h_dome * 0.25), (r_base * 0.78, h_dome * 0.65), (r_base * 0.42, h_dome * 0.92), (0.0, h_dome)]
+        shell_center = (0.0, 0.0, 0.0)
+    elif UGC_TYPE == "back":
+        profile_rz = [(0.160, -0.140), (0.155, 0.000), (0.120, 0.120), (0.0, 0.160)]
+        shell_center = (0.0, -0.165, 0.0)
+    elif UGC_TYPE == "front":
+        profile_rz = [(0.140, -0.110), (0.135, 0.000), (0.105, 0.095), (0.0, 0.130)]
+        shell_center = (0.0, 0.145, 0.0)
+    else:
+        profile_rz = [(0.165, -0.020), (0.160, 0.020), (0.125, 0.055), (0.0, 0.075)]
+        shell_center = (0.0, 0.0, 0.0)
+    ugc.add_curved_shell_with_thickness(
+        bm,
+        profile_rz,
+        segs=max(16, tier.hero_segs),
+        thickness=0.004,
+        rx_scale=1.0,
+        ry_scale=1.06,
+        center=shell_center,
+        mat_idx=0,
+    )
+    quadflow.ensure_all_islands_outward(bm)
+    handle = quadflow.finalize_part(bm, "{pascal}_Handle", col, mats=[m_main], smooth=True, sharp_angle=42.0, asset_set="ugc_handle")
+    handle["vf_detail_class"] = "hero_prop"
+
+    att_ob = ugc.add_ugc_attachment(att_name, col, loc=(0.0, 0.0, 0.0), parent_ob=handle)
+
+    meshes = [handle]
+    refs.load_references(THIS_DIR, subject_objects=meshes)
+    audit = ugc.audit_ugc_compliance_and_fit(meshes, ugc_type=UGC_TYPE, attachment_ob=att_ob, dummy_obs=dummy_res["objects"], scale_mode="normal")
+    if audit["errors"]:
+        raise RuntimeError("UGC audit failed: " + "; ".join(audit["errors"]))
+    gameready.validate(meshes, max_tris=4000, deduplicate_meshes=False)
+    return col, meshes
+
+
+def main() -> int:
+    _col, meshes = build_all()
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}.blend"))
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    for o in meshes:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    bpy.ops.export_scene.gltf(filepath=os.path.join(THIS_DIR, "{slug}.glb"), use_selection=True, export_format="GLB", export_apply=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+''',
+            encoding="utf-8",
+        )
+        bake_py.write_text(
+            f'''"""Velum Forge 1024x1024 Cycles SurfaceAppearance Baker & Roblox UGC Exporter for {title}."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+for _p in (THIS_DIR, "{bl_engine}"):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import bpy  # noqa: E402
+from vflib import bake, export, ugc  # noqa: E402
+import build_{slug} as builder  # noqa: E402
+
+BAKE_RES = {int(resolved_bake_res)}
+
+
+def main() -> int:
+    col, meshes = builder.build_all(clear_scene=True)
+    handle = meshes[0]
+    bake.enable_cycles_gpu(bpy.context.scene)
+    bake.prepare_dedicated_set_uvs([handle])
+    tex_dir = os.path.join(THIS_DIR, "textures")
+    paths = bake.bake_pbr_set([handle], tex_dir, f"T_{pascal}_ugc", res=BAKE_RES, samples=48, isolate_for_ao=True)
+    mat = bake.make_baked_pbr_material(f"Baked_{pascal}", paths)
+    bake.assign_baked_and_strip_graphic_uv([handle], mat)
+
+    att_name = ugc.UGC_SPECS[builder.UGC_TYPE]["attachments"][0]
+    res = export.export_roblox_ugc(
+        "{pascal}",
+        os.path.join(THIS_DIR, "roblox"),
+        handle,
+        ugc_type=builder.UGC_TYPE,
+        attachment_name=att_name,
+        textures=paths,
+    )
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_baked.blend"))
+    with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
+        json.dump({{"ok": True, "asset": "{slug}", "kind": "ugc", "ugc_type": builder.UGC_TYPE, "bake_res": BAKE_RES, "export": res}}, fh, indent=2)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+''',
+            encoding="utf-8",
+        )
+        return {
+            "slug": slug,
+            "dir": str(asset_dir),
+            "spec": str(spec_path),
+            "brief": str(brief_info["brief_path"]),
+            "build_script": str(build_py),
+            "bake_script": str(bake_py),
+        }
+    elif c_kind == "cad":
         build_py.write_text(
             f'''"""Velum Forge Reference-Calibrated B-Rep CAD Part — {title} (`{length_m} m`).
 
@@ -690,13 +922,80 @@ if __name__ == "__main__":
 ''',
             encoding="utf-8",
         )
-        return {"slug": slug, "dir": str(asset_dir), "spec": str(spec_path), "build_script": str(build_py)}
-    elif kind in ("building", "arch"):
+        return {"slug": slug, "dir": str(asset_dir), "spec": str(spec_path), "brief": str(brief_info["brief_path"]), "build_script": str(build_py)}
+    elif c_kind == "building":
         width_m = max(6.0, float(length_m))
         depth_m = round(width_m * 0.72, 3)
         height_m = round(max(4.4, width_m * 0.52), 3)
+        is_cafe = methodology.subcategory == "hospitality_cafe"
+        if is_cafe:
+            arch_furn_block = f'''    bm_awn = bmesh.new()
+    z_awn = max(win_z1 + 0.34, z_sw + H_EXT * 0.56)
+    quadflow.add_box_bounds(bm_awn, -0.43 * W_EXT - 0.03, 0.43 * W_EXT + 0.03, -0.04, 0.06, z_awn + 0.10, z_awn + 0.24, mat_idx=0, bevel=0.006, bevel_segments=tier.bevel_segs)
+    quadflow.add_box(bm_awn, (0.0, 0.78, z_awn), (0.86 * W_EXT, 1.65, 0.08), mat_idx=0, rot_euler=(math.radians(-14.0), 0.0, 0.0))
+    awn_ob = quadflow.finalize_part(bm_awn, "Storefront_Awning", col_arch, mats=[m_awn], smooth=False, asset_set="awnings")
+    awn_ob["vf_detail_class"] = "arch_shell"
+
+    # 2. 3D Interior Bar Counter, Speed Footrail & 45-deg Mitered Art Frame facing +Y
+    y_rear_in = y0 + wall_t
+    bm_bar = bmesh.new()
+    bar_y = -0.20 * D_EXT
+    bar_w = 0.48 * W_EXT
+    quadflow.add_quad_grid_box(bm_bar, (0.0, bar_y, z_floor_int + 0.50 + 0.0016), (bar_w, 0.64, 1.00), segs=(12, 4, 4), radius=0.016, mat_idx=0)
+    quadflow.add_quad_grid_box(bm_bar, (0.0, bar_y + 0.03, z_floor_int + 1.016), (bar_w + 0.12, 0.78, 0.052), segs=(12, 4, 2), radius=0.012, mat_idx=0)
+    for sx_b in (-0.36 * bar_w, 0.0, 0.36 * bar_w):
+        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.44, z_floor_int + 0.002), (sx_b, bar_y + 0.44, z_floor_int + 0.178), 0.014, 0.014, segs=tier.hero_segs, mat_idx=1)
+        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.28, z_floor_int + 0.18), (sx_b, bar_y + 0.436, z_floor_int + 0.18), 0.014, 0.014, segs=tier.hero_segs, mat_idx=1)
+    quadflow.add_spline_tube(bm_bar, [(-0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18), (0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18)], 0.020, segs=tier.hero_segs, mat_idx=1)
+    bar_ob = quadflow.finalize_part(bm_bar, "Interior_Bar_Counter", col_int, mats=[m_wood, m_brass], weld_tol=1e-5, asset_set="interior_bar")
+    bar_ob["vf_detail_class"] = "arch_shell"
+
+    bm_art = bmesh.new()
+    quadflow.add_mitered_frame(bm_art, (0.0, y_rear_in + 0.016, z_floor_int + 1.85), 1.35, 0.92, facing_axis="+Y", mat_idx=0, front_inset=0.007, step_depth=0.009)
+    quadflow.add_uv_mapped_sign_plate(bm_art, (0.0, y_rear_in + 0.016, z_floor_int + 1.85), 1.26, 0.83, thickness=0.018, facing_axis="+Y", mat_front=1, mat_back=0)
+    art_ob = quadflow.finalize_part(bm_art, "Interior_Mitered_Artwork", col_int, mats=[m_brass, m_art], asset_set="interior_art")
+
+    # 2A. Sculpted Lofted Channel-Tufted Interior Banquette (standalone object, NEVER blocky bricks or merged with walls!)
+    bm_banq = bmesh.new()
+    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, y_rear_in + 0.44, z_floor_int + 0.0014), min(2.6, 0.36 * W_EXT), facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2, detail_tier=tier)
+    banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
+
+    # 2B. Ceiling Pendant flush to Z_CEILING_INT (0.000 m ceiling clipping) + Separate sc_role="neon" Bulb Object
+    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb, segs=tier.hero_segs)
+    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -0.20 * D_EXT, z_ceiling_int - 0.0010), asset_set="interior_lighting")
+
+    # 3. Canonical CAD-Locked Quad-Flow Bistro Table & Chair Prototype Meshes (linked instances, ZERO floating leg gaps!)
+    bm_tbl = bmesh.new()
+    quadflow.add_parisian_bistro_table(bm_tbl, (0.0, 0.0, 0.0), mat_iron=0, mat_marble=1, mat_brass=2, detail_tier=tier)
+    tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_QuadFlow", mats=[m_wood, m_marble, m_brass])
+
+    bm_chr = bmesh.new()
+    quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2, detail_tier=tier)
+    chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_QuadFlow", mats=[m_wood, m_weave, m_brass])
+
+    # 4. Deterministic Obstacle Clearances & Front (+Y) Patio Placement
+    obstacles = [(-0.42 * W_EXT, 0.05, 0.35), (0.42 * W_EXT, 0.05, 0.35)]
+    meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], *door_res.get("glass_leaves", []), *win_obs, plinth_ob, coping_ob, awn_ob, bar_ob, art_ob, banq_ob, pend_ob, bulb_ob])
+    n_sets = max(2, min(5, int(W_EXT // 2.8)))
+    z_patio_seat = (z_sw + 0.0014) if include_roads else 0.0000
+    for i in range(n_sets):
+        tx = -0.32 * W_EXT + (i / max(1, n_sets - 1)) * (0.64 * W_EXT)
+        ty = 0.28 * D_EXT
+        if _clear_obstacles((tx, ty), 0.75, obstacles):
+            obstacles.append((tx, ty, 0.75))
+            meshes.append(quadflow.spawn_instance(f"Patio_Table_{{i+1}}", tbl_mesh, col_patio, loc=(tx, ty, z_patio_seat), asset_set="patio_tables"))
+            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}L", chr_mesh, col_patio, loc=(tx - 0.56, ty, z_patio_seat), rot=(0, 0, -0.5 * math.pi), asset_set="patio_chairs"))
+            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}R", chr_mesh, col_patio, loc=(tx + 0.56, ty, z_patio_seat), rot=(0, 0, 0.5 * math.pi), asset_set="patio_chairs"))'''
+        else:
+            arch_furn_block = f'''    # 2. Ceiling Pendant flush to Z_CEILING_INT (0.000 m ceiling clipping) + Separate sc_role="neon" Bulb Object
+    # Populate `{methodology.subcategory}` interior props/equipment into `col_int` via `vflib.props` / `vflib.quadflow` / `cad_bridge` per asset_brief.json.
+    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb, segs=tier.hero_segs)
+    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -0.20 * D_EXT, z_ceiling_int - 0.0010), asset_set="interior_lighting")
+
+    meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], *door_res.get("glass_leaves", []), *win_obs, plinth_ob, coping_ob, pend_ob, bulb_ob])'''
+
         build_py.write_text(
-            f'''"""Velum Forge Architectural / Landmark Builder — {title} (`kind={kind}`, `{width_m} m` frontage).
+            f'''"""Velum Forge Architectural / Landmark Builder — {title} (`kind={kind}`, `subcategory={methodology.subcategory}`, `{width_m} m` frontage).
 
 Prompt: {prompt}
 Reference Palette: {pal}
@@ -715,9 +1014,10 @@ THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if "{bl_engine}" not in sys.path:
     sys.path.insert(0, "{bl_engine}")
 
-from vflib import arch, core, detail, doors, gameready, integrity, mats, quadflow, refs  # noqa: E402
+from vflib import arch, core, detail, doors, gameready, integrity, mats, props, quadflow, refs  # noqa: E402
 
 # Opt-in site feature defaults (from asset_spec.json) & multi-datum elevation constants (meters, +Y forward, +Z up)
+SUBCATEGORY = "{methodology.subcategory}"
 INCLUDE_BOTANICS = {bot_on}
 INCLUDE_ROADS = {roads_on}
 DETAIL_TIER = "{resolved_tier}"
@@ -757,9 +1057,9 @@ def build_all(
 
     root_col = core.fresh_collection(collection_name)
     col_arch = quadflow.sub_collection("Architecture_Shell", root_col)
-    col_int = quadflow.sub_collection("Interior_Bar_And_Decor", root_col)
+    col_int = quadflow.sub_collection("Interior_Fixtures", root_col)
     col_lit = quadflow.sub_collection("Interior_Lighting", root_col)
-    col_patio = quadflow.sub_collection("Patio_Furniture", root_col)
+    col_patio = quadflow.sub_collection("Patio_Furniture", root_col) if SUBCATEGORY == "hospitality_cafe" else None
     col_bot = quadflow.sub_collection("Botanicals", root_col) if include_botanics else None
 
     ov = mat_override or {{}}
@@ -873,63 +1173,7 @@ def build_all(
         col_arch, ws, "Parapet_Coping", mat=m_metal, asset_set="facade",
     )
 
-    bm_awn = bmesh.new()
-    z_awn = max(win_z1 + 0.34, z_sw + H_EXT * 0.56)
-    quadflow.add_box_bounds(bm_awn, -0.43 * W_EXT - 0.03, 0.43 * W_EXT + 0.03, -0.04, 0.06, z_awn + 0.10, z_awn + 0.24, mat_idx=0, bevel=0.006, bevel_segments=tier.bevel_segs)
-    quadflow.add_box(bm_awn, (0.0, 0.78, z_awn), (0.86 * W_EXT, 1.65, 0.08), mat_idx=0, rot_euler=(math.radians(-14.0), 0.0, 0.0))
-    awn_ob = quadflow.finalize_part(bm_awn, "Storefront_Awning", col_arch, mats=[m_awn], smooth=False, asset_set="awnings")
-    awn_ob["vf_detail_class"] = "arch_shell"
-
-    # 2. 3D Interior Bar Counter, Speed Footrail & 45-deg Mitered Art Frame facing +Y
-    y_rear_in = y0 + wall_t
-    bm_bar = bmesh.new()
-    bar_y = -0.20 * D_EXT
-    bar_w = 0.48 * W_EXT
-    quadflow.add_quad_grid_box(bm_bar, (0.0, bar_y, z_floor_int + 0.50 + 0.0016), (bar_w, 0.64, 1.00), segs=(12, 4, 4), radius=0.016, mat_idx=0)
-    quadflow.add_quad_grid_box(bm_bar, (0.0, bar_y + 0.03, z_floor_int + 1.016), (bar_w + 0.12, 0.78, 0.052), segs=(12, 4, 2), radius=0.012, mat_idx=0)
-    for sx_b in (-0.36 * bar_w, 0.0, 0.36 * bar_w):
-        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.44, z_floor_int + 0.002), (sx_b, bar_y + 0.44, z_floor_int + 0.178), 0.014, 0.014, segs=tier.hero_segs, mat_idx=1)
-        quadflow.add_cylinder(bm_bar, (sx_b, bar_y + 0.28, z_floor_int + 0.18), (sx_b, bar_y + 0.436, z_floor_int + 0.18), 0.014, 0.014, segs=tier.hero_segs, mat_idx=1)
-    quadflow.add_spline_tube(bm_bar, [(-0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18), (0.46 * bar_w, bar_y + 0.44, z_floor_int + 0.18)], 0.020, segs=tier.hero_segs, mat_idx=1)
-    bar_ob = quadflow.finalize_part(bm_bar, "Interior_Bar_Counter", col_int, mats=[m_wood, m_brass], weld_tol=1e-5, asset_set="interior_bar")
-    bar_ob["vf_detail_class"] = "arch_shell"
-
-    bm_art = bmesh.new()
-    quadflow.add_mitered_frame(bm_art, (0.0, y_rear_in + 0.016, z_floor_int + 1.85), 1.35, 0.92, facing_axis="+Y", mat_idx=0, front_inset=0.007, step_depth=0.009)
-    quadflow.add_uv_mapped_sign_plate(bm_art, (0.0, y_rear_in + 0.016, z_floor_int + 1.85), 1.26, 0.83, thickness=0.018, facing_axis="+Y", mat_front=1, mat_back=0)
-    art_ob = quadflow.finalize_part(bm_art, "Interior_Mitered_Artwork", col_int, mats=[m_brass, m_art], asset_set="interior_art")
-
-    # 2A. Sculpted Lofted Channel-Tufted Interior Banquette (standalone object, NEVER blocky bricks or merged with walls!)
-    bm_banq = bmesh.new()
-    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, y_rear_in + 0.44, z_floor_int + 0.0014), min(2.6, 0.36 * W_EXT), facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2, detail_tier=tier)
-    banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
-
-    # 2B. Ceiling Pendant flush to Z_CEILING_INT (0.000 m ceiling clipping) + Separate sc_role="neon" Bulb Object
-    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb, segs=tier.hero_segs)
-    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -0.20 * D_EXT, z_ceiling_int - 0.0010), asset_set="interior_lighting")
-
-    # 3. Canonical CAD-Locked Quad-Flow Bistro Table & Chair Prototype Meshes (linked instances, ZERO floating leg gaps!)
-    bm_tbl = bmesh.new()
-    quadflow.add_parisian_bistro_table(bm_tbl, (0.0, 0.0, 0.0), mat_iron=0, mat_marble=1, mat_brass=2, detail_tier=tier)
-    tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_QuadFlow", mats=[m_wood, m_marble, m_brass])
-
-    bm_chr = bmesh.new()
-    quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2, detail_tier=tier)
-    chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_QuadFlow", mats=[m_wood, m_weave, m_brass])
-
-    # 4. Deterministic Obstacle Clearances & Front (+Y) Patio Placement
-    obstacles = [(-0.42 * W_EXT, 0.05, 0.35), (0.42 * W_EXT, 0.05, 0.35)]
-    meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], *win_obs, plinth_ob, coping_ob, awn_ob, bar_ob, art_ob, banq_ob, pend_ob, bulb_ob])
-    n_sets = max(2, min(5, int(W_EXT // 2.8)))
-    z_patio_seat = (z_sw + 0.0014) if include_roads else 0.0000
-    for i in range(n_sets):
-        tx = -0.32 * W_EXT + (i / max(1, n_sets - 1)) * (0.64 * W_EXT)
-        ty = 0.28 * D_EXT
-        if _clear_obstacles((tx, ty), 0.75, obstacles):
-            obstacles.append((tx, ty, 0.75))
-            meshes.append(quadflow.spawn_instance(f"Patio_Table_{{i+1}}", tbl_mesh, col_patio, loc=(tx, ty, z_patio_seat), asset_set="patio_tables"))
-            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}L", chr_mesh, col_patio, loc=(tx - 0.56, ty, z_patio_seat), rot=(0, 0, -0.5 * math.pi), asset_set="patio_chairs"))
-            meshes.append(quadflow.spawn_instance(f"Patio_Chair_{{i+1}}R", chr_mesh, col_patio, loc=(tx + 0.56, ty, z_patio_seat), rot=(0, 0, 0.5 * math.pi), asset_set="patio_chairs"))
+{arch_furn_block}
 
     # 5. Opt-In 3D Curved Planter Botanicals (ONLY when include_botanics=True!)
     if include_botanics and col_bot is not None:
@@ -1027,7 +1271,7 @@ def main() -> int:
     col, meshes = builder.build_all(clear_scene=False)
     bake.enable_cycles_gpu(bpy.context.scene)
 
-    solid_meshes = [o for o in meshes if o.get("sc_role") != "neon" and not o.get("vf_is_bulb")]
+    solid_meshes = [o for o in meshes if o.get("sc_role") not in ("neon", "glass") and not o.get("vf_is_bulb")]
     groups = bake.group_objects_by_asset_set(solid_meshes)
     tex_dir = os.path.join(THIS_DIR, "textures")
     os.makedirs(tex_dir, exist_ok=True)
@@ -1081,9 +1325,9 @@ def main() -> int:
         dict(
             name=o.name,
             objects=[o],
-            role="neon" if (o.get("sc_role") == "neon" or o.get("vf_is_bulb")) else "baked_solid",
-            material="Neon" if (o.get("sc_role") == "neon" or o.get("vf_is_bulb")) else "SmoothPlastic",
-            texture_set=None if (o.get("sc_role") == "neon" or o.get("vf_is_bulb")) else o.get("vf_asset_set"),
+            role="neon" if (o.get("sc_role") == "neon" or o.get("vf_is_bulb")) else ("glass" if o.get("sc_role") == "glass" else "baked_solid"),
+            material="Neon" if (o.get("sc_role") == "neon" or o.get("vf_is_bulb")) else ("Glass" if o.get("sc_role") == "glass" else "SmoothPlastic"),
+            texture_set=None if (o.get("sc_role") == "neon" or o.get("vf_is_bulb") or o.get("sc_role") == "glass") else o.get("vf_asset_set"),
         )
         for o in meshes
     ]
@@ -1128,6 +1372,7 @@ def main() -> int:
         "ok": True,
         "asset": "{slug}",
         "kind": "{kind}",
+        "subcategory": builder.SUBCATEGORY,
         "bake_res": BAKE_RES,
         "generate_lods": gen_lods,
         "generate_variants": gen_variants,
@@ -1148,6 +1393,7 @@ if __name__ == "__main__":
             "slug": slug,
             "dir": str(asset_dir),
             "spec": str(spec_path),
+            "brief": str(brief_info["brief_path"]),
             "build_script": str(build_py),
             "bake_script": str(bake_py),
         }
@@ -1457,6 +1703,7 @@ if __name__ == "__main__":
         "slug": slug,
         "dir": str(asset_dir),
         "spec": str(spec_path),
+        "brief": str(brief_info["brief_path"]),
         "build_script": str(build_py),
         "bake_script": str(bake_py),
     }

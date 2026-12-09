@@ -413,23 +413,33 @@
                 <input id="gen-length" type="number" step="0.1" min="0.05" value="1.10" />
               </div>
             </div>
-            <div class="field">
-              <label>3D Pipeline Archetype</label>
-              <select id="gen-kind" onchange="updateDefaultLength()">
-                <option value="fish">Organic Species / Fish / Creature (Watertight S^2 + Scales + Fins + Eyes)</option>
-                <option value="building">Architecture / Landmark / Restaurant (Multi-Datum + Interior + Botanicals + 2K Sets)</option>
-                <option value="arch">Architecture / Street Scene (Facade + Recessed Glazing + Street Cams)</option>
-                <option value="boat">Vehicle / Boat / Hard-Surface Assembly (Hull Loft + Console + Hardware)</option>
-                <option value="cad">Precision Mechanical CAD Hardware (build123d STEP + Watertight GLB)</option>
-                <option value="prop">Game Environment Prop (Beveled Multi-Part PBR + 4-Tier LODs)</option>
-              </select>
+            <div class="row-2-eq" style="margin-bottom:13px;">
+              <div class="field" style="margin-bottom:0;">
+                <label>3D Pipeline Archetype</label>
+                <select id="gen-kind" onchange="updateDefaultLength()">
+                  <option value="fish">Organic Species / Fish / Creature (Watertight S^2 + Scales + Fins + Eyes)</option>
+                  <option value="building">Architecture / Landmark / Retail (Multi-Datum + Interior + 2K Sets)</option>
+                  <option value="arch">Architecture / Street Scene (Facade + Recessed Glazing + Street Cams)</option>
+                  <option value="ugc">Roblox UGC Accessory (Hat / Hair / Face / Back / Waist &lt;=4k tris)</option>
+                  <option value="boat">Vehicle / Boat / Hard-Surface Assembly (Hull Loft + Console + Hardware)</option>
+                  <option value="cad">Precision Mechanical CAD Hardware (build123d STEP + Watertight GLB)</option>
+                  <option value="prop">Game Environment Prop (Beveled Multi-Part PBR + 4-Tier LODs)</option>
+                </select>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label>Subcategory Methodology</label>
+                <select id="gen-subcategory">
+                  <option value="auto" selected>Auto-Resolve from Prompt</option>
+                </select>
+              </div>
             </div>
             <div class="row-2">
               <div class="field">
                 <label>QA Profile</label>
                 <select id="gen-profile">
-                  <option value="auto" selected>Auto (Game High-Poly for Architecture, Roblox &lt;20k for Props/Boats/Fish)</option>
+                  <option value="auto" selected>Auto (Game for Building, roblox-ugc for UGC, Roblox &lt;20k otherwise)</option>
                   <option value="game">Game / Realism High-Poly (--profile game, 300k tri BVH)</option>
+                  <option value="roblox-ugc">Roblox UGC Strict (&lt;=4k tris, 1024px SurfaceAppearance)</option>
                   <option value="roblox">Roblox Studio Strict (&lt;20k tris/part)</option>
                 </select>
               </div>
@@ -712,10 +722,34 @@
       document.getElementById('view-title').textContent = titles[id] || 'Velum Forge Studio';
     }
 
+    const SUBCATEGORIES_BY_KIND = {
+      building: ['commercial_retail', 'hospitality_cafe', 'industrial_bay', 'civic_monument', 'residential'],
+      arch: ['commercial_retail', 'hospitality_cafe', 'industrial_bay', 'civic_monument', 'residential'],
+      ugc: ['hat', 'hair', 'face', 'neck', 'shoulder', 'front', 'back', 'waist'],
+      prop: ['furniture', 'appliance_equipment', 'retail_packaging', 'signage_art', 'lighting_fixture'],
+      cad: ['mechanical_hardware', 'automotive_parts', 'precision_instruments'],
+      boat: ['marine_boat', 'ground_vehicle', 'aircraft'],
+      vehicle: ['marine_boat', 'ground_vehicle', 'aircraft'],
+      fish: ['fish_marine', 'creature_animal', 'botanical_hero'],
+      organic: ['fish_marine', 'creature_animal', 'botanical_hero']
+    };
+
+    function populateSubcategories() {
+      const k = document.getElementById('gen-kind').value;
+      const sel = document.getElementById('gen-subcategory');
+      if (!sel) return;
+      const list = SUBCATEGORIES_BY_KIND[k] || [];
+      sel.innerHTML = '<option value="auto" selected>Auto-Resolve from Prompt</option>' +
+        list.map(s => `<option value="${s}">${s}</option>`).join('');
+    }
+
     function updateDefaultLength() {
       const k = document.getElementById('gen-kind').value;
-      const defaults = { fish: 1.10, building: 14.0, arch: 16.0, boat: 7.20, cad: 0.22, prop: 0.85 };
+      const defaults = { fish: 1.10, organic: 1.20, building: 14.0, arch: 16.0, ugc: 0.35, boat: 7.20, vehicle: 4.60, cad: 0.22, prop: 0.85 };
       document.getElementById('gen-length').value = defaults[k] || 1.0;
+      const bakeEl = document.getElementById('gen-bake-res');
+      if (bakeEl) bakeEl.value = (k === 'ugc') ? '1024' : '2048';
+      populateSubcategories();
     }
 
     function syncOptToggleClass(rowId, on) {
@@ -930,6 +964,8 @@
         return;
       }
       const kind = document.getElementById('gen-kind').value;
+      const subEl = document.getElementById('gen-subcategory');
+      const subcategory = subEl ? subEl.value : 'auto';
       const profile = document.getElementById('gen-profile').value;
       const bake_res = parseInt(document.getElementById('gen-bake-res').value, 10) || 2048;
       const length_m = parseFloat(document.getElementById('gen-length').value) || 1.1;
@@ -963,7 +999,7 @@
       const res = await fetch('/api/generate', {
         method: 'POST',
         body: JSON.stringify({
-          name, title: name, kind, profile, bake_res, high_poly_uncapped,
+          name, title: name, kind, subcategory, profile, bake_res, high_poly_uncapped,
           include_botanics, include_roads, generate_lods, generate_variants,
           detail_tier, detail_overrides, allow_web_research, reference_urls,
           rate_to_ten, length_m, prompt, engine, ortho_blueprint_grid, review_loop, references: STAGED_REFS
@@ -1496,6 +1532,7 @@
       document.getElementById('skill-content').textContent = SKILLS[i]?.content || '';
     }
 
+    populateSubcategories();
     loadDoctor();
     loadAssets();
     loadSkills();

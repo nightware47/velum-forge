@@ -11,6 +11,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import os
@@ -18,6 +19,19 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
+
+
+def _load_ref_audit():
+    """Load `vflib.ref_audit` cleanly outside Blender (without triggering `bpy` imports)."""
+    ref_audit_path = Path(__file__).resolve().parent.parent / "blender" / "vflib" / "ref_audit.py"
+    if not ref_audit_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("vflib_ref_audit", str(ref_audit_path))
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 BG_DARK = (20, 24, 32)
@@ -364,7 +378,7 @@ def _compose_multi_ref_comparison(
     ortho_grid: bool = False,
     review_badge: str = "",
 ) -> str:
-    """Compose a 1-to-N side-by-side Reference vs Matched Model sheet (perspective & ortho aware)."""
+    """Compose a 4-panel Quantitative Reference Diff Strip per reference (Ref | Model | 50% Ghost | Red/Cyan Diff)."""
     valid_pairs = [
         p for p in pairs
         if p.get("ref_path") and os.path.exists(p["ref_path"]) and p.get("model_path") and os.path.exists(p["model_path"])
@@ -372,71 +386,103 @@ def _compose_multi_ref_comparison(
     if not valid_pairs:
         return ""
 
-    # Single pair -> crisp large view; multiple pairs -> stacked or 2-column paired grid
+    ref_audit = _load_ref_audit()
     pair_count = len(valid_pairs)
-    if pair_count == 1:
-        tile_w, tile_h = 680, 510
-        pair_cols = 1
-    elif pair_count <= 3:
-        tile_w, tile_h = 600, 400
-        pair_cols = 1
-    else:
-        tile_w, tile_h = 460, 320
-        pair_cols = 2
+    panel_w = 460 if pair_count <= 4 else 400
+    panel_h = 345 if pair_count <= 4 else 300
 
-    pair_rows = math.ceil(pair_count / pair_cols)
     header_h = 76
     label_h = 32
     pad = 14
-    inner_gap = 10
-    pair_gap_x = 22
+    inner_gap = 8
     pair_gap_y = 18
 
-    pair_w = tile_w * 2 + inner_gap
-    pair_h = label_h + tile_h
-    canvas_w = pad * 2 + pair_cols * pair_w + (pair_cols - 1) * pair_gap_x
-    canvas_h = header_h + pad * 2 + pair_rows * pair_h + (pair_rows - 1) * pair_gap_y
+    strip_w = panel_w * 4 + inner_gap * 3
+    pair_h = label_h + panel_h
+    canvas_w = pad * 2 + strip_w
+    canvas_h = header_h + pad * 2 + pair_count * pair_h + (pair_count - 1) * pair_gap_y
 
     canvas = Image.new("RGB", (canvas_w, canvas_h), BG_DARK)
     subtitle = (
-        "REFERENCE COMPARISON"
+        "4-PANEL QUANTITATIVE REFERENCE VERIFICATION"
         if pair_count == 1
-        else f"MULTI-ANGLE REFERENCE COMPARISON ({pair_count} MATCHED VIEWS)"
+        else f"MULTI-ANGLE 4-PANEL REFERENCE VERIFICATION ({pair_count} MATCHED VIEWS)"
     )
     _draw_header(canvas, qa, subtitle, header_h=header_h, review_badge=review_badge)
     draw = ImageDraw.Draw(canvas)
-    font_label = _load_font(14, bold=True)
+    font_label = _load_font(13, bold=True)
+    font_badge = _load_font(12, bold=True)
+    font_tiny = _load_font(11, bold=True)
 
     for idx, p in enumerate(valid_pairs):
-        r = idx // pair_cols
-        c = idx % pair_cols
-        px0 = pad + c * (pair_w + pair_gap_x)
-        py0 = header_h + pad + r * (pair_h + pair_gap_y)
+        px0 = pad
+        py0 = header_h + pad + idx * (pair_h + pair_gap_y)
         is_ortho = str(p.get("projection", "")).upper() == "ORTHO"
 
+        alpha_path = str(p.get("model_alpha_path") or "")
+        mod_audit_path = alpha_path if (alpha_path and os.path.exists(alpha_path)) else p["model_path"]
+
         with Image.open(p["ref_path"]) as r_im:
-            ref_scaled = _resize_cover_pad(r_im.convert("RGB"), tile_w, tile_h, bg=(24, 28, 36))
-        with Image.open(p["model_path"]) as m_im:
-            mod_scaled = _resize_cover_pad(m_im.convert("RGB"), tile_w, tile_h, bg=(24, 28, 36))
+            ref_rgb = r_im.convert("RGB")
+        with Image.open(mod_audit_path) as m_im:
+            mod_rgba = m_im.convert("RGBA")
+
+        metrics: dict[str, Any] = dict(p.get("ref_metrics") or {})
+        if ref_audit is not None:
+            if not metrics:
+                metrics = ref_audit.compute_pixel_verification_metrics(ref_rgb, mod_rgba)
+            p1_arr, p2_arr, _p3_arr, p4_arr, metrics = ref_audit.build_4panel_arrays(ref_rgb, mod_rgba, metrics)
+            p1_im = _resize_cover_pad(Image.fromarray(p1_arr, mode="RGB"), panel_w, panel_h, bg=(24, 28, 36))
+            p2_im = _resize_cover_pad(Image.fromarray(p2_arr, mode="RGB"), panel_w, panel_h, bg=(24, 28, 36))
+            p4_im = _resize_cover_pad(Image.fromarray(p4_arr, mode="RGB"), panel_w, panel_h, bg=(18, 22, 30))
+        else:
+            p1_im = _resize_cover_pad(ref_rgb, panel_w, panel_h, bg=(24, 28, 36))
+            p2_im = _resize_cover_pad(mod_rgba.convert("RGB"), panel_w, panel_h, bg=(24, 28, 36))
+            p4_im = Image.new("RGB", (panel_w, panel_h), (18, 22, 30))
+            metrics = {"silhouette_iou": 0.0, "aspect_ratio_err_pct": 0.0, "slice_10_width_err_pct": 0.0, "plumb_line_overhang_err_pct": 0.0}
 
         if ortho_grid and is_ortho:
-            ref_scaled = _apply_ortho_blueprint_grid(ref_scaled, p.get("ortho_scale_m"))
-            mod_scaled = _apply_ortho_blueprint_grid(mod_scaled, p.get("ortho_scale_m"))
+            p1_im = _apply_ortho_blueprint_grid(p1_im, p.get("ortho_scale_m"))
+            p2_im = _apply_ortho_blueprint_grid(p2_im, p.get("ortho_scale_m"))
 
-        # Left: Reference
-        draw.rectangle([px0 - 2, py0 - 2, px0 + tile_w + 1, py0 + pair_h + 1], outline=BORDER, width=2)
-        draw.rectangle([px0, py0, px0 + tile_w - 1, py0 + label_h - 1], fill=PANEL_HEADER)
-        r_lbl = _truncate(draw, str(p.get("ref_label") or os.path.basename(p["ref_path"])), font_label, tile_w - 16)
-        draw.text((px0 + 8, py0 + 7), r_lbl, fill=CYAN if not is_ortho else AMBER, font=font_label)
-        canvas.paste(ref_scaled, (px0, py0 + label_h))
+        p3_im = Image.blend(p1_im, p2_im, 0.50)
 
-        # Right: Model
-        mx0 = px0 + tile_w + inner_gap
-        draw.rectangle([mx0 - 2, py0 - 2, mx0 + tile_w + 1, py0 + pair_h + 1], outline=BORDER, width=2)
-        draw.rectangle([mx0, py0, mx0 + tile_w - 1, py0 + label_h - 1], fill=PANEL_HEADER)
-        m_lbl = _truncate(draw, str(p.get("model_label") or "MODEL"), font_label, tile_w - 16)
-        draw.text((mx0 + 8, py0 + 7), m_lbl, fill=TEXT_PRIMARY, font=font_label)
-        canvas.paste(mod_scaled, (mx0, py0 + label_h))
+        # Stamp 10% labels onto Panel 1
+        d1 = ImageDraw.Draw(p1_im)
+        for pct in (20, 40, 60, 80):
+            tx = int(round(panel_w * pct / 100.0))
+            d1.text((max(2, tx - 10), 8), f"{pct}%", fill=CYAN, font=font_tiny)
+
+        # Stamp quantitative metrics badge & legend onto Panel 4
+        iou = float(metrics.get("silhouette_iou", 0.0))
+        asp = float(metrics.get("aspect_ratio_err_pct", 0.0))
+        slc = float(metrics.get("slice_10_width_err_pct", 0.0))
+        plb = float(metrics.get("plumb_line_overhang_err_pct", 0.0))
+        badge_col = GREEN if iou >= 0.93 else (AMBER if iou >= 0.88 else RED)
+
+        d4 = ImageDraw.Draw(p4_im)
+        badge_txt = f"IoU={iou:.3f} | Aspect d={asp:.1f}% | 10-Slice d={slc:.1f}% | Plumb d={plb:.1f}%"
+        bw, bh = _text_size(d4, badge_txt, font_badge)
+        d4.rounded_rectangle([6, 6, min(panel_w - 6, 18 + bw), 14 + bh], radius=5, fill=(15, 23, 42), outline=badge_col, width=2)
+        d4.text((12, 9), _truncate(d4, badge_txt, font_badge, panel_w - 24), fill=badge_col, font=font_badge)
+
+        leg_txt = "WHITE=Overlap  RED=Ref Missing  CYAN=Model Excess"
+        lw, lh = _text_size(d4, leg_txt, font_tiny)
+        d4.rounded_rectangle([6, panel_h - lh - 12, min(panel_w - 6, 16 + lw), panel_h - 4], radius=4, fill=(15, 23, 42))
+        d4.text((11, panel_h - lh - 9), _truncate(d4, leg_txt, font_tiny, panel_w - 22), fill=TEXT_PRIMARY, font=font_tiny)
+
+        panel_specs = [
+            (str(p.get("ref_label") or os.path.basename(p["ref_path"])), CYAN if not is_ortho else AMBER, p1_im),
+            (str(p.get("model_label") or "MODEL (TIGHT-BBOX)"), TEXT_PRIMARY, p2_im),
+            ("50% GHOST STACK OVERLAY", AMBER, p3_im),
+            (f"SILHOUETTE & EDGE DIFF (IoU={iou:.3f})", badge_col, p4_im),
+        ]
+        for col_i, (lbl, l_col, p_im) in enumerate(panel_specs):
+            cx0 = px0 + col_i * (panel_w + inner_gap)
+            draw.rectangle([cx0 - 2, py0 - 2, cx0 + panel_w + 1, py0 + pair_h + 1], outline=BORDER, width=2)
+            draw.rectangle([cx0, py0, cx0 + panel_w - 1, py0 + label_h - 1], fill=PANEL_HEADER)
+            draw.text((cx0 + 8, py0 + 7), _truncate(draw, lbl, font_label, panel_w - 16), fill=l_col, font=font_label)
+            canvas.paste(p_im, (cx0, py0 + label_h))
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     canvas.save(out_path, format="PNG")
@@ -582,6 +628,151 @@ def _compose_arch_audit_sheet(
     return out_path
 
 
+def _compose_sectioned_audit_sheet(
+    tiles: list[dict[str, Any]],
+    qa: dict[str, Any],
+    out_path: str,
+    *,
+    subtitle: str,
+    section_meta: list[tuple[str, str, int, float]],
+    canvas_w: int = 2400,
+    ortho_grid: bool = False,
+    review_badge: str = "",
+) -> str:
+    """Shared sectioned high-res contact sheet composer for UGC & non-arch surface audits."""
+    valid_tiles = [t for t in (tiles or []) if t.get("path") and os.path.exists(t["path"])]
+    if not valid_tiles:
+        return ""
+
+    by_section: dict[str, list[dict[str, Any]]] = {}
+    default_sec = section_meta[0][0] if section_meta else "tiles"
+    for t in valid_tiles:
+        sec = str(t.get("section") or default_sec).lower()
+        by_section.setdefault(sec, []).append(t)
+
+    pad = 20
+    gap = 16
+    header_h = 84
+    sec_bar_h = 40
+    tile_label_h = 34
+    usable_w = canvas_w - pad * 2
+
+    layout_sections = []
+    total_h = header_h + pad
+    for sec_key, sec_title, default_cols, aspect in section_meta:
+        items = by_section.get(sec_key) or []
+        if not items:
+            continue
+        cols = min(default_cols, max(1, len(items)))
+        rows = math.ceil(len(items) / cols)
+        tile_w = (usable_w - (cols - 1) * gap) // cols
+        tile_h = max(220, int(round(tile_w / aspect)))
+        cell_h = tile_label_h + tile_h
+        sec_h = sec_bar_h + 10 + rows * cell_h + (rows - 1) * gap
+        layout_sections.append((sec_key, sec_title, items, cols, tile_w, tile_h, cell_h, total_h))
+        total_h += sec_h + 20
+
+    footer_lines = _build_footer_lines(qa)
+    footer_h = 24 + len(footer_lines) * 24
+    canvas_h = total_h + footer_h
+
+    canvas = Image.new("RGB", (canvas_w, canvas_h), BG_DARK)
+    _draw_header(canvas, qa, subtitle, header_h=header_h, review_badge=review_badge)
+    draw = ImageDraw.Draw(canvas)
+    font_sec = _load_font(18, bold=True)
+    font_lbl = _load_font(15, bold=True)
+
+    for sec_key, sec_title, items, cols, tile_w, tile_h, cell_h, y_start in layout_sections:
+        is_hi = sec_key in ("avatar_fit", "surface_closeups")
+        draw.rounded_rectangle(
+            [pad, y_start, canvas_w - pad, y_start + sec_bar_h],
+            radius=6,
+            fill=(30, 41, 59),
+            outline=CYAN if is_hi else BORDER,
+            width=2,
+        )
+        draw.text(
+            (pad + 14, y_start + 9),
+            _truncate(draw, sec_title, font_sec, usable_w - 28),
+            fill=CYAN if is_hi else TEXT_PRIMARY,
+            font=font_sec,
+        )
+        grid_y0 = y_start + sec_bar_h + 10
+        for idx, item in enumerate(items):
+            r = idx // cols
+            c = idx % cols
+            x0 = pad + c * (tile_w + gap)
+            y0 = grid_y0 + r * (cell_h + gap)
+            lbl = str(item.get("label") or item.get("key") or "VIEW")
+            draw.rectangle([x0 - 2, y0 - 2, x0 + tile_w + 1, y0 + cell_h + 1], outline=BORDER, width=2)
+            draw.rectangle([x0, y0, x0 + tile_w - 1, y0 + tile_label_h - 1], fill=PANEL_HEADER)
+            draw.text((x0 + 10, y0 + 7), _truncate(draw, lbl, font_lbl, tile_w - 20), fill=TEXT_PRIMARY, font=font_lbl)
+
+            tile_im = _open_tile(item.get("path"), (tile_w, tile_h), lbl)
+            if tile_im.size != (tile_w, tile_h):
+                tile_im = _resize_cover_pad(tile_im, tile_w, tile_h, bg=(24, 28, 36))
+            if ortho_grid and str(item.get("projection", "")).upper() == "ORTHO":
+                tile_im = _apply_ortho_blueprint_grid(tile_im, item.get("ortho_scale_m"))
+            canvas.paste(tile_im, (x0, y0 + tile_label_h))
+
+    fy0 = canvas_h - footer_h
+    draw.line([(0, fy0), (canvas_w, fy0)], fill=BORDER, width=2)
+    font_foot = _load_font(15, bold=False)
+    for i, (line, color) in enumerate(footer_lines):
+        draw.text((pad, fy0 + 10 + i * 24), _truncate(draw, line, font_foot, usable_w), fill=color, font=font_foot)
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    canvas.save(out_path, format="PNG")
+    return out_path
+
+
+def _compose_ugc_audit_sheet(
+    ugc_tiles: list[dict[str, Any]],
+    qa: dict[str, Any],
+    out_path: str,
+    ortho_grid: bool = False,
+    review_badge: str = "",
+) -> str:
+    """Compose the Roblox UGC Avatar Fit, Legal Bounds Cage, Underside & Macro Audit Sheet."""
+    section_meta = [
+        ("isolated", "1. ISOLATED 6-VIEW & WIREFRAME (SILHOUETTE, UV POLAR CAPS & TOPOLOGY)", 4, 4.0 / 3.0),
+        ("avatar_fit", "2. AVATAR FIT (R15 CLASSIC & RTHRO), BOUNDS CAGE, UNDERSIDE CAVITY & 15 CM MACRO", 3, 4.0 / 3.0),
+    ]
+    return _compose_sectioned_audit_sheet(
+        ugc_tiles,
+        qa,
+        out_path,
+        subtitle="ROBLOX UGC AVATAR FIT & LEGAL BOUNDS AUDIT SHEET",
+        section_meta=section_meta,
+        canvas_w=2400,
+        ortho_grid=ortho_grid,
+        review_badge=review_badge,
+    )
+
+
+def _compose_surface_audit_sheet(
+    surface_tiles: list[dict[str, Any]],
+    qa: dict[str, Any],
+    out_path: str,
+    ortho_grid: bool = False,
+    review_badge: str = "",
+) -> str:
+    """Compose Top (+Z), Bottom/Underside (-Z), Rear & Hero Macro Audit Sheet for non-arch assets."""
+    section_meta = [
+        ("surface_closeups", "ALL-SURFACE CLOSE-UP AUDIT (TOP +Z / UNDERSIDE -Z / REAR / HERO MACRO)", 2, 4.0 / 3.0),
+    ]
+    return _compose_sectioned_audit_sheet(
+        surface_tiles,
+        qa,
+        out_path,
+        subtitle="ALL-SURFACE CLOSE-UP AUDIT SHEET (TOP / UNDERSIDE / REAR)",
+        section_meta=section_meta,
+        canvas_w=2000,
+        ortho_grid=ortho_grid,
+        review_badge=review_badge,
+    )
+
+
 def _load_review_badge(history_path: str) -> str:
     if not history_path or not os.path.isfile(history_path):
         return ""
@@ -607,6 +798,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ref-dir", default="", help="Optional directory containing multiple reference photos")
     parser.add_argument("--out-ref", default="", help="Output path for reference comparison sheet")
     parser.add_argument("--out-arch-audit", default="", help="Optional output path for All-Sides & Architectural Macro Audit sheet (auto-generated alongside --out-material when arch_audit_tiles exist)")
+    parser.add_argument("--out-ugc-audit", default="", help="Optional output path for Roblox UGC Avatar Fit & Bounds Audit sheet (auto-generated when ugc_audit_tiles exist)")
+    parser.add_argument("--out-surface-audit", default="", help="Optional output path for non-arch Top/Bottom/Rear Surface Audit sheet")
     parser.add_argument("--ortho-grid", action="store_true", help="Overlay subtle metric grid strictly on ORTHO blueprint tiles")
     parser.add_argument("--review-history", default="", help="Optional path to reviews/review_history.json for rating header badge")
     args = parser.parse_args(argv)
@@ -617,8 +810,13 @@ def main(argv: list[str] | None = None) -> int:
     tiles: dict[str, dict[str, Any]] = {}
     ref_pairs: list[dict[str, Any]] = []
     arch_audit_tiles: list[dict[str, Any]] = []
+    ugc_audit_tiles: list[dict[str, Any]] = []
+    surface_audit_tiles: list[dict[str, Any]] = []
     manifest_arch_sheet = ""
+    manifest_ugc_sheet = ""
+    manifest_surface_sheet = ""
     manifest_ortho_grid = False
+    manifest_fast = False
 
     if args.manifest and os.path.exists(args.manifest):
         with open(args.manifest, encoding="utf-8") as fh:
@@ -626,8 +824,13 @@ def main(argv: list[str] | None = None) -> int:
         tiles.update(manifest.get("tiles", {}))
         ref_pairs.extend(manifest.get("ref_pairs", []))
         arch_audit_tiles.extend(manifest.get("arch_audit_tiles", []))
+        ugc_audit_tiles.extend(manifest.get("ugc_audit_tiles", []))
+        surface_audit_tiles.extend(manifest.get("surface_audit_tiles", []))
         manifest_arch_sheet = str(manifest.get("arch_audit_sheet") or "")
+        manifest_ugc_sheet = str(manifest.get("ugc_audit_sheet") or "")
+        manifest_surface_sheet = str(manifest.get("surface_audit_sheet") or "")
         manifest_ortho_grid = bool(manifest.get("ortho_grid", False))
+        manifest_fast = bool(manifest.get("fast", False))
 
     use_ortho_grid = bool(args.ortho_grid or manifest_ortho_grid)
     review_badge = _load_review_badge(args.review_history)
@@ -640,6 +843,10 @@ def main(argv: list[str] | None = None) -> int:
                     tiles[k] = {"path": v, "label": k.upper()}
                 elif isinstance(v, dict):
                     tiles[k] = v
+
+    # In --fast headless QA mode (zero renders), skip writing dummy "Missing tile" sheets
+    if manifest_fast and not tiles:
+        return 0
 
     def tile_entry(key: str, default_label: str, default_proj: str = "PERSP") -> tuple[str, str | None, dict[str, Any]]:
         item = dict(tiles.get(key) or {})
@@ -725,6 +932,7 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     # Mandatory All-Sides, Back-Side & Architectural Macro Audit Sheet (auto-composed whenever arch_audit_tiles exist!)
+    qa_dirty = False
     if arch_audit_tiles:
         out_arch = (
             args.out_arch_audit
@@ -744,11 +952,54 @@ def main(argv: list[str] | None = None) -> int:
             if qa.get("arch_audit_sheet") != abs_arch or qa.get("prop_macro_count") != prop_macros_n:
                 qa["arch_audit_sheet"] = abs_arch
                 qa["prop_macro_count"] = prop_macros_n
-                try:
-                    with open(args.qa_json, "w", encoding="utf-8") as fh:
-                        json.dump(qa, fh, indent=2)
-                except OSError:
-                    pass
+                qa_dirty = True
+
+    # Roblox UGC Avatar Fit & Legal Bounds Audit Sheet
+    if ugc_audit_tiles:
+        out_ugc = (
+            args.out_ugc_audit
+            or manifest_ugc_sheet
+            or os.path.join(os.path.dirname(os.path.abspath(args.out_material)), "contact_sheet_ugc_audit.png")
+        )
+        composed_ugc = _compose_ugc_audit_sheet(
+            ugc_audit_tiles,
+            qa=qa,
+            out_path=out_ugc,
+            ortho_grid=use_ortho_grid,
+            review_badge=review_badge,
+        )
+        if composed_ugc:
+            abs_ugc = os.path.abspath(composed_ugc)
+            if qa.get("ugc_audit_sheet") != abs_ugc:
+                qa["ugc_audit_sheet"] = abs_ugc
+                qa_dirty = True
+
+    # Non-architectural Top/Bottom/Rear Surface Close-up Sheet
+    if surface_audit_tiles:
+        out_surf = (
+            args.out_surface_audit
+            or manifest_surface_sheet
+            or os.path.join(os.path.dirname(os.path.abspath(args.out_material)), "contact_sheet_surface_audit.png")
+        )
+        composed_surf = _compose_surface_audit_sheet(
+            surface_audit_tiles,
+            qa=qa,
+            out_path=out_surf,
+            ortho_grid=use_ortho_grid,
+            review_badge=review_badge,
+        )
+        if composed_surf:
+            abs_surf = os.path.abspath(composed_surf)
+            if qa.get("surface_audit_sheet") != abs_surf:
+                qa["surface_audit_sheet"] = abs_surf
+                qa_dirty = True
+
+    if qa_dirty:
+        try:
+            with open(args.qa_json, "w", encoding="utf-8") as fh:
+                json.dump(qa, fh, indent=2)
+        except OSError:
+            pass
 
     return 0
 

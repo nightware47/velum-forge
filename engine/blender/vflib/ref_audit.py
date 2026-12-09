@@ -1,0 +1,1631 @@
+"""Universal Quantitative Reference Verification & Camera-Pose Solver (`vflib.ref_audit`).
+
+Pure-Python / NumPy (+ optional PIL) foreground segmentation, tight-bbox alignment,
+silhouette/slice/plumb-line/edge verification metrics, and 4-panel Ghost Overlay +
+Red/Cyan/White Diff strip generation.
+
+Blender GPU Cycles helpers (lazy `bpy` import, strictly GPU-only via
+`vflib.bake.enable_cycles_gpu`, NEVER enabling CPU+GPU `d.use = True`):
+- `setup_product_verification_studio(...)`
+- `solve_reference_camera_pose(...)`
+- `render_paired_crop_audit(...)`
+- `render_material_vs_ref_swatch(...)`
+- CLI `main()` callable via `vforge verify-ref`
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+try:
+    from PIL import Image, ImageDraw, ImageFont  # type: ignore
+except ImportError:  # Blender's bundled Python 3.13 may lack Pillow
+    Image = None  # type: ignore
+    ImageDraw = None  # type: ignore
+    ImageFont = None  # type: ignore
+
+
+THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+BLENDER_DIR = os.path.dirname(THIS_DIR)
+ENGINE_DIR = os.path.dirname(BLENDER_DIR)
+REPO_ROOT = os.path.dirname(ENGINE_DIR)
+
+
+def _require_bpy():
+    import bpy  # type: ignore
+
+    return bpy
+
+
+def _load_vflib_mods():
+    """Import `bake` and `core` safely whether imported as `vflib.ref_audit` or run as `__main__`."""
+    if __package__:
+        from . import bake, core
+
+        return bake, core
+    if BLENDER_DIR not in sys.path:
+        sys.path.insert(0, BLENDER_DIR)
+    from vflib import bake, core  # type: ignore
+
+    return bake, core
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python / NumPy / Optional-PIL Image Helpers
+# ---------------------------------------------------------------------------
+
+def _load_image_rgba(img_or_path: Any) -> np.ndarray:
+    """Load an image path, PIL Image, or NumPy array into `(H, W, 4)` uint8 RGBA top-to-bottom."""
+    if isinstance(img_or_path, np.ndarray):
+        arr = img_or_path
+        if arr.dtype != np.uint8:
+            if np.issubdtype(arr.dtype, np.floating) and float(np.max(arr) if arr.size else 0.0) <= 1.0001:
+                arr = np.clip(arr * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+            else:
+                arr = np.clip(arr, 0, 255).astype(np.uint8)
+        if arr.ndim == 2:
+            rgba = np.empty((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+            rgba[..., :3] = arr[..., None]
+            rgba[..., 3] = 255
+            return rgba
+        if arr.ndim == 3 and arr.shape[2] == 3:
+            rgba = np.empty((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+            rgba[..., :3] = arr
+            rgba[..., 3] = 255
+            return rgba
+        if arr.ndim == 3 and arr.shape[2] >= 4:
+            return np.ascontiguousarray(arr[..., :4])
+        raise ValueError(f"Unsupported image array shape: {arr.shape}")
+
+    if Image is not None and isinstance(img_or_path, Image.Image):
+        return np.asarray(img_or_path.convert("RGBA"), dtype=np.uint8)
+
+    path_str = str(img_or_path)
+    if not os.path.isfile(path_str):
+        raise FileNotFoundError(f"Image file not found: {path_str}")
+
+    if Image is not None:
+        with Image.open(path_str) as im:
+            return np.asarray(im.convert("RGBA"), dtype=np.uint8)
+
+    # Blender fallback (no Pillow installed in Blender 3.13)
+    bpy = _require_bpy()
+    img = bpy.data.images.load(os.path.abspath(path_str), check_existing=False)
+    try:
+        w, h = int(img.size[0]), int(img.size[1])
+        buf = np.empty(w * h * 4, dtype=np.float32)
+        img.pixels.foreach_get(buf)
+        arr_f = buf.reshape((h, w, 4))[::-1]
+        return np.clip(arr_f * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    finally:
+        try:
+            bpy.data.images.remove(img)
+        except Exception:
+            pass
+
+
+def _save_png_rgba(arr: np.ndarray, out_path: str | Path) -> str:
+    """Save `(H, W, 3|4)` uint8 array to PNG (PIL when available, pure-Python zlib PNG fallback)."""
+    p = os.path.abspath(str(out_path))
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    if arr.ndim == 3 and arr.shape[2] == 3:
+        rgba = np.empty((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+        rgba[..., :3] = arr
+        rgba[..., 3] = 255
+    else:
+        rgba = np.ascontiguousarray(arr[..., :4].astype(np.uint8))
+
+    if Image is not None:
+        mode = "RGB" if arr.ndim == 3 and arr.shape[2] == 3 else "RGBA"
+        Image.fromarray(arr if mode == "RGB" else rgba, mode=mode).save(p, format="PNG")
+        return p
+
+    h, w, _ = rgba.shape
+    raw_rows = b"".join(b"\x00" + rgba[y].tobytes() for y in range(h))
+    compressed = zlib.compress(raw_rows, level=6)
+
+    def _chunk(tag: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", compressed) + _chunk(b"IEND", b"")
+    with open(p, "wb") as fh:
+        fh.write(png_bytes)
+    return p
+
+
+def _resize_rgba(arr: np.ndarray, new_w: int, new_h: int) -> np.ndarray:
+    """Resize `(H, W, 4)` uint8 array to `(new_h, new_w, 4)` uint8."""
+    new_w = max(1, int(new_w))
+    new_h = max(1, int(new_h))
+    if arr.shape[1] == new_w and arr.shape[0] == new_h:
+        return arr
+    if Image is not None:
+        im = Image.fromarray(arr, mode="RGBA").resize((new_w, new_h), Image.Resampling.LANCZOS)
+        return np.asarray(im, dtype=np.uint8)
+
+    # Pure-NumPy bilinear resize fallback (for inside Blender without PIL)
+    src_h, src_w = arr.shape[:2]
+    xs = np.linspace(0.0, max(src_w - 1, 0), new_w)
+    ys = np.linspace(0.0, max(src_h - 1, 0), new_h)
+    x0 = np.floor(xs).astype(np.int32)
+    y0 = np.floor(ys).astype(np.int32)
+    x1 = np.minimum(x0 + 1, src_w - 1)
+    y1 = np.minimum(y0 + 1, src_h - 1)
+    wx = (xs - x0)[None, :, None].astype(np.float32)
+    wy = (ys - y0)[:, None, None].astype(np.float32)
+    c00 = arr[y0[:, None], x0[None, :]].astype(np.float32)
+    c01 = arr[y0[:, None], x1[None, :]].astype(np.float32)
+    c10 = arr[y1[:, None], x0[None, :]].astype(np.float32)
+    c11 = arr[y1[:, None], x1[None, :]].astype(np.float32)
+    out = (c00 * (1.0 - wx) + c01 * wx) * (1.0 - wy) + (c10 * (1.0 - wx) + c11 * wx) * wy
+    return np.clip(out + 0.5, 0.0, 255.0).astype(np.uint8)
+
+
+def _mask_bbox(mask: np.ndarray) -> tuple[int, int, int, int]:
+    """Return tight `(x0, y0, x1, y1)` bbox of boolean mask, or full image if empty."""
+    h, w = mask.shape[:2]
+    ys, xs = np.where(mask)
+    if xs.size == 0 or ys.size == 0:
+        return (0, 0, w, h)
+    return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+
+
+def _flood_fill_from_borders(eligible: np.ndarray) -> np.ndarray:
+    """Fast pure-NumPy 4-connected flood-fill seeded from all eligible border pixels."""
+    h, w = eligible.shape
+    visited = np.zeros((h, w), dtype=bool)
+    visited[0, :] = eligible[0, :]
+    visited[-1, :] = eligible[-1, :]
+    visited[:, 0] |= eligible[:, 0]
+    visited[:, -1] |= eligible[:, -1]
+    if not np.any(visited):
+        return visited
+
+    for _ in range(18):
+        prev_count = int(visited.sum())
+        for y in range(1, h):
+            visited[y] |= visited[y - 1] & eligible[y]
+        for y in range(h - 2, -1, -1):
+            visited[y] |= visited[y + 1] & eligible[y]
+        for x in range(1, w):
+            visited[:, x] |= visited[:, x - 1] & eligible[:, x]
+        for x in range(w - 2, -1, -1):
+            visited[:, x] |= visited[:, x + 1] & eligible[:, x]
+        if int(visited.sum()) == prev_count:
+            break
+    return visited
+
+
+def _dilate_box(mask: np.ndarray, radius: int = 2) -> np.ndarray:
+    """Pure-NumPy morphological box dilation."""
+    if radius <= 0:
+        return mask
+    h, w = mask.shape
+    out = mask.copy()
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            if dy == 0 and dx == 0:
+                continue
+            y0_s = max(0, -dy)
+            y1_s = min(h, h - dy)
+            x0_s = max(0, -dx)
+            x1_s = min(w, w - dx)
+            y0_d = max(0, dy)
+            y1_d = min(h, h + dy)
+            x0_d = max(0, dx)
+            x1_d = min(w, w + dx)
+            out[y0_d:y1_d, x0_d:x1_d] |= mask[y0_s:y1_s, x0_s:x1_s]
+    return out
+
+
+def _box_blur_2d(arr: np.ndarray, k: int = 9) -> np.ndarray:
+    """Separable integral-image 2D box blur in pure NumPy."""
+    r = max(1, k // 2)
+    pad = np.pad(arr.astype(np.float64), ((r, r), (r, r)), mode="edge")
+    cs = np.cumsum(np.cumsum(pad, axis=0), axis=1)
+    cs = np.pad(cs, ((1, 0), (1, 0)), mode="constant")
+    h, w = arr.shape
+    win = float((2 * r + 1) * (2 * r + 1))
+    out = (
+        cs[2 * r + 1 : 2 * r + 1 + h, 2 * r + 1 : 2 * r + 1 + w]
+        - cs[:h, 2 * r + 1 : 2 * r + 1 + w]
+        - cs[2 * r + 1 : 2 * r + 1 + h, :w]
+        + cs[:h, :w]
+    ) / win
+    return out.astype(np.float32)
+
+
+def _sobel_magnitude(gray: np.ndarray) -> np.ndarray:
+    """Pure-NumPy 3x3 Sobel gradient magnitude."""
+    p = np.pad(gray.astype(np.float32), ((1, 1), (1, 1)), mode="edge")
+    gx = (
+        (p[:-2, 2:] + 2.0 * p[1:-1, 2:] + p[2:, 2:])
+        - (p[:-2, :-2] + 2.0 * p[1:-1, :-2] + p[2:, :-2])
+    )
+    gy = (
+        (p[2:, :-2] + 2.0 * p[2:, 1:-1] + p[2:, 2:])
+        - (p[:-2, :-2] + 2.0 * p[:-2, 1:-1] + p[:-2, 2:])
+    )
+    return np.hypot(gx, gy)
+
+
+def _sample_border_bg_rgb(rgba: np.ndarray) -> tuple[int, int, int]:
+    """Median RGB of the outer 2px border."""
+    rgb = rgba[..., :3]
+    top = rgb[:2, :, :].reshape(-1, 3)
+    bot = rgb[-2:, :, :].reshape(-1, 3)
+    lft = rgb[:, :2, :].reshape(-1, 3)
+    rgt = rgb[:, -2:, :].reshape(-1, 3)
+    border = np.concatenate([top, bot, lft, rgt], axis=0)
+    med = np.median(border, axis=0)
+    return (int(round(med[0])), int(round(med[1])), int(round(med[2])))
+
+
+def _drop_tiny_noise_components(mask: np.ndarray, min_frac: float = 0.008) -> np.ndarray:
+    """Remove tiny speck artifacts by 4-way connected-region bounding cleanup when needed."""
+    total = int(mask.sum())
+    if total <= 16:
+        return mask
+    # Fast morphological opening (erode 1px then dilate 1px) keeps solid shapes and removes 1px specks,
+    # OR'd with original only where 3x3 neighborhood has >= 4 foreground pixels.
+    p = np.pad(mask.astype(np.uint8), ((1, 1), (1, 1)), mode="constant")
+    nbr_sum = (
+        p[:-2, :-2] + p[:-2, 1:-1] + p[:-2, 2:]
+        + p[1:-1, :-2] + p[1:-1, 1:-1] + p[1:-1, 2:]
+        + p[2:, :-2] + p[2:, 1:-1] + p[2:, 2:]
+    )
+    cleaned = mask & (nbr_sum >= 4)
+    if int(cleaned.sum()) >= max(8, int(total * min_frac)):
+        return cleaned
+    return mask
+
+
+# ---------------------------------------------------------------------------
+# Core Public Quantitative Functions (Pure-Python / NumPy / Optional PIL)
+# ---------------------------------------------------------------------------
+
+def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int, int, int, int], str]:
+    """Segment reference foreground via (1) alpha, (2) studio border flood-fill, or (3) saliency.
+
+    Returns:
+        `(mask_bool, bbox_xyxy, mode)` where `bbox_xyxy = (x0, y0, x1, y1)` and
+        `mode` is `"alpha"`, `"studio_backdrop"`, or `"outdoor_perspective"`.
+    """
+    rgba = _load_image_rgba(img_rgba_or_rgb)
+    h, w = rgba.shape[:2]
+    alpha = rgba[..., 3]
+
+    # 1. Alpha channel segmentation
+    if np.any(alpha < 250) and np.any(alpha > 128):
+        mask = alpha > 128
+        frac = float(mask.mean())
+        if 0.002 <= frac <= 0.985:
+            return mask, _mask_bbox(mask), "alpha"
+
+    rgb_f = rgba[..., :3].astype(np.float32)
+    border_pts = np.concatenate(
+        [
+            rgb_f[:2, :, :].reshape(-1, 3),
+            rgb_f[-2:, :, :].reshape(-1, 3),
+            rgb_f[:, :2, :].reshape(-1, 3),
+            rgb_f[:, -2:, :].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    bg_rgb = np.median(border_pts, axis=0)
+    border_dist = np.linalg.norm(border_pts - bg_rgb[None, :], axis=1)
+    uniform_frac = float((border_dist <= 28.0).mean())
+    bg_lum = float(0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2])
+
+    # 2. Studio backdrop flood-fill from image corners/borders (preserves interior white highlights!)
+    is_studio = uniform_frac >= 0.72 or (bg_lum >= 225.0 and float((border_pts.min(axis=1) >= 205.0).mean()) >= 0.65)
+    if is_studio:
+        dist_all = np.linalg.norm(rgb_f - bg_rgb[None, None, :], axis=2)
+        eligible = dist_all <= 28.0
+        if float(bg_rgb.min()) >= 228.0:
+            # Suppress faint neutral studio floor shadows connected to the white backdrop
+            min_ch = rgb_f.min(axis=2)
+            chroma = rgb_f.max(axis=2) - min_ch
+            eligible |= (min_ch >= 216.0) & (chroma <= 16.0)
+        visited = _flood_fill_from_borders(eligible)
+        fg_mask = _drop_tiny_noise_components(~visited)
+        frac = float(fg_mask.mean())
+        if 0.004 <= frac <= 0.97:
+            return fg_mask, _mask_bbox(fg_mask), "studio_backdrop"
+
+    # 3. Outdoor perspective fallback: edge density + border color contrast + gentle center prior
+    gray = 0.299 * rgb_f[..., 0] + 0.587 * rgb_f[..., 1] + 0.114 * rgb_f[..., 2]
+    grad = _sobel_magnitude(gray)
+    dist_all = np.linalg.norm(rgb_f - bg_rgb[None, None, :], axis=2)
+    g95 = float(np.percentile(grad, 95)) + 1e-5
+    d95 = float(np.percentile(dist_all, 95)) + 1e-5
+    yy = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
+    xx = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
+    center_prior = 0.35 + 0.65 * np.exp(-0.5 * ((xx / 0.65) ** 2 + (yy / 0.65) ** 2))
+    sal = (0.55 * np.clip(grad / g95, 0.0, 1.5) + 0.45 * np.clip(dist_all / d95, 0.0, 1.5)) * center_prior
+    sal_smooth = _box_blur_2d(sal, k=max(5, min(h, w) // 48 | 1))
+    thresh = float(np.percentile(sal_smooth, 55))
+    fg_mask = sal_smooth >= thresh
+    frac = float(fg_mask.mean())
+    if frac < 0.02 or frac > 0.96:
+        fg_mask = np.zeros((h, w), dtype=bool)
+        fg_mask[int(0.10 * h) : max(int(0.10 * h) + 1, int(0.90 * h)), int(0.10 * w) : max(int(0.10 * w) + 1, int(0.90 * w))] = True
+    return fg_mask, _mask_bbox(fg_mask), "outdoor_perspective"
+
+
+def place_tight_bbox_on_canvas(
+    model_rgba: Any,
+    ref_size: tuple[int, int],
+    ref_bbox: tuple[int, int, int, int],
+    bg_rgb: tuple[int, int, int] = (255, 255, 255),
+) -> tuple[Any, np.ndarray]:
+    """Crop `alpha > 128` tight bbox of `model_rgba` and place aspect-locked inside `ref_bbox`.
+
+    Eliminates uncropped framing-scale shrinkage (e.g. 18% smaller cap renders).
+    Returns `(canvas_img_or_rgb_arr, placed_mask_bool)`.
+    """
+    rgba = _load_image_rgba(model_rgba)
+    alpha = rgba[..., 3]
+    if np.any(alpha < 250) and np.any(alpha > 128):
+        mod_mask = alpha > 128
+    else:
+        mod_mask, _, _ = segment_ref_foreground(rgba)
+
+    mx0, my0, mx1, my1 = _mask_bbox(mod_mask)
+    crop_rgba = rgba[my0:my1, mx0:mx1]
+    crop_mask = mod_mask[my0:my1, mx0:mx1]
+    mw = max(1, mx1 - mx0)
+    mh = max(1, my1 - my0)
+
+    ref_w, ref_h = max(1, int(ref_size[0])), max(1, int(ref_size[1]))
+    rx0, ry0, rx1, ry1 = [int(v) for v in ref_bbox]
+    rw = max(1, rx1 - rx0)
+    rh = max(1, ry1 - ry0)
+
+    scale = min(rw / float(mw), rh / float(mh))
+    nw = max(1, int(round(mw * scale)))
+    nh = max(1, int(round(mh * scale)))
+    ox = rx0 + (rw - nw) // 2
+    oy = ry0 + (rh - nh) // 2
+
+    resized_rgba = _resize_rgba(crop_rgba, nw, nh)
+    # Resize binary mask cleanly alongside RGBA
+    mask_rgba = np.zeros((crop_mask.shape[0], crop_mask.shape[1], 4), dtype=np.uint8)
+    mask_rgba[..., 3] = np.where(crop_mask, 255, 0).astype(np.uint8)
+    resized_mask = _resize_rgba(mask_rgba, nw, nh)[..., 3] > 128
+
+    canvas = np.empty((ref_h, ref_w, 3), dtype=np.uint8)
+    canvas[..., 0] = int(bg_rgb[0])
+    canvas[..., 1] = int(bg_rgb[1])
+    canvas[..., 2] = int(bg_rgb[2])
+    placed_mask = np.zeros((ref_h, ref_w), dtype=bool)
+
+    # Clip destination rectangle to canvas bounds safely
+    dx0 = max(0, ox)
+    dy0 = max(0, oy)
+    dx1 = min(ref_w, ox + nw)
+    dy1 = min(ref_h, oy + nh)
+    if dx1 > dx0 and dy1 > dy0:
+        sx0 = dx0 - ox
+        sy0 = dy0 - oy
+        sx1 = sx0 + (dx1 - dx0)
+        sy1 = sy0 + (dy1 - dy0)
+        patch = resized_rgba[sy0:sy1, sx0:sx1]
+        pa = (patch[..., 3:4].astype(np.float32)) / 255.0
+        # If input had no real alpha (opaque fallback), mask by foreground mask
+        if not (np.any(alpha < 250) and np.any(alpha > 128)):
+            pa = np.where(resized_mask[sy0:sy1, sx0:sx1, None], 1.0, 0.0).astype(np.float32)
+        bg_patch = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
+        blended = patch[..., :3].astype(np.float32) * pa + bg_patch * (1.0 - pa)
+        canvas[dy0:dy1, dx0:dx1] = np.clip(blended + 0.5, 0.0, 255.0).astype(np.uint8)
+        placed_mask[dy0:dy1, dx0:dx1] = resized_mask[sy0:sy1, sx0:sx1]
+
+    if Image is not None:
+        return Image.fromarray(canvas, mode="RGB"), placed_mask
+    return canvas, placed_mask
+
+
+def _edge_chamfer_distance(
+    ref_gray: np.ndarray,
+    mod_gray: np.ndarray,
+    ref_mask: np.ndarray,
+    mod_mask: np.ndarray,
+) -> float:
+    """Compute mean symmetric Euclidean distance (in px) between Sobel edge maps."""
+    union_dil = _dilate_box(ref_mask | mod_mask, radius=2)
+    g_ref = _sobel_magnitude(ref_gray) * union_dil
+    g_mod = _sobel_magnitude(mod_gray) * union_dil
+
+    t_ref = max(25.0, float(np.percentile(g_ref[union_dil], 82)) if np.any(union_dil) else 25.0)
+    t_mod = max(25.0, float(np.percentile(g_mod[union_dil], 82)) if np.any(union_dil) else 25.0)
+    pts_ref = np.argwhere(g_ref >= t_ref)
+    pts_mod = np.argwhere(g_mod >= t_mod)
+    if pts_ref.shape[0] == 0 or pts_mod.shape[0] == 0:
+        return 0.0 if pts_ref.shape[0] == pts_mod.shape[0] else float(max(ref_gray.shape))
+
+    if pts_ref.shape[0] > 600:
+        pts_ref = pts_ref[:: max(1, pts_ref.shape[0] // 600)]
+    if pts_mod.shape[0] > 600:
+        pts_mod = pts_mod[:: max(1, pts_mod.shape[0] // 600)]
+
+    pr = pts_ref.astype(np.float32)
+    pm = pts_mod.astype(np.float32)
+    d2 = np.sum((pr[:, None, :] - pm[None, :, :]) ** 2, axis=2)
+    d_r2m = np.sqrt(np.min(d2, axis=1))
+    d_m2r = np.sqrt(np.min(d2, axis=0))
+    return float(0.5 * (np.mean(d_r2m) + np.mean(d_m2r)))
+
+
+def compute_pixel_verification_metrics(
+    ref_img: Any,
+    model_rgba: Any,
+    *,
+    brief_ratios: dict[str, float] | None = None,
+    actual_ratios: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Compute hard quantitative alignment & shape metrics between reference and model render."""
+    ref_rgba = _load_image_rgba(ref_img)
+    ref_h_img, ref_w_img = ref_rgba.shape[:2]
+    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_rgba)
+    rx0, ry0, rx1, ry1 = ref_bbox
+    rw = max(1, rx1 - rx0)
+    rh = max(1, ry1 - ry0)
+
+    mod_rgba = _load_image_rgba(model_rgba)
+    mod_alpha = mod_rgba[..., 3]
+    if np.any(mod_alpha < 250) and np.any(mod_alpha > 128):
+        mod_raw_mask = mod_alpha > 128
+    else:
+        mod_raw_mask, _, _ = segment_ref_foreground(mod_rgba)
+    mx0, my0, mx1, my1 = _mask_bbox(mod_raw_mask)
+    mw = max(1, mx1 - mx0)
+    mh = max(1, my1 - my0)
+
+    bg_rgb = _sample_border_bg_rgb(ref_rgba) if seg_mode == "studio_backdrop" else (255, 255, 255)
+    placed_canvas, placed_mask = place_tight_bbox_on_canvas(
+        mod_rgba, (ref_w_img, ref_h_img), ref_bbox, bg_rgb=bg_rgb
+    )
+    placed_rgb = _load_image_rgba(placed_canvas)[..., :3]
+
+    # 1. Silhouette IoU
+    inter = int(np.logical_and(ref_mask, placed_mask).sum())
+    union = int(np.logical_or(ref_mask, placed_mask).sum())
+    iou = float(inter) / float(max(union, 1))
+
+    # 2. Aspect ratio error %
+    ref_aspect = float(rw) / float(rh)
+    mod_aspect = float(mw) / float(mh)
+    aspect_err_pct = abs(mod_aspect - ref_aspect) / max(ref_aspect, 1e-6) * 100.0
+
+    # 3. 10-Slice horizontal width error % across 5%..95% height of ref_bbox
+    slice_errs: list[float] = []
+    min_denom = max(1.0, 0.08 * float(rw))
+    for k in range(10):
+        frac = 0.05 + 0.10 * k
+        y_c = ry0 + frac * rh
+        y_a = max(ry0, int(round(y_c - 0.025 * rh)))
+        y_b = min(ry1, max(y_a + 1, int(round(y_c + 0.025 * rh))))
+
+        xs_r = np.where(ref_mask[y_a:y_b])[1]
+        xs_m = np.where(placed_mask[y_a:y_b])[1]
+        w_r = float(int(xs_r.max()) - int(xs_r.min()) + 1) if xs_r.size else 0.0
+        w_m = float(int(xs_m.max()) - int(xs_m.min()) + 1) if xs_m.size else 0.0
+        err_k = abs(w_m - w_r) / max(w_r, min_denom) * 100.0
+        slice_errs.append(round(float(err_k), 3))
+    slice_mean = float(np.mean(slice_errs)) if slice_errs else 0.0
+    slice_max = float(np.max(slice_errs)) if slice_errs else 0.0
+
+    # 4. Plumb-line overhang delta % (upper half vs lower half X extent)
+    y_mid = ry0 + rh // 2
+
+    def _half_extents(m: np.ndarray, ya: int, yb: int) -> tuple[float, float, float]:
+        xs = np.where(m[ya:yb])[1]
+        if xs.size == 0:
+            mid = float(rx0 + rw * 0.5)
+            return mid, mid, mid
+        xl = float(xs.min())
+        xr = float(xs.max())
+        return xl, xr, 0.5 * (xl + xr)
+
+    r_ul, r_ur, r_uc = _half_extents(ref_mask, ry0, max(ry0 + 1, y_mid))
+    r_ll, r_lr, r_lc = _half_extents(ref_mask, min(ry1 - 1, y_mid), ry1)
+    m_ul, m_ur, m_uc = _half_extents(placed_mask, ry0, max(ry0 + 1, y_mid))
+    m_ll, m_lr, m_lc = _half_extents(placed_mask, min(ry1 - 1, y_mid), ry1)
+
+    d_right = (m_lr - m_ur) - (r_lr - r_ur)
+    d_left = (m_ll - m_ul) - (r_ll - r_ul)
+    d_center = (m_lc - m_uc) - (r_lc - r_uc)
+    plumb_err_pct = max(abs(d_right), abs(d_left), abs(d_center)) / float(rw) * 100.0
+
+    # 5. Center of mass offset %
+    rys, rxs = np.where(ref_mask)
+    mys, mxs = np.where(placed_mask)
+    if rxs.size and mxs.size:
+        com_dist = math.hypot(float(mxs.mean() - rxs.mean()), float(mys.mean() - rys.mean()))
+        com_err_pct = com_dist / max(math.hypot(float(rw), float(rh)), 1.0) * 100.0
+    else:
+        com_err_pct = 100.0
+
+    # 6. Symmetric Sobel edge Chamfer distance (px)
+    ref_gray = (
+        0.299 * ref_rgba[..., 0].astype(np.float32)
+        + 0.587 * ref_rgba[..., 1].astype(np.float32)
+        + 0.114 * ref_rgba[..., 2].astype(np.float32)
+    )
+    mod_gray = (
+        0.299 * placed_rgb[..., 0].astype(np.float32)
+        + 0.587 * placed_rgb[..., 1].astype(np.float32)
+        + 0.114 * placed_rgb[..., 2].astype(np.float32)
+    )
+    chamfer_px = _edge_chamfer_distance(ref_gray, mod_gray, ref_mask, placed_mask)
+
+    # 7. Brief ratio comparison (when brief ratios & actual ratios are supplied)
+    brief_ratio_err_pct: float | None = None
+    brief_ratio_details: dict[str, float] = {}
+    if isinstance(brief_ratios, dict) and isinstance(actual_ratios, dict):
+        errs_b: list[float] = []
+        for k, bval in brief_ratios.items():
+            if k not in actual_ratios:
+                continue
+            try:
+                bf = float(bval)
+                af = float(actual_ratios[k])
+            except (TypeError, ValueError):
+                continue
+            if abs(bf) < 1e-6:
+                continue
+            pct = abs(af - bf) / abs(bf) * 100.0
+            brief_ratio_details[k] = round(pct, 3)
+            errs_b.append(pct)
+        if errs_b:
+            brief_ratio_err_pct = round(max(errs_b), 3)
+
+    return {
+        "segmentation_mode": seg_mode,
+        "ref_size": [int(ref_w_img), int(ref_h_img)],
+        "ref_bbox": [int(rx0), int(ry0), int(rx1), int(ry1)],
+        "ref_aspect": round(ref_aspect, 4),
+        "model_aspect": round(mod_aspect, 4),
+        "silhouette_iou": round(iou, 4),
+        "aspect_ratio_err_pct": round(aspect_err_pct, 3),
+        "slice_10_width_err_pct": round(slice_mean, 3),
+        "slice_10_max_err_pct": round(slice_max, 3),
+        "slice_10_errors_pct": slice_errs,
+        "plumb_line_overhang_err_pct": round(plumb_err_pct, 3),
+        "center_of_mass_err_pct": round(com_err_pct, 3),
+        "edge_chamfer_px": round(chamfer_px, 3),
+        "brief_ratio_err_pct": brief_ratio_err_pct,
+        "brief_ratio_details": brief_ratio_details,
+    }
+
+
+def _load_pil_font(size: int, bold: bool = False):
+    candidates = (
+        ["arialbd.ttf", "consolab.ttf", "segoeuib.ttf"]
+        if bold
+        else ["arial.ttf", "consola.ttf", "segoeui.ttf"]
+    )
+    fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    for name in candidates:
+        p = fonts_dir / name
+        if p.exists():
+            try:
+                return ImageFont.truetype(str(p), size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def build_4panel_arrays(
+    ref_img: Any,
+    model_rgba: Any,
+    metrics: dict[str, Any] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
+    """Build the 4 aligned RGB uint8 numpy arrays `(ref_ticks, model_aligned, ghost_50, diff_rgb)`.
+
+    Works both WITH and WITHOUT Pillow installed.
+    """
+    ref_rgba = _load_image_rgba(ref_img)
+    ref_h, ref_w = ref_rgba.shape[:2]
+    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_rgba)
+    if not metrics:
+        metrics = compute_pixel_verification_metrics(ref_rgba, model_rgba)
+
+    bg_rgb = _sample_border_bg_rgb(ref_rgba) if seg_mode == "studio_backdrop" else (255, 255, 255)
+    placed_canvas, placed_mask = place_tight_bbox_on_canvas(
+        model_rgba, (ref_w, ref_h), ref_bbox, bg_rgb=bg_rgb
+    )
+    mod_rgb = _load_image_rgba(placed_canvas)[..., :3]
+    ref_rgb = ref_rgba[..., :3].copy()
+
+    # Panel 1: Reference with subtle 10% ruler ticks + bbox frame
+    p1 = ref_rgb.copy()
+    tick_col = np.array([34, 211, 238], dtype=np.uint8)
+    tick_len = max(6, min(ref_w, ref_h) // 40)
+    for k in range(1, 10):
+        tx = int(round(ref_w * (k / 10.0)))
+        ty = int(round(ref_h * (k / 10.0)))
+        if 0 <= tx < ref_w:
+            p1[:tick_len, tx] = tick_col
+            p1[-tick_len:, tx] = tick_col
+        if 0 <= ty < ref_h:
+            p1[ty, :tick_len] = tick_col
+            p1[ty, -tick_len:] = tick_col
+    rx0, ry0, rx1, ry1 = ref_bbox
+    rx1_c = min(ref_w - 1, max(rx0, rx1 - 1))
+    ry1_c = min(ref_h - 1, max(ry0, ry1 - 1))
+    p1[ry0, rx0 : rx1_c + 1] = tick_col
+    p1[ry1_c, rx0 : rx1_c + 1] = tick_col
+    p1[ry0 : ry1_c + 1, rx0] = tick_col
+    p1[ry0 : ry1_c + 1, rx1_c] = tick_col
+
+    # Panel 2: Tight-bbox aligned Model
+    p2 = mod_rgb
+
+    # Panel 3: 50% Ghost Stack Overlay
+    p3 = np.clip(0.50 * ref_rgb.astype(np.float32) + 0.50 * mod_rgb.astype(np.float32) + 0.5, 0, 255).astype(np.uint8)
+
+    # Panel 4: Red / Cyan / White Silhouette & Edge Diff
+    p4 = np.full((ref_h, ref_w, 3), (18, 22, 30), dtype=np.uint8)
+    overlap = ref_mask & placed_mask
+    missing = ref_mask & ~placed_mask
+    excess = placed_mask & ~ref_mask
+    p4[overlap] = (242, 246, 252)
+    p4[missing] = (239, 68, 68)
+    p4[excess] = (34, 211, 238)
+
+    # Overlay crisp internal edge mismatches on top of overlap white
+    ref_gray = (0.299 * ref_rgb[..., 0] + 0.587 * ref_rgb[..., 1] + 0.114 * ref_rgb[..., 2]).astype(np.float32)
+    mod_gray = (0.299 * mod_rgb[..., 0] + 0.587 * mod_rgb[..., 1] + 0.114 * mod_rgb[..., 2]).astype(np.float32)
+    g_r = _sobel_magnitude(ref_gray) > 55.0
+    g_m = _sobel_magnitude(mod_gray) > 55.0
+    p4[overlap & g_r & ~g_m] = (255, 130, 120)
+    p4[overlap & g_m & ~g_r] = (100, 225, 250)
+
+    return p1, p2, p3, p4, metrics
+
+
+def compose_4panel_ref_diff(
+    ref_img: Any,
+    model_rgba: Any,
+    metrics: dict[str, Any] | None = None,
+    title: str = "",
+    *,
+    panel_width: int = 440,
+) -> Any:
+    """Build the 4-panel quantitative reference verification strip as a PIL Image.
+
+    Panels:
+      1. Reference w/ 10% ruler ticks
+      2. Tight-bbox aligned Model Render
+      3. 50% Translucent Ghost Stack Overlay (`Image.blend`)
+      4. Red/Cyan/White Silhouette & Edge Diff w/ IoU / Aspect / 10-Slice / Plumb badge
+    """
+    if metrics is None:
+        metrics = compute_pixel_verification_metrics(ref_img, model_rgba)
+
+    p1_arr, p2_arr, p3_arr, p4_arr, metrics = build_4panel_arrays(ref_img, model_rgba, metrics)
+    src_h, src_w = p1_arr.shape[:2]
+    pw = max(240, int(panel_width))
+    ph = max(180, int(round(pw * (src_h / max(src_w, 1)))))
+
+    if Image is None:
+        # Pure-NumPy horizontal concatenation fallback when called inside Blender without Pillow
+        gap = 8
+        out = np.full((ph, pw * 4 + gap * 3, 3), (20, 24, 32), dtype=np.uint8)
+        for i, arr in enumerate((p1_arr, p2_arr, p3_arr, p4_arr)):
+            rgba_tmp = np.empty((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+            rgba_tmp[..., :3] = arr
+            rgba_tmp[..., 3] = 255
+            rs = _resize_rgba(rgba_tmp, pw, ph)[..., :3]
+            x0 = i * (pw + gap)
+            out[:, x0 : x0 + pw] = rs
+        return out
+
+    im1 = Image.fromarray(p1_arr, mode="RGB").resize((pw, ph), Image.Resampling.LANCZOS)
+    im2 = Image.fromarray(p2_arr, mode="RGB").resize((pw, ph), Image.Resampling.LANCZOS)
+    im3_blend = Image.blend(im1, im2, 0.50)
+    im4 = Image.fromarray(p4_arr, mode="RGB").resize((pw, ph), Image.Resampling.LANCZOS)
+
+    # Draw 10% labels on Panel 1
+    d1 = ImageDraw.Draw(im1)
+    f_tiny = _load_pil_font(11, bold=True)
+    for pct in (20, 40, 60, 80):
+        tx = int(round(pw * pct / 100.0))
+        d1.text((max(2, tx - 10), 10), f"{pct}%", fill=(34, 211, 238), font=f_tiny)
+
+    # Draw numeric metrics + Red/Cyan/White legend on Panel 4
+    d4 = ImageDraw.Draw(im4)
+    iou = float(metrics.get("silhouette_iou", 0.0))
+    asp = float(metrics.get("aspect_ratio_err_pct", 0.0))
+    slc = float(metrics.get("slice_10_width_err_pct", 0.0))
+    plb = float(metrics.get("plumb_line_overhang_err_pct", 0.0))
+    badge_col = (34, 197, 94) if iou >= 0.93 else ((245, 158, 11) if iou >= 0.88 else (239, 68, 68))
+
+    f_badge = _load_pil_font(13, bold=True)
+    badge_txt = f"IoU={iou:.3f} | Aspect d={asp:.1f}% | 10-Slice d={slc:.1f}% | Plumb d={plb:.1f}%"
+    b_box = d4.textbbox((0, 0), badge_txt, font=f_badge)
+    bw, bh = b_box[2] - b_box[0], b_box[3] - b_box[1]
+    d4.rounded_rectangle([6, 6, min(pw - 6, 18 + bw), 14 + bh], radius=5, fill=(15, 23, 42), outline=badge_col, width=2)
+    d4.text((12, 9), badge_txt, fill=badge_col, font=f_badge)
+
+    legend_txt = "WHITE=Overlap  RED=Ref Missing  CYAN=Model Excess"
+    l_box = d4.textbbox((0, 0), legend_txt, font=f_tiny)
+    lw, lh = l_box[2] - l_box[0], l_box[3] - l_box[1]
+    d4.rounded_rectangle([6, ph - lh - 12, min(pw - 6, 16 + lw), ph - 4], radius=4, fill=(15, 23, 42))
+    d4.text((11, ph - lh - 9), legend_txt, fill=(220, 228, 238), font=f_tiny)
+
+    pad = 12
+    gap = 10
+    lbl_h = 28
+    title_h = 34 if title else 0
+    canvas_w = pad * 2 + pw * 4 + gap * 3
+    canvas_h = title_h + pad * 2 + lbl_h + ph
+    canvas = Image.new("RGB", (canvas_w, canvas_h), (20, 24, 32))
+    draw = ImageDraw.Draw(canvas)
+
+    if title:
+        f_title = _load_pil_font(16, bold=True)
+        draw.rectangle([0, 0, canvas_w, title_h], fill=(27, 33, 45))
+        draw.text((pad, 7), title, fill=(238, 242, 247), font=f_title)
+
+    f_lbl = _load_pil_font(13, bold=True)
+    panel_defs = [
+        ("1. REFERENCE (10% GRID)", im1, (34, 211, 238)),
+        ("2. TIGHT-BBOX MODEL", im2, (238, 242, 247)),
+        ("3. 50% GHOST OVERLAY", im3_blend, (245, 158, 11)),
+        ("4. SILHOUETTE & EDGE DIFF", im4, badge_col),
+    ]
+    y0 = title_h + pad
+    for idx, (lbl, im_p, col) in enumerate(panel_defs):
+        x0 = pad + idx * (pw + gap)
+        draw.rectangle([x0 - 1, y0 - 1, x0 + pw, y0 + lbl_h + ph], outline=(48, 58, 76), width=1)
+        draw.rectangle([x0, y0, x0 + pw - 1, y0 + lbl_h - 1], fill=(27, 33, 45))
+        draw.text((x0 + 8, y0 + 6), lbl, fill=col, font=f_lbl)
+        canvas.paste(im_p, (x0, y0 + lbl_h))
+
+    return canvas
+
+
+# ---------------------------------------------------------------------------
+# Blender GPU Cycles Verification & Pose-Solver Functions (Lazy bpy)
+# ---------------------------------------------------------------------------
+
+def _select_scene_targets() -> list[Any]:
+    bpy = _require_bpy()
+    excluded = set()
+    for col in bpy.data.collections:
+        nm = col.name
+        if nm in {"SC_Studio", "PreviewStudio", "QA_Studio", "VF_RefStudio_ref"} or nm.endswith(("_ref", "_LOD1", "_LOD2", "_LOD3")) or nm.startswith("EXPORT_"):
+            excluded.update(col.all_objects)
+    obs = [o for o in bpy.context.scene.objects if o.type == "MESH" and o not in excluded and not o.hide_render]
+    non_cube = [o for o in obs if o.name != "Cube"]
+    return non_cube or obs
+
+
+def _targets_world_bbox(targets: list[Any]):
+    from mathutils import Vector  # type: ignore
+
+    _, core = _load_vflib_mods()
+    return core.world_bbox(targets)
+
+
+def setup_product_verification_studio(
+    sc: Any,
+    target_lo: Any,
+    target_hi: Any,
+    *,
+    white_bg: bool = True,
+) -> tuple[Any, Any]:
+    """Create pure-white studio + off-camera dark negative-fill cards (`visible_camera=False`).
+
+    Prevents gray bounce washout on dark wool, patent leather, and mirror brass.
+    """
+    bpy = _require_bpy()
+    from mathutils import Vector  # type: ignore
+
+    _, core = _load_vflib_mods()
+    col = core.fresh_collection("VF_RefStudio_ref")
+
+    lo = Vector(target_lo)
+    hi = Vector(target_hi)
+    center = (lo + hi) * 0.5
+    radius = max((hi - lo).length * 0.5, 0.12)
+
+    def _add_area(name: str, off: tuple[float, float, float], size: float, energy: float, color=(1.0, 1.0, 1.0)):
+        ld = bpy.data.lights.new(name, "AREA")
+        ld.size = size
+        ld.energy = energy
+        ld.color = color
+        ob = bpy.data.objects.new(name, ld)
+        col.objects.link(ob)
+        loc = center + Vector(off) * radius
+        ob.location = loc
+        ob.rotation_euler = (center - loc).to_track_quat("-Z", "Y").to_euler()
+        return ob
+
+    scale_e = radius * radius
+    _add_area("VF_RefKey", (1.7, -1.5, 2.5), radius * 1.9, 105.0 * scale_e, (1.0, 0.99, 0.97))
+    _add_area("VF_RefFill", (-2.0, -1.1, 1.1), radius * 2.1, 46.0 * scale_e, (0.93, 0.96, 1.0))
+    _add_area("VF_RefRim", (-0.8, 2.2, 1.9), radius * 1.6, 58.0 * scale_e, (1.0, 1.0, 1.0))
+
+    # Off-camera matte-black negative-fill cards (`visible_camera=False`) to protect deep shadows & speculars
+    neg_mat = bpy.data.materials.get("VF_NegFillCardMat") or bpy.data.materials.new("VF_NegFillCardMat")
+    if getattr(neg_mat, "node_tree", None) is None:
+        neg_mat.use_nodes = True
+    nt_m = neg_mat.node_tree
+    nt_m.nodes.clear()
+    out_m = nt_m.nodes.new("ShaderNodeOutputMaterial")
+    bsdf_m = nt_m.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf_m.inputs["Base Color"].default_value = (0.01, 0.01, 0.012, 1.0)
+    bsdf_m.inputs["Roughness"].default_value = 0.88
+    nt_m.links.new(bsdf_m.outputs["BSDF"], out_m.inputs["Surface"])
+
+    for cname, offset, sx, sy in (
+        ("VF_NegFill_L", (-2.35, -0.4, 0.35), radius * 1.8, radius * 1.5),
+        ("VF_NegFill_R", (2.35, -0.4, 0.35), radius * 1.8, radius * 1.5),
+        ("VF_NegFill_TopFront", (0.2, -2.1, 2.2), radius * 2.0, radius * 1.4),
+    ):
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=center + Vector(offset) * radius)
+        card = bpy.context.active_object
+        card.name = cname
+        card.scale = (sx, sy, 1.0)
+        card.rotation_euler = (center - card.location).to_track_quat("-Z", "Y").to_euler()
+        card.data.materials.append(neg_mat)
+        card.visible_camera = False
+        for c in list(card.users_collection):
+            c.objects.unlink(card)
+        col.objects.link(card)
+
+    world = bpy.data.worlds.new("VF_RefStudioWorld")
+    if getattr(world, "node_tree", None) is None:
+        world.use_nodes = True
+    nt = world.node_tree
+    nt.nodes.clear()
+    w_out = nt.nodes.new("ShaderNodeOutputWorld")
+    lp = nt.nodes.new("ShaderNodeLightPath")
+    env_bg = nt.nodes.new("ShaderNodeBackground")
+    env_bg.inputs["Color"].default_value = (0.90, 0.92, 0.95, 1.0) if white_bg else (0.55, 0.60, 0.68, 1.0)
+    env_bg.inputs["Strength"].default_value = 0.85
+    cam_bg = nt.nodes.new("ShaderNodeBackground")
+    cam_bg.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0) if white_bg else (0.82, 0.85, 0.89, 1.0)
+    cam_bg.inputs["Strength"].default_value = 1.0
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(lp.outputs["Is Camera Ray"], mix.inputs["Fac"])
+    nt.links.new(env_bg.outputs["Background"], mix.inputs[1])
+    nt.links.new(cam_bg.outputs["Background"], mix.inputs[2])
+    nt.links.new(mix.outputs["Shader"], w_out.inputs["Surface"])
+
+    sc.world = world
+    return col, world
+
+
+def _frame_pose_camera(
+    cam: Any,
+    lo: Any,
+    hi: Any,
+    *,
+    lens_mm: float,
+    azimuth_deg: float,
+    elevation_deg: float,
+    roll_deg: float,
+    res_x: int,
+    res_y: int,
+    distance_scale: float = 1.08,
+) -> None:
+    from mathutils import Quaternion, Vector  # type: ignore
+
+    center = (Vector(lo) + Vector(hi)) * 0.5
+    radius = max((Vector(hi) - Vector(lo)).length * 0.5, 0.05)
+    cam.data.type = "PERSP"
+    cam.data.lens = float(lens_mm)
+    aspect = res_x / max(res_y, 1)
+    fov_h = 2.0 * math.atan(cam.data.sensor_width / (2.0 * max(float(lens_mm), 8.0)))
+    fov_v = 2.0 * math.atan(math.tan(fov_h * 0.5) / aspect)
+    dist = radius / max(math.sin(min(fov_h, fov_v) * 0.5), 0.12) * float(distance_scale)
+
+    az = math.radians(float(azimuth_deg))
+    el = math.radians(float(elevation_deg))
+    d = Vector((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el)))
+    loc = center + d * dist
+    direction = center - loc
+    rot_q = direction.to_track_quat("-Z", "Y")
+    roll_q = Quaternion((0.0, 0.0, 1.0), math.radians(float(roll_deg)))
+    cam.location = loc
+    cam.rotation_euler = (rot_q @ roll_q).to_euler()
+    cam.data.clip_start = max(0.005, dist / 500.0)
+    cam.data.clip_end = max(dist * 25.0, 200.0)
+
+
+def _rotate_rgba_2d(rgba: np.ndarray, angle_deg: float) -> np.ndarray:
+    """Fast pure-NumPy 2D image rotation around center (transparent padding) for coarse roll check."""
+    if abs(angle_deg) < 1e-4:
+        return rgba
+    h, w = rgba.shape[:2]
+    rad = math.radians(angle_deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+    cx, cy = (w - 1) * 0.5, (h - 1) * 0.5
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    dx = xx - cx
+    dy = yy - cy
+    sx = np.rint(cx + ca * dx + sa * dy).astype(np.int32)
+    sy = np.rint(cy - sa * dx + ca * dy).astype(np.int32)
+    valid = (sx >= 0) & (sx < w) & (sy >= 0) & (sy < h)
+    out = np.zeros_like(rgba)
+    out[valid] = rgba[sy[valid], sx[valid]]
+    return out
+
+
+def solve_reference_camera_pose(
+    sc: Any,
+    targets: list[Any],
+    ref_img_path: str | Path,
+    init_pose: dict[str, Any] | None = None,
+    *,
+    samples: int = 12,
+    res: int = 420,
+    update_spec: bool = False,
+    spec_path: str | Path | None = None,
+    ref_index: int = 0,
+    out_best_png: str | Path | None = None,
+) -> dict[str, Any]:
+    """2-stage coarse -> fine camera pose search maximizing tight-bbox `silhouette_iou`.
+
+    Sweeps `(lens_mm, azimuth_deg, elevation_deg, roll_deg)` using fast GPU-only
+    `film_transparent=True` Cycles renders (Stage 1 coarse at 256px + zero-cost 2D roll
+    sweep; Stage 2 fine 3D Cycles verification at full `res`).
+    """
+    bpy = _require_bpy()
+    bake, core = _load_vflib_mods()
+
+    ref_rgba = _load_image_rgba(str(ref_img_path))
+    rh, rw = ref_rgba.shape[:2]
+    aspect = rw / max(rh, 1)
+    if rw >= rh:
+        res_x = int(res)
+        res_y = max(128, int(round(res / max(aspect, 0.25))))
+        c_res_x = min(256, res_x)
+        c_res_y = max(96, int(round(c_res_x / max(aspect, 0.25))))
+    else:
+        res_y = int(res)
+        res_x = max(128, int(round(res * aspect)))
+        c_res_y = min(256, res_y)
+        c_res_x = max(96, int(round(c_res_y * aspect)))
+
+    lo, hi = _targets_world_bbox(targets)
+    pose0 = dict(init_pose or {})
+    az0 = float(pose0.get("azimuth_deg", 30.0))
+    el0 = float(pose0.get("elevation_deg", 16.0))
+    lens0 = float(pose0.get("lens_mm", 50.0))
+    roll0 = float(pose0.get("roll_deg", 0.0))
+    dist_s = float(pose0.get("distance_scale", 1.08))
+
+    saved_cam = sc.camera
+    saved_world = sc.world
+    saved_rx, saved_ry = sc.render.resolution_x, sc.render.resolution_y
+    saved_pct = sc.render.resolution_percentage
+    saved_transp = sc.render.film_transparent
+    saved_fmt = sc.render.image_settings.file_format
+    saved_cm = sc.render.image_settings.color_mode
+    saved_hide = {o: o.hide_render for o in sc.objects}
+
+    studio_col = None
+    studio_world = None
+    tmp_dir = tempfile.mkdtemp(prefix="vf_pose_")
+    try:
+        for o in sc.objects:
+            o.hide_render = o not in targets
+
+        studio_col, studio_world = setup_product_verification_studio(sc, lo, hi, white_bg=True)
+        cam_data = bpy.data.cameras.new("VF_PoseSolveCam")
+        cam = bpy.data.objects.new("VF_PoseSolveCam", cam_data)
+        studio_col.objects.link(cam)
+        sc.camera = cam
+
+        bake.enable_cycles_gpu(sc, use_denoising=False)
+        sc.render.resolution_percentage = 100
+        sc.render.film_transparent = True
+        sc.render.image_settings.file_format = "PNG"
+        sc.render.image_settings.color_mode = "RGBA"
+
+        def _render_pose_rgba(lens_v: float, az_v: float, el_v: float, roll_v: float, rx_v: int, ry_v: int, smp_v: int, tag: str) -> str:
+            sc.cycles.samples = max(4, int(smp_v))
+            sc.render.resolution_x = rx_v
+            sc.render.resolution_y = ry_v
+            _frame_pose_camera(
+                cam,
+                lo,
+                hi,
+                lens_mm=lens_v,
+                azimuth_deg=az_v,
+                elevation_deg=el_v,
+                roll_deg=roll_v,
+                res_x=rx_v,
+                res_y=ry_v,
+                distance_scale=dist_s,
+            )
+            tmp_png = os.path.join(tmp_dir, f"{tag}.png")
+            bake.render_still_safe(sc, tmp_png, cooldown=0.0)
+            return tmp_png
+
+        def _eval_pose(lens_v: float, az_v: float, el_v: float, roll_v: float, tag: str) -> tuple[tuple[float, float], dict[str, Any], str]:
+            tmp_png = _render_pose_rgba(lens_v, az_v, el_v, roll_v, res_x, res_y, samples, tag)
+            m = compute_pixel_verification_metrics(ref_rgba, tmp_png)
+            score = (float(m["silhouette_iou"]), -float(m["slice_10_width_err_pct"]))
+            return score, m, tmp_png
+
+        # Stage 1: Coarse search over azimuth, elevation, lens (+ free 2D roll check in NumPy!)
+        coarse_cands: list[tuple[tuple[float, float], dict[str, float]]] = []
+        coarse_az = [az0 + d for d in (-20.0, -10.0, 0.0, 10.0, 20.0)]
+        coarse_el = [max(-30.0, min(75.0, el0 + d)) for d in (-8.0, 0.0, 8.0)]
+        coarse_lens = [lens0] if "lens_mm" in pose0 else [40.0, 55.0]
+        ref_coarse_rgba = _resize_rgba(ref_rgba, c_res_x, c_res_y)
+
+        idx = 0
+        for lv in coarse_lens:
+            for av in coarse_az:
+                for ev in coarse_el:
+                    idx += 1
+                    c_png = _render_pose_rgba(lv, av, ev, 0.0, c_res_x, c_res_y, max(4, min(int(samples), 8)), f"coarse_{idx:03d}")
+                    c_arr = _load_image_rgba(c_png)
+                    for r_sign_ang in (-6.0, -3.0, 0.0, 3.0, 6.0):
+                        rot_arr = _rotate_rgba_2d(c_arr, r_sign_ang)
+                        m_c = compute_pixel_verification_metrics(ref_coarse_rgba, rot_arr)
+                        sc_c = (float(m_c["silhouette_iou"]), -float(m_c["slice_10_width_err_pct"]))
+                        # Both signs will be tested in 3D during Stage 2
+                        coarse_cands.append((sc_c, {"lens_mm": lv, "azimuth_deg": av, "elevation_deg": ev, "roll_deg": r_sign_ang}))
+
+        coarse_cands.sort(key=lambda item: item[0], reverse=True)
+        top_seed = coarse_cands[0][1] if coarse_cands else {"lens_mm": lens0, "azimuth_deg": az0, "elevation_deg": el0, "roll_deg": roll0}
+
+        # Stage 2: Full-res 3D fine search around top coarse pose (including +/- roll verification!)
+        b_az = top_seed["azimuth_deg"]
+        b_el = top_seed["elevation_deg"]
+        b_ln = top_seed["lens_mm"]
+        r_mag = abs(top_seed["roll_deg"])
+        roll_Seeds = sorted({roll0, -r_mag, r_mag, -5.5, 5.5, -3.0, 3.0, 0.0})
+
+        best_score = (-1.0, -1e9)
+        best_pose = {"lens_mm": b_ln, "azimuth_deg": b_az, "elevation_deg": b_el, "roll_deg": roll0, "distance_scale": dist_s}
+        best_metrics: dict[str, Any] = {}
+        best_png = ""
+
+        # Step 2a: lock best 3D roll on top coarse (az, el, lens)
+        for ri, rv in enumerate(roll_Seeds):
+            sc_val, m_val, png_val = _eval_pose(b_ln, b_az, b_el, rv, f"fine_roll_{ri:02d}")
+            if sc_val > best_score:
+                best_score = sc_val
+                best_pose = {"lens_mm": b_ln, "azimuth_deg": b_az, "elevation_deg": b_el, "roll_deg": rv, "distance_scale": dist_s}
+                best_metrics = m_val
+                best_png = png_val
+
+        # Step 2b: refine az/el/lens around best roll
+        b_rl = best_pose["roll_deg"]
+        fine_cands: list[tuple[float, float, float, float]] = []
+        for da in (-6.0, -3.0, 3.0, 6.0):
+            fine_cands.append((b_ln, b_az + da, b_el, b_rl))
+        for de in (-4.0, -2.0, 2.0, 4.0):
+            fine_cands.append((b_ln, b_az, max(-30.0, min(75.0, b_el + de)), b_rl))
+        for dl in (-10.0, 10.0):
+            fine_cands.append((max(20.0, b_ln + dl), b_az, b_el, b_rl))
+        # Also test second-best distinct coarse (az, el) if available
+        for _sc, alt in coarse_cands[1:]:
+            if abs(alt["azimuth_deg"] - b_az) >= 5.0 or abs(alt["elevation_deg"] - b_el) >= 4.0:
+                fine_cands.append((alt["lens_mm"], alt["azimuth_deg"], alt["elevation_deg"], b_rl))
+                break
+
+        for f_i, (lv, av, ev, rv) in enumerate(fine_cands):
+            sc_val, m_val, png_val = _eval_pose(lv, av, ev, rv, f"fine_{f_i:03d}")
+            if sc_val > best_score:
+                best_score = sc_val
+                best_pose = {"lens_mm": lv, "azimuth_deg": av, "elevation_deg": ev, "roll_deg": rv, "distance_scale": dist_s}
+                best_metrics = m_val
+                best_png = png_val
+
+        saved_render = ""
+        if out_best_png and best_png and os.path.isfile(best_png):
+            import shutil
+
+            os.makedirs(os.path.dirname(os.path.abspath(str(out_best_png))), exist_ok=True)
+            shutil.copy2(best_png, str(out_best_png))
+            saved_render = os.path.abspath(str(out_best_png))
+
+        if update_spec and spec_path and os.path.isfile(str(spec_path)):
+            sp = Path(spec_path)
+            try:
+                spec_data = json.loads(sp.read_text(encoding="utf-8-sig"))
+                refs = spec_data.get("references") or []
+                if 0 <= ref_index < len(refs):
+                    cam_dict = dict(refs[ref_index].get("camera") or {})
+                    cam_dict.update({
+                        "lens_mm": round(float(best_pose["lens_mm"]), 2),
+                        "azimuth_deg": round(float(best_pose["azimuth_deg"]), 2),
+                        "elevation_deg": round(float(best_pose["elevation_deg"]), 2),
+                        "roll_deg": round(float(best_pose["roll_deg"]), 2),
+                        "distance_scale": round(float(best_pose["distance_scale"]), 3),
+                        "type": "PERSP",
+                    })
+                    refs[ref_index]["camera"] = cam_dict
+                    spec_data["references"] = refs
+                    sp.write_text(json.dumps(spec_data, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+
+        return {
+            "pose": {k: round(float(v), 3) for k, v in best_pose.items()},
+            "metrics": best_metrics,
+            "best_render_path": saved_render,
+        }
+    finally:
+        for o, h in saved_hide.items():
+            try:
+                if o and o.name in bpy.data.objects:
+                    o.hide_render = h
+            except ReferenceError:
+                pass
+        sc.camera = saved_cam
+        sc.world = saved_world
+        sc.render.resolution_x = saved_rx
+        sc.render.resolution_y = saved_ry
+        sc.render.resolution_percentage = saved_pct
+        sc.render.film_transparent = saved_transp
+        sc.render.image_settings.file_format = saved_fmt
+        sc.render.image_settings.color_mode = saved_cm
+        if studio_col is not None and studio_col.name in bpy.data.collections:
+            core.clear_collection(studio_col)
+            bpy.data.collections.remove(studio_col)
+        if studio_world is not None and studio_world.name in bpy.data.worlds:
+            bpy.data.worlds.remove(studio_world)
+        try:
+            import shutil
+
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def render_paired_crop_audit(
+    sc: Any,
+    targets: list[Any],
+    ref_crops: list[Any],
+    out_path: str | Path,
+    *,
+    samples: int = 24,
+    tile_size: tuple[int, int] = (480, 360),
+) -> str:
+    """Render matched zoomed model close-ups paired beside reference crops into `crop_audit.png`."""
+    bpy = _require_bpy()
+    from mathutils import Vector  # type: ignore
+
+    bake, core = _load_vflib_mods()
+    if not ref_crops:
+        return ""
+
+    lo, hi = _targets_world_bbox(targets)
+    center = (lo + hi) * 0.5
+    size = hi - lo
+    radius = max(size.length * 0.5, 0.1)
+
+    saved_cam = sc.camera
+    saved_world = sc.world
+    saved_rx, saved_ry = sc.render.resolution_x, sc.render.resolution_y
+    saved_hide = {o: o.hide_render for o in sc.objects}
+    studio_col = None
+    studio_world = None
+    tmp_dir = tempfile.mkdtemp(prefix="vf_crops_")
+    pairs_rendered: list[tuple[str, str, str]] = []
+
+    try:
+        for o in sc.objects:
+            o.hide_render = o not in targets
+        studio_col, studio_world = setup_product_verification_studio(sc, lo, hi, white_bg=True)
+        cam_data = bpy.data.cameras.new("VF_CropAuditCam")
+        cam = bpy.data.objects.new("VF_CropAuditCam", cam_data)
+        studio_col.objects.link(cam)
+        sc.camera = cam
+
+        bake.enable_cycles_gpu(sc, use_denoising=True)
+        sc.cycles.samples = samples
+        sc.render.resolution_x = tile_size[0]
+        sc.render.resolution_y = tile_size[1]
+        sc.render.image_settings.file_format = "PNG"
+
+        default_zones = [
+            ("FRONT DETAIL", center + Vector((0.0, size.y * 0.25, 0.0)), Vector((0.0, 1.0, 0.25))),
+            ("SIDE PROFILE", center, Vector((1.0, 0.0, 0.15))),
+            ("TOP / CROWN", center + Vector((0.0, 0.0, size.z * 0.30)), Vector((0.35, 0.70, 0.75))),
+            ("REAR CORNER", center + Vector((0.0, -size.y * 0.25, 0.0)), Vector((-0.65, -0.75, 0.25))),
+        ]
+
+        for idx, entry in enumerate(ref_crops[:6]):
+            if isinstance(entry, (str, Path)):
+                rp = str(entry)
+                lbl = os.path.basename(rp)
+                tgt_pt, d_vec = default_zones[idx % len(default_zones)][1:]
+                span = radius * 0.55
+            else:
+                rp = str(entry.get("path") or "")
+                lbl = str(entry.get("label") or os.path.basename(rp) or f"CROP {idx+1}")
+                tgt_raw = entry.get("target")
+                dir_raw = entry.get("direction")
+                tgt_pt = Vector(tgt_raw) if tgt_raw else default_zones[idx % len(default_zones)][1]
+                d_vec = Vector(dir_raw) if dir_raw else default_zones[idx % len(default_zones)][2]
+                span = float(entry.get("span") or (radius * 0.55))
+
+            if not rp or not os.path.isfile(rp):
+                continue
+
+            d_norm = d_vec.normalized()
+            cam.data.type = "PERSP"
+            cam.data.lens = 55.0
+            dist = max(span * 2.2, 0.15)
+            cam.location = tgt_pt + d_norm * dist
+            cam.rotation_euler = (tgt_pt - cam.location).to_track_quat("-Z", "Y").to_euler()
+            cam.data.clip_start = max(0.005, dist / 200.0)
+            cam.data.clip_end = max(dist * 20.0, 100.0)
+
+            mod_png = os.path.join(tmp_dir, f"crop_mod_{idx:02d}.png")
+            bake.render_still_safe(sc, mod_png, cooldown=0.0)
+            pairs_rendered.append((lbl, rp, mod_png))
+
+        if not pairs_rendered:
+            return ""
+
+        tw, th = tile_size
+        gap = 10
+        row_h = th + 28
+        canvas = np.full((len(pairs_rendered) * row_h + gap, tw * 2 + gap * 3, 4), (20, 24, 32, 255), dtype=np.uint8)
+        for r_i, (_lbl, rp, mp) in enumerate(pairs_rendered):
+            y0 = gap // 2 + r_i * row_h + 24
+            r_arr = _resize_rgba(_load_image_rgba(rp), tw, th)
+            m_arr = _resize_rgba(_load_image_rgba(mp), tw, th)
+            canvas[y0 : y0 + th, gap : gap + tw] = r_arr
+            canvas[y0 : y0 + th, gap * 2 + tw : gap * 2 + tw * 2] = m_arr
+        return _save_png_rgba(canvas[..., :3], out_path)
+    finally:
+        for o, h in saved_hide.items():
+            try:
+                if o and o.name in bpy.data.objects:
+                    o.hide_render = h
+            except ReferenceError:
+                pass
+        sc.camera = saved_cam
+        sc.world = saved_world
+        sc.render.resolution_x = saved_rx
+        sc.render.resolution_y = saved_ry
+        if studio_col is not None and studio_col.name in bpy.data.collections:
+            core.clear_collection(studio_col)
+            bpy.data.collections.remove(studio_col)
+        if studio_world is not None and studio_world.name in bpy.data.worlds:
+            bpy.data.worlds.remove(studio_world)
+        try:
+            import shutil
+
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def render_material_vs_ref_swatch(
+    sc: Any,
+    mat: Any,
+    ref_crop_path: str | Path,
+    out_path: str | Path,
+    *,
+    swatch_size_m: float = 0.25,
+    samples: int = 24,
+    tile_size: tuple[int, int] = (512, 512),
+) -> str:
+    """Fast flat-card render of `mat` at 1:1 physical scale paired beside `ref_crop_path`."""
+    bpy = _require_bpy()
+    from mathutils import Vector  # type: ignore
+
+    bake, core = _load_vflib_mods()
+    if not os.path.isfile(str(ref_crop_path)):
+        raise FileNotFoundError(f"Reference crop not found: {ref_crop_path}")
+
+    saved_cam = sc.camera
+    saved_world = sc.world
+    saved_rx, saved_ry = sc.render.resolution_x, sc.render.resolution_y
+    saved_hide = {o: o.hide_render for o in sc.objects}
+    swatch_col = None
+    studio_col = None
+    studio_world = None
+    tmp_dir = tempfile.mkdtemp(prefix="vf_swatch_")
+    try:
+        for o in sc.objects:
+            o.hide_render = True
+        swatch_col = core.fresh_collection("VF_SwatchCard_ref")
+        bpy.ops.mesh.primitive_plane_add(size=float(swatch_size_m), location=(0.0, 0.0, 0.0))
+        card = bpy.context.active_object
+        card.name = "VF_MaterialSwatchCard"
+        if isinstance(mat, str):
+            mat_ob = bpy.data.materials.get(mat)
+        else:
+            mat_ob = mat
+        if mat_ob is not None:
+            card.data.materials.append(mat_ob)
+        for c in list(card.users_collection):
+            c.objects.unlink(card)
+        swatch_col.objects.link(card)
+        card.hide_render = False
+
+        hs = swatch_size_m * 0.5
+        studio_col, studio_world = setup_product_verification_studio(
+            sc, Vector((-hs, -hs, -0.02)), Vector((hs, hs, 0.02)), white_bg=True
+        )
+        cam_data = bpy.data.cameras.new("VF_SwatchCam")
+        cam = bpy.data.objects.new("VF_SwatchCam", cam_data)
+        studio_col.objects.link(cam)
+        cam.data.type = "ORTHO"
+        cam.data.ortho_scale = float(swatch_size_m)
+        cam.location = (0.0, 0.0, 1.0)
+        cam.rotation_euler = (0.0, 0.0, 0.0)
+        sc.camera = cam
+
+        bake.enable_cycles_gpu(sc, use_denoising=True)
+        sc.cycles.samples = samples
+        sc.render.resolution_x = tile_size[0]
+        sc.render.resolution_y = tile_size[1]
+        sc.render.image_settings.file_format = "PNG"
+
+        mod_png = os.path.join(tmp_dir, "swatch_render.png")
+        bake.render_still_safe(sc, mod_png, cooldown=0.0)
+
+        tw, th = tile_size
+        gap = 12
+        ref_arr = _resize_rgba(_load_image_rgba(str(ref_crop_path)), tw, th)[..., :3]
+        mod_arr = _resize_rgba(_load_image_rgba(mod_png), tw, th)[..., :3]
+        out_arr = np.full((th + gap * 2, tw * 2 + gap * 3, 3), (20, 24, 32), dtype=np.uint8)
+        out_arr[gap : gap + th, gap : gap + tw] = ref_arr
+        out_arr[gap : gap + th, gap * 2 + tw : gap * 2 + tw * 2] = mod_arr
+        return _save_png_rgba(out_arr, out_path)
+    finally:
+        for o, h in saved_hide.items():
+            try:
+                if o and o.name in bpy.data.objects:
+                    o.hide_render = h
+            except ReferenceError:
+                pass
+        sc.camera = saved_cam
+        sc.world = saved_world
+        sc.render.resolution_x = saved_rx
+        sc.render.resolution_y = saved_ry
+        for cname in ("VF_SwatchCard_ref", "VF_RefStudio_ref"):
+            c = bpy.data.collections.get(cname)
+            if c is not None:
+                core.clear_collection(c)
+                bpy.data.collections.remove(c)
+        if studio_world is not None and studio_world.name in bpy.data.worlds:
+            bpy.data.worlds.remove(studio_world)
+        try:
+            import shutil
+
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# CLI Entrypoint (`vforge verify-ref`)
+# ---------------------------------------------------------------------------
+
+def _compose_4panel_via_venv_or_local(
+    ref_path: str,
+    model_rgba_path: str,
+    metrics: dict[str, Any],
+    out_png: str,
+    title: str = "",
+) -> str:
+    """Compose the crisp PIL 4-panel strip, delegating to `.venv` Python when running inside Blender."""
+    if Image is not None:
+        im = compose_4panel_ref_diff(ref_path, model_rgba_path, metrics, title=title)
+        os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+        im.save(out_png, format="PNG")
+        return os.path.abspath(out_png)
+
+    venv_py = os.path.join(REPO_ROOT, ".venv", "Scripts", "python.exe")
+    if not os.path.isfile(venv_py):
+        venv_py = os.path.join(REPO_ROOT, ".venv", "bin", "python")
+    if os.path.isfile(venv_py):
+        metrics_tmp = out_png + ".metrics.tmp.json"
+        try:
+            with open(metrics_tmp, "w", encoding="utf-8") as fh:
+                json.dump(metrics, fh)
+            ref_audit_py = os.path.join(THIS_DIR, "ref_audit.py")
+            script = (
+                "import importlib.util, json, sys; "
+                "sp = importlib.util.spec_from_file_location('ref_audit', sys.argv[6]); "
+                "ra = importlib.util.module_from_spec(sp); sp.loader.exec_module(ra); "
+                "m = json.load(open(sys.argv[3], encoding='utf-8')); "
+                "im = ra.compose_4panel_ref_diff(sys.argv[1], sys.argv[2], m, title=sys.argv[5]); "
+                "im.save(sys.argv[4], format='PNG')"
+            )
+            rc = subprocess.call([venv_py, "-c", script, ref_path, model_rgba_path, metrics_tmp, out_png, title, ref_audit_py])
+            if rc == 0 and os.path.isfile(out_png):
+                return os.path.abspath(out_png)
+        finally:
+            if os.path.isfile(metrics_tmp):
+                try:
+                    os.remove(metrics_tmp)
+                except OSError:
+                    pass
+
+    arr = compose_4panel_ref_diff(ref_path, model_rgba_path, metrics, title=title)
+    return _save_png_rgba(arr, out_png)
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        raw = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
+    else:
+        raw = list(argv)
+
+    parser = argparse.ArgumentParser(description="Velum Forge Stage 2.5 Quantitative Reference Verification.")
+    parser.add_argument("--script", default="", help="Builder Python script to execute before verifying")
+    parser.add_argument("--blend", default="", help="Optional .blend file to open before verifying")
+    parser.add_argument("--ref", required=True, help="Reference image path")
+    parser.add_argument("--out-dir", default="", help="Output directory for pixel_verification.png & JSON")
+    parser.add_argument("--solve-pose", action="store_true", help="Run 2-stage coarse->fine camera pose solver")
+    parser.add_argument("--update-spec", action="store_true", help="Persist solved camera pose into asset_spec.json")
+    parser.add_argument("--spec", default="", help="Optional asset_spec.json path")
+    parser.add_argument("--ref-index", type=int, default=0, help="Reference index inside asset_spec.json")
+    parser.add_argument("--samples", type=int, default=16, help="Cycles samples for verification render")
+    parser.add_argument("--res", type=int, default=420, help="Long-edge resolution for pose search / render")
+    parser.add_argument("--json", action="store_true", help="Print JSON summary")
+    args = parser.parse_args(raw)
+
+    bpy = _require_bpy()
+    bake, core = _load_vflib_mods()
+
+    if args.blend and os.path.isfile(args.blend):
+        bpy.ops.wm.open_mainfile(filepath=os.path.abspath(args.blend))
+    elif args.script:
+        import runpy
+
+        sp = os.path.abspath(args.script)
+        sdir = os.path.dirname(sp)
+        if sdir not in sys.path:
+            sys.path.insert(0, sdir)
+        try:
+            runpy.run_path(sp, run_name="__main__")
+        except SystemExit as exc:
+            if exc.code not in (0, None):
+                raise RuntimeError(f"Build script exited with code {exc.code}: {sp}") from exc
+
+    raw_scale = float(core.get_scene_scale(bpy.context.scene))
+    if abs(raw_scale - 1.0) > 1e-3:
+        core.scale_scene_uniform(1.0 / raw_scale, scene=bpy.context.scene)
+
+    targets = _select_scene_targets()
+    if not targets:
+        print("ERROR: No target mesh objects found for reference verification.", file=sys.stderr)
+        return 1
+
+    base_dir = (
+        os.path.dirname(os.path.abspath(args.script or args.blend))
+        if (args.script or args.blend)
+        else os.path.dirname(os.path.abspath(args.ref))
+    )
+    out_dir = os.path.abspath(args.out_dir) if args.out_dir else os.path.join(base_dir, "renders")
+    os.makedirs(out_dir, exist_ok=True)
+
+    spec_path = args.spec or os.path.join(base_dir, "asset_spec.json")
+    init_pose: dict[str, Any] = {}
+    if os.path.isfile(spec_path):
+        try:
+            spec = json.loads(Path(spec_path).read_text(encoding="utf-8-sig"))
+            refs = spec.get("references") or []
+            if 0 <= args.ref_index < len(refs):
+                init_pose = dict(refs[args.ref_index].get("camera") or {})
+        except Exception:
+            pass
+
+    sc = bpy.context.scene
+    model_rgba_png = os.path.join(out_dir, "verify_ref_model_rgba.png")
+
+    if args.solve_pose:
+        res_solve = solve_reference_camera_pose(
+            sc,
+            targets,
+            args.ref,
+            init_pose=init_pose,
+            samples=min(args.samples, 16),
+            res=args.res,
+            update_spec=args.update_spec,
+            spec_path=spec_path,
+            ref_index=args.ref_index,
+            out_best_png=model_rgba_png,
+        )
+        pose = res_solve["pose"]
+        metrics = res_solve["metrics"]
+    else:
+        lo, hi = _targets_world_bbox(targets)
+        studio_col, studio_world = setup_product_verification_studio(sc, lo, hi, white_bg=True)
+        try:
+            cam_data = bpy.data.cameras.new("VF_VerifyRefCam")
+            cam = bpy.data.objects.new("VF_VerifyRefCam", cam_data)
+            studio_col.objects.link(cam)
+            sc.camera = cam
+
+            ref_rgba = _load_image_rgba(args.ref)
+            rh, rw = ref_rgba.shape[:2]
+            aspect = rw / max(rh, 1)
+            rx = args.res if rw >= rh else max(128, int(round(args.res * aspect)))
+            ry = args.res if rh > rw else max(128, int(round(args.res / max(aspect, 0.25))))
+            pose = {
+                "lens_mm": float(init_pose.get("lens_mm", 50.0)),
+                "azimuth_deg": float(init_pose.get("azimuth_deg", 30.0)),
+                "elevation_deg": float(init_pose.get("elevation_deg", 16.0)),
+                "roll_deg": float(init_pose.get("roll_deg", 0.0)),
+                "distance_scale": float(init_pose.get("distance_scale", 1.08)),
+            }
+            _frame_pose_camera(cam, lo, hi, res_x=rx, res_y=ry, **pose)
+            bake.enable_cycles_gpu(sc, use_denoising=True)
+            sc.cycles.samples = args.samples
+            sc.render.resolution_x = rx
+            sc.render.resolution_y = ry
+            sc.render.film_transparent = True
+            sc.render.image_settings.file_format = "PNG"
+            sc.render.image_settings.color_mode = "RGBA"
+            bake.render_still_safe(sc, model_rgba_png, cooldown=0.0)
+            metrics = compute_pixel_verification_metrics(args.ref, model_rgba_png)
+        finally:
+            core.clear_collection(studio_col)
+            bpy.data.collections.remove(studio_col)
+            bpy.data.worlds.remove(studio_world)
+
+    verify_png = os.path.join(out_dir, "pixel_verification.png")
+    _compose_4panel_via_venv_or_local(
+        os.path.abspath(args.ref),
+        model_rgba_png,
+        metrics,
+        verify_png,
+        title=f"REFERENCE VERIFICATION — {os.path.basename(args.ref)}",
+    )
+
+    report = {
+        "ref_path": os.path.abspath(args.ref),
+        "model_rgba_path": os.path.abspath(model_rgba_png),
+        "pixel_verification_sheet": os.path.abspath(verify_png),
+        "pose": pose,
+        "metrics": metrics,
+    }
+    rep_path = os.path.join(out_dir, "ref_verify_report.json")
+    Path(rep_path).write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(report, indent=2), flush=True)
+    else:
+        print(f"@@VERIFY_REF@@ {json.dumps(report)}", flush=True)
+    return 0
+
+
+__all__ = [
+    "build_4panel_arrays",
+    "compose_4panel_ref_diff",
+    "compute_pixel_verification_metrics",
+    "main",
+    "place_tight_bbox_on_canvas",
+    "render_material_vs_ref_swatch",
+    "render_paired_crop_audit",
+    "segment_ref_foreground",
+    "setup_product_verification_studio",
+    "solve_reference_camera_pose",
+]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

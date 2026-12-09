@@ -4823,6 +4823,210 @@ def tag_window_metadata(ob: bpy.types.Object, info: dict[str, Any]) -> bpy.types
     return ob
 
 
+def _split_bmesh_by_material_index(
+    bm: bmesh.types.BMesh,
+    extract_mat_idx: int,
+) -> bmesh.types.BMesh:
+    """Extract all faces with `material_index == extract_mat_idx` from `bm` into a new BMesh.
+
+    Removes extracted faces (and any now-orphaned edges/verts) from `bm` in place and remaps
+    extracted faces to `material_index = 0` in the returned BMesh, preserving `UVMap`.
+    """
+    bm_out = bmesh.new()
+    src_uv = bm.loops.layers.uv.get("UVMap")
+    dst_uv = bm_out.loops.layers.uv.new("UVMap") if src_uv is not None else None
+
+    target_faces = [f for f in bm.faces if f.material_index == int(extract_mat_idx)]
+    if not target_faces:
+        return bm_out
+
+    vmap: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
+    for f in target_faces:
+        nverts = []
+        for v in f.verts:
+            nv = vmap.get(v)
+            if nv is None:
+                nv = bm_out.verts.new(v.co)
+                vmap[v] = nv
+            nverts.append(nv)
+        nf = bm_out.faces.new(nverts)
+        nf.material_index = 0
+        if src_uv is not None and dst_uv is not None:
+            for slp, dlp in zip(f.loops, nf.loops):
+                dlp[dst_uv].uv = slp[src_uv].uv.copy()
+
+    bmesh.ops.delete(bm, geom=target_faces, context="FACES")
+    orphan_edges = [e for e in bm.edges if not e.link_faces]
+    if orphan_edges:
+        bmesh.ops.delete(bm, geom=orphan_edges, context="EDGES")
+    orphan_verts = [v for v in bm.verts if not v.link_faces]
+    if orphan_verts:
+        bmesh.ops.delete(bm, geom=orphan_verts, context="VERTS")
+    return bm_out
+
+
+def _create_separate_glass_object(
+    bm_glass: bmesh.types.BMesh,
+    parent_ob: bpy.types.Object,
+    col: bpy.types.Collection,
+    *,
+    glass_mat: bpy.types.Material | None = None,
+    glass_name: str | None = None,
+    window_role: str = "glass",
+    arch_role: str = "glass",
+    parent_tag: str = "vf_parent_window",
+    asset_set: str = "glazing",
+    sharp_angle: float = 32.0,
+) -> bpy.types.Object | None:
+    """Finalize extracted glass geometry into a standalone `*_Glass` Mesh object tagged for Blender/GLB/Roblox."""
+    if len(bm_glass.faces) == 0:
+        bm_glass.free()
+        return None
+    g_name = str(glass_name or f"{parent_ob.name}_Glass")
+    quadflow.ensure_all_islands_outward(bm_glass)
+    glass_ob = quadflow.finalize_part(
+        bm_glass,
+        g_name,
+        col,
+        mats=[glass_mat] if glass_mat is not None else None,
+        smooth=False,
+        sharp_angle=float(sharp_angle),
+        auto_uv=True,
+        triangulate=False,
+        asset_set=asset_set,
+    )
+    glass_ob.location = parent_ob.location.copy()
+    glass_ob.rotation_euler = parent_ob.rotation_euler.copy()
+    glass_ob.scale = parent_ob.scale.copy()
+    glass_ob["sc_part"] = g_name
+    glass_ob["sc_role"] = "glass"
+    glass_ob["vf_window_role"] = str(window_role)
+    glass_ob["vf_arch_role"] = str(arch_role)
+    glass_ob[str(parent_tag)] = parent_ob.name
+    glass_ob["vf_detail_class"] = "glazing"
+    glass_ob["vf_asset_set"] = str(asset_set)
+    if parent_ob.get("vf_opening_id"):
+        glass_ob["vf_opening_id"] = str(parent_ob["vf_opening_id"])
+    parent_ob["vf_glass_object"] = g_name
+    return glass_ob
+
+
+def split_glass_from_object(
+    ob: bpy.types.Object,
+    col: bpy.types.Collection,
+    *,
+    glass_materials: Sequence[str | bpy.types.Material] | None = None,
+    glass_suffix: str = "_Glass",
+    parent_tag: str = "vf_parent_window",
+    window_role: str = "glass",
+    arch_role: str = "glass",
+    asset_set: str = "glazing",
+    movable: bool | None = None,
+) -> bpy.types.Object | None:
+    """Split all glass-material faces out of `ob` into a separate `<ob.name>_Glass` mesh object.
+
+    Leaves `ob` with ZERO glass faces and removes unused glass material slots from `ob.data`,
+    so both Blender and Roblox Studio get separate opaque frame and transparent `Material=Glass` objects.
+    """
+    if ob is None or ob.type != "MESH" or ob.data is None:
+        return None
+    me = ob.data
+    if not me.materials or len(me.polygons) == 0:
+        return None
+
+    explicit_names: set[str] = set()
+    explicit_mats: set[bpy.types.Material] = set()
+    for gm in (glass_materials or ()):
+        if isinstance(gm, str):
+            explicit_names.add(gm.lower())
+        elif gm is not None:
+            explicit_mats.add(gm)
+            explicit_names.add(gm.name.lower())
+
+    def _is_glass_slot(mat: bpy.types.Material | None) -> bool:
+        if mat is None:
+            return False
+        if explicit_mats or explicit_names:
+            return (mat in explicit_mats) or (mat.name.lower() in explicit_names)
+        if str(mat.get("sc_role") or "").strip().lower() == "glass":
+            return True
+        low = mat.name.lower()
+        return ("glass" in low) or ("glazing" in low) or ("window_pane" in low)
+
+    glass_slot_indices = [i for i, m in enumerate(me.materials) if _is_glass_slot(m)]
+    if not glass_slot_indices:
+        return None
+    glass_slot_set = set(glass_slot_indices)
+    primary_glass_mat = me.materials[glass_slot_indices[0]]
+
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    target_faces = [f for f in bm.faces if f.material_index in glass_slot_set]
+    if not target_faces:
+        bm.free()
+        return None
+    if len(target_faces) == len(bm.faces):
+        bm.free()
+        return None
+
+    bm_glass = bmesh.new()
+    src_uv = bm.loops.layers.uv.get("UVMap")
+    dst_uv = bm_glass.loops.layers.uv.new("UVMap") if src_uv is not None else None
+    vmap: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
+    for f in target_faces:
+        nverts = []
+        for v in f.verts:
+            nv = vmap.get(v)
+            if nv is None:
+                nv = bm_glass.verts.new(v.co)
+                vmap[v] = nv
+            nverts.append(nv)
+        nf = bm_glass.faces.new(nverts)
+        nf.material_index = 0
+        if src_uv is not None and dst_uv is not None:
+            for slp, dlp in zip(f.loops, nf.loops):
+                dlp[dst_uv].uv = slp[src_uv].uv.copy()
+
+    bmesh.ops.delete(bm, geom=target_faces, context="FACES")
+    orphan_edges = [e for e in bm.edges if not e.link_faces]
+    if orphan_edges:
+        bmesh.ops.delete(bm, geom=orphan_edges, context="EDGES")
+    orphan_verts = [v for v in bm.verts if not v.link_faces]
+    if orphan_verts:
+        bmesh.ops.delete(bm, geom=orphan_verts, context="VERTS")
+
+    # Compact remaining non-glass material slots on `ob.data`
+    # Note: `me.materials.clear()` resets polygon material_index to 0 in Blender,
+    # so update `me.materials` BEFORE writing `bm.to_mesh(me)`.
+    old_mats = list(me.materials)
+    keep_old_indices = [i for i in range(len(old_mats)) if i not in glass_slot_set]
+    remap = {old_i: new_i for new_i, old_i in enumerate(keep_old_indices)}
+    for f in bm.faces:
+        f.material_index = remap.get(f.material_index, 0)
+
+    me.materials.clear()
+    for oi in keep_old_indices:
+        me.materials.append(old_mats[oi])
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
+
+    glass_ob = _create_separate_glass_object(
+        bm_glass,
+        ob,
+        col,
+        glass_mat=primary_glass_mat,
+        glass_name=f"{ob.name}{glass_suffix}",
+        window_role=window_role,
+        arch_role=arch_role,
+        parent_tag=parent_tag,
+        asset_set=asset_set,
+    )
+    if glass_ob is not None and movable is not None:
+        glass_ob["vf_movable"] = bool(movable)
+    return glass_ob
+
+
 def add_window_assembly_bmesh(
     bm: bmesh.types.BMesh,
     opening: OpeningRecord,
@@ -5004,9 +5208,17 @@ def add_window_assembly(
     detail_tier: str | dict[str, Any] = "standard",
     asset_set: str = "architecture_glazing",
     sharp_angle: float = 32.0,
+    separate_glass: bool = True,
     **kwargs: Any,
 ) -> bpy.types.Object:
-    """Create a standalone, quad-clean, QA-tagged gap-free window assembly object (`vf_window_role='window'`)."""
+    """Create a standalone, quad-clean, QA-tagged gap-free window assembly object (`vf_window_role='window'`).
+
+    When `separate_glass=True` (default), extracts the glazing pane into a separate `<name>_Glass`
+    Mesh object (`sc_role='glass'`, `vf_window_role='glass'`, `vf_parent_window=name`) linked into
+    `col` so the frame stays 100% opaque and glass stays cleanly transparent in Blender, GLB & Roblox Studio.
+    """
+    m_frame = None
+    m_glass = None
     if isinstance(mats, dict):
         m_frame = mats.get("frame", mats.get("metal"))
         m_glass = mats.get("glass")
@@ -5014,8 +5226,11 @@ def add_window_assembly(
         idx_f, idx_g = 0, (1 if (m_frame is not None and m_glass is not None) else 0)
     elif isinstance(mats, (list, tuple)):
         mat_list = [m for m in mats if m is not None] or None
+        m_frame = mat_list[0] if mat_list else None
+        m_glass = mat_list[1] if (mat_list and len(mat_list) > 1) else None
         idx_f, idx_g = 0, (1 if (mat_list and len(mat_list) > 1) else 0)
     elif mats is not None:
+        m_frame = mats
         mat_list = [mats]
         idx_f = idx_g = 0
     else:
@@ -5026,16 +5241,18 @@ def add_window_assembly(
     info = add_window_assembly_bmesh(
         bm,
         opening,
-        mat_frame=idx_f,
-        mat_glass=idx_g,
+        mat_frame=0 if separate_glass else idx_f,
+        mat_glass=1 if separate_glass else idx_g,
         name=name,
         **kwargs,
     )
+    bm_glass = _split_bmesh_by_material_index(bm, 1) if separate_glass else None
+    frame_mats = ([m_frame] if m_frame is not None else None) if separate_glass else mat_list
     ob = quadflow.finalize_part(
         bm,
         name,
         col,
-        mats=mat_list,
+        mats=frame_mats,
         smooth=True,
         sharp_angle=float(sharp_angle),
         auto_uv=True,
@@ -5051,6 +5268,19 @@ def add_window_assembly(
         triangulate_ngons_only=True,
     )
     tag_window_metadata(ob, info)
+    if bm_glass is not None:
+        _create_separate_glass_object(
+            bm_glass,
+            ob,
+            col,
+            glass_mat=m_glass,
+            glass_name=f"{name}_Glass",
+            window_role="glass",
+            arch_role="glass",
+            parent_tag="vf_parent_window",
+            asset_set="glazing",
+            sharp_angle=float(sharp_angle),
+        )
     return ob
 
 
@@ -5427,9 +5657,16 @@ def add_skylight(
     detail_tier: str | dict[str, Any] = "standard",
     asset_set: str = "architecture_glazing",
     sharp_angle: float = 35.0,
+    separate_glass: bool = True,
     **kwargs: Any,
 ) -> bpy.types.Object:
-    """Create a standalone monolithic pure-quad skylight monitor object (`vf_arch_role='skylight'`)."""
+    """Create a standalone monolithic pure-quad skylight monitor object (`vf_arch_role='skylight'`).
+
+    When `separate_glass=True` (default), extracts the skylight glazing into a separate `<name>_Glass`
+    Mesh object (`sc_role='glass'`, `vf_window_role='glass'`, `vf_parent_window=name`) linked into `col`.
+    """
+    m_frame = None
+    m_glass = None
     if isinstance(mats, dict):
         m_frame = mats.get("frame", mats.get("metal"))
         m_glass = mats.get("glass")
@@ -5437,8 +5674,11 @@ def add_skylight(
         idx_f, idx_g = 0, (1 if (m_frame is not None and m_glass is not None) else 0)
     elif isinstance(mats, (list, tuple)):
         mat_list = [m for m in mats if m is not None] or None
+        m_frame = mat_list[0] if mat_list else None
+        m_glass = mat_list[1] if (mat_list and len(mat_list) > 1) else None
         idx_f, idx_g = 0, (1 if (mat_list and len(mat_list) > 1) else 0)
     elif mats is not None:
+        m_frame = mats
         mat_list = [mats]
         idx_f = idx_g = 0
     else:
@@ -5449,15 +5689,17 @@ def add_skylight(
     info = add_skylight_bmesh(
         bm,
         location=location,
-        mat_frame=idx_f,
-        mat_glass=idx_g,
+        mat_frame=0 if separate_glass else idx_f,
+        mat_glass=1 if separate_glass else idx_g,
         **kwargs,
     )
+    bm_glass = _split_bmesh_by_material_index(bm, 1) if separate_glass else None
+    frame_mats = ([m_frame] if m_frame is not None else None) if separate_glass else mat_list
     ob = quadflow.finalize_part(
         bm,
         name,
         col,
-        mats=mat_list,
+        mats=frame_mats,
         smooth=True,
         sharp_angle=float(sharp_angle),
         auto_uv=True,
@@ -5478,6 +5720,19 @@ def add_skylight(
     ob["vf_window_role"] = "skylight"
     ob["vf_detail_class"] = "arch_shell"
     ob["vf_skylight_bounds_z"] = [round(info["min_z"], 5), round(info["max_z"], 5)]
+    if bm_glass is not None:
+        _create_separate_glass_object(
+            bm_glass,
+            ob,
+            col,
+            glass_mat=m_glass,
+            glass_name=f"{name}_Glass",
+            window_role="glass",
+            arch_role="glass",
+            parent_tag="vf_parent_window",
+            asset_set="glazing",
+            sharp_angle=float(sharp_angle),
+        )
     return ob
 
 
@@ -5904,9 +6159,17 @@ def add_curtain_wall(
     detail_tier: str | dict[str, Any] = "standard",
     asset_set: str = "architecture_glazing",
     sharp_angle: float = 32.0,
+    separate_glass: bool = True,
     **kwargs: Any,
 ) -> bpy.types.Object:
-    """Create a standalone, quad-clean, QA-tagged gap-free curtain wall object (`vf_window_role='curtain_wall'`)."""
+    """Create a standalone, quad-clean, QA-tagged gap-free curtain wall object (`vf_window_role='curtain_wall'`).
+
+    When `separate_glass=True` (default), extracts the glazing pane into a separate `<name>_Glass`
+    Mesh object (`sc_role='glass'`, `vf_window_role='glass'`, `vf_parent_window=name`) linked into
+    `col` so the curtain-wall frame stays 100% opaque and glass stays cleanly transparent in Blender, GLB & Roblox Studio.
+    """
+    m_frame = None
+    m_glass = None
     if isinstance(mats, dict):
         m_frame = mats.get("frame", mats.get("metal"))
         m_glass = mats.get("glass")
@@ -5914,8 +6177,11 @@ def add_curtain_wall(
         idx_f, idx_g = 0, (1 if (m_frame is not None and m_glass is not None) else 0)
     elif isinstance(mats, (list, tuple)):
         mat_list = [m for m in mats if m is not None] or None
+        m_frame = mat_list[0] if mat_list else None
+        m_glass = mat_list[1] if (mat_list and len(mat_list) > 1) else None
         idx_f, idx_g = 0, (1 if (mat_list and len(mat_list) > 1) else 0)
     elif mats is not None:
+        m_frame = mats
         mat_list = [mats]
         idx_f = idx_g = 0
     else:
@@ -5926,16 +6192,18 @@ def add_curtain_wall(
     info = add_curtain_wall_bmesh(
         bm,
         opening,
-        mat_frame=idx_f,
-        mat_glass=idx_g,
+        mat_frame=0 if separate_glass else idx_f,
+        mat_glass=1 if separate_glass else idx_g,
         name=name,
         **kwargs,
     )
+    bm_glass = _split_bmesh_by_material_index(bm, 1) if separate_glass else None
+    frame_mats = ([m_frame] if m_frame is not None else None) if separate_glass else mat_list
     ob = quadflow.finalize_part(
         bm,
         name,
         col,
-        mats=mat_list,
+        mats=frame_mats,
         smooth=True,
         sharp_angle=float(sharp_angle),
         auto_uv=True,
@@ -5951,6 +6219,19 @@ def add_curtain_wall(
         triangulate_ngons_only=True,
     )
     tag_window_metadata(ob, info)
+    if bm_glass is not None:
+        _create_separate_glass_object(
+            bm_glass,
+            ob,
+            col,
+            glass_mat=m_glass,
+            glass_name=f"{name}_Glass",
+            window_role="glass",
+            arch_role="glass",
+            parent_tag="vf_parent_window",
+            asset_set="glazing",
+            sharp_angle=float(sharp_angle),
+        )
     return ob
 
 
@@ -6639,6 +6920,7 @@ __all__ = [
     "build_streetlight_fixture",
     "build_watertight_pavement_regions",
     "finalize_hard_surface",
+    "split_glass_from_object",
     "sweep_profile_along_path",
     "tag_window_metadata",
     "weld_t_junctions_bmesh",
