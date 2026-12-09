@@ -20,7 +20,7 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-from . import core, gameready, palette, ugc
+from . import bake, core, gameready, palette, ugc
 
 TEMPLATE = os.path.join(core.LIB_DIR, "templates", "studio_setup.luau")
 TEMPLATE_UGC = os.path.join(core.LIB_DIR, "templates", "studio_setup_ugc.luau")
@@ -271,6 +271,59 @@ def _split_export_glass_mesh(ob, glass_name, exp_col):
     return g_ob, first_glass_mat
 
 
+def _split_export_extra_materials(ob, exp_col, renamed_sources=None):
+    """Extract secondary image/baked/preserved materials from `ob` into separate 1-material export objects."""
+    me = ob.data
+    if me is None or not me.materials or len(me.polygons) == 0:
+        return []
+    old_mats = list(me.materials)
+    used_slots = sorted({p.material_index for p in me.polygons if 0 <= p.material_index < len(old_mats)})
+    if len(used_slots) <= 1:
+        return []
+
+    counts = {si: 0 for si in used_slots}
+    for p in me.polygons:
+        if p.material_index in counts:
+            counts[p.material_index] += 1
+    primary_idx = max(
+        used_slots,
+        key=lambda si: (0 if bake.is_preserved_label_material(old_mats[si]) else 1, counts[si], -si),
+    )
+    extra_slots = [si for si in used_slots if si != primary_idx]
+    if not extra_slots:
+        return []
+
+    extra_objs = []
+    used_sfx = set()
+    for si in extra_slots:
+        mat = old_mats[si]
+        sfx = bake._material_split_suffix(mat, si)
+        base_sfx = sfx
+        n_try = 2
+        while sfx in used_sfx:
+            sfx = f"{base_sfx}_{n_try}"
+            n_try += 1
+        used_sfx.add(sfx)
+        ex_name = f"{ob.name}_{sfx}"
+        _free_name(ex_name, renamed_sources)
+        ex_me = bake._extract_slot_submesh_bmesh(me, {si}, ex_name)
+        ex_ob = bpy.data.objects.new(ex_name, ex_me)
+        ex_ob.matrix_world = ob.matrix_world.copy()
+        exp_col.objects.link(ex_ob)
+        extra_objs.append((ex_ob, mat, sfx))
+
+    # Replace primary mesh data cleanly keeping only `primary_idx`
+    old_me_name = me.name
+    prim_me = bake._extract_slot_submesh_bmesh(me, {primary_idx}, f"__tmp_{old_me_name}")
+    ob.data = prim_me
+    try:
+        bpy.data.meshes.remove(me)
+    except Exception:
+        pass
+    prim_me.name = old_me_name
+    return extra_objs
+
+
 def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary=None, hinges=(),
                   attributes=None, tags=(), reference=None, spm=None, palette_size=256,
                   keep=False, fbx_name=None, prebaked_material=None, prebaked_textures=None,
@@ -430,11 +483,40 @@ def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary
                     g_name = f"{spec_eff['name']}_Glass"
                     _free_name(g_name, renamed_sources)
                     g_split_ob, g_split_mat = _split_export_glass_mesh(ob, g_name, exp_col)
+                extra_splits = []
+                if prebaked_materials_by_set or any(
+                    bake.is_preserved_label_material(s.material) for s in ob.material_slots
+                ):
+                    extra_splits = _split_export_extra_materials(ob, exp_col, renamed_sources=renamed_sources)
                 gameready.collapse_materials(ob)
                 gameready.scale_mesh(ob, eff_spm)
                 first = ob.data.materials[0] if ob.data.materials else None
                 color = spec_eff.get("color") or (palette.game_values(first)[0] if first else (1, 1, 1))
                 built.append((spec_eff, ob, color))
+                for ex_ob, ex_mat, _ex_sfx in extra_splits:
+                    gameready.collapse_materials(ex_ob)
+                    gameready.scale_mesh(ex_ob, eff_spm)
+                    ex_color = palette.game_values(ex_mat)[0] if ex_mat else (1, 1, 1)
+                    ex_tset = None
+                    if prebaked_materials_by_set:
+                        for sk_k, sk_m in prebaked_materials_by_set.items():
+                            if sk_m is ex_mat:
+                                ex_tset = sk_k
+                                break
+                    if ex_tset is None:
+                        ex_tset = bake._infer_asset_set_from_mat(ex_mat, spec_eff.get("texture_set"))
+                    ex_spec = dict(
+                        name=ex_ob.name,
+                        objects=[],
+                        role=("solid" if ex_tset == "hero" else (f"baked_{ex_tset}" if ex_tset else spec_eff.get("role", "solid"))),
+                        texture_set=ex_tset,
+                        material="SmoothPlastic",
+                        transparency=0.0,
+                        collide=False,
+                        render_fidelity=spec_eff.get("render_fidelity", "Automatic"),
+                        weld_to=spec_eff["name"] if spec_eff["name"] in hinged_part_names else None,
+                    )
+                    built.append((ex_spec, ex_ob, ex_color))
                 if g_split_ob is not None:
                     gameready.collapse_materials(g_split_ob)
                     gameready.scale_mesh(g_split_ob, eff_spm)

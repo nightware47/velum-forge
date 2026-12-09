@@ -3698,29 +3698,48 @@ def add_wall_louver_vent(
         m_frame = mats.get("frame", mats.get("metal"))
         m_blades = mats.get("blades", mats.get("blade"))
         m_baffle = mats.get("baffle", mats.get("plenum", mats.get("backing")))
+        m_list: list[bpy.types.Material] | None = []
+
+        def _reg_mat(mat_obj: bpy.types.Material | None, fallback_idx: int = 0) -> int:
+            if mat_obj is None:
+                return fallback_idx
+            for i_existing, ex in enumerate(m_list):
+                if ex == mat_obj:
+                    return i_existing
+            m_list.append(mat_obj)
+            return len(m_list) - 1
+
         if m_frame is not None:
-            m_list = [m_frame]
-            idx_frame = 0
-            if m_blades is not None:
-                m_list.append(m_blades)
-                idx_blades = 1
-            else:
-                idx_blades = 0
+            idx_frame = _reg_mat(m_frame, 0)
+            idx_blades = _reg_mat(m_blades, 0)
             if m_baffle is not None:
-                m_list.append(m_baffle)
-                idx_baffle = len(m_list) - 1
+                idx_baffle = _reg_mat(m_baffle, 0)
             else:
-                idx_baffle = 0  # Fallback to mat_frame (0), NEVER idx_blades
+                idx_baffle = 0
         else:
-            m_list = [m for m in (m_blades, m_baffle) if m is not None] or None
             idx_frame = 0
-            idx_blades = 0
-            idx_baffle = 1 if (m_blades is not None and m_baffle is not None) else 0
+            idx_blades = _reg_mat(m_blades, 0)
+            if m_baffle is not None:
+                idx_baffle = _reg_mat(m_baffle, 0)
+            else:
+                idx_baffle = 0
+        if not m_list:
+            m_list = None
     elif isinstance(mats, (list, tuple)):
-        m_list = [m for m in mats if m is not None] or None
-        idx_frame = 0
-        idx_blades = 1 if (m_list and len(m_list) > 1) else 0
-        idx_baffle = 2 if (m_list and len(m_list) > 2) else 0  # Fallback to 0 (mat_frame), NEVER idx_blades
+        raw_mats = [m for m in mats if m is not None]
+        m_list = []
+        remap_seq: list[int] = []
+        for mat_obj in raw_mats:
+            found = next((i for i, ex in enumerate(m_list) if ex == mat_obj), None)
+            if found is None:
+                found = len(m_list)
+                m_list.append(mat_obj)
+            remap_seq.append(found)
+        if not m_list:
+            m_list = None
+        idx_frame = remap_seq[0] if len(remap_seq) > 0 else 0
+        idx_blades = remap_seq[1] if len(remap_seq) > 1 else 0
+        idx_baffle = remap_seq[2] if len(remap_seq) > 2 else 0  # Fallback to 0 (mat_frame), NEVER blades
     elif mats is not None:
         m_list = [mats]
         idx_frame = idx_blades = idx_baffle = 0
@@ -5025,6 +5044,26 @@ def split_glass_from_object(
     if glass_ob is not None and movable is not None:
         glass_ob["vf_movable"] = bool(movable)
     return glass_ob
+
+
+def collect_glass_objects(objs: Sequence[bpy.types.Object | None]) -> list[bpy.types.Object]:
+    """Return `objs` plus any separate `*_Glass` sibling objects referenced by `vf_glass_object` (deduped)."""
+    out: list[bpy.types.Object] = []
+    seen: set[int] = set()
+    for ob in (objs or ()):
+        if ob is None:
+            continue
+        ptr = ob.as_pointer()
+        if ptr not in seen:
+            seen.add(ptr)
+            out.append(ob)
+        g_name = str(ob.get("vf_glass_object") or "").strip()
+        if g_name:
+            g_ob = bpy.data.objects.get(g_name)
+            if g_ob is not None and g_ob.as_pointer() not in seen:
+                seen.add(g_ob.as_pointer())
+                out.append(g_ob)
+    return out
 
 
 def add_window_assembly_bmesh(
@@ -6919,6 +6958,7 @@ __all__ = [
     "build_parapet_coping_bmesh",
     "build_streetlight_fixture",
     "build_watertight_pavement_regions",
+    "collect_glass_objects",
     "finalize_hard_surface",
     "split_glass_from_object",
     "sweep_profile_along_path",

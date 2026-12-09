@@ -83,7 +83,7 @@ def gen_main_marquee() -> None:
 
     _text_center(
         draw, w * 0.5, 422,
-        "FRESH PRODUCE  •  CARNICERIA  •  BAKERY  •  CAFE CUBANO  •  COLD BEER & ICE",
+        "FRESH PRODUCE  •  CARNICERIA  •  BAKERY  •  CAFE CUBANO  •  COLD DRINKS & ICE",
         f_tag, (32, 44, 42),
     )
     img.save(OUT_DIR / "sign_main_marquee.png")
@@ -92,7 +92,7 @@ def gen_main_marquee() -> None:
 def gen_canopy_department_strips() -> None:
     """Left and right awning fascia banners mounted cleanly on the emerald canopy front face."""
     specs = [
-        ("sign_fascia_left.png", "FRESH PRODUCE  •  CARNICERIA  •  GROCERIES  •  LOTTO", (248, 212, 92)),
+        ("sign_fascia_left.png", "FRESH PRODUCE  •  CARNICERIA  •  GROCERIES  •  JUICES", (248, 212, 92)),
         ("sign_fascia_right.png", "BAKERY  •  DELI  •  CAFE CUBANO  •  COLD DRINKS  •  HIELO", (248, 212, 92)),
     ]
     w, h = 1536, 192
@@ -134,7 +134,7 @@ def gen_window_posters() -> None:
             (24, 78, 134),
             (244, 198, 54),
             "ICE COLD",
-            "BEER & SODA",
+            "SODA & JUICE",
             "12-PACKS  •  MALTA",
             "JUGOS  •  WATER",
             "ALWAYS COLD!",
@@ -144,7 +144,7 @@ def gen_window_posters() -> None:
             (210, 128, 18),
             (20, 96, 74),
             "FLORIDA",
-            "LOTTO & ATM",
+            "ATM & SERVICES",
             "MONEY ORDERS • BILL PAY",
             "EBT / WIC ACCEPTED",
             "INSIDE!",
@@ -270,7 +270,7 @@ def gen_interior_signage() -> None:
     wc, hc = 1536, 256
     fc = _font(["impact.ttf", "arialbd.ttf"], 92)
     for fname, title, bg in (
-        ("sign_cooler_drinks.png", "COLD DRINKS  •  BEER  •  BEBIDAS FRIAS", (18, 82, 134)),
+        ("sign_cooler_drinks.png", "COLD DRINKS  •  MALTA  •  BEBIDAS FRIAS", (18, 82, 134)),
         ("sign_cooler_dairy.png", "DAIRY  •  EGGS  •  FROZEN  •  LACTEOS", (16, 102, 78)),
     ):
         ic = _textured_bg(wc, hc, bg, seed=420, grain=2.5)

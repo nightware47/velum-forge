@@ -557,7 +557,7 @@ def _is_glass_material(mat) -> bool:
     low = mat.name.lower()
     if any(ex in low for ex in ("frame", "mullion", "anodiz", "metal", "alum", "steel", "stucco", "concrete", "wood")):
         return False
-    if "glass" in low or "glaz" in low:
+    if "glass" in low or "glazing" in low:
         return True
     if mat.use_nodes and mat.node_tree is not None:
         for node in mat.node_tree.nodes:
@@ -7057,9 +7057,16 @@ def audit_prop_and_texture_quality(objs) -> dict[str, list[str]]:
         )
         if not is_merch:
             continue
-        is_packaged = explicit_prod or any(k in low or k in aset for k in packaged_kw)
+        is_shipping_carton_obj = ("shipping_carton" in low) or ("shipping_carton" in aset)
+        is_packaged = (explicit_prod or any(k in low or k in aset for k in packaged_kw)) and not is_shipping_carton_obj
 
         slot_has_img = [_mat_has_image_base_color(s.material) for s in ob.material_slots]
+        has_img_sibling = any(
+            o is not ob
+            and (o.get("vf_split_from") == ob.name or o.name.startswith(ob.name + "_"))
+            and any(_mat_has_image_base_color(s.material) for s in o.material_slots)
+            for o in meshes
+        )
         slot_is_glass = [
             (s.material is not None and ("glass" in s.material.name.lower() or str(s.material.get("sc_role") or "").lower() == "glass"))
             for s in ob.material_slots
@@ -7159,7 +7166,7 @@ def audit_prop_and_texture_quality(objs) -> dict[str, list[str]]:
                         f"(bottles w/ necks & caps, beaded cans, gabled cartons, handled jugs, sculpted produce/bakery) "
                         f"and printed label textures!"
                     )
-                elif is_packaged and textured_count == 0:
+                elif is_packaged and textured_count == 0 and not has_img_sibling:
                     errors.append(
                         f"{ob.name}: 0/{prod_count} retail merchandise items use printed label/packaging textures — "
                         f"map products onto a crisp vflib.props label atlas (ShaderNodeTexImage) instead of blank flat plastic!"
@@ -7455,7 +7462,7 @@ def _is_transparent_glass_material(mat) -> bool:
     low = mat.name.lower()
     if any(ex in low for ex in ("frame", "mullion", "anodiz", "metal", "alum", "steel", "stucco", "concrete", "wood", "trim", "gasket", "seal")):
         return False
-    if low.startswith("sm_glass") or "glass" in low or "glaz" in low or "windshield" in low:
+    if low.startswith("sm_glass") or "glass" in low or "glazing" in low or "windshield" in low:
         return True
     nt = getattr(mat, "node_tree", None)
     if getattr(mat, "use_nodes", False) and nt is not None:
@@ -7519,6 +7526,190 @@ def audit_glass_material_separation(objs) -> list[str]:
                 f"{opaque_names} on the SAME mesh object — separate glazing into a pure-glass *_Glass object (sc_role='glass')!"
             )
     return violations
+
+
+def _is_preserved_label_mat(mat) -> bool:
+    if mat is None:
+        return False
+    if bool(mat.get("vf_product_label_mat")) or bool(mat.get("vf_preserved_label")):
+        return True
+    low = mat.name.lower()
+    return any(
+        k in low
+        for k in ("product_label", "deli_packaging", "shipping_carton", "scale_dial", "label_atlas")
+    )
+
+
+def _is_baked_pbr_mat(mat) -> bool:
+    if mat is None:
+        return False
+    low = mat.name.lower()
+    if low.endswith("_baked"):
+        return True
+    nt = getattr(mat, "node_tree", None)
+    if nt is None:
+        return False
+    tex_imgs = [n for n in nt.nodes if n.type == "TEX_IMAGE" and n.image is not None]
+    if len(tex_imgs) >= 3 and any(n.type == "NORMAL_MAP" for n in nt.nodes):
+        return True
+    return False
+
+
+def audit_single_material_per_object(objs, *, baked_only: bool = False) -> list[str]:
+    """Ensure mesh objects do not mix incompatible or uncollapsed multiple materials on one object.
+
+    - Post-bake / Export (`baked_only=True`, or any object already using baked PBR maps):
+      EVERY mesh object must use strictly `<= 1` material (`len(used_slots) <= 1`).
+    - Pre-bake (`baked_only=False`):
+      Procedural fixture materials that bake into one shared atlas are allowed together,
+      while mixing a dedicated preserved label/packaging/carton/dial atlas with other materials
+      on the same mesh is flagged immediately so Stage 2/4 keeps them as separate objects.
+    (Glass+opaque mixing is checked by `audit_glass_material_separation`.)
+    """
+    violations: list[str] = []
+    if bpy is None:
+        return violations
+    seen_data: set[int] = set()
+    seen_em_mats: set[int] = set()
+    for ob in (objs or []):
+        if ob is None or ob.type != "MESH" or ob.data is None or len(ob.data.polygons) == 0:
+            continue
+        if bool(getattr(ob, "hide_render", False)):
+            continue
+        ptr = ob.data.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        slots = ob.material_slots
+        if len(slots) == 0:
+            continue
+        n_polys = len(ob.data.polygons)
+        mat_idx = [0] * n_polys
+        ob.data.polygons.foreach_get("material_index", mat_idx)
+        used = sorted(set(mat_idx))
+        for si in used:
+            m = slots[si].material if 0 <= si < len(slots) else None
+            if m is not None and m.as_pointer() not in seen_em_mats and _is_baked_pbr_mat(m):
+                seen_em_mats.add(m.as_pointer())
+                bsdf = (
+                    next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+                    if getattr(m, "node_tree", None) is not None
+                    else None
+                )
+                em_inp = bsdf.inputs.get("Emission Color") if bsdf is not None else None
+                if em_inp is not None and em_inp.is_linked:
+                    violations.append(
+                        f"{m.name}: baked PBR material links Principled BSDF.Emission Color to a texture — "
+                        f"disconnect Emission Color so Roblox FBX SurfaceAppearance imports ColorMap cleanly!"
+                    )
+        if len(used) < 2:
+            if baked_only and len(slots) > 1:
+                slot_names = [s.material.name if s.material is not None else "<empty>" for s in slots]
+                violations.append(
+                    f"{ob.name}: carries {len(slots)} material slots {slot_names} (unused extra slots) — "
+                    f"prune/split via vflib.bake.split_objects_by_material so every object has strictly 1 material slot!"
+                )
+            continue
+
+        used_mats = [slots[si].material if 0 <= si < len(slots) else None for si in used]
+        names = [m.name if m is not None else f"<empty:{si}>" for si, m in zip(used, used_mats)]
+        # Skip pure glass+opaque already reported by audit_glass_material_separation when pre-bake
+        has_glass = any(m is not None and _is_transparent_glass_material(m) for m in used_mats)
+        has_opaque = any(m is None or not _is_transparent_glass_material(m) for m in used_mats)
+        if has_glass and has_opaque and not baked_only:
+            continue
+
+        obj_is_baked = any(_is_baked_pbr_mat(m) for m in used_mats)
+        if baked_only or obj_is_baked:
+            violations.append(
+                f"{ob.name}: uses {len(used)} materials {names} on ONE mesh object — "
+                f"separate via vflib.bake.split_objects_by_material (or bake into 1 atlas) so every object has 1 material!"
+            )
+            continue
+
+        preserved = [m.name for m in used_mats if m is not None and _is_preserved_label_mat(m)]
+        others = [m.name for m in used_mats if m is not None and not _is_preserved_label_mat(m)]
+        if preserved and others:
+            violations.append(
+                f"{ob.name}: mixes dedicated texture/label atlas {preserved} with material(s) {others} on ONE mesh — "
+                f"split into separate single-material objects via vflib.bake.split_objects_by_material so Roblox/engines keep both textures!"
+            )
+    return violations
+
+
+def audit_atlas_texel_density(
+    objs,
+    *,
+    default_res: int = 2048,
+    min_multi_px_per_m: float = 55.0,
+    warn_multi_px_per_m: float = 80.0,
+    pack_eff: float = 0.70,
+) -> dict:
+    """Detect overcrowded 2K bake atlases where multiple objects dilute UV texel density below crisp thresholds."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    by_set: dict[str, dict] = {}
+    if bpy is None:
+        return {"errors": errors, "warnings": warnings, "sets": by_set}
+
+    seen_data: set[int] = set()
+    for ob in (objs or ()):
+        if ob is None or ob.type != "MESH" or ob.data is None or len(ob.data.polygons) == 0:
+            continue
+        if bool(getattr(ob, "hide_render", False)):
+            continue
+        role = str(ob.get("sc_role") or "").strip().lower()
+        if role in ("glass", "neon") or bool(ob.get("vf_is_bulb")):
+            continue
+        slots = [s.material for s in ob.material_slots if s.material is not None]
+        if slots and all(_is_transparent_glass_material(m) or _is_preserved_label_mat(m) for m in slots):
+            continue
+        ptr = ob.data.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        # Skip architectural meshes scaled by 4x ARCH_SCALE for texel density if caller passed unnormalized scene
+        sc_scale = 1.0
+        try:
+            sc_scale = max(1e-4, float(bpy.context.scene.get("vf_scene_scale") or 1.0))
+        except Exception:
+            sc_scale = 1.0
+        area = sum(float(p.area) for p in ob.data.polygons) / (sc_scale * sc_scale)
+        aset = str(ob.get("vf_asset_set") or "").strip()
+        if not aset:
+            continue
+        rec = by_set.setdefault(aset, {"area": 0.0, "objects": [], "res": int(default_res)})
+        rec["area"] += area
+        rec["objects"].append((ob.name, area))
+        for m in slots:
+            if _is_baked_pbr_mat(m) and getattr(m, "node_tree", None) is not None:
+                for n in m.node_tree.nodes:
+                    if n.type == "TEX_IMAGE" and n.image is not None and n.image.size[0] > 0:
+                        rec["res"] = max(int(rec["res"]), int(n.image.size[0]))
+                        break
+
+    for aset, rec in sorted(by_set.items()):
+        n_obs = len(rec["objects"])
+        area = max(1e-6, float(rec["area"]))
+        res = max(256, int(rec["res"]))
+        px_per_m = math.sqrt((float(res) * float(res) * float(pack_eff)) / area)
+        rec["px_per_m"] = round(px_per_m, 1)
+        rec["object_count"] = n_obs
+        if n_obs >= 2:
+            if px_per_m < float(min_multi_px_per_m):
+                errors.append(
+                    f"atlas '{aset}' packs {n_obs} meshes ({area:.1f} m^2) into one {res}x{res} texture "
+                    f"(~{px_per_m:.1f} px/m < {min_multi_px_per_m:.0f} px/m) — split large shells from openings/trim "
+                    f"or rebalance with vflib.bake.rebalance_atlas_groups_by_texel_density!"
+                )
+            elif px_per_m < float(warn_multi_px_per_m):
+                warnings.append(
+                    f"atlas '{aset}' packs {n_obs} meshes ({area:.1f} m^2) into {res}x{res} "
+                    f"(~{px_per_m:.1f} px/m < {warn_multi_px_per_m:.0f} px/m)"
+                )
+    return {"errors": errors, "warnings": warnings, "sets": by_set}
 
 
 def _uv_layer_for_image_node(img_node) -> tuple[str | None, bool]:
@@ -8111,6 +8302,7 @@ def _collect_scene_audit_stats(objs, *, require_uv: bool = True, area_scale: flo
             bm.free()
 
     mixed_glass = audit_glass_material_separation(objs)
+    multi_materials = audit_single_material_per_object(objs, baked_only=True)
     src_suffixes = sorted(o.name for o in bpy.data.objects if o.name.endswith("_src"))
     return {
         "mesh_count": len(objs),
@@ -8121,6 +8313,7 @@ def _collect_scene_audit_stats(objs, *, require_uv: bool = True, area_scale: flo
         "non_manifold_edges": int(nm_edges),
         "uv_missing_objs": uv_missing_objs,
         "mixed_glass": mixed_glass,
+        "multi_materials": multi_materials,
         "src_suffixes": src_suffixes,
     }
 
@@ -8279,6 +8472,8 @@ def _run_post_export_roundtrip_in_blender(
             errors.append(f"blend: {blend_stats['zero_uv_faces']} collapsed ZERO_UV face(s)")
         for mg in blend_stats["mixed_glass"]:
             errors.append(f"blend glass-separation-audit: {mg}")
+        for mm in blend_stats.get("multi_materials") or ():
+            errors.append(f"blend single-material-audit: {mm}")
 
         has_bay_rig = any(
             o.type == "ARMATURE"
@@ -8323,6 +8518,8 @@ def _run_post_export_roundtrip_in_blender(
             errors.append(f"fbx: {fbx_stats['non_manifold_edges']} non-manifold edge(s)")
         for mg in fbx_stats["mixed_glass"]:
             errors.append(f"fbx glass-separation-audit: {mg}")
+        for mm in fbx_stats.get("multi_materials") or ():
+            errors.append(f"fbx single-material-audit: {mm}")
         rig_info, rig_errs = _verify_rigged_armatures_roundtrip("fbx", require_bay_rig=has_bay_rig)
         fbx_stats["rig"] = rig_info
         errors.extend(rig_errs)
@@ -8361,6 +8558,8 @@ def _run_post_export_roundtrip_in_blender(
             errors.append(f"glb: {glb_stats['non_manifold_edges']} non-manifold edge(s)")
         for mg in glb_stats["mixed_glass"]:
             errors.append(f"glb glass-separation-audit: {mg}")
+        for mm in glb_stats.get("multi_materials") or ():
+            errors.append(f"glb single-material-audit: {mm}")
         rig_info, rig_errs = _verify_rigged_armatures_roundtrip("glb", require_bay_rig=has_bay_rig)
         glb_stats["rig"] = rig_info
         errors.extend(rig_errs)

@@ -980,13 +980,33 @@ def build_produce_and_deli(
         z_dial = 0.560
         for poly in scale_mesh.polygons:
             if poly.material_index == dial_slot:
-                ny_sgn = 1.0 if poly.normal.y >= 0.0 else -1.0
-                for li in poly.loop_indices:
-                    vco = scale_mesh.vertices[scale_mesh.loops[li].vertex_index].co
-                    # Viewer facing +Y sees -X on left, +X on right; viewer facing -Y sees +X on left, -X on right
-                    u_d = 0.5 + (-ny_sgn * vco.x) / (2.0 * r_dial)
-                    v_d = 0.5 + (vco.z - z_dial) / (2.0 * r_dial)
-                    uv_g_sc.data[li].uv = (max(0.01, min(0.99, u_d)), max(0.01, min(0.99, v_d)))
+                if abs(poly.normal.y) >= 0.45:
+                    ny_sgn = 1.0 if poly.normal.y >= 0.0 else -1.0
+                    for li in poly.loop_indices:
+                        vco = scale_mesh.vertices[scale_mesh.loops[li].vertex_index].co
+                        # Viewer facing +Y sees -X on left, +X on right; viewer facing -Y sees +X on left, -X on right
+                        u_d = max(0.01, min(0.99, 0.5 + (-ny_sgn * vco.x) / (2.0 * r_dial)))
+                        v_d = max(0.01, min(0.99, 0.5 + (vco.z - z_dial) / (2.0 * r_dial)))
+                        uv_g_sc.data[li].uv = (u_d, v_d)
+                else:
+                    # Map dial rim/edge faces cleanly into the solid cream corner [0.01..0.05]^2 (0 ZERO_UV!)
+                    fn = poly.normal.normalized() if poly.normal.length > 1e-6 else Vector((1.0, 0.0, 0.0))
+                    ref = Vector((0.0, 1.0, 0.0)) if abs(fn.y) < 0.90 else Vector((1.0, 0.0, 0.0))
+                    t1 = fn.cross(ref).normalized()
+                    t2 = fn.cross(t1).normalized()
+                    pts2 = [(scale_mesh.vertices[scale_mesh.loops[li].vertex_index].co.dot(t1),
+                             scale_mesh.vertices[scale_mesh.loops[li].vertex_index].co.dot(t2))
+                            for li in poly.loop_indices]
+                    u_lo = min(p[0] for p in pts2)
+                    u_hi = max(p[0] for p in pts2)
+                    v_lo = min(p[1] for p in pts2)
+                    v_hi = max(p[1] for p in pts2)
+                    du_r = max(1e-5, u_hi - u_lo)
+                    dv_r = max(1e-5, v_hi - v_lo)
+                    for li, (pu, pv) in zip(poly.loop_indices, pts2):
+                        u_d = 0.010 + ((pu - u_lo) / du_r) * 0.036
+                        v_d = 0.010 + ((pv - v_lo) / dv_r) * 0.036
+                        uv_g_sc.data[li].uv = (u_d, v_d)
             else:
                 for li in poly.loop_indices:
                     uv_g_sc.data[li].uv = (0.05, 0.05)

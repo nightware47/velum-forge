@@ -287,9 +287,9 @@ def build_main_shell(
         step_flash_proj=0.036,
         mat=m["metal_black"],
         exclude_s_ranges=[(s_tower_0, s_tower_1)],
-        asset_set="hero",
+        asset_set="hero_openings",
     )
-    sc.tag_asset(ob_coping, part="AutoBay_Parapet_Coping", asset_set="hero", detail_class="arch_shell")
+    sc.tag_asset(ob_coping, part="AutoBay_Parapet_Coping", asset_set="hero_openings", detail_class="arch_shell")
     objs.append(ob_coping)
 
     # ------------------------------------------------------------------
@@ -308,9 +308,9 @@ def build_main_shell(
             mats={"frame": m["metal_black"], "blades": m["metal_steel"], "baffle": m["metal_black"]},
             wall_builder=ws,
             register_exclusion=True,
-            asset_set="hero",
+            asset_set="hero_openings",
         )
-        sc.tag_asset(ob_vent, part=ob_vent.name, asset_set="hero", detail_class="secondary_prop")
+        sc.tag_asset(ob_vent, part=ob_vent.name, asset_set="hero_openings", detail_class="secondary_prop")
         objs.append(ob_vent)
 
     # ------------------------------------------------------------------
@@ -339,9 +339,9 @@ def build_main_shell(
             threshold_inset=0.032,
             mats={"frame": m["metal_black"], "threshold": m["metal_steel"]},
             detail_tier=tier.name,
-            asset_set="hero",
+            asset_set="hero_openings",
         )
-        sc.tag_asset(ob_bp, part=ob_bp.name, asset_set="hero", detail_class="secondary_prop")
+        sc.tag_asset(ob_bp, part=ob_bp.name, asset_set="hero_openings", detail_class="secondary_prop")
         objs.append(ob_bp)
 
     # ------------------------------------------------------------------
@@ -366,9 +366,9 @@ def build_main_shell(
         margin=None,
         casing_overlap=0.024,
         embed_into_casing=0.008,
-        asset_set="hero",
+        asset_set="hero_openings",
     )
-    sc.tag_asset(ob_plinth, part="AutoBay_Base_Plinth", asset_set="hero", detail_class="arch_shell")
+    sc.tag_asset(ob_plinth, part="AutoBay_Base_Plinth", asset_set="hero_openings", detail_class="arch_shell")
     objs.append(ob_plinth)
 
     # ------------------------------------------------------------------
@@ -392,9 +392,9 @@ def build_main_shell(
         seat_mode="auto",
         mats=[m["stucco_trim"], m["concrete_base"]],
         bevel=0.006,
-        asset_set="hero",
+        asset_set="hero_openings",
     )
-    sc.tag_asset(ob_east_pil, part="AutoBay_East_Pilasters", asset_set="hero", detail_class="secondary_prop")
+    sc.tag_asset(ob_east_pil, part="AutoBay_East_Pilasters", asset_set="hero_openings", detail_class="secondary_prop")
     objs.append(ob_east_pil)
 
     pier_spans = [
@@ -425,9 +425,9 @@ def build_main_shell(
         seat_mode="auto",
         mats=[m["stucco_trim"]],
         bevel=0.006,
-        asset_set="hero",
+        asset_set="hero_openings",
     )
-    sc.tag_asset(ob_front_pil, part="AutoBay_Front_Pilasters", asset_set="hero", detail_class="secondary_prop")
+    sc.tag_asset(ob_front_pil, part="AutoBay_Front_Pilasters", asset_set="hero_openings", detail_class="secondary_prop")
     objs.append(ob_front_pil)
 
     # ------------------------------------------------------------------
@@ -664,15 +664,15 @@ def build_main_shell(
 
     ob_trim = sc.clean_finalize_part(
         bm_tr, "AutoBay_Facade_Trim", col_arch, mats=shell_mats, smooth=True, sharp_angle=35.0,
-        triangulate=False, asset_set="hero",
+        triangulate=False, asset_set="hero_trim",
     )
-    sc.tag_asset(ob_trim, part="AutoBay_Facade_Trim", asset_set="hero", detail_class="secondary_prop")
+    sc.tag_asset(ob_trim, part="AutoBay_Facade_Trim", asset_set="hero_trim", detail_class="secondary_prop")
     objs.append(ob_trim)
 
     # ------------------------------------------------------------------
     # 3. Universal Gap-Free Panoramic Showroom Curtain Wall & Front Entry Transom
     #    (`vflib.arch.add_curtain_wall` + `vflib.arch.add_window_assembly` — 0.0 mm jamb gaps,
-    #    quad-clean WEIGHTED_NORMAL mullions w/ 0 bevel shading twist, full `vf_window_*` QA metadata!)
+    #    quad-clean WEIGHTED_NORMAL mullions w/ 0 bevel shading twist, separate *_Glass meshes!)
     # ------------------------------------------------------------------
     z_tr_bar = sc.Z_FLOOR_SHOWROOM + sc.FRONT_ENTRY_H + 0.04
     ob_glz = arch.add_curtain_wall(
@@ -681,7 +681,8 @@ def build_main_shell(
         "AutoBay_Glazing",
         mats={"frame": m["metal_black"], "glass": m["glass_clear"]},
         detail_tier=tier,
-        asset_set="hero",
+        asset_set="hero_openings",
+        separate_glass=True,
         frame_t=0.056,
         frame_d=wt + 0.024,
         wall_embed=0.020,
@@ -701,8 +702,12 @@ def build_main_shell(
         glass_embed=0.014,
         bevel=0.002,
     )
-    sc.tag_asset(ob_glz, part="AutoBay_Glazing", asset_set="hero", detail_class="glazing")
+    sc.tag_asset(ob_glz, part="AutoBay_Glazing", asset_set="hero_openings", detail_class="glazing")
     objs.append(ob_glz)
+    ob_glz_g = bpy.data.objects.get(str(ob_glz.get("vf_glass_object") or ""))
+    if ob_glz_g is not None:
+        sc.tag_asset(ob_glz_g, part=ob_glz_g.name, asset_set="glazing", role="glass", detail_class="glazing")
+        objs.append(ob_glz_g)
 
     ob_transom = arch.add_window_assembly(
         col_arch,
@@ -710,7 +715,8 @@ def build_main_shell(
         "AutoBay_EntryTransom",
         mats={"frame": m["metal_black"], "glass": m["glass_clear"]},
         detail_tier=tier,
-        asset_set="hero",
+        asset_set="hero_openings",
+        separate_glass=True,
         frame_t=0.048,
         frame_d=wt + 0.020,
         wall_embed=0.020,
@@ -726,12 +732,16 @@ def build_main_shell(
         glass_embed=0.012,
         bevel=0.002,
     )
-    sc.tag_asset(ob_transom, part="AutoBay_EntryTransom", asset_set="hero", detail_class="glazing")
+    sc.tag_asset(ob_transom, part="AutoBay_EntryTransom", asset_set="hero_openings", detail_class="glazing")
     objs.append(ob_transom)
+    ob_tr_g = bpy.data.objects.get(str(ob_transom.get("vf_glass_object") or ""))
+    if ob_tr_g is not None:
+        sc.tag_asset(ob_tr_g, part=ob_tr_g.name, asset_set="glazing", role="glass", detail_class="glazing")
+        objs.append(ob_tr_g)
 
     # ------------------------------------------------------------------
     # 4. Usable Hinged Entry & Rear Service Doors (`vflib.doors.build_hinged_door_assembly`)
-    #    - Front Showroom Double Glazed Entry Doors: 3.5 mm tight center gap + 12 mm T-astragal + Slotted Actions
+    #    - Front Showroom Double Glazed Entry Doors: 3.5 mm tight center gap + 12 mm T-astragal + separate *_Glass leaves
     #    - Rear Workshop & Rear Showroom Steel Service Doors: through-wall cutouts + interior panic crash bars!
     # ------------------------------------------------------------------
     front_door_res = doors.build_hinged_door_assembly(
@@ -750,11 +760,15 @@ def build_main_shell(
         detail_tier=tier,
         animate=True,
         open_angle_deg=92.0,
-        asset_set="hero",
+        asset_set="hero_openings",
+        separate_glass=True,
     )
     for dob in [front_door_res["frame"]] + list(front_door_res["leaves"]):
-        sc.tag_asset(dob, part=dob.name, asset_set="hero", movable=(dob in front_door_res["leaves"]))
+        sc.tag_asset(dob, part=dob.name, asset_set="hero_openings", movable=(dob in front_door_res["leaves"]))
         objs.append(dob)
+    for gob in front_door_res.get("glass_leaves", []):
+        sc.tag_asset(gob, part=gob.name, asset_set="glazing", role="glass", detail_class="glazing", movable=True)
+        objs.append(gob)
     hinges_all.extend(front_door_res["hinges"])
 
     for r_op, r_name in ((op_rear_shop, "Rear_Workshop_Door"), (op_rear_show, "Rear_Showroom_Door")):
@@ -774,10 +788,10 @@ def build_main_shell(
             detail_tier=tier,
             animate=True,
             open_angle_deg=95.0,
-            asset_set="hero",
+            asset_set="hero_openings",
         )
         for dob in [r_res["frame"]] + list(r_res["leaves"]):
-            sc.tag_asset(dob, part=dob.name, asset_set="hero", movable=(dob in r_res["leaves"]))
+            sc.tag_asset(dob, part=dob.name, asset_set="hero_openings", movable=(dob in r_res["leaves"]))
             objs.append(dob)
         hinges_all.extend(r_res["hinges"])
 
@@ -850,7 +864,6 @@ def build_main_shell(
     # ------------------------------------------------------------------
     z_rf = sc.Z_ROOF_DECK
     bm_sky = bmesh.new()
-    sky_mats = [m["metal_black"], m["glass_clear"]]
     arch.add_skylight_bmesh(
         bm_sky,
         location=(0.0, 0.0, 0.0),
@@ -869,23 +882,43 @@ def build_main_shell(
         mat_frame=0,
         mat_glass=1,
     )
+    bm_sky_glass = arch._split_bmesh_by_material_index(bm_sky, 1)
     sky_mesh = sc.clean_finalize_mesh(
-        bm_sky, "Mesh_AutoBay_Skylight", mats=sky_mats, smooth=True, sharp_angle=35.0, triangulate=False
+        bm_sky, "Mesh_AutoBay_Skylight", mats=[m["metal_black"]], smooth=True, sharp_angle=35.0, triangulate=False
+    )
+    sky_glass_mesh = sc.clean_finalize_mesh(
+        bm_sky_glass, "Mesh_AutoBay_Skylight_Glass", mats=[m["glass_clear"]], smooth=False, sharp_angle=35.0, triangulate=False
     )
     for idx_s, bx in enumerate(sc.BAY_CENTERS, start=1):
+        sky_name = f"AutoBay_Skylight_{idx_s:02d}"
         ob_sky = qf.spawn_instance(
-            f"AutoBay_Skylight_{idx_s:02d}",
+            sky_name,
             sky_mesh,
             col_arch,
             loc=(bx, -3.80, z_rf),
-            asset_set="hero",
+            asset_set="hero_trim",
             instanced=True,
         )
         ob_sky["vf_arch_role"] = "skylight"
         ob_sky["vf_monolithic_frame"] = True
         ob_sky["vf_window_role"] = "skylight"
-        sc.tag_asset(ob_sky, part=ob_sky.name, asset_set="hero", detail_class="arch_shell", instanced=True)
+        ob_sky["vf_glass_object"] = f"{sky_name}_Glass"
+        sc.tag_asset(ob_sky, part=ob_sky.name, asset_set="hero_trim", detail_class="arch_shell", instanced=True)
         objs.append(ob_sky)
+
+        ob_sky_g = qf.spawn_instance(
+            f"{sky_name}_Glass",
+            sky_glass_mesh,
+            col_arch,
+            loc=(bx, -3.80, z_rf),
+            asset_set="glazing",
+            instanced=True,
+        )
+        ob_sky_g["vf_arch_role"] = "glass"
+        ob_sky_g["vf_window_role"] = "glass"
+        ob_sky_g["vf_parent_window"] = sky_name
+        sc.tag_asset(ob_sky_g, part=ob_sky_g.name, asset_set="glazing", role="glass", detail_class="glazing", instanced=True)
+        objs.append(ob_sky_g)
 
     bm_r = bmesh.new()
     roof_mats = [
@@ -915,9 +948,9 @@ def build_main_shell(
         qf.add_cylinder(bm_r, (sx, sy, z_rf + 1.96), (sx, sy, z_rf + 2.18), 0.36, 0.04, segs=hsegs, mat_idx=0)
 
     ob_roof = sc.clean_finalize_part(
-        bm_r, "AutoBay_Rooftop_Ducts", col_arch, mats=roof_mats, smooth=True, sharp_angle=35.0, triangulate=False, asset_set="hero"
+        bm_r, "AutoBay_Rooftop_Ducts", col_arch, mats=roof_mats, smooth=True, sharp_angle=35.0, triangulate=False, asset_set="hero_trim"
     )
-    sc.tag_asset(ob_roof, part="AutoBay_Rooftop_Ducts", asset_set="hero", detail_class="secondary_prop")
+    sc.tag_asset(ob_roof, part="AutoBay_Rooftop_Ducts", asset_set="hero_trim", detail_class="secondary_prop")
     objs.append(ob_roof)
 
     # Separate Linked Zero-Z-Fighting Parametric Rooftop HVAC Units (`vflib.arch.add_rooftop_hvac_bmesh`)
@@ -1096,7 +1129,8 @@ def build_interior_architecture(
         "Interior_Viewing_Window",
         mats={"frame": m["metal_black"], "glass": m["glass_clear"]},
         detail_tier=tier,
-        asset_set="int_arch",
+        asset_set="int_openings",
+        separate_glass=True,
         frame_t=0.052,
         frame_d=0.312,
         wall_embed=0.020,
@@ -1112,7 +1146,10 @@ def build_interior_architecture(
         glass_embed=0.014,
         bevel=0.002,
     )
-    sc.tag_asset(ob_int_win, part="Interior_Viewing_Window", asset_set="int_arch", detail_class="glazing")
+    sc.tag_asset(ob_int_win, part="Interior_Viewing_Window", asset_set="int_openings", detail_class="glazing")
+    ob_int_win_g = bpy.data.objects.get(str(ob_int_win.get("vf_glass_object") or ""))
+    if ob_int_win_g is not None:
+        sc.tag_asset(ob_int_win_g, part=ob_int_win_g.name, asset_set="glazing", role="glass", detail_class="glazing")
 
     # 4. ONE Curved-Clipped Flush Showroom Ceiling Soffit (ZERO SE corner poke-through!)
     fp_show.extrude_slab(
@@ -1199,7 +1236,10 @@ def build_interior_architecture(
         triangulate=False, asset_set="int_arch",
     )
     sc.tag_asset(ob, part="Interior_Architecture", asset_set="int_arch", detail_class="arch_shell")
-    return [ob, ob_int_win]
+    out_int = [ob, ob_int_win]
+    if ob_int_win_g is not None:
+        out_int.append(ob_int_win_g)
+    return out_int
 
 
 def build_all_lighting_and_neon(

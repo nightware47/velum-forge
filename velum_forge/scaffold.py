@@ -541,15 +541,17 @@ if __name__ == "__main__":
         mats={{"frame": m_metal, "leaf": m_metal, "glass": m_glass, "hardware": m_brass}},
         detail_tier=tier,
         animate=True,
-        asset_set="facade",
+        asset_set="facade_openings",
     )
     win_e_ob = arch.add_window_assembly(
         col_arch, op_win_e, "Front_Storefront_Window_E",
-        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade",
+        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade_openings",
+        separate_glass=True,
     )
     win_w_ob = arch.add_window_assembly(
         col_arch, op_win_w, "Front_Storefront_Window_W",
-        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade",
+        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade_openings",
+        separate_glass=True,
     )
     plinth_ob = arch.add_plinth(
         col_arch, ws, "Base_Plinth",
@@ -565,7 +567,7 @@ if __name__ == "__main__":
     pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb, segs=tier.hero_segs)
     pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -2.2, z_ceiling_int - 0.0010), asset_set="interior_lighting")
 
-    meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], *door_res.get("glass_leaves", []), *([win_e_ob] if not isinstance(win_e_ob, tuple) else win_e_ob), *([win_w_ob] if not isinstance(win_w_ob, tuple) else win_w_ob), plinth_ob, coping_ob, pend_ob, bulb_ob])'''
+    meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], *door_res.get("glass_leaves", []), *arch.collect_glass_objects([win_e_ob, win_w_ob]), plinth_ob, coping_ob, pend_ob, bulb_ob])'''
 
         build_py.write_text(
             f'''"""Velum Forge Architectural Builder — {pascal} (`kind={kind}`, `subcategory={methodology.subcategory}`, 1 unit = 1.0 m, +Y forward, +Z up).
@@ -654,7 +656,10 @@ def build_all(
 
 
 def main() -> int:
+    from vflib import bake as vf_bake
+
     _col, meshes = build_all()
+    meshes = vf_bake.split_objects_by_material(meshes, only_materials=vf_bake.is_preserved_label_material)
     core.scale_scene_uniform(core.ARCH_SCALE)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}.blend"))
     core.log(f"Built {pascal} ({{sum(len(o.data.polygons) for o in meshes)}} tris, arch_scale={{core.ARCH_SCALE}}x)")
@@ -714,7 +719,10 @@ def main() -> int:
 
     col, meshes = builder.build_all(clear_scene=True)
     bake.enable_cycles_gpu(bpy.context.scene)
-    groups = bake.group_objects_by_asset_set(meshes, exclude_neon=True)
+    groups = bake.rebalance_atlas_groups_by_texel_density(
+        bake.group_objects_by_asset_set(meshes, exclude_neon=True, exclude_glass=True),
+        res=2048,
+    )
     tex_dir = os.path.join(THIS_DIR, "textures")
     tex_sets = {{}}
     mats_by_set = {{}}
@@ -725,6 +733,7 @@ def main() -> int:
         bake.assign_baked_and_strip_graphic_uv(g_objs, mat)
         tex_sets[skey] = paths
         mats_by_set[skey] = mat
+    meshes = bake.split_objects_by_material(meshes)
 
     lod_summary = {{}}
     if gen_lods:

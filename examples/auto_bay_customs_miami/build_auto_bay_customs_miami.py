@@ -33,7 +33,7 @@ for _p in (THIS_DIR, ENGINE_BLENDER):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from vflib import core, doors, export as vf_export, gameready, integrity, quadflow as qf, refs  # noqa: E402
+from vflib import bake, core, doors, export as vf_export, gameready, integrity, quadflow as qf, refs  # noqa: E402
 import scene_constants as sc  # noqa: E402
 import scene_mats  # noqa: E402
 import build_architecture  # noqa: E402
@@ -209,6 +209,7 @@ def build_all(
 
 def main() -> int:
     col, meshes = build_all(clear_scene=True)
+    meshes = bake.split_objects_by_material(meshes, only_materials=bake.is_preserved_label_material)
     blend_path = os.path.join(THIS_DIR, "auto_bay_customs_miami.blend")
     glb_path = os.path.join(THIS_DIR, "auto_bay_customs_miami.glb")
     export_objs = list(meshes) + [o for o in col.all_objects if o.type == "ARMATURE"]

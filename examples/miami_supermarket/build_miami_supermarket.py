@@ -30,7 +30,7 @@ for _p in (THIS_DIR, ENGINE_BLENDER):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from vflib import core, doors, export as vf_export, gameready, quadflow as qf, refs  # noqa: E402
+from vflib import bake, core, doors, export as vf_export, gameready, quadflow as qf, refs  # noqa: E402
 import scene_constants as sc  # noqa: E402
 import scene_mats  # noqa: E402
 import build_architecture  # noqa: E402
@@ -132,6 +132,13 @@ def build_all(
 
     # 6. All Exterior & Interior Lighting Fixtures w/ Separate `sc_role='neon'` Bulbs & Tubes
     meshes.extend(build_architecture.build_all_lighting_and_neon(col_light, m, detail_tier=tier.name))
+
+    # 6B. Separate preserved 2K label/packaging/carton/dial materials into standalone single-material objects
+    #     (keeps full 2048x2048 texel density & prevents Roblox multi-material Slot-1 overwrites!)
+    meshes = bake.split_objects_by_material(
+        meshes,
+        only_materials=bake.is_preserved_label_material,
+    )
 
     # 7. Instance-Safe Global Grounding Verification (`Z_min == 0.0000 m`)
     lo_pre, _hi_pre = core.world_bbox(meshes)

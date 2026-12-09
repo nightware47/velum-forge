@@ -10,140 +10,140 @@
       "render": "renders/variant_miami_sol_classic.png",
       "textures": {
         "product_labels": {
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_Color.png",
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_ORM.png"
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_Color.png",
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_product_labels_ORM.png"
         },
         "deli_packaging": {
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Color.png",
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_ORM.png"
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Color.png",
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_packaging_ORM.png"
         },
         "shipping_carton": {
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Color.png",
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_ORM.png"
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Color.png",
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_shipping_carton_ORM.png"
         },
         "produce_scale_dial": {
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Color.png",
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_ORM.png"
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Color.png",
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_scale_dial_ORM.png"
         },
         "hero": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_hero_Color.png"
         },
         "signage": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_signage_Color.png"
         },
         "bay_doors": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_bay_doors_Color.png"
         },
         "rooftop_hvac": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_rooftop_hvac_Color.png"
         },
         "int_arch": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_int_arch_Color.png"
         },
         "deli_tile": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_deli_tile_Color.png"
         },
         "lighting": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_lighting_Color.png"
         },
         "checkouts": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_checkouts_Color.png"
         },
         "gondolas": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_gondolas_Color.png"
         },
         "coolers": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_coolers_Color.png"
         },
         "produce_deli": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_produce_deli_Color.png"
         },
         "stockroom": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_stockroom_Color.png"
         },
         "cad_hardware": {
-          "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_Normal.png",
-          "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_Roughness.png",
-          "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_Metalness.png",
-          "AO": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_AO.png",
-          "ORM": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_ORM.png",
-          "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_Color.png"
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\miami_supermarket\\textures\\T_SolMarket_miami_sol_classic_cad_hardware_Color.png"
         }
       }
     }
@@ -151,7 +151,7 @@
   "lods": {
     "LOD0": {
       "tris": 286710,
-      "parts": 81,
+      "parts": 96,
       "screen_size": 1.0,
       "glb": "lods/miami_supermarket_LOD0.glb"
     }
@@ -162,7 +162,7 @@
     "manifest": "roblox/MiamiSupermarket.manifest.json",
     "setup_luau": "roblox/MiamiSupermarket.studio_setup.luau",
     "total_tris": 286710,
-    "parts": 64,
+    "parts": 72,
     "sockets": 9,
     "hinges": 5,
     "bay_doors": 1

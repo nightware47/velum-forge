@@ -384,7 +384,7 @@ from mathutils import Vector
 REPO_ROOT = r"{str(REPO_ROOT)}"
 sys.path.insert(0, os.path.join(REPO_ROOT, "engine", "blender"))
 import qa_check
-from vflib import core, ugc, integrity, export, mats, quadflow
+from vflib import bake, core, ugc, integrity, export, mats, quadflow
 
 out_dir = r"{str(td_path / 'ugc_export')}"
 os.makedirs(out_dir, exist_ok=True)
@@ -468,6 +468,32 @@ sep_g = quadflow.finalize_part(bm_sep_g, "CleanWindow_Glass", col4, [m_glass], a
 sep_g["sc_role"] = "glass"
 res["glass_clean_violations"] = integrity.audit_glass_material_separation([sep_f, sep_g])
 
+# 3B. Single-Material Split & Audit (reject 2 baked/label materials, split cleanly preserving instancing)
+m_gond = mats.pbr("M_Test_Gondola_Baked", (0.8, 0.8, 0.8, 1.0))
+m_lbl = mats.pbr("SM_Product_Labels", (0.2, 0.5, 0.2, 1.0))
+m_lbl["vf_product_label_mat"] = True
+bm_2mat = bmesh.new()
+bmesh.ops.create_cube(bm_2mat, size=1.0)
+for i, f in enumerate(bm_2mat.faces):
+    f.material_index = 1 if i == 0 else 0
+gond_ob = quadflow.finalize_part(bm_2mat, "TestGondola", col4, [m_gond, m_lbl], auto_uv=True)
+res["multi_mat_pre_split"] = integrity.audit_single_material_per_object([gond_ob], baked_only=True)
+split_obs = bake.split_objects_by_material([gond_ob])
+res["multi_mat_post_split"] = integrity.audit_single_material_per_object(split_obs, baked_only=True)
+res["split_count"] = len(split_obs)
+
+# 3C. Baked PBR Emission Color check (reject Emission Color linked on baked PBR material)
+m_em_bad = mats.pbr("M_Test_Emissive_Baked", (0.5, 0.5, 0.5, 1.0))
+bsdf_eb = m_em_bad.node_tree.nodes.get("Principled BSDF")
+tex_eb = m_em_bad.node_tree.nodes.new("ShaderNodeTexImage")
+tex_eb.image = bpy.data.images.new("DummyCol", width=16, height=16)
+m_em_bad.node_tree.links.new(tex_eb.outputs["Color"], bsdf_eb.inputs["Base Color"])
+m_em_bad.node_tree.links.new(tex_eb.outputs["Color"], bsdf_eb.inputs["Emission Color"])
+bm_eb = bmesh.new()
+bmesh.ops.create_cube(bm_eb, size=1.0)
+eb_ob = quadflow.finalize_part(bm_eb, "TestEmissiveBaked", col4, [m_em_bad], auto_uv=True)
+res["emissive_baked_violations"] = integrity.audit_single_material_per_object([eb_ob], baked_only=True)
+
 # 4. UV Atlas Budget & Orientation Audit (thin-strip <45%, polar-fan cap, mirrored signage UV)
 _reset()
 col5 = core.fresh_collection("UVAudit")
@@ -542,6 +568,10 @@ with open(r"{str(out_json)}", "w", encoding="utf-8") as fh:
 
             self.assertEqual(len(data["glass_mixed_violations"]), 1)
             self.assertEqual(data["glass_clean_violations"], [])
+            self.assertEqual(len(data["multi_mat_pre_split"]), 1)
+            self.assertEqual(data["multi_mat_post_split"], [])
+            self.assertEqual(data["split_count"], 2)
+            self.assertEqual(len(data["emissive_baked_violations"]), 1)
 
             uv_errs = " | ".join(data["uv_budget_errors"]).lower()
             self.assertIn("coverage", uv_errs)
@@ -558,6 +588,9 @@ with open(r"{str(out_json)}", "w", encoding="utf-8") as fh:
             self.assertEqual(miami["fbx"]["zero_uv_faces"], 0)
             self.assertEqual(miami["fbx"]["neg_vol_islands"], 0)
             self.assertEqual(miami["fbx"]["mixed_glass"], [])
+            self.assertEqual(miami["blend"].get("multi_materials"), [])
+            self.assertEqual(miami["fbx"].get("multi_materials"), [])
+            self.assertEqual(miami["glb"].get("multi_materials"), [])
             self.assertGreater(miami["fbx"]["rig"]["armatures"], 0)
             self.assertGreater(miami["fbx"]["rig"]["details"][0]["max_pose_delta"], 1.0)
             self.assertGreater(miami["glb"]["rig"]["armatures"], 0)

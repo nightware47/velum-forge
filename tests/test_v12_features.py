@@ -2204,6 +2204,44 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         # Ensure clean UTF-8 LF without 4-byte emojis
         self.assertFalse(any(ord(ch) > 0xFFFF for ch in luau_src), msg="studio_setup.luau must not contain 4-byte emojis")
 
+    def test_universal_glass_separation_single_mat_and_texel_density_contracts(self) -> None:
+        arch_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "arch.py").read_text(encoding="utf-8")
+        bake_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "bake.py").read_text(encoding="utf-8")
+        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
+        gen_src = (REPO_ROOT / "velum_forge" / "generator.py").read_text(encoding="utf-8")
+        scaf_src = (REPO_ROOT / "velum_forge" / "scaffold.py").read_text(encoding="utf-8")
+
+        self.assertIn("def collect_glass_objects(", arch_src)
+        self.assertIn('"collect_glass_objects"', arch_src)
+        self.assertIn("def is_glass_object(", bake_src)
+        self.assertIn("exclude_glass=True", bake_src)
+        self.assertIn("def rebalance_atlas_groups_by_texel_density(", bake_src)
+        self.assertIn("def audit_atlas_texel_density(", integ_src)
+        self.assertIn("unused extra slots", integ_src)
+        self.assertIn("audit_atlas_texel_density", qa_src)
+
+        for label, src in (("generator.py", gen_src), ("scaffold.py", scaf_src)):
+            self.assertIn("collect_glass_objects(", src, msg=f"{label} must collect separate *_Glass objects into meshes")
+            self.assertIn('asset_set="facade_openings"', src, msg=f"{label} must isolate openings into facade_openings set")
+            self.assertIn("only_materials=vf_bake.is_preserved_label_material", src, msg=f"{label} pre-bake must split only preserved label atlases")
+            self.assertIn("split_objects_by_material(meshes)", src, msg=f"{label} post-bake must enforce single-material outputs")
+            self.assertIn("rebalance_atlas_groups_by_texel_density(", src, msg=f"{label} must rebalance overcrowded bake atlases")
+
+        abc_dir = REPO_ROOT / "examples" / "auto_bay_customs_miami"
+        abc_arch = (abc_dir / "build_architecture.py").read_text(encoding="utf-8")
+        abc_build = (abc_dir / "build_auto_bay_customs_miami.py").read_text(encoding="utf-8")
+        abc_bake = (abc_dir / "bake_lod_variants.py").read_text(encoding="utf-8")
+        self.assertIn("Mesh_AutoBay_Skylight_Glass", abc_arch)
+        self.assertIn("vf_glass_object", abc_arch)
+        self.assertIn("glass_leaves", abc_arch)
+        self.assertIn('asset_set="hero_openings"', abc_arch)
+        self.assertIn('asset_set="hero_trim"', abc_arch)
+        self.assertIn('asset_set="int_openings"', abc_arch)
+        self.assertIn("only_materials=bake.is_preserved_label_material", abc_build)
+        self.assertIn("rebalance_atlas_groups_by_texel_density", abc_bake)
+        self.assertIn("split_objects_by_material(meshes)", abc_bake)
+
 
 if __name__ == "__main__":
     import urllib.parse

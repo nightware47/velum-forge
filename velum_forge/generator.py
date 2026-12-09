@@ -1142,7 +1142,7 @@ def build_all(
     sh_ob["vf_arch_role"] = "wall_shell"
     sh_ob["vf_detail_class"] = "arch_shell"
 
-    # Usable hinged front entry door, gap-free storefront windows, grounded base plinth & parapet coping
+    # Usable hinged front entry door (separate *_Glass), gap-free storefront windows, grounded base plinth & parapet coping
     door_res = doors.build_hinged_door_assembly(
         col_arch,
         op_entry,
@@ -1153,17 +1153,17 @@ def build_all(
         mats={{"frame": m_metal, "leaf": m_metal, "glass": m_glass, "hardware": m_brass}},
         detail_tier=tier,
         animate=True,
-        asset_set="facade",
+        asset_set="facade_openings",
     )
     win_obs = []
     for w_name, w_op in win_ops:
         w_cols = max(1, int(round(w_op.width / 1.35)))
-        win_obs.append(
-            arch.add_window_assembly(
-                col_arch, w_op, w_name,
-                mats=[m_metal, m_glass], mullion_cols=w_cols, detail_tier=tier, asset_set="facade",
-            )
+        w_ob = arch.add_window_assembly(
+            col_arch, w_op, w_name,
+            mats=[m_metal, m_glass], mullion_cols=w_cols, detail_tier=tier, asset_set="facade_openings",
+            separate_glass=True,
         )
+        win_obs.extend(arch.collect_glass_objects([w_ob]))
     plinth_ob = arch.add_plinth(
         col_arch, ws, "Base_Plinth",
         ground_z=z_sw, height=0.34, projection=0.055, embed_wall=0.020,
@@ -1200,7 +1200,10 @@ def build_all(
 
 
 def main() -> int:
+    from vflib import bake as vf_bake
+
     _, meshes = build_all()
+    meshes = vf_bake.split_objects_by_material(meshes, only_materials=vf_bake.is_preserved_label_material)
     bpy.ops.export_scene.gltf(filepath=os.path.join(THIS_DIR, "{slug}.glb"), export_format="GLB", export_apply=True)
     core.scale_scene_uniform(core.ARCH_SCALE)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}.blend"))
@@ -1272,7 +1275,10 @@ def main() -> int:
     bake.enable_cycles_gpu(bpy.context.scene)
 
     solid_meshes = [o for o in meshes if o.get("sc_role") not in ("neon", "glass") and not o.get("vf_is_bulb")]
-    groups = bake.group_objects_by_asset_set(solid_meshes)
+    groups = bake.rebalance_atlas_groups_by_texel_density(
+        bake.group_objects_by_asset_set(solid_meshes, exclude_neon=True, exclude_glass=True),
+        res=BAKE_RES,
+    )
     tex_dir = os.path.join(THIS_DIR, "textures")
     os.makedirs(tex_dir, exist_ok=True)
 
@@ -1283,12 +1289,12 @@ def main() -> int:
     flagship_tex_sets = {{}}
     flagship_mats_by_set = {{}}
     variant_reports = {{}}
-    re_bake_variant_sets = {{"facade", "awnings", "interior_bar", "patio_tables"}}
+    re_bake_variant_sets = {{"facade", "facade_2", "facade_openings", "awnings", "interior_bar", "patio_tables"}}
 
     for vidx, (vid, c1, c2) in enumerate(active_variants):
         v_tex_sets = {{}}
         for skey, g_objs in groups.items():
-            if vidx > 0 and skey not in re_bake_variant_sets:
+            if vidx > 0 and not (skey in re_bake_variant_sets or skey.startswith("facade")):
                 v_tex_sets[skey] = dict(flagship_tex_sets[skey])
                 continue
             for o in bake.unique_mesh_reps(g_objs):
@@ -1314,6 +1320,7 @@ def main() -> int:
 
     for skey, g_objs in groups.items():
         bake.assign_baked_and_strip_graphic_uv(g_objs, flagship_mats_by_set[skey])
+    meshes = bake.split_objects_by_material(meshes)
 
     lod_summary = {{}}
     if gen_lods:

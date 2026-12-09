@@ -115,6 +115,7 @@ PRESERVED_LABEL_SPECS: dict[str, dict] = {
     },
 }
 PRESERVED_LABEL_MAT_NAMES: set[str] = set(PRESERVED_LABEL_SPECS.keys())
+PRESERVED_ATLAS_NAMES: set[str] = {str(v["set_name"]) for v in PRESERVED_LABEL_SPECS.values()}
 
 # All 17 bilingual Dual-UV (`GraphicUV`) signage, poster, cooler, menu, aisle-marker & POS materials
 CONTINUOUS_GRAPHIC_MATS: dict[str, tuple[float, float]] = {
@@ -243,7 +244,7 @@ def _resolve_atlas_groups(meshes: list[bpy.types.Object]) -> dict[str, list[bpy.
     raw: dict[str, list[bpy.types.Object]] = {}
     for ob in meshes:
         aname = _resolve_atlas_name(ob)
-        if aname in ("neon_bulbs", "pure_glass"):
+        if aname in ("neon_bulbs", "pure_glass") or aname in PRESERVED_ATLAS_NAMES:
             continue
         raw.setdefault(aname, []).append(ob)
     ordered: dict[str, list[bpy.types.Object]] = {}
@@ -716,6 +717,36 @@ def _build_preserved_label_pbr_sets(var_slug: str) -> tuple[dict[str, bpy.types.
     return mats_by_orig_name, paths_by_set
 
 
+def assign_preserved_label_objects(
+    meshes: list[bpy.types.Object],
+    preserved_label_mats: dict[str, bpy.types.Material],
+) -> None:
+    """Assign dedicated 2K/1K label/packaging/carton/dial PBR sets & copy `GraphicUV -> UVMap` on standalone label objects."""
+    for ob in _unique_mesh_reps(meshes):
+        me = ob.data
+        mats_here = list(me.materials)
+        if not mats_here:
+            continue
+        om = mats_here[0]
+        if om is None or om.name not in preserved_label_mats:
+            continue
+        uv_m_layer = me.uv_layers.get("UVMap") or me.uv_layers.new(name="UVMap")
+        uv_g_layer = me.uv_layers.get("GraphicUV")
+        if uv_g_layer is not None:
+            uv_m = uv_m_layer.data
+            uv_g = uv_g_layer.data
+            for i in range(min(len(uv_m), len(uv_g))):
+                uv_m[i].uv = uv_g[i].uv
+            me.uv_layers.remove(uv_g_layer)
+        me.uv_layers.active = uv_m_layer
+        target_mat = preserved_label_mats[om.name]
+        me.materials.clear()
+        me.materials.append(target_mat)
+        for p in me.polygons:
+            p.material_index = 0
+        me.update()
+
+
 def assign_baked_preserving_glass(
     objs: list[bpy.types.Object],
     baked_mat: bpy.types.Material,
@@ -972,6 +1003,7 @@ def main() -> int:
         tex_manifest: dict[str, dict[str, str]] = {}
         preserved_lbl_mats, preserved_lbl_paths = _build_preserved_label_pbr_sets(slug)
         tex_manifest.update(preserved_lbl_paths)
+        assign_preserved_label_objects(meshes, preserved_lbl_mats)
 
         for aname, grp_objs in atlas_groups.items():
             atlas_res = 2048
@@ -997,7 +1029,9 @@ def main() -> int:
             else:
                 sp_ior = 0.30
 
-            emit_g = 0.04 if aname in ("signage", "coolers") else 0.0
+            # Never link Emission Color on baked PBR materials (breaks Roblox FBX SurfaceAppearance ColorMap import;
+            # glowing emitters live exclusively on separate SM_Neon_* / vf_is_bulb objects!)
+            emit_g = 0.0
             bmat = make_baked_pbr_material(
                 f"M_SolMarket_{slug}_{aname}_Baked",
                 tpaths,
@@ -1006,6 +1040,9 @@ def main() -> int:
             )
             assign_baked_preserving_glass(grp_objs, bmat, preserved_label_mats=preserved_lbl_mats)
             tex_manifest[aname] = tpaths
+
+        # Ensure EVERY baked object has strictly 1 material (universal Roblox/engine compatibility)
+        meshes = bake.split_objects_by_material(meshes)
 
         # Export baked finish GLB preserving ALL armatures & NLA animations (`export_animations=True`)!
         glb_var = os.path.join(VAR_DIR, f"miami_supermarket_{slug}.glb")
@@ -1159,6 +1196,9 @@ def main() -> int:
                 "produce_deli": "Retail_Produce_Islands",
                 "stockroom": "Stockroom_Pallet_Racks",
                 "cad_hardware": "Supermarket_CAD_Hardware",
+                "product_labels": "Retail_Product_Labels",
+                "deli_packaging": "Retail_Deli_Packaging",
+                "shipping_carton": "Stockroom_Shipping_Cartons",
             }.get(aname, ob.name)
         else:
             gname = ob.name

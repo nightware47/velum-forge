@@ -788,12 +788,22 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in glass_sep_viols:
         flag("arch", f"glass-separation-audit: {msg}")
 
+    single_mat_viols = vf_integrity.audit_single_material_per_object(obs, baked_only=False)
+    for msg in single_mat_viols:
+        flag("mt", f"single-material-audit: {msg}")
+
     uv_budget_res = vf_integrity.audit_uv_atlas_budget_and_orientation(obs) if uv else {"errors": [], "warnings": []}
     uv_budget_viols = list(uv_budget_res.get("errors") or [])
     for msg in uv_budget_viols:
         flag("uv", f"uv-budget-audit: {msg}")
     for msg in uv_budget_res.get("warnings") or []:
         warnings.append(f"uv-budget-audit: {msg}")
+
+    texel_res = vf_integrity.audit_atlas_texel_density(obs) if uv else {"errors": [], "warnings": []}
+    for msg in texel_res.get("errors") or []:
+        flag("uv", f"texel-density-audit: {msg}")
+    for msg in texel_res.get("warnings") or []:
+        warnings.append(f"texel-density-audit: {msg}")
 
     ugc_audit_res = {}
     if profile == "roblox-ugc":
@@ -887,6 +897,7 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         "island_normals_and_uvs": island_norm_uv_viols,
         "plumbing_and_fixtures": plumbing_viols,
         "glass_separation": glass_sep_viols,
+        "single_material": single_mat_viols,
         "uv_budget": uv_budget_viols,
     }
 

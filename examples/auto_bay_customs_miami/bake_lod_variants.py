@@ -52,11 +52,14 @@ if "--compose-sheets" not in sys.argv:
 # Deterministic ordered list of dedicated 2048x2048 PBR texture sets
 ATLAS_ORDER: list[str] = [
     "hero",
+    "hero_trim",
+    "hero_openings",
     "signage",
     "street",
     "bay_doors",
     "rooftop_hvac",
     "int_arch",
+    "int_openings",
     "lighting",
     "breeze_wall",
     "patio_umbrellas",
@@ -147,7 +150,7 @@ VARIANTS: list[dict] = [
             "neon_secondary": "#FF4F88",
         },
         "lighting": "midday",
-        "re_bake_atlases": ("hero", "signage", "breeze_wall", "patio_umbrellas", "shop_lift"),
+        "re_bake_atlases": ("hero", "hero_trim", "hero_openings", "signage", "breeze_wall", "patio_umbrellas", "shop_lift"),
     },
     {
         "slug": "south_beach_sunset_coral",
@@ -169,7 +172,7 @@ VARIANTS: list[dict] = [
             "neon_secondary": "#1EE8F5",
         },
         "lighting": "sunset",
-        "re_bake_atlases": ("hero", "signage", "breeze_wall", "patio_umbrellas"),
+        "re_bake_atlases": ("hero", "hero_trim", "hero_openings", "signage", "breeze_wall", "patio_umbrellas"),
     },
     {
         "slug": "ocean_drive_neon_twilight",
@@ -182,7 +185,7 @@ VARIANTS: list[dict] = [
             "neon_secondary": "#FF4E8A",
         },
         "lighting": "twilight",
-        "re_bake_atlases": ("hero",),
+        "re_bake_atlases": ("hero", "hero_trim", "hero_openings"),
     },
 ]
 
@@ -237,17 +240,16 @@ def _resolve_atlas_name(ob: bpy.types.Object) -> str:
 
 
 def _resolve_atlas_groups(meshes: list[bpy.types.Object]) -> dict[str, list[bpy.types.Object]]:
-    raw: dict[str, list[bpy.types.Object]] = {}
-    for ob in meshes:
-        aname = _resolve_atlas_name(ob)
-        if aname in ("neon_bulbs", "pure_glass"):
-            continue
-        raw.setdefault(aname, []).append(ob)
+    raw = bake.rebalance_atlas_groups_by_texel_density(
+        bake.group_objects_by_asset_set(meshes, default_set="hero", exclude_neon=True, exclude_glass=True),
+        res=2048,
+        min_px_per_m=70.0,
+    )
     ordered: dict[str, list[bpy.types.Object]] = {}
     for aname in ATLAS_ORDER:
         if aname in raw:
             ordered[aname] = raw[aname]
-    for aname, objs in raw.items():
+    for aname, objs in sorted(raw.items()):
         if aname not in ordered:
             ordered[aname] = objs
     return ordered
@@ -1228,7 +1230,7 @@ def main() -> int:
                 sp_ior = 0.20
             elif aname in ("forged_wheels", "brake_rotors", "wrap_rack", "barstool", "showroom_counter", "showroom_pedestals", "lighting"):
                 sp_ior = 0.42
-            elif aname in ("hero", "street", "breeze_wall"):
+            elif aname in ("hero", "hero_trim", "hero_openings", "street", "breeze_wall", "int_arch", "int_openings"):
                 sp_ior = 0.22
             else:
                 sp_ior = 0.30
@@ -1242,6 +1244,9 @@ def main() -> int:
             )
             assign_baked_preserving_glass(grp_objs, bmat)
             tex_manifest[aname] = tpaths
+
+        # Guarantee EVERY mesh has strictly 1 material (prunes any leftover unused slots or uncollapsed multi-mats)
+        meshes = bake.split_objects_by_material(meshes)
 
         # Export baked finish GLB preserving ALL armatures & NLA animations (`export_animations=True`)!
         glb_var = os.path.join(VAR_DIR, f"auto_bay_customs_{slug}.glb")
