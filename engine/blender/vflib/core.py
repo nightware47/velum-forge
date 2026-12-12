@@ -362,9 +362,11 @@ def _scale_armature_object(arm_ob, factor: float, seen_arm_ptrs: set[int]) -> No
         arm_ob.select_set(True)
         bpy.context.view_layer.objects.active = arm_ob
         bpy.ops.object.mode_set(mode="EDIT")
-        for eb in arm_data.edit_bones:
-            eb.head = Vector(eb.head) * factor
-            eb.tail = Vector(eb.tail) * factor
+        # Snapshot (head, tail) before mutating so connected bones (`use_connect=True`) are never double-scaled!
+        orig_ht = [(eb, Vector(eb.head), Vector(eb.tail)) for eb in arm_data.edit_bones]
+        for eb, h0, t0 in orig_ht:
+            eb.head = h0 * factor
+            eb.tail = t0 * factor
         bpy.ops.object.mode_set(mode="OBJECT")
         arm_ob.select_set(False)
         if was_hidden:
