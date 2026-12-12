@@ -337,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ref.add_argument("--projection", default="auto", choices=["auto", "perspective", "ortho_blueprint"])
     p_ref.add_argument("--lens", type=float, default=None, help="Optional focal length in mm for perspective photos (e.g. 28, 35, 50)")
 
-    p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px/% measurement grids & 3x crops on references/")
+    p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px/%% measurement grids & 3x crops on references/")
     p_anref.add_argument("asset_dir", help="Target asset directory")
 
     p_brf = sub.add_parser("brief", help="Print AI Agent Handoff Prompt or build Stage 0 asset_brief.json + PROPORTION_SHEET.md")
