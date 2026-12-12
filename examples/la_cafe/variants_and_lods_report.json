@@ -1,0 +1,412 @@
+{
+  "asset": "la_cafe",
+  "backend": "OPTIX",
+  "variants": {
+    "classic_ocean_dr": {
+      "label": "1. Classic Ocean Dr (Hero)",
+      "glb": "variants/la_cafe_classic_ocean_dr.glb",
+      "render": "renders/variant_classic_ocean_dr.png",
+      "textures": {
+        "arch_breeze": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Color.png"
+        },
+        "arch_shell": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Color.png"
+        },
+        "botanicals": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Color.png"
+        },
+        "int_bar": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Color.png"
+        },
+        "int_barstool": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Color.png"
+        },
+        "int_gallery_art": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Color.png"
+        },
+        "int_lighting": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Color.png"
+        },
+        "int_seating": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Color.png"
+        },
+        "patio_chair": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Color.png"
+        },
+        "patio_host": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Color.png"
+        },
+        "patio_table": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Color.png"
+        },
+        "patio_umbrellas": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Color.png"
+        },
+        "signage_awnings": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Color.png"
+        },
+        "street_sidewalk": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Color.png"
+        }
+      }
+    },
+    "art_deco_mint": {
+      "label": "2. Historic Art Deco Mint",
+      "glb": "variants/la_cafe_art_deco_mint.glb",
+      "render": "renders/variant_art_deco_mint.png",
+      "textures": {
+        "arch_breeze": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Color.png"
+        },
+        "arch_shell": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_art_deco_mint_arch_shell_Color.png"
+        },
+        "botanicals": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Color.png"
+        },
+        "int_bar": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Color.png"
+        },
+        "int_barstool": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Color.png"
+        },
+        "int_gallery_art": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Color.png"
+        },
+        "int_lighting": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Color.png"
+        },
+        "int_seating": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Color.png"
+        },
+        "patio_chair": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Color.png"
+        },
+        "patio_host": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Color.png"
+        },
+        "patio_table": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Color.png"
+        },
+        "patio_umbrellas": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_art_deco_mint_patio_umbrellas_Color.png"
+        },
+        "signage_awnings": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_art_deco_mint_signage_awnings_Color.png"
+        },
+        "street_sidewalk": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_art_deco_mint_street_sidewalk_Color.png"
+        }
+      }
+    },
+    "sunset_coral_deco": {
+      "label": "3. Sunset Coral Deco",
+      "glb": "variants/la_cafe_sunset_coral_deco.glb",
+      "render": "renders/variant_sunset_coral_deco.png",
+      "textures": {
+        "arch_breeze": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_breeze_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_sunset_coral_deco_arch_breeze_Color.png"
+        },
+        "arch_shell": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_arch_shell_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_sunset_coral_deco_arch_shell_Color.png"
+        },
+        "botanicals": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_botanicals_Color.png"
+        },
+        "int_bar": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_bar_Color.png"
+        },
+        "int_barstool": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_barstool_Color.png"
+        },
+        "int_gallery_art": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_gallery_art_Color.png"
+        },
+        "int_lighting": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_lighting_Color.png"
+        },
+        "int_seating": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_int_seating_Color.png"
+        },
+        "patio_chair": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_chair_Color.png"
+        },
+        "patio_host": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_host_Color.png"
+        },
+        "patio_table": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_ORM.png",
+          "Emission": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Emission.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_table_Color.png"
+        },
+        "patio_umbrellas": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_patio_umbrellas_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_sunset_coral_deco_patio_umbrellas_Color.png"
+        },
+        "signage_awnings": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_signage_awnings_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_sunset_coral_deco_signage_awnings_Color.png"
+        },
+        "street_sidewalk": {
+          "Normal": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Normal.png",
+          "Roughness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Roughness.png",
+          "Metalness": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Metalness.png",
+          "AO": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_AO.png",
+          "ORM": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_ORM.png",
+          "Color": "D:\\blender\\projects\\velum-forge-main\\examples\\la_cafe\\textures\\T_LaCafe_classic_ocean_dr_street_sidewalk_Color.png"
+        }
+      }
+    }
+  },
+  "lods": {
+    "LOD0": {
+      "tris": 1018482,
+      "parts": 114,
+      "unique_meshes": 34,
+      "screen_size": 1.0,
+      "glb": "lods/la_cafe_LOD0.glb"
+    },
+    "LOD1": {
+      "tris": 514762,
+      "parts": 114,
+      "unique_meshes": 34,
+      "screen_size": 0.5,
+      "glb": "lods/la_cafe_LOD1.glb"
+    },
+    "LOD2": {
+      "tris": 282170,
+      "parts": 114,
+      "unique_meshes": 34,
+      "screen_size": 0.25,
+      "glb": "lods/la_cafe_LOD2.glb"
+    },
+    "LOD3": {
+      "tris": 155273,
+      "parts": 114,
+      "unique_meshes": 34,
+      "screen_size": 0.1,
+      "glb": "lods/la_cafe_LOD3.glb"
+    }
+  },
+  "export": {
+    "fbx": "export/LaCafe.fbx",
+    "manifest": "export/LaCafe.manifest.json",
+    "setup_luau": "export/LaCafe.studio_setup.luau",
+    "total_tris": 1018482,
+    "parts": 30
+  }
+}

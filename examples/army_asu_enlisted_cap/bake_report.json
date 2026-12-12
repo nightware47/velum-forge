@@ -1,0 +1,120 @@
+{
+  "ok": true,
+  "asset": "army_asu_enlisted_cap",
+  "cycles_backend": "OPTIX",
+  "bake_res": 2048,
+  "generate_variants": false,
+  "generate_lods": false,
+  "variants_count": 1,
+  "tris": {
+    "Crown": 4320,
+    "InteriorLiner": 2880,
+    "BandBraid": 2240,
+    "Visor": 3150,
+    "ChinStrap": 1840,
+    "HardwareBrass": 872
+  },
+  "total_tris": 15302,
+  "dims_m": [
+    0.2629,
+    0.2987,
+    0.1596
+  ],
+  "texel_report": {
+    "hidden": {
+      "uv_area": 0.00124,
+      "area_m2": 0.125449,
+      "px_per_mm": 0.2,
+      "atlas_pct": 0.12
+    },
+    "crown": {
+      "uv_area": 0.04849,
+      "area_m2": 0.122614,
+      "px_per_mm": 1.29,
+      "atlas_pct": 4.85
+    },
+    "liner": {
+      "uv_area": 0.08436,
+      "area_m2": 0.057179,
+      "px_per_mm": 2.49,
+      "atlas_pct": 8.44
+    },
+    "mohair": {
+      "uv_area": 0.158,
+      "area_m2": 0.022203,
+      "px_per_mm": 5.46,
+      "atlas_pct": 15.8
+    },
+    "gold": {
+      "uv_area": 0.05903,
+      "area_m2": 0.008298,
+      "px_per_mm": 5.46,
+      "atlas_pct": 5.9
+    },
+    "patent": {
+      "uv_area": 0.02822,
+      "area_m2": 0.00892,
+      "px_per_mm": 3.64,
+      "atlas_pct": 2.82
+    },
+    "undervisor": {
+      "uv_area": 0.00024,
+      "area_m2": 0.008647,
+      "px_per_mm": 0.34,
+      "atlas_pct": 0.02
+    },
+    "strap": {
+      "uv_area": 0.06168,
+      "area_m2": 0.009249,
+      "px_per_mm": 5.29,
+      "atlas_pct": 6.17
+    },
+    "emblem_disk": {
+      "uv_area": 0.03046,
+      "area_m2": 0.001197,
+      "px_per_mm": 10.33,
+      "atlas_pct": 3.05
+    },
+    "brass_rim": {
+      "uv_area": 0.00038,
+      "area_m2": 0.000143,
+      "px_per_mm": 3.32,
+      "atlas_pct": 0.04
+    },
+    "emblem_button": {
+      "uv_area": 0.00252,
+      "area_m2": 0.000252,
+      "px_per_mm": 6.48,
+      "atlas_pct": 0.25
+    }
+  },
+  "textures": {
+    "Color": "textures/T_ArmyASUEnlistedCap_enlisted_asu_cap_hero_Color.png",
+    "Normal": "textures/T_ArmyASUEnlistedCap_enlisted_asu_cap_hero_Normal.png",
+    "Roughness": "textures/T_ArmyASUEnlistedCap_enlisted_asu_cap_hero_Roughness.png",
+    "Metalness": "textures/T_ArmyASUEnlistedCap_enlisted_asu_cap_hero_Metalness.png",
+    "AO": "textures/T_ArmyASUEnlistedCap_enlisted_asu_cap_hero_AO.png",
+    "ORM": "textures/T_ArmyASUEnlistedCap_enlisted_asu_cap_hero_ORM.png"
+  },
+  "renders": {
+    "variant": "renders/variant_enlisted_asu.png",
+    "render_check": "renders/blender-render-check.png",
+    "baked_closeup": "renders/baked_closeup.png",
+    "baked_underside_closeup": "renders/baked_underside_closeup.png",
+    "baked_visor_closeup": "renders/baked_visor_closeup.png",
+    "baked_ref_perspective": "renders/baked_ref_perspective.png",
+    "baked_photo_comparison": "renders/baked_photo_comparison.png"
+  },
+  "export": {
+    "fbx": "export/ArmyASUEnlistedCap.fbx",
+    "manifest": "export/ArmyASUEnlistedCap.manifest.json",
+    "setup": "export/ArmyASUEnlistedCap.studio_setup.luau"
+  },
+  "master_blend": "army_asu_enlisted_cap.blend",
+  "master_glb": "army_asu_enlisted_cap.glb",
+  "design_output": [
+    "C:\\Users\\nightmare\\Desktop\\Design Model Output\\army_asu_enlisted_cap.blend",
+    "C:\\Users\\nightmare\\Desktop\\Design Model Output\\army_asu_enlisted_cap.glb",
+    "C:\\Users\\nightmare\\Desktop\\Design Model Output\\blender-render-check.png"
+  ]
+}

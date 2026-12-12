@@ -7,8 +7,11 @@ AI-generated `bake_lod_variants.py` scripts that might otherwise enable `d.use =
 devices or run back-to-back passes without cooldowns.
 
 Usage:
-    blender -b --factory-startup -t 8 --python-exit-code 1 \
-        -P engine/blender/safe_bake_runner.py -- <path/to/bake_lod_variants.py> [extra_args...]
+    blender -b --factory-startup [scene.blend] -t 8 --python-exit-code 1 \
+        -P engine/blender/safe_bake_runner.py -- <path/to/script.py> [extra_args...]
+    # Preferred CLI:
+    vforge run <script.py> [--blend scene.blend] [--threads 8] [-- args...]
+    vforge bake <bake_lod_variants.py> [--blend scene.blend] [-- args...]
 """
 from __future__ import annotations
 

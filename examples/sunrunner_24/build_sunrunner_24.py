@@ -457,7 +457,7 @@ def import_cad_part(
 ) -> bpy.types.Object:
     path = os.path.join(CAD_DIR, filename)
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=path)
+    core.import_glb_meters(path)
     imported = [o for o in bpy.data.objects if o not in before]
     meshes = [o for o in imported if o.type == "MESH"]
     for o in imported:
@@ -3172,11 +3172,7 @@ def verify_shell_integrity(meshes: list[bpy.types.Object]) -> None:
 
 
 def build_all() -> tuple[bpy.types.Collection, list[bpy.types.Object]]:
-    core.ensure_object_mode()
-    for name in ("Cube", "Light", "Camera"):
-        ob = bpy.data.objects.get(name)
-        if ob is not None:
-            bpy.data.objects.remove(ob, do_unlink=True)
+    core.reset_scene_with_project_layout()
 
     col = core.fresh_collection(COLL_NAME)
     m = create_materials()

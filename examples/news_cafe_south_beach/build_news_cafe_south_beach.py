@@ -41,15 +41,7 @@ COLL_NAME = "NewsCafeSouthBeach"
 
 
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        d = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(d)
-    for col in list(bpy.data.collections):
-        bpy.data.collections.remove(col)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def build_all(
@@ -73,28 +65,32 @@ def build_all(
     meshes.append(build_street_and_nature.build_road_and_curbs(col_street, m))
     meshes.append(build_street_and_nature.build_sidewalks_and_apron(col_street, m))
 
-    # 2. Hero Building Shell, Breeze Blocks, Windows & Awnings (800 Ocean Dr) + Adjacent Neighbors (804 & 820 Ocean Dr)
+    # 2. Hero Building Shell, Modular `<20k` Breeze Blocks, Split Windows/Trims & Awnings (800 Ocean Dr) + Adjacent Neighbors (804 & 820 Ocean Dr)
     meshes.append(build_buildings.build_news_cafe_shell(col_arch, m))
     meshes.extend(build_buildings.build_news_cafe_breeze_blocks(col_arch, m))
-    meshes.append(build_buildings.build_news_cafe_windows(col_arch, m))
+    meshes.extend(build_buildings.build_news_cafe_windows(col_arch, m))
     meshes.append(build_buildings.build_news_cafe_awnings(col_arch, m))
     meshes.append(build_buildings.build_neighbor_804(col_arch, m))
     meshes.append(build_buildings.build_neighbor_820(col_arch, m))
 
+    # 2b. Standalone High-Poly Linked Balcony Lounge Chairs (`Balcony_Furniture` -> dedicated 2K `balcony_chair`) + Exterior Lights & Neon Bulbs!
+    meshes.extend(build_buildings.build_balcony_furniture(col, m))
+    meshes.extend(build_buildings.build_exterior_lighting(col, m))
+
     # 3. Modular Sidewalk Patio Furniture Sets (Dedicated 2K UV Sets & Instanced Prototypes -> 15x-45x Higher Texel Density!)
-    meshes.append(build_street_and_nature.build_patio_umbrellas(col, m))
+    meshes.extend(build_street_and_nature.build_patio_umbrellas(col, m))
     patio_objs, shared_chair_honey = build_street_and_nature.build_patio_furniture(col, m)
     meshes.extend(patio_objs)
     meshes.append(build_street_and_nature.build_street_furniture(col_street, m))
 
-    # 4. Modular News Cafe Interior (7 Dedicated 2K Semantic Sets: Architecture, Bar, Equipment, Gallery Art, Banquettes, Barstools, Dining, Lighting!)
+    # 4. Modular News Cafe Interior (Dedicated 2K Semantic Sets + Separate Neon Bulbs!)
     meshes.extend(build_buildings.build_news_cafe_interior(col, m, chair_mesh=shared_chair_honey))
 
-    # 5. Photorealistic 3D Tropical Botanicals (Feathery Palms, Leafy Shade Trees, Leafy Hedges & Bougainvillea!)
+    # 5. Photorealistic 3D Tropical Botanicals (Feathery Palms, Leafy Shade Trees, Leafy Hedges & Split `<20k` Bougainvillea!)
     ob_tr, ob_frs, ob_frn, tree_bough_tips = build_street_and_nature.build_palms_and_tree_trunks(col_bot, m)
     meshes.extend([ob_tr, ob_frs, ob_frn])
-    ob_tree, ob_hdg, ob_bgv = build_street_and_nature.build_foliage_and_bougainvillea(col_bot, m, tree_bough_tips)
-    meshes.extend([ob_tree, ob_hdg, ob_bgv])
+    ob_tree, ob_hdg, bgv_objs = build_street_and_nature.build_foliage_and_bougainvillea(col_bot, m, tree_bough_tips)
+    meshes.extend([ob_tree, ob_hdg, *bgv_objs])
 
     # 6. Guarantee exact Z = 0.0000 m grounding across all parts (safe with shared instanced mesh datablocks!)
     lo, hi = core.world_bbox(meshes)
@@ -143,7 +139,6 @@ def main() -> int:
     _col, meshes = build_all(clear_scene=True)
     blend_path = os.path.join(THIS_DIR, "news_cafe_south_beach.blend")
     glb_path = os.path.join(THIS_DIR, "news_cafe_south_beach.glb")
-    bpy.ops.wm.save_as_mainfile(filepath=blend_path)
     for o in bpy.context.view_layer.objects:
         o.select_set(False)
     for o in meshes:
@@ -152,7 +147,9 @@ def main() -> int:
     bpy.ops.export_scene.gltf(filepath=glb_path, use_selection=True, export_format="GLB", export_apply=True)
     for o in meshes:
         o.select_set(False)
-    core.log(f"Saved {blend_path} & {glb_path}")
+    core.scale_scene_uniform(core.ARCH_SCALE)
+    bpy.ops.wm.save_as_mainfile(filepath=blend_path)
+    core.log(f"Saved {blend_path} ({core.ARCH_SCALE}x arch scale) & {glb_path} (1:1m)")
     return 0
 
 

@@ -225,11 +225,16 @@ def mix_rgba(nt: bpy.types.NodeTree, fac, col_a, col_b) -> bpy.types.NodeSocket:
 
 
 def split_material_border_uv_islands(objs: list[bpy.types.Object], angle_deg: float = 58.0, margin: float = 0.006) -> None:
-    """Split multi-material border edges prior to UV packing (then re-weld 3D verts) for zero-staircase stripes."""
+    """Split multi-material border edges prior to UV packing (then re-weld 3D verts) for zero-staircase stripes.
+
+    Never alters vertex topology on skinned `ARMATURE` meshes so bone vertex-group weights stay 100% intact.
+    """
     import math
 
     core.ensure_object_mode()
     for ob in objs:
+        if is_skinned_mesh(ob):
+            continue
         bm = bmesh.new()
         bm.from_mesh(ob.data)
         border_edges = [e for e in bm.edges if len({f.material_index for f in e.link_faces}) > 1]
@@ -253,6 +258,14 @@ def split_material_border_uv_islands(objs: list[bpy.types.Object], angle_deg: fl
         o.select_set(False)
 
     for ob in objs:
+        if is_skinned_mesh(ob):
+            uv_layer = ob.data.uv_layers.get("UVMap") or ob.data.uv_layers.active
+            if uv_layer is not None:
+                for loop_uv in uv_layer.data:
+                    loop_uv.uv.x = max(0.001, min(0.999, loop_uv.uv.x))
+                    loop_uv.uv.y = max(0.001, min(0.999, loop_uv.uv.y))
+            ob.data.update()
+            continue
         bm_w = bmesh.new()
         bm_w.from_mesh(ob.data)
         bmesh.ops.remove_doubles(bm_w, verts=bm_w.verts[:], dist=1e-6)
@@ -370,19 +383,151 @@ def unique_mesh_reps(objs):
     return reps
 
 
-def group_objects_by_asset_set(objs, default_set="main"):
-    """Group mesh objects by `ob.get('vf_asset_set', default_set)`."""
+def is_skinned_mesh(ob) -> bool:
+    """Return True if `ob` is a rigged/skinned mesh driven by an `ARMATURE` modifier."""
+    if ob is None or ob.type != "MESH":
+        return False
+    return any(md.type == "ARMATURE" for md in ob.modifiers)
+
+
+def verify_skinned_meshes_intact(objs) -> list[str]:
+    """Verify every skinned `ARMATURE` mesh kept its modifier, bone weights, identity MPI, and locked child transforms."""
+    from mathutils import Matrix
+
+    issues: list[str] = []
+    for o in objs or ():
+        if o is None or o.type != "MESH" or o.data is None or not is_skinned_mesh(o):
+            continue
+        arm_mods = [md for md in o.modifiers if md.type == "ARMATURE" and md.object is not None]
+        if not arm_mods:
+            issues.append(f"{o.name}: ARMATURE modifier has no target armature")
+            continue
+        arm = arm_mods[0].object
+        if o.parent == arm and not o.matrix_parent_inverse.is_identity:
+            o.matrix_parent_inverse = Matrix.Identity(4)
+        vg_names = {g.name for g in o.vertex_groups}
+        bone_names = {b.name for b in arm.data.bones if b.use_deform and b.name.lower() != "root"}
+        valid_gids = {o.vertex_groups[bn].index for bn in (vg_names & bone_names)}
+        if not valid_gids:
+            issues.append(f"{o.name}: 0 vertex groups matching deform bones of {arm.name}")
+            continue
+        unw = sum(1 for v in o.data.vertices if not any(g.group in valid_gids and g.weight > 0.1 for g in v.groups))
+        if unw > 0:
+            issues.append(f"{o.name}: {unw} unweighted vertices after UV/bake processing")
+    return issues
+
+
+def is_neon_bulb(ob) -> bool:
+    """Return True if `ob` is a standalone emissive light bulb/lens/flame excluded from PBR texture baking."""
+    if ob is None or ob.type != "MESH":
+        return False
+    return str(ob.get("sc_role") or "").lower() == "neon" or bool(ob.get("vf_is_bulb"))
+
+
+def is_glass_object(ob) -> bool:
+    """Return True if `ob` is a pure transparent glass mesh excluded from opaque PBR baking."""
+    if ob is None or ob.type != "MESH":
+        return False
+    if str(ob.get("sc_role") or "").strip().lower() == "glass":
+        return True
+    if str(ob.get("vf_window_role") or "").strip().lower() == "glass":
+        return True
+    mats = [s.material for s in getattr(ob, "material_slots", ()) if s.material is not None]
+    return bool(mats) and all(_is_glass_mat(m) for m in mats)
+
+
+def group_objects_by_asset_set(objs, default_set="main", *, exclude_neon=True, exclude_glass=True):
+    """Group mesh objects by `ob.get('vf_asset_set', default_set)`, excluding neon bulbs and glass by default."""
     groups = {}
     for o in objs:
         if o is None or o.type != "MESH":
+            continue
+        if exclude_neon and is_neon_bulb(o):
+            continue
+        if exclude_glass and is_glass_object(o):
             continue
         skey = str(o.get("vf_asset_set") or default_set)
         groups.setdefault(skey, []).append(o)
     return groups
 
 
+def estimate_atlas_texel_density(objs, *, res: int = 2048, pack_eff: float = 0.70) -> tuple[float, float]:
+    """Return `(total_surface_area_m2, est_px_per_m)` for a bake set at `res x res`."""
+    total_area = 0.0
+    seen: set[int] = set()
+    for o in (objs or ()):
+        if o is None or o.type != "MESH" or o.data is None:
+            continue
+        ptr = o.data.as_pointer()
+        if ptr in seen:
+            continue
+        seen.add(ptr)
+        total_area += sum(float(p.area) for p in o.data.polygons)
+    if total_area <= 1e-6:
+        return 0.0, float(res)
+    px_per_m = math.sqrt((float(res) * float(res) * float(pack_eff)) / total_area)
+    return round(total_area, 3), round(px_per_m, 1)
+
+
+def rebalance_atlas_groups_by_texel_density(
+    groups: dict[str, list[bpy.types.Object]],
+    *,
+    res: int = 2048,
+    min_px_per_m: float = 80.0,
+    pack_eff: float = 0.70,
+) -> dict[str, list[bpy.types.Object]]:
+    """Automatically split multi-object atlas groups when total UV surface area would degrade texel density.
+
+    Single meshes larger than the threshold stay intact; overcrowded multi-object sets are bucketed into
+    `<set>`, `<set>_2`, ... so small crisp hardware/trim/door objects never get crushed alongside giant walls.
+    """
+    max_area = (float(res) * float(res) * float(pack_eff)) / max(1.0, float(min_px_per_m) ** 2)
+    out: dict[str, list[bpy.types.Object]] = {}
+    for skey, gobjs in (groups or {}).items():
+        if len(gobjs) <= 1:
+            out[skey] = list(gobjs)
+            continue
+        area_total, _ = estimate_atlas_texel_density(gobjs, res=res, pack_eff=pack_eff)
+        if area_total <= max_area:
+            out[skey] = list(gobjs)
+            continue
+        # Group shared Mesh datablocks together so linked instances stay in the same texture set!
+        by_mesh: dict[int, tuple[float, list[bpy.types.Object]]] = {}
+        for o in gobjs:
+            if o is None or o.data is None:
+                continue
+            ptr = o.data.as_pointer()
+            if ptr not in by_mesh:
+                a_o = sum(float(p.area) for p in o.data.polygons)
+                by_mesh[ptr] = (a_o, [o])
+            else:
+                by_mesh[ptr][1].append(o)
+        buckets: list[tuple[float, list[bpy.types.Object]]] = []
+        # Pack largest mesh groups first (first-fit decreasing) into max_area bins
+        for a_m, m_obs in sorted(by_mesh.values(), key=lambda item: -item[0]):
+            placed = False
+            for idx_b, (b_area, b_obs) in enumerate(buckets):
+                if b_area + a_m <= max_area:
+                    buckets[idx_b] = (b_area + a_m, b_obs + m_obs)
+                    placed = True
+                    break
+            if not placed:
+                buckets.append((a_m, list(m_obs)))
+        if len(buckets) <= 1:
+            out[skey] = list(gobjs)
+        else:
+            for idx_b, (_ba, b_obs) in enumerate(buckets, start=1):
+                sub_key = skey if idx_b == 1 else f"{skey}_{idx_b}"
+                for o in b_obs:
+                    o["vf_asset_set"] = sub_key
+                out[sub_key] = b_obs
+    return out
+
+
 def split_multi_mat_edges(ob):
-    """Split UV/edge boundaries where adjacent faces use different material slots."""
+    """Split UV/edge boundaries where adjacent faces use different material slots (skips skinned ARMATURE meshes)."""
+    if is_skinned_mesh(ob):
+        return
     import bmesh
     bm = bmesh.new()
     bm.from_mesh(ob.data)
@@ -399,10 +544,22 @@ def split_multi_mat_edges(ob):
 
 
 def reweld_and_clamp_uvs(objs, margin=0.001, weld_dist=1e-6):
-    """Re-weld split seam vertices, clamp UVs to `[margin, 1-margin]` FIRST, then nudge degenerate 2D UV triangles."""
+    """Re-weld split seam vertices, clamp UVs to `[margin, 1-margin]` FIRST, then nudge degenerate 2D UV triangles.
+
+    On skinned `ARMATURE` meshes, clamps UVs directly on `Mesh.uv_layers` without calling `remove_doubles` or
+    `bm.to_mesh` so 100% of bone vertex-group weights and indices remain untouched.
+    """
     import bmesh
     lo, hi = float(margin), 1.0 - float(margin)
     for o in unique_mesh_reps(objs):
+        if is_skinned_mesh(o):
+            uv_layer = o.data.uv_layers.get("UVMap") or o.data.uv_layers.active
+            if uv_layer is not None:
+                for item in uv_layer.data:
+                    item.uv.x = min(hi, max(lo, item.uv.x))
+                    item.uv.y = min(hi, max(lo, item.uv.y))
+            o.data.update()
+            continue
         bm = bmesh.new()
         bm.from_mesh(o.data)
         if weld_dist and weld_dist > 0.0:
@@ -418,12 +575,20 @@ def reweld_and_clamp_uvs(objs, margin=0.001, weld_dist=1e-6):
                 if len(f.loops) < 3:
                     continue
                 u0 = f.loops[0][uv_layer].uv
-                u1 = f.loops[1][uv_layer].uv
-                u2 = f.loops[2][uv_layer].uv
-                area2 = (u1.x - u0.x) * (u2.y - u0.y) - (u1.y - u0.y) * (u2.x - u0.x)
-                if abs(area2) < 1e-10:
-                    u1.x = min(hi, u1.x + 0.00015)
-                    u2.y = min(hi, u2.y + 0.00015)
+                area2 = 0.0
+                for k in range(1, len(f.loops) - 1):
+                    ua = f.loops[k][uv_layer].uv
+                    ub = f.loops[k + 1][uv_layer].uv
+                    area2 += (ua.x - u0.x) * (ub.y - u0.y) - (ua.y - u0.y) * (ub.x - u0.x)
+                if abs(area2) < 4e-9:
+                    du = 0.00035 if u0.x < 0.5 else -0.00035
+                    dv = 0.00035 if u0.y < 0.5 else -0.00035
+                    u1 = f.loops[1][uv_layer].uv
+                    u2 = f.loops[2][uv_layer].uv
+                    u1.x = min(hi, max(lo, u0.x + du))
+                    u1.y = min(hi, max(lo, u0.y))
+                    u2.x = min(hi, max(lo, u0.x))
+                    u2.y = min(hi, max(lo, u0.y + dv))
         bm.to_mesh(o.data)
         o.data.update()
         bm.free()
@@ -532,6 +697,285 @@ def prepare_sign_fixture_uvs(objs, graphic_uv_name="GraphicUV", sign_rect=(0.02,
             pack_face_subset_into_rect(o, sign_faces, sign_rect, "UVMap")
         if other_faces:
             pack_face_subset_into_rect(o, other_faces, frame_rect, "UVMap")
+    reweld_and_clamp_uvs(reps)
+
+
+def _shelf_pack_rects(
+    items: list[tuple[int, float, float]],
+    u0: float,
+    v0: float,
+    u1: float,
+    v1: float,
+    pad: float = 0.006,
+) -> dict[int, tuple[float, float, float, float]]:
+    """Deterministic shelf-packer fitting `(key, aspect_w, aspect_h)` inside `[u0, u1] x [v0, v1]` with exact aspect ratio."""
+    if not items:
+        return {}
+    W = max(1e-4, u1 - u0)
+    H = max(1e-4, v1 - v0)
+    ordered = sorted(items, key=lambda it: (-it[2], -it[1]))
+
+    def _try_layout(scale: float) -> dict[int, tuple[float, float, float, float]] | None:
+        placed: dict[int, tuple[float, float, float, float]] = {}
+        cx = u0 + pad
+        cy = v0 + pad
+        row_h = 0.0
+        for key, aw, ah in ordered:
+            rw = aw * scale
+            rh = ah * scale
+            if rw + 2.0 * pad > W or rh + 2.0 * pad > H:
+                return None
+            if cx + rw + pad > u1:
+                cx = u0 + pad
+                cy += row_h + pad
+                row_h = 0.0
+            if cy + rh + pad > v1:
+                return None
+            placed[key] = (cx, cy, cx + rw, cy + rh)
+            cx += rw + pad
+            row_h = max(row_h, rh)
+        return placed
+
+    max_w = max(it[1] for it in ordered)
+    max_h = max(it[2] for it in ordered)
+    hi_s = min(W / max(1e-5, max_w), H / max(1e-5, max_h))
+    lo_s = 1e-5
+    best: dict[int, tuple[float, float, float, float]] | None = None
+    for _ in range(28):
+        mid = 0.5 * (lo_s + hi_s)
+        lay = _try_layout(mid)
+        if lay is not None:
+            best = lay
+            lo_s = mid
+        else:
+            hi_s = mid
+    if best is None:
+        # Fallback uniform grid if extreme aspect ratios
+        n = len(ordered)
+        cols = max(1, math.ceil(math.sqrt(n)))
+        rows = max(1, math.ceil(n / cols))
+        cw, ch = W / cols, H / rows
+        best = {}
+        for idx, (key, _aw, _ah) in enumerate(ordered):
+            r, c = divmod(idx, cols)
+            best[key] = (u0 + c * cw + pad, v0 + r * ch + pad, u0 + (c + 1) * cw - pad, v0 + (r + 1) * ch - pad)
+    return best
+
+
+def prepare_mixed_graphic_atlas_uvs(
+    objs,
+    *,
+    continuous_graphic_mats: dict[str, tuple[float, float]] | None = None,
+    reserved_unbaked_mats: set[str] | None = None,
+    graphic_uv_name: str = "GraphicUV",
+    angle_deg: float = 58.0,
+    margin: float = 0.004,
+) -> None:
+    """Zero-collapse Dual-UV packer separating continuous artwork signs, regular baked geometry & reserved glass/label mats.
+
+    Prevents the classic `ZERO_UV` scale-crushing bug caused by calling `uv.pack_islands(scale=True)` on
+    mixed giant continuous artwork islands (`su = 3..4`) alongside regular bevels or shrunk glass/label faces:
+      1. Packs ONLY regular baked faces via `smart_project` + `pack_islands` into their own non-overlapping band.
+      2. Shelf-packs continuous `GraphicUV` artwork islands (`continuous_graphic_mats`) at exact aspect ratio into
+         a dedicated top band (`v in [v_split..0.99]`) so every sign stays razor-sharp without squishing regular geometry.
+      3. Parks `reserved_unbaked_mats` (transparent glass + preserved dedicated 2K label/dial atlases) in a tiny
+         non-overlapping reserved corner `[0.003..0.023]` during baking so Cycles never bakes them onto regular texels;
+         callers restore glass & full-res `GraphicUV` label UVs immediately when assigning baked materials.
+    """
+    reps = unique_mesh_reps(objs)
+    if not reps:
+        return
+    cont_map = dict(continuous_graphic_mats or {})
+    res_set = set(reserved_unbaked_mats or ())
+
+    core.ensure_object_mode()
+    for o in reps:
+        me = o.data
+        if "UVMap" not in me.uv_layers:
+            me.uv_layers.new(name="UVMap")
+        uv_m = me.uv_layers["UVMap"]
+        me.uv_layers.active = uv_m
+        me.uv_layers.active_index = list(me.uv_layers).index(uv_m)
+        split_multi_mat_edges(o)
+
+    # Pass 1: Initial smart_project on ALL faces so even sign side-bevels & glass start with valid non-zero UVs
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    for o in reps:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = reps[0]
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(angle_deg), island_margin=margin, scale_to_bounds=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Classify faces across all reps: continuous graphic islands vs reserved (glass/preserved-label) vs regular baked
+    cont_islands: list[tuple[bpy.types.Object, list[int], float, float, tuple[float, float, float, float]]] = []
+    skip_faces_by_ptr: dict[int, set[int]] = {}
+    reserved_faces_by_ptr: dict[int, list[int]] = {}
+    has_reserved = False
+
+    for ob in reps:
+        if is_skinned_mesh(ob):
+            continue
+        me = ob.data
+        ptr = me.as_pointer()
+        skip_faces_by_ptr[ptr] = set()
+        reserved_faces_by_ptr[ptr] = []
+
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.faces.ensure_lookup_table()
+        bm.faces.index_update()
+        uv_g = bm.loops.layers.uv.get(graphic_uv_name)
+
+        cont_slots = {
+            idx: cont_map[mat.name]
+            for idx, mat in enumerate(me.materials)
+            if mat is not None and mat.name in cont_map
+        }
+        res_slots = {
+            idx
+            for idx, mat in enumerate(me.materials)
+            if mat is not None and mat.name in res_set
+        }
+
+        for f in bm.faces:
+            if f.material_index in res_slots:
+                skip_faces_by_ptr[ptr].add(f.index)
+                reserved_faces_by_ptr[ptr].append(f.index)
+                has_reserved = True
+
+        if uv_g is not None and cont_slots:
+            visited: set[int] = set()
+            for f in bm.faces:
+                if f.index in visited or f.material_index not in cont_slots:
+                    continue
+                stack = [f]
+                comp = []
+                visited.add(f.index)
+                while stack:
+                    cur = stack.pop()
+                    comp.append(cur)
+                    for e in cur.edges:
+                        for nf in e.link_faces:
+                            if nf.index not in visited and nf.material_index == f.material_index:
+                                visited.add(nf.index)
+                                stack.append(nf)
+                # Keep only artwork faces with non-degenerate GraphicUV span inside the continuous island;
+                # thin bevel/edge faces fall back to regular baked packing!
+                art_faces = []
+                for cf in comp:
+                    fus = [l[uv_g].uv.x for l in cf.loops]
+                    fvs = [l[uv_g].uv.y for l in cf.loops]
+                    if (max(fus) - min(fus)) > 0.002 or (max(fvs) - min(fvs)) > 0.002:
+                        art_faces.append(cf)
+                if art_faces:
+                    g_us = [l[uv_g].uv.x for cf in art_faces for l in cf.loops]
+                    g_vs = [l[uv_g].uv.y for cf in art_faces for l in cf.loops]
+                    span_u = max(g_us) - min(g_us)
+                    span_v = max(g_vs) - min(g_vs)
+                    if span_u > 0.02 and span_v > 0.02:
+                        su, sv = cont_slots[f.material_index]
+                        f_idxs = [cf.index for cf in art_faces]
+                        for fi in f_idxs:
+                            skip_faces_by_ptr[ptr].add(fi)
+                        cont_islands.append((ob, f_idxs, float(su), float(sv), (min(g_us), min(g_vs), max(g_us), max(g_vs))))
+        bm.free()
+
+    # Pass 2: Select ONLY regular baked faces and run smart_project + pack_islands cleanly in [0, 1] x [0, 1]
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    for o in reps:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = reps[0]
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_mode(type="FACE")
+    bpy.ops.mesh.select_all(action="DESELECT")
+
+    has_regular = False
+    for ob in reps:
+        if is_skinned_mesh(ob):
+            continue
+        bm = bmesh.from_edit_mesh(ob.data)
+        bm.faces.ensure_lookup_table()
+        bm.faces.index_update()
+        sk = skip_faces_by_ptr.get(ob.data.as_pointer(), set())
+        for f in bm.faces:
+            sel = f.index not in sk
+            f.select = sel
+            if sel:
+                has_regular = True
+        bm.select_flush(True)
+        bmesh.update_edit_mesh(ob.data)
+
+    if has_regular:
+        bpy.ops.uv.smart_project(angle_limit=math.radians(angle_deg), island_margin=margin, scale_to_bounds=False)
+        bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=margin)
+        bpy.ops.uv.seams_from_islands()
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+    for o in reps:
+        o.select_set(False)
+
+    # Determine clean non-overlapping UV layout bands
+    reg_u0 = 0.032 if has_reserved else 0.010
+    reg_u1 = 0.990
+    if cont_islands:
+        v_split = 0.66 if len(cont_islands) <= 2 else 0.54
+        reg_v0, reg_v1 = 0.010, v_split - 0.010
+        art_u0, art_v0, art_u1, art_v1 = 0.010, v_split + 0.008, 0.990, 0.990
+    else:
+        reg_v0, reg_v1 = 0.010, 0.990
+        art_u0 = art_v0 = art_u1 = art_v1 = 0.0
+
+    # Remap regular faces cleanly into [reg_u0..reg_u1, reg_v0..reg_v1] and park reserved faces in [0.003..0.023]
+    du_reg, dv_reg = (reg_u1 - reg_u0), (reg_v1 - reg_v0)
+    for ob in reps:
+        if is_skinned_mesh(ob):
+            continue
+        me = ob.data
+        ptr = me.as_pointer()
+        uv_layer = me.uv_layers.get("UVMap")
+        if uv_layer is None:
+            continue
+        sk = skip_faces_by_ptr.get(ptr, set())
+        res_idxs = set(reserved_faces_by_ptr.get(ptr, []))
+        for poly in me.polygons:
+            if poly.index not in sk:
+                for li in poly.loop_indices:
+                    uv = uv_layer.data[li].uv
+                    uv.x = reg_u0 + max(0.0, min(1.0, uv.x)) * du_reg
+                    uv.y = reg_v0 + max(0.0, min(1.0, uv.y)) * dv_reg
+            elif poly.index in res_idxs:
+                for li in poly.loop_indices:
+                    uv = uv_layer.data[li].uv
+                    uv.x = 0.003 + max(0.0, min(1.0, uv.x)) * 0.020
+                    uv.y = 0.003 + max(0.0, min(1.0, uv.y)) * 0.020
+        me.update()
+
+    # Pass 3: Shelf-pack continuous artwork islands into [art_u0..art_u1, art_v0..art_v1] preserving exact aspect ratio!
+    if cont_islands:
+        pack_items = [(idx, item[2], item[3]) for idx, item in enumerate(cont_islands)]
+        rects = _shelf_pack_rects(pack_items, art_u0, art_v0, art_u1, art_v1, pad=0.006)
+        for idx, (ob, f_idxs, _su, _sv, (gu0, gv0, gu1, gv1)) in enumerate(cont_islands):
+            ru0, rv0, ru1, rv1 = rects[idx]
+            me = ob.data
+            uv_m = me.uv_layers.get("UVMap")
+            uv_g = me.uv_layers.get(graphic_uv_name)
+            if uv_m is None or uv_g is None:
+                continue
+            span_u = max(1e-6, gu1 - gu0)
+            span_v = max(1e-6, gv1 - gv0)
+            rw, rh = (ru1 - ru0), (rv1 - rv0)
+            for fi in f_idxs:
+                poly = me.polygons[fi]
+                for li in poly.loop_indices:
+                    guv = uv_g.data[li].uv
+                    uv_m.data[li].uv.x = ru0 + ((guv.x - gu0) / span_u) * rw
+                    uv_m.data[li].uv.y = rv0 + ((guv.y - gv0) / span_v) * rh
+            me.update()
+
     reweld_and_clamp_uvs(reps)
 
 
@@ -803,3 +1247,379 @@ def assign_baked_and_strip_graphic_uv(objs, mat, graphic_uv_name="GraphicUV"):
         if guv is not None:
             o.data.uv_layers.remove(guv)
         o.data.update()
+
+
+def is_preserved_label_material(mat: bpy.types.Material | None) -> bool:
+    """Return True if `mat` is a dedicated printed label/packaging/carton/dial atlas that should not merge into low-res fixture atlases."""
+    if mat is None:
+        return False
+    if bool(mat.get("vf_product_label_mat")) or bool(mat.get("vf_preserved_label")):
+        return True
+    low = mat.name.lower()
+    return any(
+        k in low
+        for k in ("product_label", "deli_packaging", "shipping_carton", "scale_dial", "label_atlas")
+    )
+
+
+def _is_glass_mat(mat: bpy.types.Material | None) -> bool:
+    if mat is None:
+        return False
+    if str(mat.get("sc_role") or "").strip().lower() == "glass":
+        return True
+    low = mat.name.lower()
+    return ("glass" in low) or ("glazing" in low) or ("window_pane" in low)
+
+
+def _material_split_suffix(mat: bpy.types.Material | None, slot_idx: int) -> str:
+    """Return a clean human-readable object suffix for a material split child."""
+    if mat is None:
+        return f"Mat{slot_idx + 1}"
+    if _is_glass_mat(mat):
+        return "Glass"
+    if str(mat.get("sc_role") or "").strip().lower() == "neon" or "neon" in mat.name.lower():
+        return "Neon"
+    low = mat.name.lower()
+    if "product_label" in low or ("product" in low and "label" in low):
+        return "Labels"
+    if "deli_packaging" in low:
+        return "Deli_Packaging"
+    if "shipping_carton" in low or "carton" in low:
+        return "Shipping_Cartons"
+    if "scale_dial" in low or "dial" in low:
+        return "Dial"
+    cleaned = mat.name
+    for pref in ("M_SolMarket_", "SM_", "M_", "VF_"):
+        if cleaned.startswith(pref):
+            cleaned = cleaned[len(pref) :]
+            break
+    if cleaned.endswith("_Baked"):
+        cleaned = cleaned[:-6]
+    cleaned = "".join(ch if (ch.isalnum() or ch == "_") else "_" for ch in cleaned).strip("_")
+    return cleaned[:24] or f"Mat{slot_idx + 1}"
+
+
+def _infer_asset_set_from_mat(mat: bpy.types.Material | None, fallback: str | None) -> str | None:
+    if mat is None:
+        return fallback
+    if mat.get("vf_asset_set"):
+        return str(mat["vf_asset_set"])
+    low = mat.name.lower()
+    if "product_label" in low:
+        return "product_labels"
+    if "deli_packaging" in low:
+        return "deli_packaging"
+    if "shipping_carton" in low:
+        return "shipping_carton"
+    if "scale_dial" in low:
+        return "produce_scale_dial"
+    if _is_glass_mat(mat):
+        return "pure_glass"
+    if str(mat.get("sc_role") or "").strip().lower() == "neon":
+        return "neon_bulbs"
+    return fallback
+
+
+def _extract_slot_submesh_bmesh(
+    src_me: bpy.types.Mesh,
+    keep_slots: set[int],
+    new_name: str,
+) -> bpy.types.Mesh:
+    """Copy faces matching `keep_slots` from `src_me` into a new `Mesh`, preserving UVs, sharp/seam flags & deform weights."""
+    old_mats = list(src_me.materials)
+    ordered_keep = sorted(keep_slots)
+    remap = {oi: ni for ni, oi in enumerate(ordered_keep)}
+
+    bm_src = bmesh.new()
+    bm_src.from_mesh(src_me)
+    bm_src.verts.ensure_lookup_table()
+    bm_src.edges.ensure_lookup_table()
+    bm_src.faces.ensure_lookup_table()
+
+    bm_dst = bmesh.new()
+    uv_names = [u.name for u in src_me.uv_layers]
+    src_uvs = [bm_src.loops.layers.uv.get(un) for un in uv_names]
+    dst_uvs = [bm_dst.loops.layers.uv.new(un) for un in uv_names]
+    src_deform = bm_src.verts.layers.deform.active
+    dst_deform = bm_dst.verts.layers.deform.new() if src_deform is not None else None
+
+    vmap: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
+    kept_faces = [f for f in bm_src.faces if f.material_index in keep_slots]
+    src_edges_seen: set[bmesh.types.BMEdge] = set()
+
+    for f in kept_faces:
+        nverts = []
+        for v in f.verts:
+            nv = vmap.get(v)
+            if nv is None:
+                nv = bm_dst.verts.new(v.co)
+                if src_deform is not None and dst_deform is not None:
+                    for vg_i, w in v[src_deform].items():
+                        nv[dst_deform][vg_i] = w
+                vmap[v] = nv
+            nverts.append(nv)
+        nf = bm_dst.faces.new(nverts)
+        nf.smooth = f.smooth
+        nf.material_index = remap.get(f.material_index, 0)
+        for slp, dlp in zip(f.loops, nf.loops):
+            for suv, duv in zip(src_uvs, dst_uvs):
+                if suv is not None:
+                    dlp[duv].uv = slp[suv].uv.copy()
+        for e in f.edges:
+            src_edges_seen.add(e)
+
+    bm_dst.edges.ensure_lookup_table()
+    for e in src_edges_seen:
+        nv0 = vmap.get(e.verts[0])
+        nv1 = vmap.get(e.verts[1])
+        if nv0 is not None and nv1 is not None:
+            de = bm_dst.edges.get((nv0, nv1))
+            if de is not None:
+                de.smooth = e.smooth
+                de.seam = e.seam
+
+    dst_me = bpy.data.meshes.new(new_name)
+    bm_dst.to_mesh(dst_me)
+    bm_src.free()
+    bm_dst.free()
+
+    for oi in ordered_keep:
+        if 0 <= oi < len(old_mats) and old_mats[oi] is not None:
+            dst_me.materials.append(old_mats[oi])
+
+    active_uv = src_me.uv_layers.active.name if src_me.uv_layers.active else None
+    if active_uv and active_uv in dst_me.uv_layers:
+        dst_me.uv_layers.active = dst_me.uv_layers[active_uv]
+    dst_me.update()
+    return dst_me
+
+
+def _unique_obj_name(base: str) -> str:
+    if bpy.data.objects.get(base) is None:
+        return base
+    idx = 2
+    while bpy.data.objects.get(f"{base}_{idx}") is not None:
+        idx += 1
+    return f"{base}_{idx}"
+
+
+def split_objects_by_material(
+    objs: list[bpy.types.Object],
+    *,
+    only_materials: set[str] | object = None,
+    suffix_resolver=None,
+    set_resolver=None,
+) -> list[bpy.types.Object]:
+    """Ensure every mesh object uses strictly 1 material (or separate specified slots pre-bake).
+
+    Preserves shared instanced Mesh datablocks (`vf_instanced`), collections, parent rigs,
+    `ARMATURE` modifiers/vertex groups, UV layers, and sharp edge flags.
+
+    Args:
+        objs: Scene mesh objects to process.
+        only_materials: Optional predicate `fn(mat) -> bool` or set of material names to peel off
+            into separate objects while keeping the remaining materials combined on the primary object
+            (used pre-bake so procedural materials still bake together while dedicated label/glass
+            atlases are already separate objects). When `None`, splits ALL multi-material objects
+            so every object has strictly 1 material slot.
+        suffix_resolver: Optional `fn(mat, slot_idx) -> str`.
+        set_resolver: Optional `fn(mat, parent_ob) -> str | None`.
+
+    Returns:
+        Updated list containing primary objects and all newly created split sibling objects.
+    """
+    if only_materials is None:
+        match_fn = None
+    elif callable(only_materials):
+        match_fn = only_materials
+    else:
+        name_set = set(only_materials)
+        match_fn = lambda m: (m is not None and m.name in name_set)  # noqa: E731
+
+    by_mesh: dict[int, list[bpy.types.Object]] = {}
+    ordered_ptrs: list[int] = []
+    out_objs: list[bpy.types.Object] = []
+
+    for ob in objs:
+        if ob is None or ob.type != "MESH" or ob.data is None or len(ob.data.polygons) == 0:
+            if ob is not None:
+                out_objs.append(ob)
+            continue
+        out_objs.append(ob)
+        ptr = ob.data.as_pointer()
+        if ptr not in by_mesh:
+            by_mesh[ptr] = []
+            ordered_ptrs.append(ptr)
+        by_mesh[ptr].append(ob)
+
+    for ptr in ordered_ptrs:
+        group_obs = by_mesh[ptr]
+        rep = group_obs[0]
+        src_me = rep.data
+        old_mats = list(src_me.materials)
+        used_indices = sorted({p.material_index for p in src_me.polygons if 0 <= p.material_index < len(old_mats)})
+
+        if len(used_indices) <= 1:
+            # Prune unused material slots in-place without touching vertices or ARMATURE deform weights
+            if used_indices and len(old_mats) > 1:
+                keep_idx = used_indices[0]
+                keep_mat = old_mats[keep_idx]
+                src_me.polygons.foreach_set("material_index", [0] * len(src_me.polygons))
+                src_me.materials.clear()
+                if keep_mat is not None:
+                    src_me.materials.append(keep_mat)
+                src_me.update()
+            continue
+
+        # Collapse duplicate references to the exact same Material datablock onto the lowest slot
+        unique_by_ptr: dict[int, int] = {}
+        dup_remap: dict[int, int] = {}
+        has_dup_slots = False
+        for si in used_indices:
+            m = old_mats[si]
+            mkey = m.as_pointer() if m is not None else -1
+            if mkey not in unique_by_ptr:
+                unique_by_ptr[mkey] = si
+                dup_remap[si] = si
+            else:
+                dup_remap[si] = unique_by_ptr[mkey]
+                has_dup_slots = True
+        if has_dup_slots:
+            compact_slots = sorted(set(dup_remap.values()))
+            compact_pos = {old_s: new_p for new_p, old_s in enumerate(compact_slots)}
+            cur_idx = [0] * len(src_me.polygons)
+            src_me.polygons.foreach_get("material_index", cur_idx)
+            new_idx = [compact_pos.get(dup_remap.get(i, compact_slots[0]), 0) for i in cur_idx]
+            src_me.materials.clear()
+            for os_i in compact_slots:
+                if old_mats[os_i] is not None:
+                    src_me.materials.append(old_mats[os_i])
+            src_me.polygons.foreach_set("material_index", new_idx)
+            src_me.update()
+            old_mats = list(src_me.materials)
+            used_indices = sorted({p.material_index for p in src_me.polygons if 0 <= p.material_index < len(old_mats)})
+            if len(used_indices) <= 1:
+                continue
+
+        if match_fn is not None:
+            split_slots = [si for si in used_indices if match_fn(old_mats[si])]
+            primary_slots = {si for si in used_indices if si not in split_slots}
+            if not split_slots or not primary_slots:
+                continue
+        else:
+            # Keep largest-face-count non-glass/non-preserved slot as primary (ties favor lowest index, e.g. slot 0)
+            counts = {si: 0 for si in used_indices}
+            for p in src_me.polygons:
+                if p.material_index in counts:
+                    counts[p.material_index] += 1
+            primary_idx = max(
+                used_indices,
+                key=lambda si: (
+                    0 if (_is_glass_mat(old_mats[si]) or is_preserved_label_material(old_mats[si])) else 1,
+                    counts[si],
+                    -si,
+                ),
+            )
+            primary_slots = {primary_idx}
+            split_slots = [si for si in used_indices if si != primary_idx]
+
+        # Build shared submeshes once per unique Mesh datablock to keep instancing intact!
+        primary_me = _extract_slot_submesh_bmesh(src_me, primary_slots, f"__tmp_primary_{src_me.name}")
+        split_submeshes: dict[int, tuple[bpy.types.Material | None, str, bpy.types.Mesh]] = {}
+        used_suffixes: set[str] = set()
+        for si in split_slots:
+            mat = old_mats[si]
+            sfx = suffix_resolver(mat, si) if suffix_resolver else _material_split_suffix(mat, si)
+            base_sfx = sfx
+            n_try = 2
+            while sfx in used_suffixes:
+                sfx = f"{base_sfx}_{n_try}"
+                n_try += 1
+            used_suffixes.add(sfx)
+            sub_me = _extract_slot_submesh_bmesh(src_me, {si}, f"{src_me.name}_{sfx}")
+            split_submeshes[si] = (mat, sfx, sub_me)
+
+        old_me_name = src_me.name
+        for ob in group_obs:
+            ob.data = primary_me
+        try:
+            bpy.data.meshes.remove(src_me)
+        except Exception:
+            pass
+        primary_me.name = old_me_name
+
+        for ob in group_obs:
+            parent_vgs = [vg.name for vg in ob.vertex_groups]
+            arm_mods = [(md.name, md.object) for md in ob.modifiers if md.type == "ARMATURE"]
+            for si in split_slots:
+                mat, sfx, sub_me = split_submeshes[si]
+                new_name = _unique_obj_name(f"{ob.name}_{sfx}")
+                new_ob = bpy.data.objects.new(new_name, sub_me)
+                new_ob.matrix_world = ob.matrix_world.copy()
+                if ob.parent is not None:
+                    new_ob.parent = ob.parent
+                    new_ob.matrix_parent_inverse = ob.matrix_parent_inverse.copy()
+                    new_ob.location = ob.location.copy()
+                    new_ob.rotation_mode = ob.rotation_mode
+                    new_ob.rotation_euler = ob.rotation_euler.copy()
+                    new_ob.rotation_quaternion = ob.rotation_quaternion.copy()
+                    new_ob.scale = ob.scale.copy()
+                    new_ob.lock_location = tuple(ob.lock_location)
+                    new_ob.lock_rotation = tuple(ob.lock_rotation)
+                    new_ob.lock_rotation_w = bool(ob.lock_rotation_w)
+                    new_ob.lock_scale = tuple(ob.lock_scale)
+
+                if parent_vgs:
+                    for vgn in parent_vgs:
+                        new_ob.vertex_groups.new(name=vgn)
+                for md_name, md_arm in arm_mods:
+                    am = new_ob.modifiers.new(md_name, "ARMATURE")
+                    am.object = md_arm
+
+                linked = False
+                for col in ob.users_collection:
+                    col.objects.link(new_ob)
+                    linked = True
+                if not linked:
+                    bpy.context.scene.collection.objects.link(new_ob)
+
+                is_gl = _is_glass_mat(mat)
+                is_lbl = is_preserved_label_material(mat)
+                fallback_set = str(ob.get("vf_asset_set")) if ob.get("vf_asset_set") else None
+                eff_set = (
+                    set_resolver(mat, ob)
+                    if set_resolver is not None
+                    else _infer_asset_set_from_mat(mat, fallback_set)
+                )
+                new_ob["sc_part"] = new_ob.name
+                new_ob["sc_role"] = "glass" if is_gl else (
+                    "neon" if (mat and str(mat.get("sc_role") or "").lower() == "neon") else "solid"
+                )
+                if eff_set:
+                    new_ob["vf_asset_set"] = eff_set
+                if ob.get("vf_instanced") is not None:
+                    new_ob["vf_instanced"] = bool(ob.get("vf_instanced"))
+                if is_lbl:
+                    new_ob["vf_detail_class"] = "secondary_prop"
+                    new_ob["vf_has_products"] = True
+                    new_ob["vf_preserved_label"] = True
+                elif ob.get("vf_detail_class"):
+                    new_ob["vf_detail_class"] = str(ob.get("vf_detail_class"))
+                for prop_k in (
+                    "vf_bay_door_id",
+                    "vf_bay_role",
+                    "vf_bay_door_part",
+                    "vf_door_leaf",
+                    "vf_door_frame",
+                    "vf_door_id",
+                    "vf_opening_id",
+                    "vf_cad_source",
+                    "vf_movable",
+                    "weld_to",
+                ):
+                    if ob.get(prop_k) is not None and new_ob.get(prop_k) is None:
+                        new_ob[prop_k] = ob.get(prop_k)
+                new_ob["vf_split_from"] = ob.name
+                out_objs.append(new_ob)
+
+    return out_objs

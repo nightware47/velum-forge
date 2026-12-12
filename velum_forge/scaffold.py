@@ -1,11 +1,49 @@
-"""Scaffold new Velum Forge 3D asset projects (`prop`, `cad`, `fish`, `boat`, `building`, `arch`) with built-in QA & 2K bake."""
+"""Scaffold new Velum Forge 3D asset projects (`building`, `arch`, `ugc`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`)."""
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
+from typing import Any
 
 from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR
+from .brief import build_asset_brief
+from .genres.registry import canonical_kind, resolve_methodology
+from .references import normalize_detail_overrides, normalize_detail_tier, write_asset_spec
+
+_NON_CAFE_ARCH_HINTS = (
+    "supermarket",
+    "grocery",
+    "retail",
+    "store",
+    "shop",
+    "mall",
+    "showroom",
+    "bank",
+    "deli",
+    "pharmacy",
+    "garage",
+    "bay",
+    "warehouse",
+    "workshop",
+    "hangar",
+    "factory",
+    "depot",
+    "industrial",
+    "memorial",
+    "cairn",
+    "monument",
+    "statue",
+    "museum",
+    "civic",
+    "courthouse",
+    "house",
+    "home",
+    "villa",
+    "cottage",
+    "apartment",
+    "residential",
+    "townhouse",
+)
 
 
 def _slugify(name: str) -> str:
@@ -17,19 +55,101 @@ def _pascal(slug: str) -> str:
     return "".join(part.capitalize() for part in slug.split("_") if part)
 
 
-def scaffold_asset(kind: str, name: str, parent_dir: str | Path) -> dict[str, str]:
+def _resolve_scaffold_methodology(
+    kind: str,
+    name: str,
+    subcategory: str | None,
+    prompt: str,
+    ugc_type: str | None,
+):
+    c_kind = canonical_kind(kind)
+    sub_hint = subcategory or (ugc_type if c_kind == "ugc" else None)
+    clean_prompt = str(prompt or "").strip()
+    if c_kind == "building" and not sub_hint and not clean_prompt:
+        low_name = name.lower()
+        if any(h in low_name for h in _NON_CAFE_ARCH_HINTS):
+            return resolve_methodology(kind, subcategory=None, prompt=name.replace("_", " "))
+        # Preserve legacy v1.2 `scaffold_asset("building"|"arch", "test_building", td)` cafe fixture contract
+        return resolve_methodology(kind, subcategory="hospitality_cafe", prompt="")
+    return resolve_methodology(kind, subcategory=sub_hint, prompt=clean_prompt or name.replace("_", " "))
+
+
+def scaffold_asset(
+    kind: str,
+    name: str,
+    parent_dir: str | Path,
+    *,
+    subcategory: str | None = None,
+    prompt: str = "",
+    ugc_type: str | None = None,
+    include_botanics: bool = False,
+    include_roads: bool = False,
+    generate_lods: bool = False,
+    generate_variants: bool = False,
+    detail_tier: str = "standard",
+    detail_overrides: dict[str, Any] | list[str] | str | None = None,
+) -> dict[str, str]:
     slug = _slugify(name)
     pascal = _pascal(slug)
     out_dir = Path(parent_dir).resolve() / slug
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    bot_on = bool(include_botanics)
+    roads_on = bool(include_roads)
+    lods_on = bool(generate_lods)
+    variants_on = bool(generate_variants)
+    resolved_tier = normalize_detail_tier(detail_tier)
+    clean_overrides = normalize_detail_overrides(detail_overrides)
+    c_kind = canonical_kind(kind)
+    methodology = _resolve_scaffold_methodology(kind, name, subcategory, prompt, ugc_type)
+    resolved_prompt = str(prompt or "").strip() or name.replace("_", " ").title()
+    resolved_ugc_type = (ugc_type or methodology.subcategory) if c_kind == "ugc" else None
+
+    default_lengths = {
+        "fish": 1.1,
+        "organic": 1.2,
+        "building": 14.0,
+        "arch": 16.0,
+        "boat": 7.2,
+        "vehicle": 4.6,
+        "cad": 0.22,
+        "prop": 0.85,
+        "ugc": 0.35,
+    }
+
+    spec_path = write_asset_spec(
+        out_dir,
+        slug=slug,
+        title=name.replace("_", " ").title(),
+        kind=kind,
+        subcategory=methodology.subcategory,
+        ugc_type=resolved_ugc_type,
+        prompt=resolved_prompt,
+        length_m=default_lengths.get(kind, methodology.default_length_m),
+        bake_res=methodology.default_bake_res,
+        include_botanics=bot_on,
+        include_roads=roads_on,
+        generate_lods=lods_on,
+        generate_variants=variants_on,
+        detail_tier=resolved_tier,
+        detail_overrides=clean_overrides,
+    )
+    brief_info = build_asset_brief(
+        out_dir,
+        kind=kind,
+        subcategory=methodology.subcategory,
+        prompt=resolved_prompt,
+        ugc_type=resolved_ugc_type,
+        run_ref_analysis=False,
+    )
+
     bl_engine = str(BLENDER_ENGINE_DIR).replace("\\", "\\\\")
     cad_engine = str(CAD_ENGINE_DIR).replace("\\", "\\\\")
 
-    if kind == "cad":
+    if c_kind == "cad":
         build_py = out_dir / f"build_{slug}_cad.py"
         build_py.write_text(
-            f'''"""Velum Forge Precision B-Rep CAD Part — {pascal} (Meters, Z>=0)."""
+            f'''"""Velum Forge Precision B-Rep CAD Part — {pascal} (`{methodology.subcategory}`, Meters, Z>=0, detail_tier={resolved_tier})."""
 from __future__ import annotations
 
 import argparse
@@ -60,8 +180,9 @@ def build_part():
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "cad"))
+    ap.add_argument("--detail-tier", default=os.environ.get("VELUM_DETAIL_TIER", "{resolved_tier}"))
     args = ap.parse_args()
-    res = export_cad_part(build_part(), args.out_dir, "{slug}", metallic=0.85, roughness=0.24)
+    res = export_cad_part(build_part(), args.out_dir, "{slug}", metallic=0.85, roughness=0.24, detail_tier=args.detail_tier)
     print(json.dumps(res, indent=2))
     return 0 if res["inspection"]["pass"] else 1
 
@@ -71,17 +192,24 @@ if __name__ == "__main__":
 ''',
             encoding="utf-8",
         )
-        return {"slug": slug, "dir": str(out_dir), "build_script": str(build_py)}
+        return {
+            "slug": slug,
+            "dir": str(out_dir),
+            "spec": str(spec_path),
+            "brief": str(brief_info["brief_path"]),
+            "build_script": str(build_py),
+        }
 
-    # Full Blender + BVH Integrity + 2K Bake + 4-Tier LOD scaffold (`prop`, `fish`, `boat`, `building`)
     build_py = out_dir / f"build_{slug}.py"
     bake_py = out_dir / "bake_lod_variants.py"
 
-    if kind in ("building", "arch"):
+    if c_kind == "ugc":
+        ugc_sub = resolved_ugc_type or "hat"
         build_py.write_text(
-            f'''"""Velum Forge Architectural / Landmark Builder — {pascal} (`kind=building`, 1 unit = 1.0 m, +Y forward, +Z up)."""
+            f'''"""Velum Forge Roblox UGC Rigid Accessory — {pascal} (`ugc_type={ugc_sub}`, 1 unit = 1.0 m, NEVER ARCH_SCALE 4x)."""
 from __future__ import annotations
 
+import math
 import os
 import sys
 
@@ -92,75 +220,75 @@ THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if "{bl_engine}" not in sys.path:
     sys.path.insert(0, "{bl_engine}")
 
-from vflib import core, gameready, integrity, mats, quadflow, refs  # noqa: E402
+from vflib import core, detail, gameready, integrity, mats, quadflow, refs, ugc  # noqa: E402
 
-# Explicit Multi-Datum Elevations (meters)
-Z_ROAD = 0.000
-Z_SW = 0.152
-Z_FLOOR_INT = Z_SW + 0.025
+UGC_TYPE = "{ugc_sub}"
+DETAIL_TIER = "{resolved_tier}"
 
 
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        data = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(data)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def build_all(collection_name: str = "{pascal}", clear_scene: bool = True) -> tuple[bpy.types.Collection, list[bpy.types.Object]]:
     if clear_scene:
         clear_scene_and_setup_units()
+    tier = detail.set_active_tier(DETAIL_TIER)
     root_col = core.fresh_collection(collection_name)
-    col_arch = quadflow.sub_collection("Architecture_Shell", root_col)
-    col_patio = quadflow.sub_collection("Patio_Furniture", root_col)
-    col_bot = quadflow.sub_collection("Botanicals", root_col)
 
-    m_stucco = mats.pbr("{pascal}_Stucco", color="#F5EFE6", roughness=0.72)
-    m_sw = mats.pbr("{pascal}_Sidewalk", color="#C7B9AD", roughness=0.82)
-    m_wood = mats.pbr("{pascal}_Wood", color="#5C3A21", roughness=0.45)
-    m_leaf = mats.pbr("{pascal}_Leaf", color="#2B5E2E", roughness=0.52)
+    spec = ugc.UGC_SPECS[UGC_TYPE]
+    att_name = spec["attachments"][0]
+    # Non-exporting canonical R15/Rthro dummy + legal Roblox bounds cage aligned at attachment origin
+    dummy_res = ugc.spawn_r15_reference_dummy(scale="normal", mount_attachment_name=att_name, mount_attachment_loc=(0.0, 0.0, 0.0))
+    ugc.spawn_ugc_bounds_cage(UGC_TYPE, scale="normal", attachment_loc=(0.0, 0.0, 0.0), attachment_name=att_name)
 
-    bm_sw = bmesh.new()
-    quadflow.add_box_bounds(bm_sw, -6.0, 6.0, -5.0, 5.0, Z_ROAD, Z_SW, mat_idx=0)
-    sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
+    mat = mats.pbr("{pascal}_Mat", color="#1E293B", roughness=0.45, metallic=0.05)
+    bm = bmesh.new()
+    # Parametric watertight curved shell with real thickness & inner avatar cavity (1:1 m)
+    if UGC_TYPE in ("hat", "hair"):
+        profile_rz = [(0.118, -0.020), (0.114, 0.022), (0.092, 0.062), (0.048, 0.088), (0.0, 0.096)]
+        shell_center = (0.0, 0.0, 0.0)
+    elif UGC_TYPE == "face":
+        profile_rz = [(0.116, -0.025), (0.116, 0.025)]
+        shell_center = (0.0, 0.010, 0.0)
+    elif UGC_TYPE == "back":
+        profile_rz = [(0.160, -0.140), (0.155, 0.000), (0.120, 0.120), (0.0, 0.160)]
+        shell_center = (0.0, -0.165, 0.0)
+    elif UGC_TYPE == "front":
+        profile_rz = [(0.140, -0.110), (0.135, 0.000), (0.105, 0.095), (0.0, 0.130)]
+        shell_center = (0.0, 0.145, 0.0)
+    else:
+        profile_rz = [(0.165, -0.020), (0.160, 0.020), (0.125, 0.055), (0.0, 0.075)]
+        shell_center = (0.0, 0.0, 0.0)
+    ugc.add_curved_shell_with_thickness(
+        bm,
+        profile_rz,
+        segs=max(16, tier.hero_segs),
+        thickness=0.004,
+        rx_scale=1.0,
+        ry_scale=1.06,
+        center=shell_center,
+        mat_idx=0,
+    )
+    quadflow.ensure_all_islands_outward(bm)
+    ob = quadflow.finalize_part(bm, "{pascal}_Handle", root_col, mats=[mat], smooth=True, sharp_angle=42.0, asset_set="ugc_handle")
+    ob["vf_detail_class"] = "hero_prop"
 
-    bm_sh = bmesh.new()
-    quadflow.add_box_bounds(bm_sh, -4.5, 4.5, -4.5, -0.2, Z_SW - 0.002, Z_SW + 4.2, mat_idx=0)
-    sh_ob = quadflow.finalize_part(bm_sh, "Building_Shell", col_arch, mats=[m_stucco], smooth=False, asset_set="facade")
+    att_ob = ugc.add_ugc_attachment(att_name, root_col, loc=(0.0, 0.0, 0.0), parent_ob=ob)
 
-    # Prototype linked bistro table mesh centered at local origin
-    bm_tbl = bmesh.new()
-    quadflow.add_cylinder(bm_tbl, (0, 0, 0.0015), (0, 0, 0.03), 0.24, 0.20, segs=24, mat_idx=0)
-    quadflow.add_cylinder(bm_tbl, (0, 0, 0.03), (0, 0, 0.72), 0.03, 0.03, segs=16, mat_idx=0)
-    quadflow.add_revolved_ring(bm_tbl, (0, 0, 0.74), 0.0, 0.34, 0.032, segs=32, bevel=0.008, mat_idx=0)
-    tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_Mesh", mats=[m_wood])
-
-    meshes = [sw_ob, sh_ob]
-    for i, x in enumerate((-2.2, 0.0, 2.2), 1):
-        meshes.append(quadflow.spawn_instance(f"Bistro_Table_{{i}}", tbl_mesh, col_patio, loc=(x, 2.0, Z_SW), asset_set="patio_tables"))
-
-    # Curved 3D planter leaves with botanical de-confliction
-    bm_bot = bmesh.new()
-    for ang in (0.0, 1.4, 2.8, 4.2, 5.4):
-        import math
-        quadflow.add_curved_leaf(bm_bot, (-3.6, 0.6, Z_SW + 0.35), (math.cos(ang), math.sin(ang), 0.4), length=0.45, width=0.09, mat_idx=0)
-    quadflow.deconflict_botanical_islands(bm_bot)
-    bot_ob = quadflow.finalize_part(bm_bot, "Corner_Planter_Botanicals", col_bot, mats=[m_leaf], asset_set="botanicals")
-    meshes.append(bot_ob)
-
-    quadflow.ground_objects_safe(meshes, target_z=Z_ROAD)
+    meshes = [ob]
     refs.load_references(THIS_DIR, subject_objects=meshes)
-    gameready.validate(meshes, max_tris=300000, deduplicate_meshes=True)
+    audit = ugc.audit_ugc_compliance_and_fit(meshes, ugc_type=UGC_TYPE, attachment_ob=att_ob, dummy_obs=dummy_res["objects"], scale_mode="normal")
+    if audit["errors"]:
+        raise RuntimeError("UGC audit failed: " + "; ".join(audit["errors"]))
+    gameready.validate(meshes, max_tris=4000, deduplicate_meshes=False)
     return root_col, meshes
 
 
 def main() -> int:
     _col, meshes = build_all()
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}.blend"))
-    core.log(f"Built {pascal} ({{sum(len(o.data.polygons) for o in meshes)}} tris)")
+    core.log(f"Built UGC {pascal} ({{sum(len(o.data.polygons) for o in meshes)}} tris, 1:1 m)")
     return 0
 
 
@@ -170,7 +298,381 @@ if __name__ == "__main__":
             encoding="utf-8",
         )
         bake_py.write_text(
-            f'''"""Velum Forge Dedicated 2K Per-Set Cycles PBR Baker, Instance LOD0-LOD3 & Clean Export for {pascal}."""
+            f'''"""Velum Forge 1024x1024 Cycles SurfaceAppearance Baker & Roblox UGC Exporter for {pascal}."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+for _p in (THIS_DIR, "{bl_engine}"):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import bpy  # noqa: E402
+from vflib import bake, export, ugc  # noqa: E402
+import build_{slug} as builder  # noqa: E402
+
+
+def main() -> int:
+    col, meshes = builder.build_all(clear_scene=True)
+    handle = meshes[0]
+    bake.enable_cycles_gpu(bpy.context.scene)
+    bake.prepare_dedicated_set_uvs([handle])
+    tex_dir = os.path.join(THIS_DIR, "textures")
+    paths = bake.bake_pbr_set([handle], tex_dir, f"T_{pascal}_ugc", res=1024, samples=48, isolate_for_ao=True)
+    mat = bake.make_baked_pbr_material(f"Baked_{pascal}", paths)
+    bake.assign_baked_and_strip_graphic_uv([handle], mat)
+
+    att_name = ugc.UGC_SPECS[builder.UGC_TYPE]["attachments"][0]
+    res = export.export_roblox_ugc(
+        "{pascal}",
+        os.path.join(THIS_DIR, "roblox"),
+        handle,
+        ugc_type=builder.UGC_TYPE,
+        attachment_name=att_name,
+        textures=paths,
+    )
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_baked.blend"))
+    with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
+        json.dump({{"ok": True, "asset": "{slug}", "kind": "ugc", "ugc_type": builder.UGC_TYPE, "bake_res": 1024, "export": res}}, fh, indent=2)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+''',
+            encoding="utf-8",
+        )
+        return {
+            "slug": slug,
+            "dir": str(out_dir),
+            "spec": str(spec_path),
+            "brief": str(brief_info["brief_path"]),
+            "build_script": str(build_py),
+            "bake_script": str(bake_py),
+        }
+
+    if c_kind == "building":
+        is_cafe = methodology.subcategory == "hospitality_cafe"
+        gram_keys = ", ".join(methodology.proportion_grammar.keys())
+        if is_cafe:
+            interior_block = f'''    col_patio = quadflow.sub_collection("Patio_Furniture", root_col)
+    col_bot = quadflow.sub_collection("Botanicals", root_col) if include_botanics else None
+
+    m_stucco = mats.pbr("{pascal}_Stucco", color="#F5EFE6", roughness=0.72)
+    m_trim = mats.pbr("{pascal}_Trim", color="#E7DFD3", roughness=0.64)
+    m_plinth = mats.pbr("{pascal}_Plinth", color="#8B857C", roughness=0.78)
+    m_metal = mats.pbr("{pascal}_MetalFrame", color="#22262C", roughness=0.32, metallic=0.82)
+    m_glass = mats.pbr("{pascal}_Glass", color="#CFE4F2", roughness=0.06, metallic=0.05)
+    m_sw = mats.pbr("{pascal}_Sidewalk", color="#C7B9AD", roughness=0.82)
+    m_wood = mats.pbr("{pascal}_Wood", color="#5C3A21", roughness=0.45)
+    m_weave = mats.pbr("{pascal}_Weave", color="#B3844D", roughness=0.55)
+    m_leather = mats.pbr("{pascal}_Leather", color="#6E1D1B", roughness=0.40)
+    m_marble = mats.pbr("{pascal}_Marble", color="#F2EFE9", roughness=0.18)
+    m_brass = mats.pbr("{pascal}_Brass", color="#D4AF37", roughness=0.22, metallic=0.92)
+    m_bulb = mats.pbr("{pascal}_WarmBulb", color="#FFF1D6", roughness=0.22, metallic=0.0, emission="#FFE4B5", emission_strength=6.0, role="neon", roblox_material="Neon")
+    m_leaf = mats.pbr("{pascal}_Leaf", color="#2B5E2E", roughness=0.52)
+
+    meshes: list[bpy.types.Object] = []
+
+    # Opt-in sidewalk apron (ONLY when include_roads=True; when OFF, building walls sit flush at Z=0.0000 m with ZERO apron!)
+    if include_roads:
+        bm_sw = bmesh.new()
+        quadflow.add_box_bounds(bm_sw, -6.0, 6.0, -5.0, 5.0, Z_ROAD, z_sw, mat_idx=0)
+        sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
+        meshes.append(sw_ob)
+
+    # Monolithic welded hard-surface wall shell (`Footprint2D` + `WallShellBuilder` with real through-wall openings)
+    z_base = (z_sw - 0.010) if include_roads else 0.000
+    fp = arch.Footprint2D.from_corners(
+        [(-4.5, -4.5, 0.0), (4.5, -4.5, 0.0), (4.5, -0.2, 0.0), (-4.5, -0.2, 0.0)],
+        closed=True,
+        detail_tier=tier,
+        wall_ids=["rear", "east", "front", "west"],
+    )
+    ws = arch.WallShellBuilder(
+        fp,
+        wall_t=wall_t,
+        z_bot=z_base,
+        z_top=z_parapet,
+        mat_ext=0,
+        mat_int=0,
+        mat_reveal=1,
+        mat_top=0,
+        mat_bot=0,
+    )
+    op_entry = ws.add_opening("front", 3.65, 5.35, z_floor_int, z_floor_int + 2.25, kind="door", name="Front_Entry_Door")
+    op_win_e = ws.add_opening("front", 0.95, 3.15, z_floor_int + 0.55, z_floor_int + 2.45, kind="window", name="Front_Storefront_Window_E")
+    op_win_w = ws.add_opening("front", 5.85, 8.05, z_floor_int + 0.55, z_floor_int + 2.45, kind="window", name="Front_Storefront_Window_W")
+
+    bm_sh = bmesh.new()
+    ws.build(bm_sh)
+    fp.extrude_slab(bm_sh, z_base + 0.004, z_floor_int, inset=wall_t - 0.04, mat_top=1, mat_bot=1, mat_side=1)
+    fp.extrude_slab(bm_sh, z_ceiling_int, z_ceiling_int + 0.24, inset=wall_t - 0.04, mat_top=1, mat_bot=1, mat_side=1)
+    sh_ob = quadflow.finalize_part(
+        bm_sh, "Building_Shell", col_arch, mats=[m_stucco, m_trim],
+        smooth=True, sharp_angle=35.0, triangulate=False, asset_set="facade",
+    )
+    arch.finalize_hard_surface(sh_ob, bevel_width=0.0, sharp_angle_deg=35.0, detail_tier=tier, triangulate=False, triangulate_ngons_only=True)
+    sh_ob["vf_arch_role"] = "wall_shell"
+    sh_ob["vf_detail_class"] = "arch_shell"
+
+    # Usable hinged front entry door, gap-free storefront windows (separate *_Glass), grounded base plinth & parapet coping
+    door_res = doors.build_hinged_door_assembly(
+        col_arch,
+        op_entry,
+        "Front_Entry_Door",
+        style="glazed",
+        double=True,
+        swing_dir=1,
+        mats={{"frame": m_metal, "leaf": m_metal, "glass": m_glass, "hardware": m_brass}},
+        detail_tier=tier,
+        animate=True,
+        asset_set="facade",
+    )
+    win_e_ob = arch.add_window_assembly(
+        col_arch, op_win_e, "Front_Storefront_Window_E",
+        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade",
+    )
+    win_w_ob = arch.add_window_assembly(
+        col_arch, op_win_w, "Front_Storefront_Window_W",
+        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade",
+    )
+    plinth_ob = arch.add_plinth(
+        col_arch, ws, "Base_Plinth",
+        ground_z=z_sw, height=0.32, projection=0.055, embed_wall=0.020,
+        embed_below=(0.010 if include_roads else 0.0), mat=m_plinth, margin=None, asset_set="facade",
+    )
+    coping_ob, _cop_info = arch.build_parapet_coping(
+        col_arch, ws, "Parapet_Coping", mat=m_metal, asset_set="facade",
+    )
+
+    # Separate sculpted interior banquette (NEVER merged into walls/windows!)
+    bm_banq = bmesh.new()
+    quadflow.add_channel_tufted_banquette(bm_banq, (0.0, -3.65, z_floor_int + 0.0014), 2.40, facing_axis="+Y", mat_wood=0, mat_leather=1, mat_brass=2, detail_tier=tier)
+    banq_ob = quadflow.finalize_part(bm_banq, "Interior_Banquette_01", col_int, mats=[m_wood, m_leather, m_brass], asset_set="interior_banquette")
+
+    # Flush-mounted ceiling pendant (0.000 m upward clip) + separate sc_role="neon" bulb object
+    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb, segs=tier.hero_segs)
+    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -2.2, z_ceiling_int - 0.0010), asset_set="interior_lighting")
+
+    # Prototype linked CAD-locked Parisian bistro table & chair centered at local origin
+    bm_tbl = bmesh.new()
+    quadflow.add_parisian_bistro_table(bm_tbl, (0.0, 0.0, 0.0), mat_iron=0, mat_marble=1, mat_brass=2, detail_tier=tier)
+    tbl_mesh = quadflow.finalize_mesh_data(bm_tbl, "BistroTable_Mesh", mats=[m_wood, m_marble, m_brass])
+
+    bm_chr = bmesh.new()
+    quadflow.add_parisian_bistro_chair(bm_chr, (0.0, 0.0, 0.0), mat_frame=0, mat_weave=1, mat_brass=2, detail_tier=tier)
+    chr_mesh = quadflow.finalize_mesh_data(bm_chr, "BistroChair_Mesh", mats=[m_wood, m_weave, m_brass])
+
+    meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], *door_res.get("glass_leaves", []), *([win_e_ob] if not isinstance(win_e_ob, tuple) else win_e_ob), *([win_w_ob] if not isinstance(win_w_ob, tuple) else win_w_ob), plinth_ob, coping_ob, banq_ob, pend_ob, bulb_ob])
+    z_patio_seat = (z_sw + 0.0014) if include_roads else 0.0000
+    for i, x in enumerate((-2.2, 0.0, 2.2), 1):
+        meshes.append(quadflow.spawn_instance(f"Bistro_Table_{{i}}", tbl_mesh, col_patio, loc=(x, 2.0, z_patio_seat), asset_set="patio_tables"))
+        meshes.append(quadflow.spawn_instance(f"Bistro_Chair_{{i}}L", chr_mesh, col_patio, loc=(x - 0.56, 2.0, z_patio_seat), rot=(0.0, 0.0, -1.5708), asset_set="patio_chairs"))
+        meshes.append(quadflow.spawn_instance(f"Bistro_Chair_{{i}}R", chr_mesh, col_patio, loc=(x + 0.56, 2.0, z_patio_seat), rot=(0.0, 0.0, 1.5708), asset_set="patio_chairs"))'''
+        else:
+            interior_block = f'''    col_bot = quadflow.sub_collection("Botanicals", root_col) if include_botanics else None
+
+    m_stucco = mats.pbr("{pascal}_Stucco", color="#F5EFE6", roughness=0.72)
+    m_trim = mats.pbr("{pascal}_Trim", color="#E7DFD3", roughness=0.64)
+    m_plinth = mats.pbr("{pascal}_Plinth", color="#8B857C", roughness=0.78)
+    m_metal = mats.pbr("{pascal}_MetalFrame", color="#22262C", roughness=0.32, metallic=0.82)
+    m_glass = mats.pbr("{pascal}_Glass", color="#CFE4F2", roughness=0.06, metallic=0.05)
+    m_sw = mats.pbr("{pascal}_Sidewalk", color="#C7B9AD", roughness=0.82)
+    m_brass = mats.pbr("{pascal}_Brass", color="#D4AF37", roughness=0.22, metallic=0.92)
+    m_bulb = mats.pbr("{pascal}_WarmBulb", color="#FFF1D6", roughness=0.22, metallic=0.0, emission="#FFE4B5", emission_strength=6.0, role="neon", roblox_material="Neon")
+    m_leaf = mats.pbr("{pascal}_Leaf", color="#2B5E2E", roughness=0.52)
+
+    meshes: list[bpy.types.Object] = []
+
+    # Opt-in sidewalk apron (ONLY when include_roads=True; when OFF, building walls sit flush at Z=0.0000 m with ZERO apron!)
+    if include_roads:
+        bm_sw = bmesh.new()
+        quadflow.add_box_bounds(bm_sw, -6.0, 6.0, -5.0, 5.0, Z_ROAD, z_sw, mat_idx=0)
+        sw_ob = quadflow.finalize_part(bm_sw, "Sidewalk_Terrace", col_arch, mats=[m_sw], smooth=False, asset_set="street_curbs")
+        meshes.append(sw_ob)
+
+    # Monolithic welded hard-surface wall shell (`Footprint2D` + `WallShellBuilder` with real through-wall openings)
+    z_base = (z_sw - 0.010) if include_roads else 0.000
+    fp = arch.Footprint2D.from_corners(
+        [(-4.5, -4.5, 0.0), (4.5, -4.5, 0.0), (4.5, -0.2, 0.0), (-4.5, -0.2, 0.0)],
+        closed=True,
+        detail_tier=tier,
+        wall_ids=["rear", "east", "front", "west"],
+    )
+    ws = arch.WallShellBuilder(
+        fp,
+        wall_t=wall_t,
+        z_bot=z_base,
+        z_top=z_parapet,
+        mat_ext=0,
+        mat_int=0,
+        mat_reveal=1,
+        mat_top=0,
+        mat_bot=0,
+    )
+    op_entry = ws.add_opening("front", 3.65, 5.35, z_floor_int, z_floor_int + 2.25, kind="door", name="Front_Entry_Door")
+    op_win_e = ws.add_opening("front", 0.95, 3.15, z_floor_int + 0.55, z_floor_int + 2.45, kind="window", name="Front_Storefront_Window_E")
+    op_win_w = ws.add_opening("front", 5.85, 8.05, z_floor_int + 0.55, z_floor_int + 2.45, kind="window", name="Front_Storefront_Window_W")
+
+    bm_sh = bmesh.new()
+    ws.build(bm_sh)
+    fp.extrude_slab(bm_sh, z_base + 0.004, z_floor_int, inset=wall_t - 0.04, mat_top=1, mat_bot=1, mat_side=1)
+    fp.extrude_slab(bm_sh, z_ceiling_int, z_ceiling_int + 0.24, inset=wall_t - 0.04, mat_top=1, mat_bot=1, mat_side=1)
+    sh_ob = quadflow.finalize_part(
+        bm_sh, "Building_Shell", col_arch, mats=[m_stucco, m_trim],
+        smooth=True, sharp_angle=35.0, triangulate=False, asset_set="facade",
+    )
+    arch.finalize_hard_surface(sh_ob, bevel_width=0.0, sharp_angle_deg=35.0, detail_tier=tier, triangulate=False, triangulate_ngons_only=True)
+    sh_ob["vf_arch_role"] = "wall_shell"
+    sh_ob["vf_detail_class"] = "arch_shell"
+
+    # Usable hinged front entry door, gap-free windows (separate *_Glass), grounded base plinth & parapet coping
+    door_res = doors.build_hinged_door_assembly(
+        col_arch,
+        op_entry,
+        "Front_Entry_Door",
+        style="glazed",
+        double=True,
+        swing_dir=1,
+        mats={{"frame": m_metal, "leaf": m_metal, "glass": m_glass, "hardware": m_brass}},
+        detail_tier=tier,
+        animate=True,
+        asset_set="facade_openings",
+    )
+    win_e_ob = arch.add_window_assembly(
+        col_arch, op_win_e, "Front_Storefront_Window_E",
+        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade_openings",
+        separate_glass=True,
+    )
+    win_w_ob = arch.add_window_assembly(
+        col_arch, op_win_w, "Front_Storefront_Window_W",
+        mats=[m_metal, m_glass], mullion_cols=2, detail_tier=tier, asset_set="facade_openings",
+        separate_glass=True,
+    )
+    plinth_ob = arch.add_plinth(
+        col_arch, ws, "Base_Plinth",
+        ground_z=z_sw, height=0.32, projection=0.055, embed_wall=0.020,
+        embed_below=(0.010 if include_roads else 0.0), mat=m_plinth, margin=None, asset_set="facade",
+    )
+    coping_ob, _cop_info = arch.build_parapet_coping(
+        col_arch, ws, "Parapet_Coping", mat=m_metal, asset_set="facade",
+    )
+
+    # Flush-mounted ceiling pendant (0.000 m upward clip) + separate sc_role="neon" bulb object
+    # Add bespoke `{methodology.subcategory}` fixtures/props into `col_int` via `vflib.props` / `vflib.quadflow` / `cad_bridge` (per asset_brief.json).
+    pend_mesh, bulb_mesh = quadflow.build_pendant_with_neon_bulb_meshes("Interior_Pendant", m_brass, m_bulb, segs=tier.hero_segs)
+    pend_ob, bulb_ob = quadflow.spawn_fixture_with_neon_bulb("Interior_Pendant_01", pend_mesh, bulb_mesh, col_lit, loc=(0.0, -2.2, z_ceiling_int - 0.0010), asset_set="interior_lighting")
+
+    meshes.extend([sh_ob, door_res["frame"], *door_res["leaves"], *door_res.get("glass_leaves", []), *arch.collect_glass_objects([win_e_ob, win_w_ob]), plinth_ob, coping_ob, pend_ob, bulb_ob])'''
+
+        build_py.write_text(
+            f'''"""Velum Forge Architectural Builder — {pascal} (`kind={kind}`, `subcategory={methodology.subcategory}`, 1 unit = 1.0 m, +Y forward, +Z up).
+
+Subcategory Methodology: {methodology.label}
+Proportion Grammar Keys: {gram_keys}
+"""
+from __future__ import annotations
+
+import math
+import os
+import sys
+
+import bmesh
+import bpy
+
+THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if "{bl_engine}" not in sys.path:
+    sys.path.insert(0, "{bl_engine}")
+
+from vflib import arch, core, detail, doors, gameready, integrity, mats, props, quadflow, refs  # noqa: E402
+
+# Opt-In Site Feature Defaults & Multi-Datum Elevations (meters, +Y forward, +Z up)
+SUBCATEGORY = "{methodology.subcategory}"
+INCLUDE_BOTANICS = {bot_on}
+INCLUDE_ROADS = {roads_on}
+DETAIL_TIER = "{resolved_tier}"
+
+Z_ROAD = 0.000
+Z_SW = 0.152 if INCLUDE_ROADS else 0.000
+Z_FLOOR_INT = Z_SW + 0.025
+Z_CEILING_INT = Z_SW + 3.600  # True ceiling soffit underside (zero upward lamp clipping)
+
+
+def clear_scene_and_setup_units() -> None:
+    core.reset_scene_with_project_layout()
+
+
+def build_all(
+    collection_name: str = "{pascal}",
+    clear_scene: bool = True,
+    include_botanics: bool = INCLUDE_BOTANICS,
+    include_roads: bool = INCLUDE_ROADS,
+) -> tuple[bpy.types.Collection, list[bpy.types.Object]]:
+    if clear_scene:
+        clear_scene_and_setup_units()
+    tier = detail.set_active_tier(DETAIL_TIER)
+    z_sw = 0.152 if include_roads else 0.000
+    z_floor_int = z_sw + 0.025
+    z_ceiling_int = z_sw + 3.600
+    z_parapet = z_ceiling_int + 0.720
+    wall_t = 0.300
+
+    root_col = core.fresh_collection(collection_name)
+    col_arch = quadflow.sub_collection("Architecture_Shell", root_col)
+    col_int = quadflow.sub_collection("Interior_Fixtures", root_col)
+    col_lit = quadflow.sub_collection("Interior_Lighting", root_col)
+{interior_block}
+
+    # Opt-in 3D curved planter botanicals (ONLY when include_botanics=True!)
+    if include_botanics and col_bot is not None:
+        bm_bot = bmesh.new()
+        px, py = -3.6, 0.6
+        quadflow.add_revolved_profile(
+            bm_bot,
+            [(0.0, z_sw + 0.004), (0.18, z_sw + 0.004), (0.215, z_sw), (0.22, z_sw + 0.004),
+             (0.28, z_sw + 0.46), (0.25, z_sw + 0.46), (0.21, z_sw + 0.40), (0.0, z_sw + 0.40)],
+            segs=tier.hero_segs, center=(px, py, 0.0), mat_idx=0, cap_poles=False,
+        )
+        quadflow.add_cylinder(bm_bot, (px, py, z_sw + 0.38), (px, py, z_sw + 0.68), 0.024, 0.012, segs=tier.resolve_segs("minor"), mat_idx=0)
+        for k in range(6):
+            ang = (2.0 * math.pi * k) / 6.0
+            lz = z_sw + 0.44 + 0.032 * k
+            quadflow.add_curved_leaf(bm_bot, (px + 0.008 * math.cos(ang), py + 0.008 * math.sin(ang), lz), (math.cos(ang), math.sin(ang), 0.4), length=0.42, width=0.08, mat_idx=0)
+        quadflow.deconflict_botanical_islands(bm_bot)
+        bot_ob = quadflow.finalize_part(bm_bot, "Corner_Planter_Botanicals", col_bot, mats=[m_leaf], asset_set="botanicals")
+        meshes.append(bot_ob)
+
+    quadflow.ground_objects_safe(meshes, target_z=Z_ROAD)
+    lit_errs = integrity.audit_lighting_fixtures(meshes, ceiling_z=z_ceiling_int)
+    if lit_errs:
+        raise RuntimeError("Lighting audit failed: " + "; ".join(lit_errs))
+    refs.load_references(THIS_DIR, subject_objects=meshes)
+    gameready.validate(meshes, max_tris=300000, deduplicate_meshes=True)
+    return root_col, meshes
+
+
+def main() -> int:
+    from vflib import bake as vf_bake
+
+    _col, meshes = build_all()
+    meshes = vf_bake.split_objects_by_material(meshes, only_materials=vf_bake.is_preserved_label_material)
+    core.scale_scene_uniform(core.ARCH_SCALE)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}.blend"))
+    core.log(f"Built {pascal} ({{sum(len(o.data.polygons) for o in meshes)}} tris, arch_scale={{core.ARCH_SCALE}}x)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+''',
+            encoding="utf-8",
+        )
+        bake_py.write_text(
+            f'''"""Velum Forge Dedicated 2K Per-Set Cycles PBR Baker (+ Opt-In Variants & Instance LOD0-LOD3) for {pascal}."""
 from __future__ import annotations
 
 import json
@@ -186,11 +688,41 @@ import bpy  # noqa: E402
 from vflib import bake, core, export, lod  # noqa: E402
 import build_{slug} as builder  # noqa: E402
 
+DEFAULT_GENERATE_LODS = {lods_on}
+DEFAULT_GENERATE_VARIANTS = {variants_on}
+
+
+def _load_spec() -> dict:
+    sp = os.path.join(THIS_DIR, "asset_spec.json")
+    if os.path.isfile(sp):
+        try:
+            with open(sp, "r", encoding="utf-8-sig") as fh:
+                return json.load(fh)
+        except Exception:
+            return {{}}
+    return {{}}
+
+
+def _resolve_opt_in(env_key: str, spec_val, default_val: bool) -> bool:
+    raw = os.environ.get(env_key)
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    if spec_val is not None:
+        return bool(spec_val)
+    return bool(default_val)
+
 
 def main() -> int:
+    spec = _load_spec()
+    gen_lods = _resolve_opt_in("VELUM_GENERATE_LODS", spec.get("generate_lods"), DEFAULT_GENERATE_LODS)
+    gen_variants = _resolve_opt_in("VELUM_GENERATE_VARIANTS", spec.get("generate_variants"), DEFAULT_GENERATE_VARIANTS)
+
     col, meshes = builder.build_all(clear_scene=True)
     bake.enable_cycles_gpu(bpy.context.scene)
-    groups = bake.group_objects_by_asset_set(meshes)
+    groups = bake.rebalance_atlas_groups_by_texel_density(
+        bake.group_objects_by_asset_set(meshes, exclude_neon=True, exclude_glass=True),
+        res=2048,
+    )
     tex_dir = os.path.join(THIS_DIR, "textures")
     tex_sets = {{}}
     mats_by_set = {{}}
@@ -201,20 +733,43 @@ def main() -> int:
         bake.assign_baked_and_strip_graphic_uv(g_objs, mat)
         tex_sets[skey] = paths
         mats_by_set[skey] = mat
+    meshes = bake.split_objects_by_material(meshes)
 
-    lod_summary = lod.build_lod_chain(meshes, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}", planar_sets={{"facade"}})
-    specs = [dict(name=o.name, objects=[o], role="baked_solid", texture_set=o.get("vf_asset_set")) for o in meshes]
+    lod_summary = {{}}
+    if gen_lods:
+        lod_summary = lod.build_lod_chain(meshes, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}", planar_sets={{"facade"}})
+    specs = [
+        dict(
+            name=o.name,
+            objects=[o],
+            role="neon" if bake.is_neon_bulb(o) else ("glass" if o.get("sc_role") == "glass" else "baked_solid"),
+            material="Neon" if bake.is_neon_bulb(o) else ("Glass" if o.get("sc_role") == "glass" else "SmoothPlastic"),
+            texture_set=None if (bake.is_neon_bulb(o) or o.get("sc_role") == "glass") else o.get("vf_asset_set"),
+        )
+        for o in meshes
+    ]
     export.export_roblox(
         "{pascal}",
         os.path.join(THIS_DIR, "roblox"),
         specs,
         source_collection=col,
+        spm=core.ARCH_STUDS_PER_METER,
         prebaked_texture_sets=tex_sets,
         prebaked_materials_by_set=mats_by_set,
         max_tris=300000,
     )
+    core.scale_scene_uniform(core.ARCH_SCALE)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_variants_lods.blend"))
-    rep = {{"ok": True, "asset": "{slug}", "bake_res": 2048, "lods": lod_summary, "variants": {{"default": {{"textures": tex_sets}}}}}}
+    rep = {{
+        "ok": True,
+        "asset": "{slug}",
+        "subcategory": builder.SUBCATEGORY,
+        "bake_res": 2048,
+        "generate_lods": gen_lods,
+        "generate_variants": gen_variants,
+        "lods": lod_summary,
+        "variants": {{"default": {{"textures": tex_sets}}}},
+    }}
     with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
         json.dump(rep, fh, indent=2)
     return 0
@@ -225,14 +780,18 @@ if __name__ == "__main__":
 ''',
             encoding="utf-8",
         )
-        return {"slug": slug, "dir": str(out_dir), "build_script": str(build_py), "bake_script": str(bake_py)}
+        return {
+            "slug": slug,
+            "dir": str(out_dir),
+            "spec": str(spec_path),
+            "brief": str(brief_info["brief_path"]),
+            "build_script": str(build_py),
+            "bake_script": str(bake_py),
+        }
 
-    # Full Blender + BVH Integrity + 2K Bake + 4-Tier LOD scaffold (`prop`, `fish`, `boat`)
-    build_py = out_dir / f"build_{slug}.py"
-    bake_py = out_dir / "bake_lod_variants.py"
-
+    # Full Blender + BVH Integrity + 2K Bake + Opt-In LOD scaffold (`prop`, `fish`, `organic`, `boat`, `vehicle`)
     build_py.write_text(
-        f'''"""Velum Forge Parametric Watertight 3D Builder — {pascal} (`kind={kind}`, 1 unit = 1.0 m, Z=0 ground)."""
+        f'''"""Velum Forge Parametric Watertight 3D Builder — {pascal} (`kind={kind}`, `subcategory={methodology.subcategory}`, 1 unit = 1.0 m, Z=0 ground)."""
 from __future__ import annotations
 
 import math
@@ -251,13 +810,7 @@ from vflib import core, gameready, integrity, mats  # noqa: E402
 
 
 def clear_scene_and_setup_units() -> None:
-    core.ensure_object_mode()
-    for ob in list(bpy.data.objects):
-        data = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        core._free_data(data)
-    bpy.context.scene.unit_settings.system = "METRIC"
-    bpy.context.scene.unit_settings.scale_length = 1.0
+    core.reset_scene_with_project_layout()
 
 
 def _unwrap_clean(ob: bpy.types.Object) -> None:
@@ -324,7 +877,7 @@ if __name__ == "__main__":
     )
 
     bake_py.write_text(
-        f'''"""Velum Forge 2048x2048 Cycles PBR Baker & 4-Tier LOD Runner for {pascal}."""
+        f'''"""Velum Forge 2048x2048 Cycles PBR Baker (+ Opt-In LOD0-LOD3 & Variants) Runner for {pascal}."""
 from __future__ import annotations
 
 import json
@@ -340,14 +893,49 @@ import bpy  # noqa: E402
 from vflib import bake, core, lod  # noqa: E402
 import build_{slug} as builder  # noqa: E402
 
+DEFAULT_GENERATE_LODS = {lods_on}
+DEFAULT_GENERATE_VARIANTS = {variants_on}
+
+
+def _load_spec() -> dict:
+    sp = os.path.join(THIS_DIR, "asset_spec.json")
+    if os.path.isfile(sp):
+        try:
+            with open(sp, "r", encoding="utf-8-sig") as fh:
+                return json.load(fh)
+        except Exception:
+            return {{}}
+    return {{}}
+
+
+def _resolve_opt_in(env_key: str, spec_val, default_val: bool) -> bool:
+    raw = os.environ.get(env_key)
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    if spec_val is not None:
+        return bool(spec_val)
+    return bool(default_val)
+
 
 def main() -> int:
+    spec = _load_spec()
+    gen_lods = _resolve_opt_in("VELUM_GENERATE_LODS", spec.get("generate_lods"), DEFAULT_GENERATE_LODS)
+    gen_variants = _resolve_opt_in("VELUM_GENERATE_VARIANTS", spec.get("generate_variants"), DEFAULT_GENERATE_VARIANTS)
+
     col, meshes = builder.build_all(clear_scene=True)
     part_objs = {{o["sc_part"]: o for o in meshes}}
     bake.enable_cycles_gpu(bpy.context.scene)
-    lod_summary = lod.build_lod_chain(part_objs, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}")
+    lod_summary = {{}}
+    if gen_lods:
+        lod_summary = lod.build_lod_chain(part_objs, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}")
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_variants_lods.blend"))
-    rep = {{"ok": True, "asset": "{slug}", "lods": lod_summary}}
+    rep = {{
+        "ok": True,
+        "asset": "{slug}",
+        "generate_lods": gen_lods,
+        "generate_variants": gen_variants,
+        "lods": lod_summary,
+    }}
     with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
         json.dump(rep, fh, indent=2)
     return 0
@@ -358,4 +946,11 @@ if __name__ == "__main__":
 ''',
         encoding="utf-8",
     )
-    return {"slug": slug, "dir": str(out_dir), "build_script": str(build_py), "bake_script": str(bake_py)}
+    return {
+        "slug": slug,
+        "dir": str(out_dir),
+        "spec": str(spec_path),
+        "brief": str(brief_info["brief_path"]),
+        "build_script": str(build_py),
+        "bake_script": str(bake_py),
+    }

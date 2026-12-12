@@ -73,7 +73,7 @@
       font-size: 12px; color: var(--muted); line-height: 1.5;
     }
 
-    main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    main { flex: 1; min-inline-size: 0; display: flex; flex-direction: column; overflow: hidden; }
     header {
       height: 64px; padding: 0 28px; border-bottom: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between;
@@ -106,13 +106,14 @@
       border-color: rgba(74, 222, 128, 0.55); color: #fff;
     }
 
-    .view { display: none; flex: 1; overflow-y: auto; padding: 24px 28px; }
+    .view { display: none; flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: 24px 28px; }
     .view.active { display: block; }
 
     /* Generator Wizard Grid */
     .gen-grid {
-      display: grid; grid-template-columns: 1.04fr 0.96fr; gap: 22px; align-items: start;
+      display: grid; grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr); gap: 22px; align-items: start;
     }
+    .gen-grid > * { min-inline-size: 0; }
     .step-card {
       background: var(--bg-card); border: 1px solid var(--border);
       border-radius: 16px; padding: 20px 22px; margin-bottom: 18px;
@@ -136,7 +137,36 @@
     }
     .field textarea { min-height: 74px; resize: vertical; }
     .row-2 { display: grid; grid-template-columns: 1fr 155px; gap: 12px; }
+    .row-2-eq { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+    .opt-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+    .opt-toggle {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 11px;
+      background: rgba(10, 17, 32, 0.72); border: 1px solid var(--border);
+    }
+    .opt-toggle.active-opt {
+      border-color: rgba(34, 211, 238, 0.55);
+      background: rgba(34, 211, 238, 0.08);
+    }
+    .opt-toggle.heavy.active-opt {
+      border-color: rgba(251, 191, 36, 0.6);
+      background: rgba(251, 191, 36, 0.09);
+    }
+    .badge-heavy {
+      display: inline-block; font-size: 9.5px; font-weight: 700;
+      padding: 1px 6px; border-radius: 99px; margin-left: 5px;
+      color: var(--gold); background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.42);
+      vertical-align: middle;
+    }
+    .inline-select {
+      padding: 4px 8px; border-radius: 7px; font-size: 11.5px;
+      background: #0a1120; color: #fff; border: 1px solid var(--border);
+    }
+    .inline-input {
+      padding: 4px 8px; border-radius: 7px; font-size: 11.5px; width: 175px;
+      background: #0a1120; color: #fff; border: 1px solid var(--border);
+    }
 
     /* Toggle Switch */
     .toggle-row {
@@ -182,7 +212,7 @@
       background: #09101f; border: 1px solid var(--border); border-radius: 10px;
       padding: 7px; position: relative;
     }
-    .ref-card img { width: 100%; height: 90px; object-fit: contain; border-radius: 6px; background: #050811; }
+    .ref-card img { display: block; width: 100%; max-inline-size: 100%; height: 90px; object-fit: contain; border-radius: 6px; background: #050811; }
     .ref-card select {
       width: 100%; margin-top: 5px; padding: 4px 6px; font-size: 11px;
       background: #111c33; color: #fff; border: 1px solid var(--border); border-radius: 6px;
@@ -200,8 +230,8 @@
     }
 
     /* Showroom Split */
-    .studio-split { display: grid; grid-template-columns: 315px 1fr; gap: 22px; align-items: start; }
-    .asset-list { display: flex; flex-direction: column; gap: 10px; }
+    .studio-split { display: grid; grid-template-columns: 315px minmax(0, 1fr); gap: 22px; align-items: start; }
+    .asset-list { display: flex; flex-direction: column; gap: 10px; min-inline-size: 0; }
     .asset-item {
       padding: 13px 14px; border-radius: 12px; background: var(--bg-card);
       border: 1px solid var(--border); cursor: pointer; transition: all 0.15s ease;
@@ -223,21 +253,28 @@
     .pill.err { color: #f87171; border-color: rgba(239, 68, 68, 0.48); }
     .pill.cyan { color: var(--cyan); border-color: rgba(34, 211, 238, 0.38); }
 
-    .detail-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px; padding: 22px; }
+    .detail-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px; padding: 22px; min-inline-size: 0; max-inline-size: 100%; }
     .detail-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
     .hero-stage {
-      width: 100%; aspect-ratio: 16 / 9; background: #0a101f;
-      border-radius: 12px; border: 1px solid var(--border); overflow: hidden;
-      display: grid; place-items: center; margin-bottom: 14px;
+      position: relative;
+      inline-size: 100%; aspect-ratio: 16 / 9; max-block-size: min(60dvh, 560px); background: #0a101f;
+      border-radius: 12px; border: 1px solid var(--border); overflow: clip;
+      display: flex; align-items: center; justify-content: center; margin-bottom: 14px;
     }
-    .hero-stage img { width: 100%; height: 100%; object-fit: contain; }
-    .thumb-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 16px; }
+    .hero-stage img {
+      position: absolute; inset: 0; display: block;
+      inline-size: 100%; block-size: 100%; object-fit: contain; padding: 4px;
+    }
+    .thumb-strip {
+      display: flex; gap: 10px; overflow-x: auto; max-inline-size: 100%; min-inline-size: 0;
+      padding-bottom: 8px; margin-bottom: 16px; overscroll-behavior-x: contain;
+    }
     .thumb {
-      width: 124px; height: 76px; border-radius: 8px; overflow: hidden;
+      width: 124px; height: 76px; border-radius: 8px; overflow: clip;
       border: 2px solid transparent; cursor: pointer; flex-shrink: 0; background: #0b1324; position: relative;
     }
     .thumb.active { border-color: var(--cyan); }
-    .thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
     .thumb span {
       position: absolute; bottom: 0; left: 0; right: 0;
       background: rgba(7, 11, 20, 0.86); font-size: 10px; padding: 2px 5px;
@@ -321,7 +358,7 @@
       <div class="brand-badge">V</div>
       <div>
         <h1>Velum Forge</h1>
-        <span>v1.2 &bull; Perspective &bull; Critic Loop</span>
+        <span>v1.3 &bull; Perspective &bull; Critic Loop</span>
       </div>
     </div>
 
@@ -376,23 +413,33 @@
                 <input id="gen-length" type="number" step="0.1" min="0.05" value="1.10" />
               </div>
             </div>
-            <div class="field">
-              <label>3D Pipeline Archetype</label>
-              <select id="gen-kind" onchange="updateDefaultLength()">
-                <option value="fish">Organic Species / Fish / Creature (Watertight S^2 + Scales + Fins + Eyes)</option>
-                <option value="building">Architecture / Landmark / Restaurant (Multi-Datum + Interior + Botanicals + 2K Sets)</option>
-                <option value="arch">Architecture / Street Scene (Facade + Recessed Glazing + Street Cams)</option>
-                <option value="boat">Vehicle / Boat / Hard-Surface Assembly (Hull Loft + Console + Hardware)</option>
-                <option value="cad">Precision Mechanical CAD Hardware (build123d STEP + Watertight GLB)</option>
-                <option value="prop">Game Environment Prop (Beveled Multi-Part PBR + 4-Tier LODs)</option>
-              </select>
+            <div class="row-2-eq" style="margin-bottom:13px;">
+              <div class="field" style="margin-bottom:0;">
+                <label>3D Pipeline Archetype</label>
+                <select id="gen-kind" onchange="updateDefaultLength()">
+                  <option value="fish">Organic Species / Fish / Creature (Watertight S^2 + Scales + Fins + Eyes)</option>
+                  <option value="building">Architecture / Landmark / Retail (Multi-Datum + Interior + 2K Sets)</option>
+                  <option value="arch">Architecture / Street Scene (Facade + Recessed Glazing + Street Cams)</option>
+                  <option value="ugc">Roblox UGC Accessory (Hat / Hair / Face / Back / Waist &lt;=4k tris)</option>
+                  <option value="boat">Vehicle / Boat / Hard-Surface Assembly (Hull Loft + Console + Hardware)</option>
+                  <option value="cad">Precision Mechanical CAD Hardware (build123d STEP + Watertight GLB)</option>
+                  <option value="prop">Game Environment Prop (Beveled Multi-Part PBR + 4-Tier LODs)</option>
+                </select>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label>Subcategory Methodology</label>
+                <select id="gen-subcategory">
+                  <option value="auto" selected>Auto-Resolve from Prompt</option>
+                </select>
+              </div>
             </div>
             <div class="row-2">
               <div class="field">
                 <label>QA Profile</label>
                 <select id="gen-profile">
-                  <option value="auto" selected>Auto (Game High-Poly for Architecture, Roblox &lt;20k for Props/Boats/Fish)</option>
+                  <option value="auto" selected>Auto (Game for Building, roblox-ugc for UGC, Roblox &lt;20k otherwise)</option>
                   <option value="game">Game / Realism High-Poly (--profile game, 300k tri BVH)</option>
+                  <option value="roblox-ugc">Roblox UGC Strict (&lt;=4k tris, 1024px SurfaceAppearance)</option>
                   <option value="roblox">Roblox Studio Strict (&lt;20k tris/part)</option>
                 </select>
               </div>
@@ -409,17 +456,78 @@
               <label>Detailed Description / AI Prompt (proportions, architecture, foliage, signage, materials)</label>
               <textarea id="gen-prompt" placeholder="e.g. Art Deco 3-story Ocean Drive corner building with News Cafe awning, recessed dark glazing, perforated 3D breeze blocks, palm fronds, and realistic tropical shade trees..."></textarea>
             </div>
-            <div class="toggle-row" id="hp-toggle-row" style="margin-bottom:0;">
+            <div class="toggle-row" id="hp-toggle-row" style="margin-bottom:12px;">
               <div>
                 <strong style="font-size:13px;display:block;margin-bottom:2px;">High-Poly Photorealistic Mode (Optional — No 300k Tri Cap)</strong>
                 <span style="font-size:11.5px;color:var(--muted);">
-                  Toggle ON to inject High-Poly Uncapped instructions (<code>--high-poly --max-tris 0</code>, News Cafe ArchViz radial segment &amp; 3D botanical density floors). Off by default.
+                  Toggle ON to remove 300k/20k tri caps (<code>--high-poly --max-tris 0</code>) and auto-bump <code>Standard</code> detail tier to <code>High</code> (you can still choose any tier freely below). Off by default.
                 </span>
               </div>
               <label class="switch cyan">
                 <input type="checkbox" id="gen-high-poly" onchange="toggleHighPolyOption()" />
                 <span class="slider"></span>
               </label>
+            </div>
+
+            <!-- ASSET DETAIL TIER & PER-CATEGORY OVERRIDES -->
+            <div class="row-2-eq" style="margin-bottom:4px;">
+              <div class="field" style="margin-bottom:0;">
+                <label>Asset Detail Tier (vflib + build123d + Hard QA Gate)</label>
+                <select id="gen-detail-tier">
+                  <option value="low">Low &middot; 8 segs &middot; 1 bevel (Lightweight / Fast)</option>
+                  <option value="standard" selected>Standard &middot; 16 segs &middot; 2 bevels (Default Balanced)</option>
+                  <option value="high">High &middot; 24 segs &middot; 3 bevels (Hero / ArchViz)</option>
+                  <option value="ultra">Ultra &middot; 32 segs &middot; 4 bevels (Showcase Close-Up)</option>
+                </select>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label>Per-Category Detail Overrides (Optional)</label>
+                <input id="gen-detail-overrides" type="text" placeholder="e.g. hero_prop=24, secondary_prop=12" />
+              </div>
+            </div>
+
+            <!-- FOUR OPT-IN FEATURE TOGGLES (ALL DEFAULT OFF) -->
+            <div class="opt-grid-2">
+              <div class="opt-toggle" id="opt-botanics-row">
+                <div>
+                  <strong style="font-size:12px;display:block;">Botanics</strong>
+                  <span style="font-size:10.5px;color:var(--muted);">3D trees, palms, planters &amp; foliage (OFF by default)</span>
+                </div>
+                <label class="switch cyan">
+                  <input type="checkbox" id="gen-botanics" onchange="syncOptToggleClass('opt-botanics-row', this.checked)" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="opt-toggle" id="opt-roads-row">
+                <div>
+                  <strong style="font-size:12px;display:block;">Roads &amp; Site Apron</strong>
+                  <span style="font-size:10.5px;color:var(--muted);">OFF = walls flush at Z=0.000 m, zero apron/curbs</span>
+                </div>
+                <label class="switch cyan">
+                  <input type="checkbox" id="gen-roads" onchange="syncOptToggleClass('opt-roads-row', this.checked)" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="opt-toggle heavy" id="opt-lods-row">
+                <div>
+                  <strong style="font-size:12px;display:block;">LODs (LOD1&ndash;LOD3)<span class="badge-heavy">Compute-heavy</span></strong>
+                  <span style="font-size:10.5px;color:var(--muted);">OFF = skip LOD1&ndash;LOD3 &amp; lod_comparison_sheet.png</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="gen-lods" onchange="syncOptToggleClass('opt-lods-row', this.checked)" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="opt-toggle heavy" id="opt-variants-row">
+                <div>
+                  <strong style="font-size:12px;display:block;">Variants (4 Palettes)<span class="badge-heavy">Token/Compute-heavy</span></strong>
+                  <span style="font-size:10.5px;color:var(--muted);">OFF = single primary finish (skip variants_lineup.png)</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="gen-variants" onchange="syncOptToggleClass('opt-variants-row', this.checked)" />
+                  <span class="slider"></span>
+                </label>
+              </div>
             </div>
           </div>
 
@@ -517,6 +625,24 @@
                 <span class="slider"></span>
               </label>
             </div>
+
+            <!-- OPT-IN REFERENCE URLS & WEB / STREET-VIEW RESEARCH -->
+            <div class="field" style="margin-top:14px;">
+              <label>Reference URLs (Optional — Google Maps, Street View, Official Website, one per line)</label>
+              <textarea id="gen-ref-urls" style="min-height:54px;" oninput="onRefUrlsInput()" placeholder="https://maps.google.com/?q=800+Ocean+Dr+Miami+Beach&#10;https://newscafesouthbeach.com/"></textarea>
+            </div>
+            <div class="toggle-row" id="web-research-row" style="margin-top:8px;margin-bottom:0;">
+              <div>
+                <strong style="font-size:12.5px;display:block;">Allow Web &amp; Street-View Research (Optional)</strong>
+                <span style="font-size:11px;color:var(--muted);">
+                  Toggle ON (or paste Google Maps / site URLs above) so the AI agent can look up real dimensions, umbrellas, awnings, signage, rooftop HVAC &amp; interior photos online. Off by default.
+                </span>
+              </div>
+              <label class="switch cyan">
+                <input type="checkbox" id="gen-web-research" onchange="toggleWebResearchOption()" />
+                <span class="slider"></span>
+              </label>
+            </div>
           </div>
 
           <div class="step-card" id="handoff-box" style="display:none;margin-bottom:0;">
@@ -596,15 +722,97 @@
       document.getElementById('view-title').textContent = titles[id] || 'Velum Forge Studio';
     }
 
+    const SUBCATEGORIES_BY_KIND = {
+      building: ['commercial_retail', 'hospitality_cafe', 'industrial_bay', 'civic_monument', 'residential'],
+      arch: ['commercial_retail', 'hospitality_cafe', 'industrial_bay', 'civic_monument', 'residential'],
+      ugc: ['hat', 'hair', 'face', 'neck', 'shoulder', 'front', 'back', 'waist'],
+      prop: ['furniture', 'appliance_equipment', 'retail_packaging', 'signage_art', 'lighting_fixture'],
+      cad: ['mechanical_hardware', 'automotive_parts', 'precision_instruments'],
+      boat: ['marine_boat', 'ground_vehicle', 'aircraft'],
+      vehicle: ['marine_boat', 'ground_vehicle', 'aircraft'],
+      fish: ['fish_marine', 'creature_animal', 'botanical_hero'],
+      organic: ['fish_marine', 'creature_animal', 'botanical_hero']
+    };
+
+    function populateSubcategories() {
+      const k = document.getElementById('gen-kind').value;
+      const sel = document.getElementById('gen-subcategory');
+      if (!sel) return;
+      const list = SUBCATEGORIES_BY_KIND[k] || [];
+      sel.innerHTML = '<option value="auto" selected>Auto-Resolve from Prompt</option>' +
+        list.map(s => `<option value="${s}">${s}</option>`).join('');
+    }
+
     function updateDefaultLength() {
       const k = document.getElementById('gen-kind').value;
-      const defaults = { fish: 1.10, building: 14.0, arch: 16.0, boat: 7.20, cad: 0.22, prop: 0.85 };
+      const defaults = { fish: 1.10, organic: 1.20, building: 14.0, arch: 16.0, ugc: 0.35, boat: 7.20, vehicle: 4.60, cad: 0.22, prop: 0.85 };
       document.getElementById('gen-length').value = defaults[k] || 1.0;
+      const bakeEl = document.getElementById('gen-bake-res');
+      if (bakeEl) bakeEl.value = (k === 'ugc') ? '1024' : '2048';
+      populateSubcategories();
+    }
+
+    function syncOptToggleClass(rowId, on) {
+      const el = document.getElementById(rowId);
+      if (el) el.classList.toggle('active-opt', !!on);
+    }
+
+    function parseDetailOverrides(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return {};
+      if (s.startsWith('{')) {
+        try {
+          const obj = JSON.parse(s);
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+        } catch (_e) {}
+      }
+      const out = {};
+      s.split(/[\r\n,;]+/).forEach(tok => {
+        const idx = tok.indexOf('=');
+        if (idx > 0) {
+          const k = tok.slice(0, idx).trim();
+          const v = parseInt(tok.slice(idx + 1).trim(), 10);
+          if (k && !isNaN(v) && v > 0) out[k] = v;
+        }
+      });
+      return out;
+    }
+
+    function formatDetailOverrides(obj) {
+      if (!obj || typeof obj !== 'object') return '';
+      return Object.entries(obj).map(([k, v]) => `${k}=${v}`).join(', ');
+    }
+
+    function bakeButtonLabel(a) {
+      const v = !!a.generate_variants;
+      const l = !!a.generate_lods;
+      if (v && l) return 'Bake 2K + Variants + LODs';
+      if (v) return 'Bake 2K + Variants';
+      if (l) return 'Bake 2K + LODs';
+      return 'Bake 2K PBR (Primary)';
     }
 
     function toggleHighPolyOption() {
       const on = document.getElementById('gen-high-poly').checked;
       document.getElementById('hp-toggle-row').classList.toggle('active-opt', on);
+      const tierEl = document.getElementById('gen-detail-tier');
+      if (on && tierEl && tierEl.value === 'standard') {
+        tierEl.value = 'high';
+      }
+    }
+
+    function toggleWebResearchOption() {
+      const on = document.getElementById('gen-web-research').checked;
+      document.getElementById('web-research-row').classList.toggle('active-opt', on);
+    }
+
+    function onRefUrlsInput() {
+      const hasUrl = document.getElementById('gen-ref-urls').value.trim().length > 0;
+      const chk = document.getElementById('gen-web-research');
+      if (hasUrl && !chk.checked) {
+        chk.checked = true;
+        toggleWebResearchOption();
+      }
     }
 
     function toggleIterateOptions() {
@@ -756,12 +964,25 @@
         return;
       }
       const kind = document.getElementById('gen-kind').value;
+      const subEl = document.getElementById('gen-subcategory');
+      const subcategory = subEl ? subEl.value : 'auto';
       const profile = document.getElementById('gen-profile').value;
       const bake_res = parseInt(document.getElementById('gen-bake-res').value, 10) || 2048;
       const length_m = parseFloat(document.getElementById('gen-length').value) || 1.1;
       const prompt = document.getElementById('gen-prompt').value.trim() || name;
       const ortho_blueprint_grid = document.getElementById('gen-ortho-grid').checked;
       const high_poly_uncapped = document.getElementById('gen-high-poly').checked;
+      const include_botanics = document.getElementById('gen-botanics').checked;
+      const include_roads = document.getElementById('gen-roads').checked;
+      const generate_lods = document.getElementById('gen-lods').checked;
+      const generate_variants = document.getElementById('gen-variants').checked;
+      const detail_tier = document.getElementById('gen-detail-tier').value || 'standard';
+      const detail_overrides = parseDetailOverrides(document.getElementById('gen-detail-overrides').value);
+      const reference_urls = document.getElementById('gen-ref-urls').value
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      const allow_web_research = document.getElementById('gen-web-research').checked || reference_urls.length > 0;
       const iterEnabled = document.getElementById('gen-iterate').checked;
       const rate_to_ten = iterEnabled;
       const maxItersRaw = parseInt(document.getElementById('gen-max-iters').value, 10);
@@ -778,8 +999,10 @@
       const res = await fetch('/api/generate', {
         method: 'POST',
         body: JSON.stringify({
-          name, title: name, kind, profile, bake_res, high_poly_uncapped, rate_to_ten, length_m, prompt, engine,
-          ortho_blueprint_grid, review_loop, references: STAGED_REFS
+          name, title: name, kind, subcategory, profile, bake_res, high_poly_uncapped,
+          include_botanics, include_roads, generate_lods, generate_variants,
+          detail_tier, detail_overrides, allow_web_research, reference_urls,
+          rate_to_ten, length_m, prompt, engine, ortho_blueprint_grid, review_loop, references: STAGED_REFS
         })
       });
       const data = await res.json();
@@ -877,7 +1100,13 @@
             <div class="pill-row">
               ${qa.available ? `<span class="pill ${qa.pass ? 'ok' : 'err'}">QA ${qa.pass ? 'PASS' : 'FAIL'} (${qa.errors_count}E/${qa.warnings_count}W)</span>` : ''}
               ${a.qa_profile ? `<span class="pill">${escHtml(a.qa_profile)}</span>` : ''}
+              ${a.detail_tier ? `<span class="pill">Tier: ${escHtml(a.detail_tier)}</span>` : ''}
               ${a.high_poly_uncapped ? `<span class="pill cyan">High-Poly Uncapped</span>` : ''}
+              ${a.include_botanics ? `<span class="pill ok">Botanics</span>` : ''}
+              ${a.include_roads ? `<span class="pill ok">Roads</span>` : ''}
+              ${a.generate_lods ? `<span class="pill warn">LODs</span>` : ''}
+              ${a.generate_variants ? `<span class="pill warn">Variants</span>` : ''}
+              ${a.allow_web_research ? `<span class="pill cyan">Web Research</span>` : ''}
               ${latestR != null ? `<span class="pill ${latestR >= 10.0 ? 'ok' : 'warn'}">${Number(latestR).toFixed(1)} / 10</span>` : (revOn ? `<span class="pill warn">Critic ON (10/10)</span>` : '')}
               ${lod0 ? `<span class="pill cyan">${lod0.toLocaleString()} tris</span>` : ''}
               ${refCount ? `<span class="pill">${refCount} Ref(s)</span>` : ''}
@@ -1001,10 +1230,52 @@
                        onchange="updateAssetReviewConfig(${idx}, { high_poly_uncapped: this.checked })" />
                 High-Poly Uncapped (No 300k Cap)
               </label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--cyan);cursor:pointer;">
+                <input type="checkbox" ${a.allow_web_research ? 'checked' : ''} style="width:auto;accent-color:var(--cyan);"
+                       onchange="updateAssetReviewConfig(${idx}, { allow_web_research: this.checked })" />
+                Web &amp; Maps Research
+              </label>
               <button class="btn" onclick="snapshotAssetIteration(${idx})">Snapshot Renders</button>
               <button class="btn btn-gold" onclick="REVIEW_FORM_OPEN=!REVIEW_FORM_OPEN; selectAsset(${idx})">+ Log Honest Review</button>
               <button class="btn btn-ai" onclick="copyNextIterPrompt(${idx})">Copy Next-Iter Fix Prompt</button>
             </div>
+          </div>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding:10px 12px;margin-bottom:14px;border-radius:10px;background:rgba(15,23,42,0.72);border:1px solid var(--border);">
+            <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);">
+              Detail Tier:
+              <select class="inline-select" onchange="updateAssetReviewConfig(${idx}, { detail_tier: this.value })">
+                <option value="low" ${(a.detail_tier || 'standard') === 'low' ? 'selected' : ''}>Low &middot; 8 segs &middot; 1 bevel</option>
+                <option value="standard" ${(a.detail_tier || 'standard') === 'standard' ? 'selected' : ''}>Standard &middot; 16 segs &middot; 2 bevels</option>
+                <option value="high" ${(a.detail_tier || 'standard') === 'high' ? 'selected' : ''}>High &middot; 24 segs &middot; 3 bevels</option>
+                <option value="ultra" ${(a.detail_tier || 'standard') === 'ultra' ? 'selected' : ''}>Ultra &middot; 32 segs &middot; 4 bevels</option>
+              </select>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);">
+              Overrides:
+              <input class="inline-input" type="text" value="${escHtml(formatDetailOverrides(a.detail_overrides))}"
+                     placeholder="hero_prop=32, ..."
+                     onchange="updateAssetReviewConfig(${idx}, { detail_overrides: parseDetailOverrides(this.value) })" />
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text);cursor:pointer;">
+              <input type="checkbox" ${a.include_botanics ? 'checked' : ''} style="width:auto;accent-color:var(--cyan);"
+                     onchange="updateAssetReviewConfig(${idx}, { include_botanics: this.checked })" />
+              Botanics
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text);cursor:pointer;" title="OFF = building walls flush at Z=0.000 m with zero apron/curbs">
+              <input type="checkbox" ${a.include_roads ? 'checked' : ''} style="width:auto;accent-color:var(--cyan);"
+                     onchange="updateAssetReviewConfig(${idx}, { include_roads: this.checked })" />
+              Roads
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--gold);cursor:pointer;" title="Compute-heavy: generate LOD1-LOD3 and lod_comparison_sheet.png">
+              <input type="checkbox" ${a.generate_lods ? 'checked' : ''} style="width:auto;accent-color:var(--gold);"
+                     onchange="updateAssetReviewConfig(${idx}, { generate_lods: this.checked })" />
+              LODs <span class="badge-heavy">Compute-heavy</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--gold);cursor:pointer;" title="Token/Compute-heavy: bake 4 palettes and variants_lineup.png">
+              <input type="checkbox" ${a.generate_variants ? 'checked' : ''} style="width:auto;accent-color:var(--gold);"
+                     onchange="updateAssetReviewConfig(${idx}, { generate_variants: this.checked })" />
+              Variants <span class="badge-heavy">Token/Compute-heavy</span>
+            </label>
           </div>
           ${trajHtml}
           ${formHtml}
@@ -1039,7 +1310,11 @@
       const snapFlag = a.review_loop?.enabled ? 'true' : 'false';
       const gridFlag = a.ortho_blueprint_grid ? 'true' : 'false';
       const hpFlag = a.high_poly_uncapped ? 'true' : 'false';
+      const detailTier = a.detail_tier || 'standard';
+      const lodsFlag = a.generate_lods ? 'true' : 'false';
+      const variantsFlag = a.generate_variants ? 'true' : 'false';
       const maxTrisArg = (a.qa_max_tris !== null && a.qa_max_tris !== undefined) ? a.qa_max_tris : (a.high_poly_uncapped ? 0 : 300000);
+      const bakeBtnText = bakeButtonLabel(a);
 
       box.innerHTML = `
         <div class="detail-top">
@@ -1051,8 +1326,8 @@
             <button class="btn" onclick="document.getElementById('add-existing-ref-input').click()">+ Add Reference Photo</button>
             <button class="btn" onclick="copyAssetBrief(${idx})">Copy AI Handoff Prompt</button>
             ${a.blend_file ? `<button class="btn btn-gold" onclick="openBlender('${escPath(a.blend_file)}')">Open in Blender</button>` : ''}
-            ${a.build_script ? `<button class="btn" onclick="runQa('${escPath(a.build_script)}', ${gridFlag}, ${snapFlag}, '${escHtml(qaProfile)}', ${maxTrisArg}, ${hpFlag})">Run QA + Ref Compare</button>` : ''}
-            ${a.bake_script ? `<button class="btn btn-primary" onclick="runBake('${escPath(a.bake_script)}')">Bake 2K + Variants + LODs</button>` : ''}
+            ${a.build_script ? `<button class="btn" onclick="runQa('${escPath(a.build_script)}', ${gridFlag}, ${snapFlag}, '${escHtml(qaProfile)}', ${maxTrisArg}, ${hpFlag}, '${escHtml(detailTier)}')">Run QA + Ref Compare</button>` : ''}
+            ${a.bake_script ? `<button class="btn btn-primary" onclick="runBake('${escPath(a.bake_script)}', ${lodsFlag}, ${variantsFlag}, '${escHtml(detailTier)}')">${escHtml(bakeBtnText)}</button>` : ''}
           </div>
         </div>
         ${initialImg ? `
@@ -1164,7 +1439,7 @@
             await loadAssets(a.name);
             if (a.build_script) {
               const mt = (a.qa_max_tris !== null && a.qa_max_tris !== undefined) ? a.qa_max_tris : (a.high_poly_uncapped ? 0 : 300000);
-              runQa(a.build_script, !!a.ortho_blueprint_grid, !!a.review_loop?.enabled, a.qa_profile || 'roblox', mt, !!a.high_poly_uncapped);
+              runQa(a.build_script, !!a.ortho_blueprint_grid, !!a.review_loop?.enabled, a.qa_profile || 'roblox', mt, !!a.high_poly_uncapped, a.detail_tier || 'standard');
             }
           }
         };
@@ -1184,20 +1459,23 @@
       if (!d.ok) alert(d.error || 'Could not launch Blender');
     }
 
-    async function runQa(path, ortho_grid = false, snapshot_iteration = false, profile = 'roblox', max_tris = 300000, high_poly = false) {
+    async function runQa(path, ortho_grid = false, snapshot_iteration = false, profile = 'roblox', max_tris = 300000, high_poly = false, detail_tier = 'standard') {
       toggleConsole(true);
       const mt = (max_tris !== null && max_tris !== undefined) ? max_tris : (high_poly ? 0 : 300000);
       const r = await fetch('/api/run-qa', {
         method: 'POST',
-        body: JSON.stringify({ path, profile: profile || 'roblox', forward_axis: '+Y', max_tris: mt, high_poly: !!high_poly, ortho_grid, snapshot_iteration })
+        body: JSON.stringify({ path, profile: profile || 'roblox', forward_axis: '+Y', max_tris: mt, high_poly: !!high_poly, detail_tier: detail_tier || 'standard', ortho_grid, snapshot_iteration })
       });
       const d = await r.json();
       if (d.job_id) watchJob(d.job_id);
     }
 
-    async function runBake(path) {
+    async function runBake(path, generate_lods = false, generate_variants = false, detail_tier = 'standard') {
       toggleConsole(true);
-      const r = await fetch('/api/run-bake', { method: 'POST', body: JSON.stringify({ path }) });
+      const r = await fetch('/api/run-bake', {
+        method: 'POST',
+        body: JSON.stringify({ path, generate_lods: !!generate_lods, generate_variants: !!generate_variants, detail_tier: detail_tier || 'standard' })
+      });
       const d = await r.json();
       if (d.job_id) watchJob(d.job_id);
     }
@@ -1225,7 +1503,7 @@
       const d = await r.json();
       if (d.ok) {
         await loadDoctor();
-        alert('Synced Velum Forge v1.2 plugin & skills to Antigravity and Claude Code!');
+        alert('Synced Velum Forge v1.3 plugin & skills to Antigravity and Claude Code!');
       }
     }
 
@@ -1254,6 +1532,7 @@
       document.getElementById('skill-content').textContent = SKILLS[i]?.content || '';
     }
 
+    populateSubcategories();
     loadDoctor();
     loadAssets();
     loadSkills();

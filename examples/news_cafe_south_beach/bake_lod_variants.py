@@ -49,36 +49,39 @@ if "--compose-sheets" not in sys.argv:
     import build_news_cafe_south_beach as builder  # noqa: E402
     import render_streetview_qa as sv_qa  # noqa: E402
 
-# Fixed exterior atlas mapping (modular patio & interior sets resolve dynamically via `ob["vf_asset_set"]`!)
+# Fixed exterior atlas mapping (modular patio, balcony & interior sets resolve dynamically via `ob["vf_asset_set"]`!)
 FIXED_EXTERIOR_ATLAS_BY_NAME: dict[str, str] = {
     "NewsCafe_Awnings": "signage",
     "Street_Furniture": "signage",
     "NewsCafe_Shell": "hero",
-    "NewsCafe_Breeze_L2": "hero",
-    "NewsCafe_Breeze_L3": "hero",
-    "NewsCafe_Breeze_Roof": "hero",
     "NewsCafe_Breeze_Patio": "hero",
     "NewsCafe_Windows": "hero",
+    "NewsCafe_Windows_Side": "hero",
+    "NewsCafe_Trims": "hero",
     "Neighbor_804": "street",
     "Neighbor_820": "street",
     "RoadAndCurbs": "street",
     "SidewalksAndApron": "street",
     "Patio_Umbrellas": "patio_umbrellas",
+    "Neighbor_804_Umbrellas": "patio_umbrellas",
     "Palms_Trunks": "nature",
     "Palms_Fronds_South": "nature",
     "Palms_Fronds_North": "nature",
     "Foliage_Trees": "nature",
     "Hedges_Shrubs": "nature",
-    "Bougainvillea": "nature",
+    "Bougainvillea_01": "nature",
+    "Bougainvillea_02": "nature",
+    "Bougainvillea_03": "nature",
 }
 
-# Deterministic ordered list of all 19 dedicated 2048x2048 PBR texture sets!
+# Deterministic ordered list of all 20 dedicated 2048x2048 PBR texture sets!
 ATLAS_ORDER: list[str] = [
     "signage",
     "hero",
     "street",
     "nature",
     "patio_umbrellas",
+    "balcony_chair",
     "chair_honey",
     "chair_cream",
     "patio_table",
@@ -97,6 +100,7 @@ ATLAS_ORDER: list[str] = [
 
 # Sets using shared linked Mesh datablocks -> bake 1 isolated representative per unique Mesh (ZERO neighbor shadows!)
 INSTANCED_SETS: set[str] = {
+    "balcony_chair",
     "chair_honey",
     "chair_cream",
     "patio_table",
@@ -199,11 +203,17 @@ VARIANTS: list[dict] = [
 
 
 def _resolve_atlas_name(ob: bpy.types.Object) -> str:
+    if ob.get("sc_role") == "neon" or ob.get("vf_is_bulb") or str(ob.get("vf_asset_set", "")) == "neon_bulbs":
+        return "neon_bulbs"
     aset = ob.get("vf_asset_set")
     if aset:
         return str(aset)
     if ob.name in FIXED_EXTERIOR_ATLAS_BY_NAME:
         return FIXED_EXTERIOR_ATLAS_BY_NAME[ob.name]
+    if ob.name.startswith("NewsCafe_Breeze_"):
+        return "hero"
+    if ob.name.startswith("Bougainvillea"):
+        return "nature"
     return "hero"
 
 
@@ -211,6 +221,8 @@ def _resolve_atlas_groups(meshes: list[bpy.types.Object]) -> dict[str, list[bpy.
     raw: dict[str, list[bpy.types.Object]] = {}
     for ob in meshes:
         aname = _resolve_atlas_name(ob)
+        if aname == "neon_bulbs":
+            continue  # Separate Neon bulbs keep their dedicated emissive material (never baked into solid PBR atlases!)
         raw.setdefault(aname, []).append(ob)
     ordered: dict[str, list[bpy.types.Object]] = {}
     for aname in ATLAS_ORDER:
@@ -399,10 +411,10 @@ def _pack_face_subset_multi_into_rect(
 
 
 def _prepare_quadrant_botanical_uvs(objs: list[bpy.types.Object]) -> None:
-    """Quadrant-partition botanicals (`Palms_Trunks` BL, `Bougainvillea` BR, green foliage TOP) -> ZERO cross-species bleed!"""
+    """Quadrant-partition botanicals (`Palms_Trunks` BL, `Bougainvillea*` BR, green foliage TOP) -> ZERO cross-species bleed!"""
     trunks = [o for o in objs if o.name == "Palms_Trunks"]
-    boug = [o for o in objs if o.name == "Bougainvillea"]
-    greens = [o for o in objs if o.name not in ("Palms_Trunks", "Bougainvillea")]
+    boug = [o for o in objs if o.name.startswith("Bougainvillea")]
+    greens = [o for o in objs if o.name != "Palms_Trunks" and not o.name.startswith("Bougainvillea")]
 
     _pack_into_rect(trunks, 0.015, 0.015, 0.470, 0.470, margin=0.006)
     _pack_into_rect(boug, 0.530, 0.015, 0.985, 0.470, margin=0.005)
@@ -661,7 +673,7 @@ def _prepare_shared_atlas_uvs(objs: list[bpy.types.Object], atlas_name: str) -> 
             if mat is not None and mat.name in CONTINUOUS_GRAPHIC_MATS:
                 cont_slots[idx] = CONTINUOUS_GRAPHIC_MATS[mat.name]
 
-        dw = DOWNWEIGHT_PARTS.get(ob.name, 1.0)
+        dw = DOWNWEIGHT_PARTS.get(ob.name, 0.24 if ob.name.startswith(("NewsCafe_Breeze_L2", "NewsCafe_Breeze_L3", "NewsCafe_Breeze_Roof")) else 1.0)
         if dw != 1.0:
             for f in bm.faces:
                 if f.material_index not in cont_slots:
@@ -1200,18 +1212,17 @@ def main() -> int:
     for d in (TEX_DIR, VAR_DIR, LOD_DIR, RBX_DIR, RENDERS_DIR):
         os.makedirs(d, exist_ok=True)
 
-    sc = bpy.context.scene
-    backend = bake.enable_cycles_gpu(sc)
-    core.log(f"[Stage5-6] Cycles GPU backend active: {backend}")
-
     shared_non_color_cache: dict[str, dict[str, str]] = {}
-    report: dict = {"backend": backend, "variants": {}, "lods": {}, "roblox": {}}
     classic_blend = os.path.join(VAR_DIR, "news_cafe_classic_ocean_dr.blend")
     packed_proc_blend = os.path.join(VAR_DIR, "_classic_procedural_packed.blend")
 
-    # Build classic_ocean_dr ONCE and pack ALL 19 semantic 2K atlases ONCE -> 100% BIT-IDENTICAL UVs across all 4 variants!
+    # Build classic_ocean_dr ONCE (loads Project Americas layout) BEFORE binding `sc` & Cycles GPU!
     core.log("=== Building Master Modular Scene & Packing All 19 Dedicated 2K PBR Atlases ===")
     col, meshes = builder.build_all(clear_scene=True, palette_override={})
+    sc = bpy.context.scene
+    backend = bake.enable_cycles_gpu(sc)
+    core.log(f"[Stage5-6] Cycles GPU backend active: {backend}")
+    report: dict = {"backend": backend, "variants": {}, "lods": {}, "roblox": {}}
     atlas_groups = _resolve_atlas_groups(meshes)
     core.log(f"[Atlas] Resolved {len(atlas_groups)} dedicated 2K texture sets across {len(meshes)} objects!")
     for aname, grp_objs in atlas_groups.items():
@@ -1334,6 +1345,19 @@ def main() -> int:
                 sc, st_col, (25.5, 27.5, 17.5), (-0.5, 3.5, 3.6), 34.0,
                 os.path.join(RENDERS_DIR, "blender-render-check.png"), w=1600, h=900, samples=64,
             )
+            # Dedicated visual verification renders for ALL 3 user-reported fixes!
+            _render_cam(
+                sc, st_col, (11.20, 3.15, 1.85), (9.15, 3.50, 1.85), 42.0,
+                os.path.join(RENDERS_DIR, "verify_wall_accessible.png"), w=1024, h=768, samples=48,
+            )
+            _render_cam(
+                sc, st_col, (-1.22, 5.14, 5.13), (-2.40, 4.72, 4.75), 38.0,
+                os.path.join(RENDERS_DIR, "verify_balcony_chair.png"), w=1024, h=768, samples=48,
+            )
+            _render_cam(
+                sc, st_col, (-2.30, -0.55, 3.22), (-3.20, -1.35, 3.68), 40.0,
+                os.path.join(RENDERS_DIR, "verify_pendant_ceiling.png"), w=1024, h=768, samples=48,
+            )
 
         core.clear_collection(st_col)
         bpy.data.collections.remove(st_col)
@@ -1361,7 +1385,7 @@ def main() -> int:
         "news_cafe_south_beach",
         collection_prefix="NewsCafe",
         planar_parts={
-            "NewsCafe_Shell", "NewsCafe_Windows", "NewsCafe_Awnings",
+            "NewsCafe_Shell", "NewsCafe_Windows", "NewsCafe_Windows_Side", "NewsCafe_Trims", "NewsCafe_Awnings",
             "Neighbor_804", "Neighbor_820", "RoadAndCurbs", "SidewalksAndApron",
         },
     )
@@ -1389,18 +1413,15 @@ def main() -> int:
     core.clear_collection(st_col)
     bpy.data.collections.remove(st_col)
 
-    # Save CLEAN Master `.blend` (ZERO `_src` object suffixes!!) & sync to Desktop BEFORE `export_roblox` mutates names!
+    # Export 1:1m master GLB and 4.0-studs/m Roblox bundle first, then scale scene 4x for Master `.blend`!
     master_blend = os.path.join(THIS_DIR, "news_cafe_south_beach.blend")
     master_glb = os.path.join(THIS_DIR, "news_cafe_south_beach.glb")
-    bpy.ops.wm.save_as_mainfile(filepath=master_blend)
     shutil.copy2(glb_lod0, master_glb)
 
     out_desktop = os.path.join(core.DESIGN_OUTPUT_DIR, "NewsCafeSouthBeach")
     os.makedirs(out_desktop, exist_ok=True)
-    shutil.copy2(master_blend, os.path.join(out_desktop, "news_cafe_south_beach.blend"))
     shutil.copy2(master_glb, os.path.join(out_desktop, "news_cafe_south_beach.glb"))
     shutil.copy2(os.path.join(RENDERS_DIR, "blender-render-check.png"), os.path.join(out_desktop, "blender-render-check.png"))
-    core.log(f"[Save] Clean master .blend & .glb saved (ZERO _src suffixes) -> {master_blend} & {out_desktop}")
 
     # Roblox Studio Bundle preserving ALL 19 2K baked PBR texture sets!
     rbx_tex_dir = os.path.join(RBX_DIR, "textures")
@@ -1416,12 +1437,15 @@ def main() -> int:
     lo, hi = core.world_bbox(lod0_objs)
     hero_mat = bpy.data.materials.get("M_NewsCafe_classic_ocean_dr_hero_Baked")
 
-    # Group repeated instanced furniture cleanly by semantic Roblox MeshPart while keeping unique hero parts standalone!
+    # Group repeated instanced furniture cleanly by semantic Roblox MeshPart while keeping bulbs separate (`role="neon"`)!
     rbx_grouped: dict[str, tuple[str, list[bpy.types.Object]]] = {}
     for ob in lod0_objs:
         aname = _resolve_atlas_name(ob)
-        if ob.get("vf_instanced"):
+        if aname == "neon_bulbs":
+            gname = ob.name
+        elif ob.get("vf_instanced"):
             gname = {
+                "balcony_chair": "Balcony_Lounge_Chairs",
                 "chair_honey": "Patio_And_Interior_Chairs_Honey",
                 "chair_cream": "Patio_Chairs_Cream",
                 "patio_table": "Patio_Bistro_Tables",
@@ -1439,11 +1463,17 @@ def main() -> int:
             rbx_grouped[gname] = (aname, [])
         rbx_grouped[gname][1].append(ob)
 
+    mats_by_set = {
+        aname: bpy.data.materials.get(f"M_NewsCafe_classic_ocean_dr_{aname}_Baked")
+        for aname in report["variants"]["classic_ocean_dr"]["textures"].keys()
+    }
     rbx_parts = [
         dict(
             name=gname,
             objects=gobjs,
-            role="solid" if aname == "hero" else f"baked_{aname}",
+            role="neon" if aname == "neon_bulbs" else ("solid" if aname == "hero" else f"baked_{aname}"),
+            texture_set=None if aname == "neon_bulbs" else aname,
+            material="Neon" if aname == "neon_bulbs" else "SmoothPlastic",
             collide=(gname in {"NewsCafe_Shell", "Neighbor_804", "Neighbor_820", "RoadAndCurbs", "SidewalksAndApron", "NewsCafe_Breeze_Patio", "Host_Podium"}),
             render_fidelity="Precise" if (gname.startswith("NewsCafe_") or gname in {"Host_Podium", "Menu_Stand"}) else "Automatic",
         )
@@ -1456,12 +1486,21 @@ def main() -> int:
         source_collection=col,
         primary=dict(name="NewsCafeRoot", center=(lo + hi) * 0.5, size=(hi - lo)),
         reference="NewsCafe_Shell",
+        spm=core.ARCH_STUDS_PER_METER,
         attributes={"address": "800 Ocean Dr, Miami Beach, FL 33139", "architecturalStyle": "MiMo / Art Deco"},
         tags=["Architecture", "SouthBeach", "NewsCafe", "VelumForge"],
         prebaked_material=hero_mat,
         prebaked_textures=rbx_tex_manifest["hero"],
+        prebaked_texture_sets=report["variants"]["classic_ocean_dr"]["textures"],
+        prebaked_materials_by_set=mats_by_set,
+        max_tris=300000,
         extra_manifest={"atlases": rbx_tex_manifest, "lods": lod_summary},
     )
+
+    core.scale_scene_uniform(core.ARCH_SCALE, scene=sc)
+    bpy.ops.wm.save_as_mainfile(filepath=master_blend)
+    shutil.copy2(master_blend, os.path.join(out_desktop, "news_cafe_south_beach.blend"))
+    core.log(f"[Save] Clean 4x master .blend & 1:1m .glb saved (ZERO _src suffixes) -> {master_blend} & {out_desktop}")
     report["roblox"] = {
         "fbx": "roblox/NewsCafeSouthBeach.fbx",
         "manifest": "roblox/NewsCafeSouthBeach.manifest.json",

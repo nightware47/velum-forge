@@ -1,0 +1,99 @@
+{
+  "schema": "velum-forge/asset-spec/v2",
+  "slug": "army_asu_enlisted_cap",
+  "title": "U.S. Army ASU Enlisted Service Cap",
+  "kind": "prop",
+  "prompt": "U.S. Army Dress Blue (ASU) Enlisted Service Cap with midnight-navy wool/serge saucer crown, circular brass Enlisted Coat of Arms front medallion and side buttons, 1/2-inch gold lace braid over dark charcoal-navy coarse mohair band, glossy black patent-leather chin strap with twin keepers, beveled double-stitched glossy black patent visor, and hollow wearable interior with stitched leather sweatband and quilted satin crest liner.",
+  "target_length_m": 0.29,
+  "qa_profile": "roblox",
+  "high_poly_uncapped": false,
+  "qa_max_tris": 300000,
+  "include_botanics": false,
+  "include_roads": false,
+  "generate_lods": false,
+  "generate_variants": false,
+  "detail_tier": "standard",
+  "detail_overrides": {},
+  "detail_tier_preset": {
+    "label": "Standard \u00b7 16 segs \u00b7 2 bevels",
+    "hero_segs": 16,
+    "tube_segs": 8,
+    "arch_fillet_segs": 12,
+    "bevel_segs": 2,
+    "substeps": 3,
+    "cad_linear_deflection": 0.0032,
+    "cad_angular_deflection": 0.45,
+    "cad_max_tris_per_prop": 6000,
+    "hero_rho_min": 350.0,
+    "hero_rho_max": 3500.0,
+    "cad_rho_max": 6000.0,
+    "min_n_eff": 12,
+    "max_razor_ratio": 0.45,
+    "max_spread_ratio": 11.5,
+    "max_intra_mesh_spread": 15.0,
+    "max_boxiness_ortho": 0.85
+  },
+  "allow_web_research": false,
+  "reference_urls": [],
+  "bake_res": 2048,
+  "variants_count": 1,
+  "ortho_blueprint_grid": false,
+  "rate_to_ten": true,
+  "review_loop": {
+    "enabled": true,
+    "target_score": 10.0,
+    "max_iterations": 0,
+    "require_zero_qa_errors": true,
+    "require_zero_qa_warnings": true,
+    "strict_ten": true,
+    "focus_notes": "",
+    "rubric_weights": {
+      "silhouette_proportions": 0.15,
+      "reference_fidelity": 0.15,
+      "prop_craft": 0.2,
+      "texture_fidelity": 0.2,
+      "detail_craft": 0.1,
+      "geometric_qa": 0.1,
+      "scene_continuity": 0.1
+    }
+  },
+  "extracted_palette": [
+    "#0E7490",
+    "#EAB308",
+    "#F1F5F9",
+    "#1E293B",
+    "#2D2825",
+    "#CAB288"
+  ],
+  "references": [
+    {
+      "filename": "ref_hero_3q.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\ref_hero_3q.jpg",
+      "view": "hero",
+      "projection": "perspective",
+      "camera": {
+        "lens_mm": 55.0,
+        "azimuth_deg": 37.5,
+        "elevation_deg": 18.0,
+        "distance_scale": 0.55,
+        "type": "PERSP"
+      },
+      "width_px": 700,
+      "height_px": 700,
+      "subject_aspect_w_over_h": 1.382,
+      "dominant_palette": [
+        "#2D2825",
+        "#CAB288",
+        "#201F1A",
+        "#36302F",
+        "#A5936F"
+      ]
+    }
+  ],
+  "workflow_commands": {
+    "qa": "vforge qa \"D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\build_army_asu_enlisted_cap.py\" --profile roblox --forward-axis +Y --detail-tier standard --snapshot-iteration",
+    "bake": "vforge bake \"D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\bake_lod_variants.py\"",
+    "review_status": "vforge review status \"D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\"",
+    "review_prompt": "vforge review prompt \"D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\""
+  }
+}

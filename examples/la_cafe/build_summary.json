@@ -1,0 +1,70 @@
+{
+  "asset": "la_cafe",
+  "objects": 114,
+  "unique_meshes": 34,
+  "total_tris": 1018482,
+  "bbox_min_m": [
+    -10.7231,
+    -9.4,
+    0.0
+  ],
+  "bbox_max_m": [
+    12.8537,
+    12.101,
+    10.962
+  ],
+  "size_m": [
+    23.5767,
+    21.501,
+    10.962
+  ],
+  "asset_sets": [
+    "arch_breeze",
+    "arch_glass",
+    "arch_shell",
+    "botanicals",
+    "int_bar",
+    "int_barstool",
+    "int_gallery_art",
+    "int_lighting",
+    "int_seating",
+    "patio_chair",
+    "patio_host",
+    "patio_table",
+    "patio_umbrellas",
+    "signage_awnings",
+    "street_sidewalk"
+  ],
+  "quad_flow_checks": {
+    "LaCafe_PatioChair_01": {
+      "ok": true,
+      "object": "LaCafe_PatioChair_01",
+      "total_faces": 3477,
+      "quads": 3059,
+      "tris": 418,
+      "ngons": 0,
+      "quad_ratio": 0.8798,
+      "subd_unsubdiv_faces": 3576
+    },
+    "LaCafe_PatioTable_01": {
+      "ok": true,
+      "object": "LaCafe_PatioTable_01",
+      "total_faces": 5721,
+      "quads": 4775,
+      "tris": 946,
+      "ngons": 0,
+      "quad_ratio": 0.8346,
+      "subd_unsubdiv_faces": 5767
+    },
+    "LaCafe_Barstool_01": {
+      "ok": true,
+      "object": "LaCafe_Barstool_01",
+      "total_faces": 3136,
+      "quads": 2664,
+      "tris": 472,
+      "ngons": 0,
+      "quad_ratio": 0.8495,
+      "subd_unsubdiv_faces": 3270
+    }
+  }
+}
