@@ -2549,4 +2549,52 @@ def audit_uv_material_island_isolation(
     return res
 
 
+def audit_in_place_added_meshes(
+    objs: list[Any],
+    *,
+    max_bvh_overlaps: int = 0,
+    uv_name: str = "UVMap",
+) -> dict[str, Any]:
+    """Hard QA gate for architectural meshes modeled in-place inside a source `.blend` (doors,
+    portal hoods, storefronts, thresholds, stairs, trim).
+
+    Enforces:
+      1. `vflib.integrity.audit_monolithic_welding` (`islands == 1`, `non_adjacent_bvh_overlaps == 0`,
+         `non_manifold_edges == 0`, `boundary_edges == 0`, `ngons == 0`, `signed_volume > 0`).
+      2. `ZERO_UV == 0` on `uv_name` for every mesh.
+    """
+    _require_bpy()
+    from . import integrity as vf_integrity
+
+    weld_errors = vf_integrity.audit_monolithic_welding(objs, max_bvh_overlaps=max_bvh_overlaps)
+    uv_errors: list[str] = []
+    for ob in objs:
+        if ob is None or ob.type != "MESH" or ob.data is None:
+            continue
+        me = ob.data
+        if uv_name not in me.uv_layers:
+            uv_errors.append(f"'{ob.name}': missing UV layer '{uv_name}'")
+            continue
+        uvl = me.uv_layers[uv_name].data
+        zero_uv = 0
+        for p in me.polygons:
+            pts = [uvl[li].uv for li in p.loop_indices]
+            area2 = sum(
+                pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                for i in range(len(pts))
+            )
+            if abs(area2) < 1e-10:
+                zero_uv += 1
+        if zero_uv > 0:
+            uv_errors.append(f"'{ob.name}': {zero_uv} zero-area UV polygons on '{uv_name}'")
+
+    all_errors = list(weld_errors) + list(uv_errors)
+    return {
+        "passed": len(all_errors) == 0,
+        "errors": all_errors,
+        "weld_errors": weld_errors,
+        "uv_errors": uv_errors,
+    }
+
+
 

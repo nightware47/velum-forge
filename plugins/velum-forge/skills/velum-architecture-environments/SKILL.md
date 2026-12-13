@@ -23,7 +23,15 @@ Before writing ANY architectural geometry code:
 
 ## 1. Hard-Surface Welded Architecture Standard (`vflib.arch` — ZERO Box-Stacking `±4 mm` Staggers!)
 
-Never stack disconnected overlapping wall boxes with `±4 mm` depth staggers, leave open parapet step-down gaps, poke rectangular slabs through curved corners, or paste fake doors onto unbroken walls. Author monolithic welded hard-surface architecture via **`vflib.arch`**:
+Never stack disconnected overlapping wall boxes, portal hood segments, storefront mullions, threshold strips, canopies, or door-leaf bars (`add_box_bm` / `add_lofted_prism_bm` stacked end-to-end with internal hidden faces!), leave open parapet step-down gaps, poke rectangular slabs through curved corners, or paste fake doors onto unbroken walls. Author monolithic welded hard-surface architecture via **`vflib.arch`**:
+
+0. **Universal Pure-Quad Monolithic Topology FIRST (`arch._emit_cell_grid_bmesh`, `build_mitered_u_arch_surround_bmesh`, `build_quad_extruded_threshold_bmesh`, `extrude_quad_pad_*`) & Hard Gate (`integrity.audit_monolithic_welding`):**
+   - **NEVER** stack disconnected overlapping boxes — AND **NEVER** lazily Boolean-union misaligned prisms/boxes together (produces jagged stepped corner notches, `0.1°` Boolean sliver triangles, clustered micro-edges, and shredded diagonal faces!).
+   - Author orthogonal frames/storefronts/windows/curtain-walls/door-leaves directly as **1 single shared-vertex pure-quad solid** via `arch._emit_cell_grid_bmesh`.
+   - Author curved or sloped portal hoods/surrounds + bridged canopy visors via **`arch.build_mitered_u_arch_surround_bmesh`** (exact 45° shared-vertex corner miters, 100% pure quads, `0` Booleans, `0` tris!).
+   - Author multi-level thresholds (deck + ADA sill + entry mat + stair nosing) via **`arch.build_quad_extruded_threshold_bmesh`** and door pull handles / barrel hinges via **`arch.extrude_quad_pad_pull_handle_bmesh` / `extrude_quad_pad_hinge_bmesh`** (`0` Booleans, `0` tris, `0` slivers!).
+   - Reserve `arch.weld_mesh_islands_manifold(ob, keep_quads=True)` strictly for genuinely non-grid unions whose output still passes zero-sliver hygiene.
+   - `qa_check.py` enforces **`monolithic-weld-audit`** (`integrity.audit_monolithic_welding`) as a **HARD QA ERROR** across EVERY `portalhood`, `portal_frame`, `storefront`, `threshold`, `canopy`, `vestibule`, `door_frame`, `door_l`/`door_r` (`vf_door_leaf`), `window`, `skylight`, and `wall_vent`: `loose_islands == 1`, `non_adjacent_bvh_overlaps == 0`, `non_manifold_edges == 0`, `boundary_edges == 0`, `ngons == 0`, `signed_volume > 0`, **ZERO Boolean sliver triangles (`< 5°`)**, **ZERO clustered micro-edges (`< 1.5 mm`)**, and **`<= 35%` tris (`0%` preferred!)**.
 
 1. **`Footprint2D` — Tangent-Filleted 2D Footprint & Clipped Single Slabs:**
    - `fp = arch.Footprint2D.from_corners([(x, y, fillet_r), ...], closed=True, arc_segs=tier.arch_fillet_segs)` replaces sharp corners (`fillet_r > 0`) with exact $G^1$ tangent circular arcs sharing welded vertices with straight walls (zero stepped Streamline Moderne corner ledges!).

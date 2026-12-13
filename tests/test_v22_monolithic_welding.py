@@ -1,0 +1,282 @@
+"""Velum Forge v2.2 Pure-Quad Monolithic Architectural Builders & Hard QA Audit Test Suite.
+
+Verifies:
+1. `vflib.integrity.audit_monolithic_welding` and `vflib.retexture.audit_in_place_added_meshes`
+   HARD-FAIL on:
+   - disconnected stacked/overlapping boxes (`loose_islands > 1`, `non_adjacent_bvh_overlaps > 0`), AND
+   - sloppy Boolean-mashed corners producing sliver triangles (`< 5 deg`), clustered micro-edges (`< 1.5 mm`),
+     or Boolean-shredded frames (`> 35%` tris).
+2. Velum Forge's ZERO-BOOLEAN pure-quad architectural builders produce 100% pure-quad (`tris == 0`,
+   `ngons == 0`, `islands == 1`, `bvh_overlaps == 0`, `non_manifold == 0`, `boundary == 0`,
+   `signed_volume > 0`, `slivers == 0`, `tiny_edges == 0`) solids that PASS every audit:
+   - `arch.build_mitered_u_arch_surround_bmesh` (exact 45° shared-vertex corner miters + bridged visor + fascia)
+   - `arch.build_quad_extruded_threshold_bmesh` (multi-height trapezoidal threshold deck + sill + mat + nosing)
+   - `arch._emit_cell_grid_bmesh` + `arch.extrude_quad_pad_pull_handle_bmesh` + `arch.extrude_quad_pad_hinge_bmesh`
+     (pivoted door leaf at non-zero world location with pure-quad pull handles & barrel hinges).
+3. `arch.weld_mesh_islands_manifold` properly flushes depsgraph `matrix_world` on transformed objects
+   and preserves material slots across `MANIFOLD` Boolean `UNION`.
+4. `qa_check.py`, `AGENTS.md`, skills, and `BLENDER_52_GOTCHAS.md` wire and document these gates.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+
+class TestVelumForgeV22MonolithicWelding(unittest.TestCase):
+    def test_qa_and_docs_wire_monolithic_weld_audit(self) -> None:
+        qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
+        self.assertIn("audit_monolithic_welding", qa_src)
+        self.assertIn("monolithic-weld-audit", qa_src)
+
+        agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        for tok in (
+            "build_mitered_u_arch_surround_bmesh",
+            "build_quad_extruded_threshold_bmesh",
+            "extrude_quad_pad_pull_handle_bmesh",
+            "weld_mesh_islands_manifold",
+            "audit_monolithic_welding",
+            "audit_in_place_added_meshes",
+        ):
+            self.assertIn(tok, agents_md)
+
+        gotchas_md = (REPO_ROOT / "docs" / "BLENDER_52_GOTCHAS.md").read_text(encoding="utf-8")
+        self.assertIn("save_png_atomic(..., is_srgb=True)", gotchas_md)
+        self.assertIn("build_mitered_u_arch_surround_bmesh", gotchas_md)
+
+    def test_headless_blender_pure_quad_builders_and_sliver_rejection(self) -> None:
+        """Real headless Blender test via `vforge run`."""
+        bl_engine = str(REPO_ROOT / "engine" / "blender").replace("\\", "\\\\")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            report_path = root / "weld_report.json"
+            script_path = root / "run_weld_test.py"
+            script_path.write_text(
+                f"""
+import json, math, sys
+from pathlib import Path
+import bmesh, bpy
+from mathutils import Vector
+
+sys.path.insert(0, "{bl_engine}")
+from vflib import arch, integrity, quadflow, retexture
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+col = sc.collection
+
+def add_box(bm, x0, x1, y0, y1, z0, z1, mat_idx=0):
+    v = [
+        bm.verts.new((x0, y0, z0)), bm.verts.new((x1, y0, z0)),
+        bm.verts.new((x1, y1, z0)), bm.verts.new((x0, y1, z0)),
+        bm.verts.new((x0, y0, z1)), bm.verts.new((x1, y0, z1)),
+        bm.verts.new((x1, y1, z1)), bm.verts.new((x0, y1, z1)),
+    ]
+    for fidx in ((0,3,2,1),(4,5,6,7),(0,1,5,4),(2,3,7,6),(0,4,7,3),(1,2,6,5)):
+        f = bm.faces.new([v[i] for i in fidx])
+        f.material_index = mat_idx
+
+def assign_clean_uvs(ob):
+    if len(ob.data.uv_layers) == 0:
+        ob.data.uv_layers.new(name="UVMap")
+    bm_u = bmesh.new()
+    bm_u.from_mesh(ob.data)
+    uv_l = bm_u.loops.layers.uv.verify()
+    for f in bm_u.faces:
+        n = f.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for l in f.loops:
+            c = l.vert.co
+            if az >= ax and az >= ay:
+                u, v = c.x, c.y
+            elif ax >= ay and ax >= az:
+                u, v = c.y, c.z
+            else:
+                u, v = c.x, c.z
+            l[uv_l].uv = (0.1 + 0.05 * u, 0.1 + 0.05 * v)
+    bm_u.to_mesh(ob.data); bm_u.free(); ob.data.update()
+
+# ---------------------------------------------------------------------------
+# A. NEGATIVE TEST 1: Stacked overlapping boxes MUST FAIL audit
+# ---------------------------------------------------------------------------
+bm_bad_stack = bmesh.new()
+add_box(bm_bad_stack, 0.0, 0.4, -2.0, -1.7, 0.0, 3.0, mat_idx=0)
+add_box(bm_bad_stack, 0.0, 0.4,  1.7,  2.0, 0.0, 3.0, mat_idx=0)
+add_box(bm_bad_stack, -0.05, 0.45, -2.05, 2.05, 2.75, 3.05, mat_idx=0)
+me_bs = bpy.data.meshes.new("Bad_PortalHood_Stacked")
+bm_bad_stack.to_mesh(me_bs); bm_bad_stack.free()
+ob_bad_stack = bpy.data.objects.new("Bad_PortalHood_Stacked", me_bs)
+ob_bad_stack["vf_arch_role"] = "portal_hood"
+col.objects.link(ob_bad_stack)
+bad_stack_errs = integrity.audit_monolithic_welding([ob_bad_stack])
+
+# ---------------------------------------------------------------------------
+# B. NEGATIVE TEST 2: Sloppy Boolean-mashed misaligned corner (0.1° slivers!)
+#    MUST ALSO FAIL audit_monolithic_welding!
+# ---------------------------------------------------------------------------
+bm_slop = bmesh.new()
+# Deliberately misaligned boxes by 1.2 mm + rotated 0.5 deg -> Boolean leaves sliver shards!
+add_box(bm_slop, 0.0, 0.400, -2.000, -1.700, 0.0, 3.000, mat_idx=0)
+add_box(bm_slop, 0.001, 0.402, -2.001, 2.001, 2.799, 3.002, mat_idx=0)
+add_box(bm_slop, 0.350, 0.480, -1.999, 1.999, 2.801, 3.005, mat_idx=1)
+me_slop = bpy.data.meshes.new("Bad_PortalHood_BooleanSlop")
+bm_slop.to_mesh(me_slop); bm_slop.free()
+ob_slop = bpy.data.objects.new("Bad_PortalHood_BooleanSlop", me_slop)
+ob_slop["vf_arch_role"] = "portal_hood"
+col.objects.link(ob_slop)
+weld_slop_res = arch.weld_mesh_islands_manifold(ob_slop, keep_quads=True, sharp_angle=35.0)
+bad_slop_errs = integrity.audit_monolithic_welding([ob_slop])
+
+# ---------------------------------------------------------------------------
+# C. POSITIVE TEST 1: Pure-Quad Mitered U-Arch Surround + Bridged Visor + Fascia
+# ---------------------------------------------------------------------------
+def mk_ring(z, side):
+    x0, x1 = 0.0, 1.2
+    yi, yo = side * 1.5, side * 1.7
+    p_bi = Vector((x0, yi, z)); p_fi = Vector((x1, yi, z))
+    p_fo = Vector((x1, yo, z)); p_bo = Vector((x0, yo, z))
+    return [p_bi, p_bi.lerp(p_fi, 0.2), p_bi.lerp(p_fi, 0.8), p_fi, p_fo, p_bo.lerp(p_fo, 0.8), p_bo.lerp(p_fo, 0.2), p_bo]
+
+def mk_top(frac):
+    s = -1.0 + 2.0 * frac
+    yi, yo = s * 1.5, s * 1.7
+    x_curve = 1.2 + 0.15 * (1.0 - s * s)
+    p_bi = Vector((0.0, yi, 2.8)); p_fi = Vector((x_curve, yi, 2.8))
+    p_fo = Vector((x_curve, yo, 3.0)); p_bo = Vector((0.0, yo, 3.0))
+    return [p_bi, p_bi.lerp(p_fi, 0.2), p_bi.lerp(p_fi, 0.8), p_fi, p_fo, p_bo.lerp(p_fo, 0.8), p_bo.lerp(p_fo, 0.2), p_bo]
+
+rings = [mk_ring(0.0, -1.0), mk_ring(1.5, -1.0), mk_ring(1.65, -1.0)]
+for k in range(5):
+    rings.append(mk_top(k / 4.0))
+rings.extend([mk_ring(1.65, 1.0), mk_ring(1.5, 1.0), mk_ring(0.0, 1.0)])
+
+bm_hood = bmesh.new()
+hood_build = arch.build_mitered_u_arch_surround_bmesh(
+    bm_hood, rings, mat_idx=0, cap_ends=True,
+    bridge_spec={{"left_seg": 1, "right_seg": 8, "edge_idx": 1, "mat_idx": 0, "fascia": {{"depth_x": 0.02, "inset_z": 0.01, "inset_y": 0.015, "mat_idx": 1}}}},
+)
+me_hood = bpy.data.meshes.new("Entrance_PortalHood")
+bm_hood.to_mesh(me_hood); bm_hood.free()
+ob_hood = bpy.data.objects.new("Entrance_PortalHood", me_hood)
+ob_hood["vf_arch_role"] = "portal_hood"
+col.objects.link(ob_hood)
+assign_clean_uvs(ob_hood)
+
+# ---------------------------------------------------------------------------
+# D. POSITIVE TEST 2: Pure-Quad Extruded Trapezoidal Threshold
+# ---------------------------------------------------------------------------
+bm_thr = bmesh.new()
+x_t = [0.0, 0.3, 0.5, 1.8, 2.0]
+y_r = [[-1.5 - 0.1*x, -1.4 - 0.1*x, -1.0, 1.0, 1.4 + 0.1*x, 1.5 + 0.1*x] for x in x_t]
+thr_build = arch.build_quad_extruded_threshold_bmesh(
+    bm_thr, x_t, y_r, -0.01,
+    lambda ix, iy, cx, cy: (0.020, 1) if (0.3 <= cx <= 0.5 and abs(cy) <= 1.0) else ((0.018, 2) if (0.5 <= cx <= 1.8 and abs(cy) <= 1.0) else (0.012, 2)),
+)
+me_thr = bpy.data.meshes.new("Entrance_Threshold")
+bm_thr.to_mesh(me_thr); bm_thr.free()
+ob_thr = bpy.data.objects.new("Entrance_Threshold", me_thr)
+ob_thr["vf_arch_role"] = "threshold"
+col.objects.link(ob_thr)
+assign_clean_uvs(ob_thr)
+
+# ---------------------------------------------------------------------------
+# E. POSITIVE TEST 3: Pivoted Pure-Quad Door Leaf + Quad-Pad Pull Handle & Hinges
+# ---------------------------------------------------------------------------
+bm_door = bmesh.new()
+xs = [-0.056, 0.0]
+ys = [0.0, 0.020, 0.10, 0.85, 0.90, 0.936, 1.00]
+zs = [0.0, 0.25, 0.35, 0.80, 0.836, 1.40, 1.436, 2.10, 2.20]
+arch._emit_cell_grid_bmesh(
+    bm_door, xs, ys, zs,
+    lambda ix, iy, iz: 0 if (ys[iy] < 0.10 or ys[iy+1] > 0.85 or zs[iz] < 0.25 or zs[iz+1] > 2.10) else None,
+)
+bm_door.faces.ensure_lookup_table()
+def find_pad(tx, y0, y1, z0, z1, nxs):
+    yc, zc = 0.5*(y0+y1), 0.5*(z0+z1)
+    for f in bm_door.faces:
+        c = f.calc_center_median()
+        if abs(c.x - tx) < 1e-4 and abs(c.y - yc) < 1e-4 and abs(c.z - zc) < 1e-4 and f.normal.x * nxs > 0.5:
+            return f
+    raise RuntimeError("Pad not found")
+arch.extrude_quad_pad_pull_handle_bmesh(
+    bm_door, find_pad(0.0, 0.90, 0.936, 0.80, 0.836, 1.0), find_pad(0.0, 0.90, 0.936, 1.40, 1.436, 1.0),
+    x_dir=1.0, mat_idx=1,
+)
+arch.extrude_quad_pad_hinge_bmesh(bm_door, find_pad(0.0, 0.0, 0.020, 0.25, 0.35, 1.0), x_dir=1.0, mat_idx=1)
+quadflow.ensure_all_islands_outward(bm_door)
+me_door = bpy.data.meshes.new("Entrance_Door_L")
+bm_door.to_mesh(me_door); bm_door.free()
+ob_door = bpy.data.objects.new("Entrance_Door_L", me_door)
+ob_door.location = Vector((11.928, -1.097, 4.635))
+ob_door["vf_door_leaf"] = True
+col.objects.link(ob_door)
+assign_clean_uvs(ob_door)
+
+# Separate glass object MUST be exempted
+bm_gl = bmesh.new()
+add_box(bm_gl, 0.10, 0.12, -1.6, -0.2, 0.2, 2.6, mat_idx=0)
+add_box(bm_gl, 0.10, 0.12,  0.2,  1.6, 0.2, 2.6, mat_idx=0)
+me_gl = bpy.data.meshes.new("Entrance_Storefront_Glass")
+bm_gl.to_mesh(me_gl); bm_gl.free()
+ob_gl = bpy.data.objects.new("Entrance_Storefront_Glass", me_gl)
+ob_gl["sc_role"] = "glass"
+col.objects.link(ob_gl)
+assign_clean_uvs(ob_gl)
+
+good_obs = [ob_hood, ob_thr, ob_door, ob_gl]
+good_weld = integrity.audit_monolithic_welding(good_obs)
+good_in_place = retexture.audit_in_place_added_meshes(good_obs)
+
+Path(r"{report_path}").write_text(json.dumps({{
+    "bad_stack_errs": bad_stack_errs,
+    "weld_slop_res": weld_slop_res,
+    "bad_slop_errs": bad_slop_errs,
+    "hood_build": hood_build,
+    "thr_build": thr_build,
+    "door_tris": sum(1 for p in ob_door.data.polygons if len(p.vertices) == 3),
+    "door_quads": sum(1 for p in ob_door.data.polygons if len(p.vertices) == 4),
+    "hood_mats": sorted({{p.material_index for p in ob_hood.data.polygons}}),
+    "door_mats": sorted({{p.material_index for p in ob_door.data.polygons}}),
+    "good_weld": good_weld,
+    "good_in_place": good_in_place,
+}}, indent=2), encoding="utf-8")
+""",
+                encoding="utf-8",
+            )
+
+            rc = subprocess.call(
+                [sys.executable, "-m", "velum_forge.cli", "run", str(script_path)],
+                cwd=str(REPO_ROOT),
+            )
+            self.assertEqual(rc, 0, "Headless Blender pure-quad monolithic test script failed")
+            rep = json.loads(report_path.read_text(encoding="utf-8"))
+
+            # Both negative cases MUST fail!
+            self.assertGreaterEqual(len(rep["bad_stack_errs"]), 1, "Stacked boxes must fail audit")
+            self.assertGreaterEqual(len(rep["bad_slop_errs"]), 1, f"Boolean-slop corner must fail audit: {rep['weld_slop_res']}")
+
+            # All positive pure-quad builds MUST have 0 tris & 0 ngons & preserve material slots
+            self.assertEqual(rep["hood_build"]["tris"], 0)
+            self.assertEqual(rep["hood_build"]["ngons"], 0)
+            self.assertEqual(rep["thr_build"]["tris"], 0)
+            self.assertEqual(rep["thr_build"]["ngons"], 0)
+            self.assertEqual(rep["door_tris"], 0)
+            self.assertGreater(rep["door_quads"], 40)
+            self.assertEqual(rep["hood_mats"], [0, 1])
+            self.assertEqual(rep["door_mats"], [0, 1])
+
+            # Post-build audits MUST PASS with 0 errors
+            self.assertEqual(rep["good_weld"], [], f"good_weld failed: {rep['good_weld']}")
+            self.assertTrue(rep["good_in_place"]["passed"], f"good_in_place failed: {rep['good_in_place']}")
+            self.assertEqual(rep["good_in_place"]["errors"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

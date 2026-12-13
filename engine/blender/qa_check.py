@@ -733,6 +733,10 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in frame_viols:
         flag("arch", f"frame-audit: {msg}")
 
+    weld_viols = vf_integrity.audit_monolithic_welding(obs)
+    for msg in weld_viols:
+        flag("arch", f"monolithic-weld-audit: {msg}")
+
     trim_viols = vf_integrity.audit_trim_and_opening_clearances(obs)
     for msg in trim_viols:
         flag("arch", f"trim-clearance-audit: {msg}")

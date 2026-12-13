@@ -8672,6 +8672,171 @@ def audit_post_export_roundtrip(
                 pass
 
 
+def audit_monolithic_welding(
+    objs,
+    *,
+    max_bvh_overlaps: int = 0,
+    allow_multi_island_glass: bool = True,
+    max_sliver_tris: int = 0,
+    min_tri_angle_deg: float = 5.0,
+    min_edge_len_m: float = 0.0015,
+    max_frame_tri_ratio: float = 0.35,
+) -> list[str]:
+    """HARD QA ERROR gate rejecting unwelded stacked boxes, overlapping internal faces,
+    open boundary tears, ngons, AND sloppy Boolean-triangulated corner artifacts (sliver
+    triangles `< 5 deg`, clustered micro-edges `< 1.5 mm`, or `> 35%` Boolean-shredded tris
+    on orthogonal/mitered frames, portal hoods, storefronts, thresholds, canopies, and doors).
+    """
+    from mathutils.bvhtree import BVHTree
+
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    if not meshes:
+        return []
+
+    violations: list[str] = []
+    target_tokens = (
+        "portalhood", "portal_hood", "portal_frame", "storefront", "threshold",
+        "vestibule", "door_frame", "doorframe", "door_l", "door_r", "window_frame",
+        "skylight", "wall_vent", "louver_vent", "canopy", "mullion",
+    )
+    target_roles = {
+        "portal_frame", "portal_hood", "storefront", "threshold", "canopy",
+        "door_frame", "window", "curtain_wall", "skylight", "wall_vent", "louver_vent",
+    }
+
+    for ob in meshes:
+        low = ob.name.lower()
+        sc_role = str(ob.get("sc_role") or "").strip().lower()
+        if sc_role in ("glass", "neon") or bool(ob.get("vf_is_bulb")):
+            continue
+        if allow_multi_island_glass and ("_glass" in low or low.endswith("glass")):
+            continue
+        # Skip animated sectional bay door multi-panel skinned meshes (panels are intentionally articulated!)
+        if ob.get("vf_bay_door_id") is not None or bool(ob.get("vf_bay_door")):
+            continue
+
+        role = _arch_role(ob)
+        is_target = (
+            bool(ob.get("vf_monolithic_frame"))
+            or bool(ob.get("vf_door_leaf"))
+            or bool(ob.get("vf_door_frame"))
+            or str(ob.get("vf_door_role") or "").strip().lower() in ("frame", "leaf")
+            or role in target_roles
+            or any(tok in low for tok in target_tokens)
+        )
+        if not is_target:
+            continue
+
+        bm = bmesh.new()
+        bm.from_mesh(ob.data)
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        if len(bm.faces) == 0:
+            bm.free()
+            continue
+
+        # 1. Connected loose island count
+        visited: set[int] = set()
+        islands = 0
+        for v in bm.verts:
+            if v.index in visited:
+                continue
+            islands += 1
+            stack = [v]
+            visited.add(v.index)
+            while stack:
+                cur = stack.pop()
+                for e in cur.link_edges:
+                    ov = e.other_vert(cur)
+                    if ov.index not in visited:
+                        visited.add(ov.index)
+                        stack.append(ov)
+
+        # 2. Manifold / boundary / ngon / signed volume checks
+        nm = sum(1 for e in bm.edges if not e.is_manifold and not e.is_boundary)
+        bd = sum(1 for e in bm.edges if e.is_boundary)
+        ngons = sum(1 for f in bm.faces if len(f.verts) > 4)
+        vol = float(bm.calc_volume(signed=True))
+
+        # 3. Intra-object non-adjacent BVH overlap check (catches intersecting stacked boxes & internal faces!)
+        bvh = BVHTree.FromBMesh(bm)
+        bvh_hits = 0
+        for i, j in bvh.overlap(bvh):
+            if i >= j:
+                continue
+            fa, fb = bm.faces[i], bm.faces[j]
+            va = {v.index for v in fa.verts}
+            if any(v.index in va for v in fb.verts):
+                continue
+            bvh_hits += 1
+
+        # 4. Clean-Topology Gate: catches sloppy Boolean-mashed corners (sliver tris, clustered micro-edges,
+        #    and excessive Boolean triangulation on orthogonal/mitered architectural frames!)
+        n_faces = len(bm.faces)
+        n_tris = 0
+        sliver_tris = 0
+        worst_ang = 180.0
+        for f in bm.faces:
+            if len(f.verts) == 3:
+                n_tris += 1
+                p0, p1, p2 = f.verts[0].co, f.verts[1].co, f.verts[2].co
+                f_min_ang = 180.0
+                for a, b, c in ((p0, p1, p2), (p1, p2, p0), (p2, p0, p1)):
+                    v1 = b - a
+                    v2 = c - a
+                    if v1.length > 1e-9 and v2.length > 1e-9:
+                        ang = math.degrees(v1.angle(v2))
+                        if ang < f_min_ang:
+                            f_min_ang = ang
+                if f_min_ang < worst_ang:
+                    worst_ang = f_min_ang
+                if f_min_ang < float(min_tri_angle_deg):
+                    sliver_tris += 1
+
+        xs = [v.co.x for v in bm.verts]
+        ys = [v.co.y for v in bm.verts]
+        zs = [v.co.z for v in bm.verts]
+        max_dim = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+        tiny_edges = 0
+        if max_dim >= 0.50:
+            tiny_edges = sum(1 for e in bm.edges if e.calc_length() < float(min_edge_len_m))
+        bm.free()
+
+        tri_ratio = n_tris / max(n_faces, 1)
+
+        issues = []
+        if islands > 1:
+            issues.append(f"{islands} loose unwelded islands (expected 1 monolithic solid)")
+        if bvh_hits > int(max_bvh_overlaps):
+            issues.append(f"{bvh_hits} non-adjacent BVH self-intersections (stacked/overlapping boxes or internal faces)")
+        if nm > 0 or bd > 0:
+            issues.append(f"non_manifold_edges={nm}, boundary_edges={bd} (expected watertight 0/0)")
+        if ngons > 0:
+            issues.append(f"{ngons} ngons (>4 verts)")
+        if vol <= 0.0:
+            issues.append(f"non-positive signed_volume={vol:.5f} (inverted normals)")
+        if sliver_tris > int(max_sliver_tris):
+            issues.append(
+                f"{sliver_tris} Boolean sliver triangles (min_angle={worst_ang:.1f} deg < {min_tri_angle_deg:.1f} deg — misaligned miter/Boolean corner artifact!)"
+            )
+        if tiny_edges > 0:
+            issues.append(
+                f"{tiny_edges} clustered micro-edges (< {min_edge_len_m * 1000.0:.1f} mm on {max_dim:.2f} m shell — Boolean corner vertex cluster!)"
+            )
+        if n_tris >= 12 and tri_ratio > float(max_frame_tri_ratio):
+            issues.append(
+                f"Boolean-shredded frame ({n_tris}/{n_faces} = {tri_ratio * 100:.0f}% tris > {max_frame_tri_ratio * 100:.0f}% — use pure-quad mitered sweeps / _emit_cell_grid_bmesh instead of Boolean-mashing boxes!)"
+            )
+        if issues:
+            violations.append(
+                f"MONOLITHIC WELD FAILURE on '{ob.name}': " + "; ".join(issues)
+                + " — build with pure-quad vflib.arch._emit_cell_grid_bmesh / build_mitered_u_arch_surround_bmesh / build_quad_extruded_threshold_bmesh."
+            )
+
+    return violations
+
+
 def _cli_main() -> int:
     import argparse
 
