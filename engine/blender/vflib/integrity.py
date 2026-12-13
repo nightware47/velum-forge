@@ -8837,6 +8837,49 @@ def audit_monolithic_welding(
     return violations
 
 
+def audit_pairwise_inter_object_clipping(
+    objs,
+    *,
+    max_pair_overlaps: int = 0,
+    ignore_pairs: set[tuple[str, str]] | None = None,
+) -> list[str]:
+    """HARD QA ERROR gate verifying ZERO pairwise inter-object BVH face clipping across an assembly
+    (e.g., PortalHood <-> Storefront_Frame <-> Storefront_Glass <-> Doors <-> Threshold <-> SoffitLight).
+    """
+    from mathutils.bvhtree import BVHTree
+
+    meshes = sorted(
+        [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0],
+        key=lambda o: o.name,
+    )
+    if len(meshes) < 2:
+        return []
+
+    bpy.context.view_layer.update()
+    bvhs: dict[str, BVHTree] = {}
+    for o in meshes:
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        bmesh.ops.transform(bm, matrix=o.matrix_world, verts=bm.verts)
+        bvhs[o.name] = BVHTree.FromBMesh(bm)
+        bm.free()
+
+    ign = ignore_pairs or set()
+    violations: list[str] = []
+    for i in range(len(meshes)):
+        for j in range(i + 1, len(meshes)):
+            na, nb = meshes[i].name, meshes[j].name
+            if (na, nb) in ign or (nb, na) in ign:
+                continue
+            hits = bvhs[na].overlap(bvhs[nb])
+            if len(hits) > int(max_pair_overlaps):
+                violations.append(
+                    f"INTER-OBJECT CLIPPING: '{na}' <-> '{nb}' overlap on {len(hits)} face pairs "
+                    f"(seat objects cleanly inside clear datums with >= 0.5 mm clearance — ZERO clipping!)."
+                )
+    return violations
+
+
 def _cli_main() -> int:
     import argparse
 

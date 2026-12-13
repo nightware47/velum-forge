@@ -170,14 +170,14 @@ col.objects.link(ob_hood)
 assign_clean_uvs(ob_hood)
 
 # ---------------------------------------------------------------------------
-# D. POSITIVE TEST 2: Pure-Quad Extruded Trapezoidal Threshold
+# D. POSITIVE TEST 2: Pure-Quad Extruded Trapezoidal Threshold (seated strictly INSIDE PortalHood ±1.50!)
 # ---------------------------------------------------------------------------
 bm_thr = bmesh.new()
-x_t = [0.0, 0.3, 0.5, 1.8, 2.0]
-y_r = [[-1.5 - 0.1*x, -1.4 - 0.1*x, -1.0, 1.0, 1.4 + 0.1*x, 1.5 + 0.1*x] for x in x_t]
+x_t = [0.0, 0.3, 0.5, 1.0, 1.2]
+y_r = [[-1.495, -1.42, -1.0, 1.0, 1.42, 1.495] for _ in x_t]
 thr_build = arch.build_quad_extruded_threshold_bmesh(
     bm_thr, x_t, y_r, -0.01,
-    lambda ix, iy, cx, cy: (0.020, 1) if (0.3 <= cx <= 0.5 and abs(cy) <= 1.0) else ((0.018, 2) if (0.5 <= cx <= 1.8 and abs(cy) <= 1.0) else (0.012, 2)),
+    lambda ix, iy, cx, cy: (0.020, 1) if (0.3 <= cx <= 0.5 and abs(cy) <= 1.0) else ((0.018, 2) if (0.5 <= cx <= 1.0 and abs(cy) <= 1.0) else (0.012, 2)),
 )
 me_thr = bpy.data.meshes.new("Entrance_Threshold")
 bm_thr.to_mesh(me_thr); bm_thr.free()
@@ -219,10 +219,10 @@ ob_door["vf_door_leaf"] = True
 col.objects.link(ob_door)
 assign_clean_uvs(ob_door)
 
-# Separate glass object MUST be exempted
+# Separate glass object seated cleanly INSIDE PortalHood ±1.50 (0 clipping, multi-island exempted!)
 bm_gl = bmesh.new()
-add_box(bm_gl, 0.10, 0.12, -1.6, -0.2, 0.2, 2.6, mat_idx=0)
-add_box(bm_gl, 0.10, 0.12,  0.2,  1.6, 0.2, 2.6, mat_idx=0)
+add_box(bm_gl, 0.05, 0.07, -1.40, -0.20, 0.20, 2.60, mat_idx=0)
+add_box(bm_gl, 0.05, 0.07,  0.20,  1.40, 0.20, 2.60, mat_idx=0)
 me_gl = bpy.data.meshes.new("Entrance_Storefront_Glass")
 bm_gl.to_mesh(me_gl); bm_gl.free()
 ob_gl = bpy.data.objects.new("Entrance_Storefront_Glass", me_gl)
@@ -230,14 +230,24 @@ ob_gl["sc_role"] = "glass"
 col.objects.link(ob_gl)
 assign_clean_uvs(ob_gl)
 
+# NEGATIVE TEST 3: Clipping frame sticking 100 mm through PortalHood MUST FAIL pairwise clipping audit!
+bm_clip = bmesh.new()
+add_box(bm_clip, 0.05, 0.15, -1.60, 1.60, 0.10, 2.90, mat_idx=0)
+me_clip = bpy.data.meshes.new("Bad_Clipping_Storefront")
+bm_clip.to_mesh(me_clip); bm_clip.free()
+ob_clip = bpy.data.objects.new("Bad_Clipping_Storefront", me_clip)
+col.objects.link(ob_clip)
+bad_clip_errs = integrity.audit_pairwise_inter_object_clipping([ob_hood, ob_clip])
+
 good_obs = [ob_hood, ob_thr, ob_door, ob_gl]
 good_weld = integrity.audit_monolithic_welding(good_obs)
-good_in_place = retexture.audit_in_place_added_meshes(good_obs)
+good_in_place = retexture.audit_in_place_added_meshes(good_obs, check_inter_object_clipping=True)
 
 Path(r"{report_path}").write_text(json.dumps({{
     "bad_stack_errs": bad_stack_errs,
     "weld_slop_res": weld_slop_res,
     "bad_slop_errs": bad_slop_errs,
+    "bad_clip_errs": bad_clip_errs,
     "hood_build": hood_build,
     "thr_build": thr_build,
     "door_tris": sum(1 for p in ob_door.data.polygons if len(p.vertices) == 3),
@@ -258,9 +268,10 @@ Path(r"{report_path}").write_text(json.dumps({{
             self.assertEqual(rc, 0, "Headless Blender pure-quad monolithic test script failed")
             rep = json.loads(report_path.read_text(encoding="utf-8"))
 
-            # Both negative cases MUST fail!
+            # All three negative cases MUST fail!
             self.assertGreaterEqual(len(rep["bad_stack_errs"]), 1, "Stacked boxes must fail audit")
             self.assertGreaterEqual(len(rep["bad_slop_errs"]), 1, f"Boolean-slop corner must fail audit: {rep['weld_slop_res']}")
+            self.assertGreaterEqual(len(rep["bad_clip_errs"]), 1, "Clipping frame must fail pairwise clipping audit")
 
             # All positive pure-quad builds MUST have 0 tris & 0 ngons & preserve material slots
             self.assertEqual(rep["hood_build"]["tris"], 0)
@@ -272,9 +283,10 @@ Path(r"{report_path}").write_text(json.dumps({{
             self.assertEqual(rep["hood_mats"], [0, 1])
             self.assertEqual(rep["door_mats"], [0, 1])
 
-            # Post-build audits MUST PASS with 0 errors
+            # Post-build audits MUST PASS with 0 errors (including 0 pairwise inter-object clips!)
             self.assertEqual(rep["good_weld"], [], f"good_weld failed: {rep['good_weld']}")
             self.assertTrue(rep["good_in_place"]["passed"], f"good_in_place failed: {rep['good_in_place']}")
+            self.assertEqual(rep["good_in_place"]["clip_errors"], [])
             self.assertEqual(rep["good_in_place"]["errors"], [])
 
 

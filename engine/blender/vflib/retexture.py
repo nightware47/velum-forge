@@ -2554,19 +2554,26 @@ def audit_in_place_added_meshes(
     *,
     max_bvh_overlaps: int = 0,
     uv_name: str = "UVMap",
+    check_inter_object_clipping: bool = True,
 ) -> dict[str, Any]:
     """Hard QA gate for architectural meshes modeled in-place inside a source `.blend` (doors,
     portal hoods, storefronts, thresholds, stairs, trim).
 
     Enforces:
       1. `vflib.integrity.audit_monolithic_welding` (`islands == 1`, `non_adjacent_bvh_overlaps == 0`,
-         `non_manifold_edges == 0`, `boundary_edges == 0`, `ngons == 0`, `signed_volume > 0`).
-      2. `ZERO_UV == 0` on `uv_name` for every mesh.
+         `non_manifold_edges == 0`, `boundary_edges == 0`, `ngons == 0`, `sliver_tris == 0`, `signed_volume > 0`).
+      2. `vflib.integrity.audit_pairwise_inter_object_clipping` (`0` face overlaps between ANY two objects!).
+      3. `ZERO_UV == 0` on `uv_name` for every mesh.
     """
     _require_bpy()
     from . import integrity as vf_integrity
 
     weld_errors = vf_integrity.audit_monolithic_welding(objs, max_bvh_overlaps=max_bvh_overlaps)
+    clip_errors = (
+        vf_integrity.audit_pairwise_inter_object_clipping(objs)
+        if check_inter_object_clipping
+        else []
+    )
     uv_errors: list[str] = []
     for ob in objs:
         if ob is None or ob.type != "MESH" or ob.data is None:
@@ -2588,11 +2595,12 @@ def audit_in_place_added_meshes(
         if zero_uv > 0:
             uv_errors.append(f"'{ob.name}': {zero_uv} zero-area UV polygons on '{uv_name}'")
 
-    all_errors = list(weld_errors) + list(uv_errors)
+    all_errors = list(weld_errors) + list(clip_errors) + list(uv_errors)
     return {
         "passed": len(all_errors) == 0,
         "errors": all_errors,
         "weld_errors": weld_errors,
+        "clip_errors": clip_errors,
         "uv_errors": uv_errors,
     }
 
