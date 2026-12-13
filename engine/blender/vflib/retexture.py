@@ -724,12 +724,13 @@ def inspect_source_blend_context(ob: Any = None) -> dict[str, Any]:
 
 
 @contextmanager
-def preserve_source_blend_context(scene: Any = None) -> Iterator[dict[str, Any]]:
+def preserve_source_blend_context(scene: Any = None, target_obj: Any = None) -> Iterator[dict[str, Any]]:
     """Context manager that preserves 100% of an existing source `.blend`'s project state while baking.
 
     NEVER deletes scenes, workspaces, sibling objects, cameras, lights, or unit settings.
     Temporarily allows Cycles GPU baking inside the source file, then restores:
-      - Render engine, Cycles device/samples, bake flags, world, color management
+      - Render engine, Cycles device/samples, bake flags, world, color management, unit settings
+      - Target object transform (`location`, `rotation_euler`, `scale`) when `target_obj` is provided
       - Every object's `hide_viewport`, `hide_render`, and selection state + active object
       - Removes only temporary `__VF_Retex_*` objects, meshes, materials, worlds, and images!
     """
@@ -742,6 +743,10 @@ def preserve_source_blend_context(scene: Any = None) -> Iterator[dict[str, Any]]
         "look": sc.view_settings.look,
         "exposure": sc.view_settings.exposure,
         "gamma": sc.view_settings.gamma,
+        "unit_system": sc.unit_settings.system,
+        "unit_scale": float(sc.unit_settings.scale_length),
+        "length_unit": sc.unit_settings.length_unit,
+        "use_separate_units": bool(sc.unit_settings.use_separate),
         "cycles_samples": getattr(sc.cycles, "samples", 64),
         "cycles_device": getattr(sc.cycles, "device", "GPU"),
         "bake_use_s2a": sc.render.bake.use_selected_to_active,
@@ -750,6 +755,14 @@ def preserve_source_blend_context(scene: Any = None) -> Iterator[dict[str, Any]]
         "bake_margin": sc.render.bake.margin,
         "bake_use_clear": sc.render.bake.use_clear,
         "active_obj": bpy.context.view_layer.objects.active,
+        "target_transform": (
+            target_obj.name,
+            tuple(float(v) for v in target_obj.location),
+            tuple(float(v) for v in target_obj.rotation_euler),
+            tuple(float(v) for v in target_obj.scale),
+        )
+        if target_obj is not None
+        else None,
         "obj_states": {
             o.name: (o.hide_viewport, o.hide_render, o.select_get())
             for o in sc.objects
@@ -783,13 +796,24 @@ def preserve_source_blend_context(scene: Any = None) -> Iterator[dict[str, Any]]
             if im.name.startswith(TEMP_PREFIX):
                 bpy.data.images.remove(im, do_unlink=True)
 
-        # Restore exact source scene render, color management, world & object visibility/selection
+        # Restore exact source scene render, color management, units, world & target transform
         sc.render.engine = snap["engine"]
         sc.world = snap["world"]
         sc.view_settings.view_transform = snap["view_transform"]
         sc.view_settings.look = snap["look"]
         sc.view_settings.exposure = snap["exposure"]
         sc.view_settings.gamma = snap["gamma"]
+        sc.unit_settings.system = snap["unit_system"]
+        sc.unit_settings.scale_length = snap["unit_scale"]
+        sc.unit_settings.length_unit = snap["length_unit"]
+        sc.unit_settings.use_separate = snap["use_separate_units"]
+        if snap["target_transform"] is not None:
+            t_name, t_loc, t_rot, t_scl = snap["target_transform"]
+            t_ob = bpy.data.objects.get(t_name)
+            if t_ob is not None:
+                t_ob.location = t_loc
+                t_ob.rotation_euler = t_rot
+                t_ob.scale = t_scl
         if hasattr(sc.cycles, "samples"):
             sc.cycles.samples = snap["cycles_samples"]
         if hasattr(sc.cycles, "device"):
@@ -958,6 +982,42 @@ def unwrap_conformal_by_regions(
     return counts
 
 
+def collect_region_uv_boxes(
+    ob: Any,
+    region_classifier: Callable[[Any], str],
+    *,
+    uv_name: str = "UVMap",
+) -> dict[str, tuple[float, float, float, float]]:
+    """Compute per-region `(u0, v0, u1, v1)` UV bounding boxes directly from an unwrapped mesh."""
+    _require_bpy()
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    uv_layer = bm.loops.layers.uv.get(uv_name) or bm.loops.layers.uv.active
+    if uv_layer is None:
+        bm.free()
+        return {}
+    bounds: dict[str, list[float]] = {}
+    for f in bm.faces:
+        rid = str(region_classifier(f))
+        b = bounds.get(rid)
+        for lp in f.loops:
+            u, v = float(lp[uv_layer].uv.x), float(lp[uv_layer].uv.y)
+            if b is None:
+                b = [u, v, u, v]
+                bounds[rid] = b
+            else:
+                if u < b[0]:
+                    b[0] = u
+                if v < b[1]:
+                    b[1] = v
+                if u > b[2]:
+                    b[2] = u
+                if v > b[3]:
+                    b[3] = v
+    bm.free()
+    return {k: (v[0], v[1], v[2], v[3]) for k, v in bounds.items()}
+
+
 def build_averaged_normal_bake_cage(
     ob_low: Any,
     *,
@@ -1022,7 +1082,8 @@ def bake_selected_to_active_pass(
 
     if not ob_low.data.materials:
         m_recv = bpy.data.materials.new(f"{TEMP_PREFIX}BakeReceiver")
-        m_recv.use_nodes = True
+        if getattr(m_recv, "node_tree", None) is None:
+            m_recv.use_nodes = True
         ob_low.data.materials.append(m_recv)
         for p in ob_low.data.polygons:
             p.material_index = 0
@@ -1115,7 +1176,8 @@ def wire_substance_pbr_material(
         me.uv_layers["UVMap"].active_render = True
 
     mat = bpy.data.materials.get(mat_name) or bpy.data.materials.new(mat_name)
-    mat.use_nodes = True
+    if getattr(mat, "node_tree", None) is None:
+        mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
 

@@ -225,7 +225,7 @@ def run_retexture(args: argparse.Namespace) -> dict:
     final_res = int(args.res)
     bake_res = final_res * 2
 
-    with retexture.preserve_source_blend_context(sc):
+    with retexture.preserve_source_blend_context(sc, target_obj=ob):
         # 1. Zero-stretch conformal UV unwrap by geometric zones
         region_counts = retexture.unwrap_conformal_by_regions(
             ob,
@@ -242,7 +242,8 @@ def run_retexture(args: argparse.Namespace) -> dict:
         sc.collection.objects.link(ob_hi)
 
         mat_hi = bpy.data.materials.new(f"{{retexture.TEMP_PREFIX}}SourceMat")
-        mat_hi.use_nodes = True
+        if getattr(mat_hi, "node_tree", None) is None:
+            mat_hi.use_nodes = True
         nt = mat_hi.node_tree
         bsdf = nt.nodes.get("Principled BSDF")
         if bsdf:
@@ -259,7 +260,8 @@ def run_retexture(args: argparse.Namespace) -> dict:
         sc.render.engine = "CYCLES"
         vf_bake.enable_cycles_gpu(sc)
         w = bpy.data.worlds.new(f"{{retexture.TEMP_PREFIX}}BakeWorld")
-        w.use_nodes = True
+        if getattr(w, "node_tree", None) is None:
+            w.use_nodes = True
         w.node_tree.nodes["Background"].inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
         sc.world = w
 
@@ -308,6 +310,8 @@ def run_retexture(args: argparse.Namespace) -> dict:
 
         # 4. Wire Substance3d-style PBR + Displacement material directly onto target object
         retexture.wire_substance_pbr_material(ob, ob.name, tex_paths)
+        uv_boxes = retexture.collect_region_uv_boxes(ob, _classify_face_region)
+        flat_audit = retexture.audit_no_flat_untextured_regions(bc_1k, uv_boxes)
 
     # 5. Source project settings are now 100% restored! Save safely in-place (with backup) or to --out-blend
     save_info = retexture.save_source_blend_safely(
@@ -321,13 +325,23 @@ def run_retexture(args: argparse.Namespace) -> dict:
         "ok": True,
         "subcategory": SUBCATEGORY,
         "region_counts": region_counts,
+        "flat_region_audit": flat_audit,
         "textures": {{k: str(v) for k, v in tex_paths.items()}},
         "save": save_info,
         "context_preserved": {{
             "scene_match": ctx_before["scene_name"] == ctx_after["scene_name"],
             "workspaces_match": ctx_before["workspaces"] == ctx_after["workspaces"],
             "render_engine_match": ctx_before["render_engine"] == ctx_after["render_engine"],
+            "color_management_match": (
+                ctx_before["view_transform"] == ctx_after["view_transform"]
+                and ctx_before["look"] == ctx_after["look"]
+            ),
             "units_match": ctx_before["unit_scale"] == ctx_after["unit_scale"],
+            "transform_match": (
+                ctx_before.get("target_object", {{}}).get("location") == ctx_after.get("target_object", {{}}).get("location")
+                and ctx_before.get("target_object", {{}}).get("rotation_euler") == ctx_after.get("target_object", {{}}).get("rotation_euler")
+                and ctx_before.get("target_object", {{}}).get("scale") == ctx_after.get("target_object", {{}}).get("scale")
+            ),
         }},
     }}
     (THIS_DIR / "retexture_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

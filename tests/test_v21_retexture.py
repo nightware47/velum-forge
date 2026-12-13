@@ -266,7 +266,11 @@ sc = bpy.context.scene
 ob = retexture.resolve_target_object(None, scene=sc)
 ctx_before = retexture.inspect_source_blend_context(ob)
 
-with retexture.preserve_source_blend_context(sc):
+with retexture.preserve_source_blend_context(sc, target_obj=ob):
+    # Deliberately perturb transform, color management, and unit scale inside context to prove full restoration!
+    ob.location = (99.0, -42.0, 12.5)
+    sc.view_settings.view_transform = "Standard"
+    sc.unit_settings.scale_length = 1.0
     retexture.unwrap_conformal_by_regions(
         ob,
         lambda f: "front" if f.normal.y < -0.5 else "other",
@@ -279,7 +283,8 @@ with retexture.preserve_source_blend_context(sc):
     ob_hi.data.name = f"{{retexture.TEMP_PREFIX}}HiMesh"
     sc.collection.objects.link(ob_hi)
     m_hi = bpy.data.materials.new(f"{{retexture.TEMP_PREFIX}}Mat")
-    m_hi.use_nodes = True
+    if getattr(m_hi, "node_tree", None) is None:
+        m_hi.use_nodes = True
     bsdf = m_hi.node_tree.nodes.get("Principled BSDF")
     bsdf.inputs["Base Color"].default_value = (0.6, 0.62, 0.66, 1.0)
     bsdf.inputs["Roughness"].default_value = 0.55
@@ -292,7 +297,8 @@ with retexture.preserve_source_blend_context(sc):
     sc.render.engine = "CYCLES"
     vf_bake.enable_cycles_gpu(sc)
     w = bpy.data.worlds.new(f"{{retexture.TEMP_PREFIX}}W")
-    w.use_nodes = True
+    if getattr(w, "node_tree", None) is None:
+        w.use_nodes = True
     sc.world = w
     ob.data.materials.clear()
 
@@ -306,6 +312,8 @@ with retexture.preserve_source_blend_context(sc):
     ink[100:156, 112:144] = 1.0
     h_src = retexture.build_vcarve_height_profile(ink)
     h16, stats = retexture.inject_substance_engraving_maps(bc, nrm, disp, rgh, ao, h_src, ink, (0.05, 0.45, 0.65, 0.95))
+    uv_boxes = retexture.collect_region_uv_boxes(ob, lambda f: "front" if f.normal.y < -0.5 else "other")
+    flat_audit = retexture.audit_no_flat_untextured_regions(bc, uv_boxes)
 
     tex_dir = Path(r"{tex_dir}")
     met = np.zeros((256, 256, 4), dtype=np.float32); met[:, :, 3] = 1.0
@@ -328,6 +336,7 @@ Path(r"{report_json}").write_text(json.dumps({{
     "ctx_after": ctx_after,
     "save_info": save_info,
     "stats": stats,
+    "flat_audit": flat_audit,
     "leftover_tmp": leftover_tmp,
     "has_sibling": "Sibling_Building" in bpy.data.objects,
     "has_second_scene": "Secondary_Scene" in bpy.data.scenes,
@@ -342,15 +351,21 @@ Path(r"{report_json}").write_text(json.dumps({{
             self.assertEqual(rc2, 0)
             rep = json.loads(report_json.read_text(encoding="utf-8"))
 
-            # Verify 100% source project preservation!
+            # Verify 100% source project preservation (including color management, units & target transform)!
             self.assertEqual(rep["ctx_after"]["scene_name"], "NxG_Custom")
             self.assertEqual(rep["ctx_after"]["render_engine"], "BLENDER_EEVEE")
+            self.assertEqual(rep["ctx_after"]["view_transform"], rep["ctx_before"]["view_transform"])
+            self.assertEqual(rep["ctx_after"]["look"], rep["ctx_before"]["look"])
             self.assertAlmostEqual(rep["ctx_after"]["unit_scale"], 0.1, places=5)
             self.assertEqual(rep["ctx_after"]["length_unit"], "CENTIMETERS")
             self.assertEqual(rep["ctx_after"]["workspaces"], rep["ctx_before"]["workspaces"])
             self.assertTrue(rep["has_sibling"])
             self.assertTrue(rep["has_second_scene"])
             self.assertEqual(rep["leftover_tmp"], [])
+            # Verify flat-region audit detects engraved front (textured) vs flat un-textured 'other'
+            self.assertIn("front", rep["flat_audit"]["regions"])
+            self.assertTrue(rep["flat_audit"]["regions"]["front"]["textured_ok"])
+            self.assertIn("other", rep["flat_audit"]["flat_regions"])
             # Verify target transform, collection, single UVMap & Substance3d PBR material
             tgt_after = rep["ctx_after"]["target_object"]
             self.assertEqual(tgt_after["location"], [0.0, 15.0, 0.75])
