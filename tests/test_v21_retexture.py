@@ -550,8 +550,33 @@ Path(r"{report_json}").write_text(json.dumps({{
             self.assertIn(tok, gotchas_txt)
 
         skill_txt = (REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-in-place-retexture" / "SKILL.md").read_text(encoding="utf-8")
-        for tok in ("unwrap_side_strip_isotropic", "audit_uv_anisotropic_stretch", "audit_region_texel_density_balance", "audit_3d_overlay_vs_reference"):
+        for tok in (
+            "unwrap_side_strip_isotropic",
+            "audit_uv_anisotropic_stretch",
+            "audit_region_texel_density_balance",
+            "audit_uv_material_island_isolation",
+            "connect_displacement=False",
+            "audit_3d_overlay_vs_reference",
+        ):
             self.assertIn(tok, skill_txt)
+
+        # 5. EEVEE 8-bit displacement default OFF + isolated material UV box check (prevents staircase teeth!)
+        import inspect
+        sig = inspect.signature(retex.wire_substance_pbr_material)
+        self.assertFalse(sig.parameters["connect_displacement"].default)
+
+        iso_ok = retex.check_uv_box_isolation(
+            {"front": (0.01, 0.34, 0.45, 0.98), "back": (0.47, 0.34, 0.91, 0.98), "med_chan": (0.01, 0.17, 0.15, 0.31)},
+            min_gap_uv=0.008,
+        )
+        self.assertTrue(iso_ok["passed"], iso_ok["errors"])
+
+        iso_bad = retex.check_uv_box_isolation(
+            {"med_raised": (0.01, 0.01, 0.27, 0.27), "med_chan": (0.04, 0.04, 0.24, 0.24)},
+            min_gap_uv=0.008,
+        )
+        self.assertFalse(iso_bad["passed"])
+        self.assertEqual(len(iso_bad["errors"]), 1)
 
 
 if __name__ == "__main__":

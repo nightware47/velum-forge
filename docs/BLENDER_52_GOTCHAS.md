@@ -177,3 +177,12 @@ Unrolling a long thin perimeter rim (e.g., `4.0 m × 22 mm`) or recessed step wa
   1. Unwrap thin side/rim strips via `vflib.retexture.unwrap_side_strip_isotropic(...)` (multi-row `1:1` meter strips) and enforce **`audit_uv_anisotropic_stretch(..., max_stretch_ratio=2.2)`**.
   2. Enforce **`audit_region_texel_density_balance(..., max_density_ratio=2.5)`** so major secondary surfaces (e.g., back panels) match front resolution (`2048×2048` atlas).
   3. Keep raised border faces, outer perimeter rim, and frame step walls in the **same unified physical material** (never fake-paint side returns pitch black unless the real reference explicitly has dark painted returns!).
+
+---
+
+## 22. EEVEE 8-Bit `Displacement` Staircase Teeth & Contour Rings, Isolated Material UV Boxes & Native-4K Multi-Band Noise
+Wiring an 8-bit `Displacement.png` into `ShaderNodeDisplacement -> Material Output.Displacement` alongside a `Normal Map` causes **Blender EEVEE** to compute screen-space `dFdx`/`dFdy` bump derivatives on 256 quantized height levels — producing ugly contour-ring banding AND massive 3D staircase teeth along any curved boundary where two materials/elevations touch in UV space (e.g., raised flange touching a recessed back panel, or raised medallion ring touching a recessed channel). Meanwhile, upsampling coarse noise grids via `Image.resize()` leaves visible square pixelation blocks at 1-inch macro zoom, and assigning a different `UV/m` scale or albedo to recessed channels makes them look mismatched from the main field.
+- **Fix:**
+  1. Leave `wire_substance_pbr_material(..., connect_displacement=False)` (default) for EEVEE & Roblox Studio targets so pure tangent-space `NormalMap` drives all surface micro-relief (ZERO 8-bit contour rings, ZERO staircase teeth; keep `Displacement.png` & 16-bit `Height.png` on disk for Cycles/Substance).
+  2. Separate every distinct material/elevation into its **own isolated UV box** (`>= 0.008` UV gap, verified by `vflib.retexture.audit_uv_material_island_isolation`), and fill each padded box seamlessly with **ZERO 1-bit curved polygon mask cutoffs** so GPU hardware geometry edges slice every curve cleanly.
+  3. Synthesize micro-grain **natively at `4096×4096` (4K)** via multi-band Gaussian-filtered native noise (ZERO coarse-grid `resize()` upsampling), and enforce **identical `UV/m` scale, color, roughness, and grain** across matching physical surfaces (e.g. medallion channel vs outer pebbled field).

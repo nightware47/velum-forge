@@ -1169,9 +1169,15 @@ def wire_substance_pbr_material(
     disp_scale: float = 0.055,
     disp_midlevel: float = 0.50,
     normal_strength: float = 1.0,
+    connect_displacement: bool = False,
     drop_aux_uvs: tuple[str, ...] = ("GraphicUV",),
 ) -> Any:
-    """Wire a clean Substance3d-style Principled BSDF material directly onto `ob` in-place."""
+    """Wire a clean Substance3d-style Principled BSDF material directly onto `ob` in-place.
+
+    `connect_displacement` defaults to `False` so Blender EEVEE & Roblox Studio use pure tangent-space
+    `NormalMap` without EEVEE 8-bit `dFdx/dFdy` displacement contour-ring terracing or curved UV-edge
+    staircase teeth (the `Displacement` image node stays present for Cycles/Substance export).
+    """
     _require_bpy()
     me = ob.data
     for aux in drop_aux_uvs:
@@ -1242,7 +1248,8 @@ def wire_substance_pbr_material(
         dn.inputs["Midlevel"].default_value = float(disp_midlevel)
         dn.inputs["Scale"].default_value = float(disp_scale)
         nt.links.new(t_disp.outputs["Color"], dn.inputs["Height"])
-        nt.links.new(dn.outputs["Displacement"], out.inputs["Displacement"])
+        if connect_displacement:
+            nt.links.new(dn.outputs["Displacement"], out.inputs["Displacement"])
 
     me.materials.clear()
     me.materials.append(mat)
@@ -2333,6 +2340,62 @@ def audit_region_texel_density_balance(
         "density_ratio": round(ratio, 3),
         "regions": report,
     }
+
+
+def check_uv_box_isolation(
+    region_boxes: dict[str, tuple[float, float, float, float]],
+    *,
+    min_gap_uv: float = 0.008,
+    ignore_pairs: set[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Pure-Python check verifying distinct material/elevation UV boxes never touch or overlap.
+
+    Touching/overlapping distinct materials in UV space (e.g., raised border touching recessed panel or
+    medallion ring touching medallion channel) causes 1-bit raster mask staircase teeth along curved edges.
+    Each distinct material zone must be isolated by `>= min_gap_uv` so its entire padded box can be filled
+    seamlessly with ZERO curved raster cutoff.
+    """
+    names = sorted(region_boxes.keys())
+    ignored = {tuple(sorted(p)) for p in (ignore_pairs or set())}
+    errors: list[str] = []
+    pair_gaps: dict[str, float] = {}
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            if (a, b) in ignored:
+                continue
+            au0, av0, au1, av1 = region_boxes[a]
+            bu0, bv0, bu1, bv1 = region_boxes[b]
+            gap_u = max(bu0 - au1, au0 - bu1)
+            gap_v = max(bv0 - av1, av0 - bv1)
+            gap = max(gap_u, gap_v)
+            pair_gaps[f"{a} <-> {b}"] = round(float(gap), 5)
+            if gap < float(min_gap_uv):
+                errors.append(
+                    f"UV boxes '{a}' and '{b}' touch/overlap (gap={gap:.4f} < {min_gap_uv:.4f}) "
+                    "-> will cause curved-edge staircase jaggies!"
+                )
+    return {
+        "passed": len(errors) == 0,
+        "errors": errors,
+        "min_gap_uv": float(min_gap_uv),
+        "pair_gaps": pair_gaps,
+    }
+
+
+def audit_uv_material_island_isolation(
+    ob: Any,
+    region_classifier: Callable[[Any], str],
+    *,
+    uv_name: str = "UVMap",
+    min_gap_uv: float = 0.008,
+    ignore_pairs: set[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Live Blender `bmesh` hard QA audit ensuring distinct material/elevation regions sit in isolated UV boxes."""
+    boxes = collect_region_uv_boxes(ob, region_classifier, uv_name=uv_name)
+    res = check_uv_box_isolation(boxes, min_gap_uv=min_gap_uv, ignore_pairs=ignore_pairs)
+    res["boxes"] = {k: [round(x, 5) for x in v] for k, v in boxes.items()}
+    return res
 
 
 
