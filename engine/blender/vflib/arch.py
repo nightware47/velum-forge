@@ -3600,36 +3600,148 @@ def snap_boundary_vertices_to_mesh_surface(
     bm_world_matrix: Matrix | None = None,
     max_snap_dist: float = 0.05,
     inset_embed: float = 0.0,
+    snap_axis: str | Vector | Sequence[float] | None = None,
+    lock_axes: Sequence[str] | None = None,
+    target_face_filter: Callable[[bmesh.types.BMFace], bool] | None = None,
+    min_normal_dot: float = 0.25,
 ) -> int:
     """Snap every vertex in `bm` matching `vert_filter_fn(v, world_co)` to EXACT `0.0000 mm` coincidence
-    on `target_ob`'s surface (face, edge, or vertex) via `BVHTree.find_nearest`.
+    on `target_ob`'s surface while preserving orthogonal datum planes (`X`, `Y`, `Z`).
+
+    CRITICAL DATUM SAFETY:
+      - Unconstrained 3D `find_nearest` + `inset_embed` on a shared floor/wall corner can accidentally grab
+        an orthogonal cap face (e.g. a bottom cap with `n = (0, 0, -1)`) and lift flat resting vertices off
+        the floor, turning flat undersides into sloped ramps!
+      - ALWAYS pass `snap_axis` (e.g. `"Y"`, `"X"`, `"Z"`, or a direction `Vector`) and/or `lock_axes`
+        (e.g. `("X", "Z")`) when snapping against cheeks, walls, jambs, or sloped surfaces:
+          * Orthogonal cap faces (`|n · snap_axis| < min_normal_dot`, or normals purely along `lock_axes`)
+            are automatically excluded from the target BVH BEFORE snapping.
+          * In `snap_axis` mode, vertices slide strictly along `snap_axis` to the EXACT ray-cast / analytic
+            line-plane intersection on the target triangle (`0.000000 mm` gap, `0.000000 mm` drift on the
+            other two orthogonal coordinates!). Any optional `inset_embed` is applied strictly along
+            `snap_axis` into the target solid (NEVER tilting horizontal resting floors or vertical ends).
+          * In general `find_nearest` mode, any axis listed in `lock_axes` stays bit-exact (`wco[k]`).
 
     Use universally across buildings, vehicles, props, UGC, and in-place retextures so mating parts
-    NEVER leave sky-leaking `0.2–5 mm` hairline air gaps! Optionally pass `inset_embed > 0` (e.g. `0.001`)
-    strictly when snapping onto a curved/irregular mesh where exact shared edge tessellation is impossible.
+    NEVER leave sky-leaking `0.2–5 mm` hairline air gaps AND NEVER warp flat resting planes.
     Returns the number of snapped vertices.
     """
     from mathutils.bvhtree import BVHTree
 
     if target_ob is None or target_ob.type != "MESH" or target_ob.data is None:
         return 0
+
+    axis_vec: Vector | None = None
+    if snap_axis is not None:
+        if isinstance(snap_axis, str):
+            ax_key = snap_axis.strip().upper()
+            _axis_lut = {
+                "X": Vector((1.0, 0.0, 0.0)), "+X": Vector((1.0, 0.0, 0.0)), "-X": Vector((-1.0, 0.0, 0.0)),
+                "Y": Vector((0.0, 1.0, 0.0)), "+Y": Vector((0.0, 1.0, 0.0)), "-Y": Vector((0.0, -1.0, 0.0)),
+                "Z": Vector((0.0, 0.0, 1.0)), "+Z": Vector((0.0, 0.0, 1.0)), "-Z": Vector((0.0, 0.0, -1.0)),
+            }
+            if ax_key not in _axis_lut:
+                raise ValueError(f"Unsupported snap_axis={snap_axis!r}; expected 'X'/'Y'/'Z' or a 3D Vector")
+            axis_vec = _axis_lut[ax_key]
+        else:
+            v_ax = Vector(snap_axis)
+            if v_ax.length < 1e-8:
+                raise ValueError("snap_axis vector must be non-zero")
+            axis_vec = v_ax.normalized()
+
+    locked_idxs: set[int] = set()
+    if lock_axes:
+        _idx_lut = {"X": 0, "Y": 1, "Z": 2}
+        for ax in lock_axes:
+            k = str(ax).strip().upper().lstrip("+-")
+            if k in _idx_lut:
+                locked_idxs.add(_idx_lut[k])
+
     bpy.context.view_layer.update()
     bm_t = bmesh.new()
     bm_t.from_mesh(target_ob.data)
     bmesh.ops.transform(bm_t, matrix=target_ob.matrix_world, verts=bm_t.verts)
+    bm_t.normal_update()
+
+    # Exclude non-matching / orthogonal cap faces so floor/ceiling/rear caps NEVER corrupt lateral snaps!
+    drop_faces: list[bmesh.types.BMFace] = []
+    min_nd = max(1e-4, float(min_normal_dot))
+    for f in bm_t.faces:
+        if target_face_filter is not None and not target_face_filter(f):
+            drop_faces.append(f)
+            continue
+        if axis_vec is not None and abs(float(f.normal.dot(axis_vec))) < min_nd:
+            drop_faces.append(f)
+            continue
+        if axis_vec is None and locked_idxs and target_face_filter is None:
+            # Exclude purely-locked-axis orthogonal caps (e.g. Z bottom cap when locking Z)
+            locked_energy = sum(float(f.normal[k]) ** 2 for k in locked_idxs)
+            if locked_energy > 0.96:
+                drop_faces.append(f)
+    if drop_faces:
+        bmesh.ops.delete(bm_t, geom=drop_faces, context="FACES_ONLY")
+    if len(bm_t.faces) == 0:
+        bm_t.free()
+        return 0
+
     bvh_t = BVHTree.FromBMesh(bm_t)
     bm_t.free()
 
     mw = bm_world_matrix if bm_world_matrix is not None else Matrix.Identity(4)
     mw_inv = mw.inverted()
+    max_d = float(max_snap_dist)
+    embed = float(inset_embed)
     snapped = 0
+
     for v in bm.verts:
         wco = mw @ v.co
         if not vert_filter_fn(v, wco):
             continue
-        loc, nrm, idx, dist = bvh_t.find_nearest(wco, float(max_snap_dist))
-        if loc is not None:
-            dst = loc - nrm * float(inset_embed) if (inset_embed != 0.0 and nrm is not None and nrm.length > 1e-6) else loc
+
+        dst: Vector | None = None
+        if axis_vec is not None:
+            # 1) Exact bidirectional ray-cast along `axis_vec`
+            best_loc: Vector | None = None
+            best_nrm: Vector | None = None
+            best_d = max_d + 1.0
+            for sign in (1.0, -1.0):
+                ray_dir = axis_vec * sign
+                loc_r, nrm_r, _idx_r, d_r = bvh_t.ray_cast(wco, ray_dir, max_d)
+                if loc_r is not None and d_r is not None and d_r < best_d:
+                    best_loc = loc_r
+                    best_nrm = nrm_r
+                    best_d = d_r
+            # 2) Analytic line-plane fallback on nearest filtered target triangle (handles exact boundary edges like Z = Z_FLOOR!)
+            if best_loc is None:
+                loc_n, nrm_n, _idx_n, _d_n = bvh_t.find_nearest(wco, max_d)
+                if loc_n is not None and nrm_n is not None and nrm_n.length > 1e-6:
+                    denom = float(axis_vec.dot(nrm_n))
+                    if abs(denom) >= min_nd:
+                        t_hit = float((loc_n - wco).dot(nrm_n)) / denom
+                        if abs(t_hit) <= max_d:
+                            best_loc = wco + axis_vec * t_hit
+                            best_nrm = nrm_n
+            if best_loc is not None:
+                # Re-project strictly onto line `wco + t * axis_vec` so orthogonal axes stay bit-exact!
+                t_exact = float((best_loc - wco).dot(axis_vec))
+                dst = wco + axis_vec * t_exact
+                if embed != 0.0 and best_nrm is not None and best_nrm.length > 1e-6:
+                    denom = float(axis_vec.dot(best_nrm))
+                    if abs(denom) >= 1e-6:
+                        inward_sign = -1.0 if denom > 0.0 else 1.0
+                        dst = dst + axis_vec * (inward_sign * embed)
+        else:
+            loc, nrm, _idx, _dist = bvh_t.find_nearest(wco, max_d)
+            if loc is not None:
+                dst = (
+                    loc - nrm * embed
+                    if (embed != 0.0 and nrm is not None and nrm.length > 1e-6)
+                    else loc.copy()
+                )
+
+        if dst is not None:
+            for k in locked_idxs:
+                dst[k] = wco[k]
             v.co = mw_inv @ dst
             snapped += 1
     return snapped

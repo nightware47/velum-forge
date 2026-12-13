@@ -9075,6 +9075,130 @@ def audit_pairwise_inter_object_clipping(
     return violations
 
 
+def audit_datum_planarity_and_coplanar_seams(
+    objs,
+    *,
+    max_datum_drift_m: float = 0.00015,
+    max_checked_warp_m: float = 0.015,
+    min_face_area_m2: float = 1e-4,
+    max_quad_twist_m: float = 0.00008,
+) -> list[str]:
+    """UNIVERSAL HARD QA ERROR gate catching unintentionally sloped / warped flat resting planes
+    and twisted bottom datum quads (e.g., when unconstrained 3D vertex snapping grabs a bottom cap
+    face and lifts a flat floor/threshold underside by `0.5 mm` into a sloped ramp!).
+
+    Checks every non-organic static mesh:
+      1. Bottom resting faces (`n.z < -0.9985`, touching `z_min + 2 mm`, `area >= 1 cm^2`) MUST be
+         dead-flat horizontal (`z_span <= 0.15 mm`) and planar (`quad_twist <= 0.08 mm`) — NEVER sloped!
+      2. On architectural/monolithic parts (`vf_arch_role` or `vf_monolithic_frame`), ALL nearly
+         horizontal datum faces (`|n.z| > 0.9985`, `< 3.1 deg` off horizontal, `area >= 1 cm^2`)
+         MUST NOT carry unintended `0.15–15 mm` warp/drift.
+    Intentional ramps/roofs (`tilt > 3.1 deg`), curved cylinders/handles (`<= 32 segs`), bevels,
+    and organic/terrain/botanical geometry are cleanly exempted (zero false positives).
+    """
+    _ORGANIC_HINTS = (
+        "leaf", "leaves", "foliage", "canopy", "bark", "trunk", "branch", "palm", "frond",
+        "bush", "hedge", "shrub", "flower", "vine", "grass", "moss", "terrain", "rock",
+        "boulder", "stone_mesh", "fish", "fin", "creature", "cloth", "fabric", "awning_fabric",
+    )
+
+    meshes = sorted(
+        [
+            o for o in (objs or [])
+            if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        ],
+        key=lambda o: o.name,
+    )
+    if not meshes:
+        return []
+
+    bpy.context.view_layer.update()
+    violations: list[str] = []
+    min_drift = float(max_datum_drift_m)
+    max_warp = float(max_checked_warp_m)
+    min_area = float(min_face_area_m2)
+    max_twist = float(max_quad_twist_m)
+
+    for ob in meshes:
+        low = ob.name.lower()
+        if (
+            bool(ob.get("vf_organic"))
+            or bool(ob.get("vf_botanic"))
+            or bool(ob.get("vf_foliage"))
+            or bool(ob.get("vf_terrain"))
+            or bool(ob.get("vf_cloth"))
+            or any(h in low for h in _ORGANIC_HINTS)
+        ):
+            continue
+
+        is_arch_solid = bool(ob.get("vf_arch_role")) or bool(ob.get("vf_monolithic_frame"))
+        mw = ob.matrix_world
+        rot3 = mw.to_3x3()
+        wverts = [mw @ v.co for v in ob.data.vertices]
+        if not wverts:
+            continue
+        z_min = min(v.z for v in wverts)
+
+        sloped_bot = 0
+        max_bot_dz = 0.0
+        twisted_bot = 0
+        max_bot_twist = 0.0
+        sloped_horiz = 0
+        max_horiz_dz = 0.0
+
+        for poly in ob.data.polygons:
+            if poly.area < min_area:
+                continue
+            n_w = rot3 @ poly.normal
+            if n_w.length < 1e-8:
+                continue
+            n_w.normalize()
+            abs_nz = abs(float(n_w.z))
+            if abs_nz <= 0.9985:
+                continue
+
+            pverts = [wverts[vi] for vi in poly.vertices]
+            z_lo = min(v.z for v in pverts)
+            z_hi = max(v.z for v in pverts)
+            z_span = z_hi - z_lo
+            is_resting_bot = (n_w.z < -0.9985) and (z_lo <= z_min + 0.002)
+
+            if is_resting_bot:
+                if min_drift < z_span <= max_warp:
+                    sloped_bot += 1
+                    if z_span > max_bot_dz:
+                        max_bot_dz = z_span
+                if len(pverts) >= 4:
+                    ctr = mw @ poly.center
+                    twist = max(abs(float((v - ctr).dot(n_w))) for v in pverts)
+                    if twist > max_twist:
+                        twisted_bot += 1
+                        if twist > max_bot_twist:
+                            max_bot_twist = twist
+            elif is_arch_solid:
+                if min_drift < z_span <= max_warp:
+                    sloped_horiz += 1
+                    if z_span > max_horiz_dz:
+                        max_horiz_dz = z_span
+
+        if sloped_bot > 0 or twisted_bot > 0:
+            violations.append(
+                f"DATUM PLANARITY FAILURE: '{ob.name}' has warped/sloped resting bottom plane "
+                f"(sloped_faces={sloped_bot}, max_z_drift={max_bot_dz * 1000.0:.2f} mm, "
+                f"twisted_quads={twisted_bot}, max_twist={max_bot_twist * 1000.0:.2f} mm off flat Z={z_min:.4f} m) — "
+                f"ALWAYS pass snap_axis / lock_axes=('Z',) to vflib.arch.snap_boundary_vertices_to_mesh_surface "
+                f"so resting bottoms stay 100% flat!"
+            )
+        elif sloped_horiz > 0:
+            violations.append(
+                f"DATUM PLANARITY FAILURE: '{ob.name}' has {sloped_horiz} unintentionally micro-sloped horizontal "
+                f"architectural face(s) (max_z_drift={max_horiz_dz * 1000.0:.2f} mm) — lock orthogonal datum axes "
+                f"when snapping or beveling!"
+            )
+
+    return violations
+
+
 def _cli_main() -> int:
     import argparse
 

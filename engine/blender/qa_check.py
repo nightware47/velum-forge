@@ -741,6 +741,10 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in seam_gap_viols:
         flag("arch", f"seam-gap-audit: {msg}")
 
+    datum_planarity_viols = vf_integrity.audit_datum_planarity_and_coplanar_seams(obs)
+    for msg in datum_planarity_viols:
+        flag("arch", f"datum-planarity-audit: {msg}")
+
     trim_viols = vf_integrity.audit_trim_and_opening_clearances(obs)
     for msg in trim_viols:
         flag("arch", f"trim-clearance-audit: {msg}")
