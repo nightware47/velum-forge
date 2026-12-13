@@ -1350,12 +1350,17 @@ def build_mcp_live_reload_snippet(
             "    if im.filepath:\n"
             "        try:\n"
             "            im.reload()\n"
+            "            im.gl_free()\n"
             "            reloaded.append(im.name)\n"
             "        except Exception:\n"
             "            pass\n"
             "for win in bpy.context.window_manager.windows:\n"
             "    for area in win.screen.areas:\n"
             "        area.tag_redraw()\n"
+            "try:\n"
+            "    bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)\n"
+            "except Exception:\n"
+            "    pass\n"
             "print(json.dumps({'reloaded': True, 'mode': 'reload_images', 'images': reloaded}))\n"
         )
     return (
@@ -2067,6 +2072,266 @@ def audit_3d_overlay_vs_reference(
         "errors": errors,
         "regions": report_regions,
         "diff_path": saved_diff,
+    }
+
+
+# =============================================================================
+# 7. ZERO-STRETCH ISOTROPIC SIDE-STRIP UV UNWRAPPING & TEXEL-DENSITY BALANCE AUDITS
+# =============================================================================
+def compute_polygon_uv_stretch_ratio(
+    verts_3d: list[tuple[float, float, float]],
+    uvs_2d: list[tuple[float, float]],
+) -> float:
+    """Compute anisotropic UV stretch ratio (`max(uv/world) / min(uv/world)`) across a polygon's edges.
+
+    Returns `1.0` for perfectly isotropic 1:1 conformal UVs; values `> 2.2` indicate visible directional
+    texture streaking (e.g., long perimeter rims or thin step walls squashed into tall strips).
+    """
+    n = min(len(verts_3d), len(uvs_2d))
+    if n < 3:
+        return 1.0
+    ratios: list[float] = []
+    for i in range(n):
+        j = (i + 1) % n
+        dx = float(verts_3d[j][0]) - float(verts_3d[i][0])
+        dy = float(verts_3d[j][1]) - float(verts_3d[i][1])
+        dz = float(verts_3d[j][2]) - float(verts_3d[i][2])
+        d3 = (dx * dx + dy * dy + dz * dz) ** 0.5
+        du = float(uvs_2d[j][0]) - float(uvs_2d[i][0])
+        dv = float(uvs_2d[j][1]) - float(uvs_2d[i][1])
+        d2 = (du * du + dv * dv) ** 0.5
+        if d3 > 1e-5 and d2 > 1e-7:
+            ratios.append(d2 / d3)
+    if len(ratios) < 2:
+        return 1.0
+    return float(max(ratios) / max(min(ratios), 1e-9))
+
+
+def unwrap_side_strip_isotropic(
+    bm: Any,
+    uv_layer: Any,
+    faces_list: list[Any],
+    *,
+    u_start: float,
+    u_end: float,
+    v_start: float,
+    uv_per_m: float,
+    min_dv: float = 0.0024,
+    row_gap_v: float = 0.0065,
+    chain_gap_u: float = 0.007,
+) -> float:
+    """Unroll thin perimeter rims or step-wall quads into multi-row 1:1 isotropic UV strips (ZERO stretch!).
+
+    Instead of crushing a 4 m x 22 mm perimeter rim into a single tall ribbon (25x-150x stretch), wraps
+    connected edge chains cleanly across rows at exact `uv_per_m` in BOTH U and V. Returns the next free V.
+    """
+    _require_bpy()
+    if not faces_list:
+        return float(v_start)
+    fset = set(faces_list)
+    adj: dict[Any, list[Any]] = {f: [] for f in faces_list}
+    for f in faces_list:
+        for e in f.edges:
+            if abs(e.verts[0].co.z - e.verts[1].co.z) > 1e-4:
+                for nf in e.link_faces:
+                    if nf in fset and nf is not f:
+                        adj[f].append(nf)
+
+    visited: set[Any] = set()
+    chains: list[list[Any]] = []
+    for f in faces_list:
+        if f in visited:
+            continue
+        comp: list[Any] = []
+        q = [f]
+        seen = {f}
+        while q:
+            cur = q.pop(0)
+            comp.append(cur)
+            for nb in adj[cur]:
+                if nb not in seen:
+                    seen.add(nb)
+                    q.append(nb)
+        start = next((c for c in comp if len(adj[c]) <= 1), comp[0])
+        ordered: list[Any] = []
+        cur = start
+        while cur is not None and cur not in visited:
+            visited.add(cur)
+            ordered.append(cur)
+            cur = next((nb for nb in adj[cur] if nb not in visited), None)
+        for c in comp:
+            if c not in visited:
+                visited.add(c)
+                ordered.append(c)
+        chains.append(ordered)
+
+    def _quad_dims(f: Any) -> tuple[float, float, float, float]:
+        zs = [float(v.co.z) for v in f.verts]
+        zmin, zmax = min(zs), max(zs)
+        zspan = max(zmax - zmin, 1e-5)
+        lo_vs = [v for v in f.verts if v.co.z <= 0.5 * (zmin + zmax)]
+        if len(lo_vs) >= 2:
+            xy_len = ((lo_vs[1].co.x - lo_vs[0].co.x) ** 2 + (lo_vs[1].co.y - lo_vs[0].co.y) ** 2) ** 0.5
+        else:
+            xy_len = max(1e-4, float(f.calc_area()) / zspan)
+        return max(xy_len, 1e-5), zspan, zmin, zmax
+
+    cur_u = float(u_start)
+    cur_v = float(v_start)
+    cur_row_dv = 0.0
+    for ci, ch in enumerate(chains):
+        if ci > 0 and cur_u > float(u_start):
+            cur_u += float(chain_gap_u)
+        prev_right_xy: tuple[float, float] | None = None
+        for fi, f in enumerate(ch):
+            xy_len, zspan, zmin, zmax = _quad_dims(f)
+            du = xy_len * float(uv_per_m)
+            dv = max(float(min_dv), zspan * float(uv_per_m))
+            if cur_u + du > float(u_end) and cur_u > float(u_start):
+                cur_v += cur_row_dv + float(row_gap_v)
+                cur_u = float(u_start)
+                cur_row_dv = 0.0
+                prev_right_xy = None
+            f_u0, f_u1 = cur_u, cur_u + du
+            f_v0, f_v1 = cur_v, cur_v + dv
+            cur_u = f_u1
+            cur_row_dv = max(cur_row_dv, dv)
+
+            xy_pts: list[tuple[float, float]] = []
+            for v in f.verts:
+                p = (round(float(v.co.x), 5), round(float(v.co.y), 5))
+                if p not in xy_pts:
+                    xy_pts.append(p)
+            if len(xy_pts) >= 2:
+                pA, pB = xy_pts[0], xy_pts[1]
+                if prev_right_xy is not None:
+                    dA = ((pA[0] - prev_right_xy[0]) ** 2 + (pA[1] - prev_right_xy[1]) ** 2) ** 0.5
+                    dB = ((pB[0] - prev_right_xy[0]) ** 2 + (pB[1] - prev_right_xy[1]) ** 2) ** 0.5
+                    if dB < dA:
+                        pA, pB = pB, pA
+                elif fi + 1 < len(ch):
+                    nxt_xy = {(round(float(v.co.x), 5), round(float(v.co.y), 5)) for v in ch[fi + 1].verts}
+                    if pA in nxt_xy and pB not in nxt_xy:
+                        pA, pB = pB, pA
+                prev_right_xy = pB
+                for lp in f.loops:
+                    pxy = (round(float(lp.vert.co.x), 5), round(float(lp.vert.co.y), 5))
+                    dA = ((pxy[0] - pA[0]) ** 2 + (pxy[1] - pA[1]) ** 2) ** 0.5
+                    dB = ((pxy[0] - pB[0]) ** 2 + (pxy[1] - pB[1]) ** 2) ** 0.5
+                    u_val = f_u0 if dA <= dB else f_u1
+                    v_val = f_v0 + ((float(lp.vert.co.z) - zmin) / zspan) * (f_v1 - f_v0)
+                    lp[uv_layer].uv = (u_val, v_val)
+            else:
+                for li, lp in enumerate(f.loops):
+                    u_val = f_u0 if li in (0, 3) else f_u1
+                    v_val = f_v0 + ((float(lp.vert.co.z) - zmin) / zspan) * (f_v1 - f_v0)
+                    lp[uv_layer].uv = (u_val, v_val)
+    return cur_v + cur_row_dv + float(row_gap_v)
+
+
+def audit_uv_anisotropic_stretch(
+    ob: Any,
+    *,
+    uv_name: str = "UVMap",
+    max_stretch_ratio: float = 2.2,
+    region_classifier: Callable[[Any], str] | None = None,
+) -> dict[str, Any]:
+    """Hard QA audit detecting stretched UV faces (e.g. 25x outer rims or 148x step-wall barcode streaks)."""
+    _require_bpy()
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    uv_layer = bm.loops.layers.uv.get(uv_name) or bm.loops.layers.uv.active
+    if uv_layer is None:
+        bm.free()
+        return {"passed": False, "errors": [f"{ob.name}: missing UV layer '{uv_name}'"], "max_stretch": 0.0, "by_region": {}}
+
+    by_reg: dict[str, float] = {}
+    worst = 1.0
+    stretched_faces = 0
+    for f in bm.faces:
+        v3 = [(float(lp.vert.co.x), float(lp.vert.co.y), float(lp.vert.co.z)) for lp in f.loops]
+        u2 = [(float(lp[uv_layer].uv.x), float(lp[uv_layer].uv.y)) for lp in f.loops]
+        st = compute_polygon_uv_stretch_ratio(v3, u2)
+        rid = str(region_classifier(f)) if region_classifier else "all"
+        by_reg[rid] = max(by_reg.get(rid, 1.0), st)
+        if st > worst:
+            worst = st
+        if st > float(max_stretch_ratio):
+            stretched_faces += 1
+    bm.free()
+
+    errors = [
+        f"{ob.name}: region '{rid}' UV anisotropic stretch {val:.2f}x > {max_stretch_ratio:.2f}x"
+        for rid, val in sorted(by_reg.items())
+        if val > float(max_stretch_ratio)
+    ]
+    return {
+        "passed": len(errors) == 0,
+        "errors": errors,
+        "max_stretch": round(worst, 3),
+        "stretched_faces": stretched_faces,
+        "by_region": {k: round(v, 3) for k, v in sorted(by_reg.items())},
+    }
+
+
+def audit_region_texel_density_balance(
+    ob: Any,
+    region_classifier: Callable[[Any], str],
+    *,
+    uv_name: str = "UVMap",
+    max_density_ratio: float = 2.5,
+    min_area_3d: float = 0.05,
+) -> dict[str, Any]:
+    """Hard QA audit ensuring major secondary surfaces (like a monument/plaque back) are NOT starved of UV resolution.
+
+    Compares linear texel density `sqrt(area_uv / area_3d)` across all regions with 3D area `>= min_area_3d`
+    and fails if `max_density / min_density > max_density_ratio` (e.g., catches a 40x-starved back panel!).
+    """
+    _require_bpy()
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    uv_layer = bm.loops.layers.uv.get(uv_name) or bm.loops.layers.uv.active
+    if uv_layer is None:
+        bm.free()
+        return {"passed": False, "errors": [f"{ob.name}: missing UV layer '{uv_name}'"], "regions": {}}
+
+    acc: dict[str, list[float]] = {}
+    for f in bm.faces:
+        rid = str(region_classifier(f))
+        a3 = float(f.calc_area())
+        pts = [(float(lp[uv_layer].uv.x), float(lp[uv_layer].uv.y)) for lp in f.loops]
+        a2 = 0.0
+        for i in range(1, len(pts) - 1):
+            a2 += abs((pts[i][0] - pts[0][0]) * (pts[i + 1][1] - pts[0][1]) - (pts[i + 1][0] - pts[0][0]) * (pts[i][1] - pts[0][1])) * 0.5
+        cur = acc.setdefault(rid, [0.0, 0.0])
+        cur[0] += a3
+        cur[1] += a2
+    bm.free()
+
+    densities: dict[str, float] = {}
+    report: dict[str, dict[str, float]] = {}
+    for rid, (a3, a2) in sorted(acc.items()):
+        dens = (a2 / max(a3, 1e-9)) ** 0.5 if a3 > 1e-9 else 0.0
+        report[rid] = {"area_3d": round(a3, 5), "area_uv": round(a2, 5), "linear_uv_per_m": round(dens, 4)}
+        if a3 >= float(min_area_3d):
+            densities[rid] = dens
+
+    errors: list[str] = []
+    ratio = 1.0
+    if len(densities) >= 2:
+        hi_r = max(densities, key=densities.get)  # type: ignore[arg-type]
+        lo_r = min(densities, key=densities.get)  # type: ignore[arg-type]
+        ratio = densities[hi_r] / max(densities[lo_r], 1e-9)
+        if ratio > float(max_density_ratio):
+            errors.append(
+                f"{ob.name}: texel density imbalance {ratio:.2f}x > {max_density_ratio:.2f}x "
+                f"('{hi_r}'={densities[hi_r]:.3f} vs '{lo_r}'={densities[lo_r]:.3f} UV/m)"
+            )
+    return {
+        "passed": len(errors) == 0,
+        "errors": errors,
+        "density_ratio": round(ratio, 3),
+        "regions": report,
     }
 
 

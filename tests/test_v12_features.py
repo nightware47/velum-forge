@@ -10,6 +10,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -353,7 +354,10 @@ class TestVelumForgeV12(unittest.TestCase):
         self.assertLess(cmd_blend.index("-P"), cmd_blend.index("--"))
         blend_arg = next(a for a in cmd_blend if a.endswith("asset.blend"))
         self.assertLess(cmd_blend.index(blend_arg), cmd_blend.index("-t"))
-        self.assertEqual(cmd_blend[-2:], [str(Path("closeups.py").resolve()), "out_dir"])
+        self.assertEqual(
+            [os.path.normcase(cmd_blend[-2]), cmd_blend[-1]],
+            [os.path.normcase(str(Path("closeups.py").resolve())), "out_dir"],
+        )
 
         parse_argv, forwarded = cli._split_script_argv(["run", "closeups.py", "--blend", "asset.blend", "--cooldown", "0.2", "--", "out_dir", "--flag"])
         self.assertEqual(parse_argv, ["run", "closeups.py", "--blend", "asset.blend", "--cooldown", "0.2"])

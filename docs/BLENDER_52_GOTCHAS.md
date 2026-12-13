@@ -154,3 +154,26 @@ Verifying an in-place retextured object inside a fabricated bright Cycles sky te
 - **Fix:**
   1. Always verify colors inside the source `.blend`'s ACTUAL scene (`engine`, `view_transform`, `look`, `exposure`, and active Layout viewport `studio_light` HDRI when `world is None`), and keep painted enamel / light-silver front faces low-metallic (`0.02–0.08`) when targeting Roblox Studio / EEVEE parity.
   2. For 3D Blender `FONT` text, strictly enforce `bevel_depth = 0.0`, `bevel_resolution = 0`, `resolution_u = 2`, `render_resolution_u = 0`, exact flush Z seating (`compute_flush_text_z`: `z_loc = z_face ± extrude`, `0.000 mm` clipping verified with a side-profile render), and split paragraph rows via `vflib.retexture.create_roblox_safe_3d_text_rows(...)` so EVERY `FONT` object stays strictly `< 20,000` tris.
+
+---
+
+## 19. Live Blender MCP EEVEE GPU Texture Reload & Viewport Capture (`gl_free` + `DRAW_WIN_SWAP`)
+Calling `im.reload()` and `area.tag_redraw()` inside a live Blender 5.x MCP `execute_code` call does **not** flush EEVEE's cached GPU texture handles or force an immediate viewport swap — `bpy.ops.screen.screenshot_area` will capture the **stale pre-reload framebuffer** (or partially uploaded texture handles showing chrome/mirror artifacts).
+- **Fix:** Always call `im.reload(); im.gl_free()` on reloaded `bpy.data.images`, pump `bpy.ops.wm.redraw_timer(type="DRAW_WIN_SWAP", iterations=2)` inside a `VIEW_3D` `temp_override`, and use `bpy.ops.render.opengl(write_still=True)` (restoring viewport camera/resolution/overlays in `try`/`finally`) when capturing live multi-angle verification renders. `vflib.retexture.build_mcp_live_reload_snippet(..., mode="reload_images")` now embeds `im.gl_free()` + `DRAW_WIN_SWAP` automatically.
+
+---
+
+## 20. Dual Blender MCP Socket Protocols on `127.0.0.1:9876` (`ahujasid` vs `lab_blender_org.mcp`)
+Two popular Blender 5.x MCP add-ons both default to `127.0.0.1:9876` with incompatible wire framing:
+- **`ahujasid/blender-mcp`** (`scripts/addons/blender_mcp.py`): expects raw JSON (`{"type": "ping"}`, **NO trailing `\0`**) and replies with raw JSON **without closing the socket or appending `\n`** (sending `\0` triggers silent `JSONDecodeError`; waiting for `\n` or EOF hangs until socket timeout).
+- **Official Blender Lab `lab_blender_org.mcp`** (`extensions/lab_blender_org/mcp`): expects **null-byte `\0`-delimited** `{"type": "execute", "code": "...", "strict_json": false}\0` and closes after sending `\0`-delimited JSON.
+- **Fix:** Bridge scripts connecting to `127.0.0.1:9876` should parse raw JSON incrementally on receive (returning as soon as `json.loads` succeeds without waiting for `\n`/EOF), support fallback to `\0`-delimited `lab_blender_org.mcp`, and hot-reload their worker module on `mtime` changes so Antigravity 2.0's long-lived stdio host never runs stale code.
+
+---
+
+## 21. Zero-Stretch UV Anisotropy (`<= 2.2×`), Back-Face Texel Balance & Unified Cast-Frame Continuity
+Unrolling a long thin perimeter rim (e.g., `4.0 m × 22 mm`) or recessed step wall (`6.0 m × 6 mm`) into a single tall ribbon produces **`25×–148×` anisotropic UV stretch** (ugly vertical streaks & barcode stripes on close-up). Meanwhile, cramming a full-size back panel (`0.87 m²`) into a tiny UV corner starves it by `40×` relative to the front, and painting cast-metal frame side walls pitch black breaks physical continuity with the raised frame.
+- **Fix:**
+  1. Unwrap thin side/rim strips via `vflib.retexture.unwrap_side_strip_isotropic(...)` (multi-row `1:1` meter strips) and enforce **`audit_uv_anisotropic_stretch(..., max_stretch_ratio=2.2)`**.
+  2. Enforce **`audit_region_texel_density_balance(..., max_density_ratio=2.5)`** so major secondary surfaces (e.g., back panels) match front resolution (`2048×2048` atlas).
+  3. Keep raised border faces, outer perimeter rim, and frame step walls in the **same unified physical material** (never fake-paint side returns pitch black unless the real reference explicitly has dark painted returns!).

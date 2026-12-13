@@ -76,7 +76,8 @@ When retexturing an existing project `.blend`:
       region_boxes={...},
   )
   ```
-- Allocate `~55–65%` width × `~49%` height to the hero engraved/painted face (maximizing texel density on fine lettering & line art at `1024×1024`) while keeping uniform conformal texel density across all secondary walls.
+- Allocate `~55–65%` width × `~49%` height to the hero engraved/painted face (maximizing texel density on fine lettering & line art at `2048×2048`) while keeping **balanced texel density (`audit_region_texel_density_balance`, `<= 2.5×`)** across equal-area secondary surfaces (NEVER starve a full-size back panel into a tiny corner!).
+- **ZERO-Stretch Side/Rim Unwrapping & Unified Frame Continuity:** Unroll thin perimeter rims and step walls via `retexture.unwrap_side_strip_isotropic(...)` (multi-row `1:1` meter ribbons) and pass **`retexture.audit_uv_anisotropic_stretch(..., max_stretch_ratio=2.2)`** — NEVER crush a 4 m perimeter rim into a tall strip (`25×–148×` barcode streaking!). Keep cast/machined frame fronts, outer rims, and step returns in the **same unified physical material** (never fake-paint side walls pitch black unless the reference explicitly has dark painted returns).
 
 ### Stage 3 — 1:1 Ridge-Snapped Vector Tracing & Typography (ZERO Broken Dots!)
 - **NEVER** binary-threshold a low-res/noisy granite photo for engraved lines (produces broken dotted/pixelated artifacts).

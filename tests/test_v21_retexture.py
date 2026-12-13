@@ -526,6 +526,33 @@ Path(r"{report_json}").write_text(json.dumps({{
             self.assertGreaterEqual(len(rep_fail["errors"]), 5)
             self.assertTrue(diff_fail.is_file())
 
+    def test_uv_anisotropic_stretch_texel_balance_and_gpu_reload_guards(self) -> None:
+        """Verify isotropic stretch math, EEVEE gl_free/DRAW_WIN_SWAP reload snippet, and Wave-7 docs."""
+        # 1. Exact 1:1 isotropic quad -> stretch == 1.0
+        v3_rim = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 0.022), (0.0, 0.0, 0.022)]
+        u2_iso = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.011), (0.0, 0.011)]
+        self.assertAlmostEqual(retex.compute_polygon_uv_stretch_ratio(v3_rim, u2_iso), 1.0, places=5)
+
+        # 2. Squashed 25x outer rim -> detected as ~25x stretch (> 2.2x)
+        u2_stretched = [(0.0, 0.0), (0.25, 0.0), (0.25, 0.1375), (0.0, 0.1375)]
+        st_bad = retex.compute_polygon_uv_stretch_ratio(v3_rim, u2_stretched)
+        self.assertGreater(st_bad, 20.0)
+
+        # 3. Live MCP image reload snippet flushes EEVEE GPU handles + pumps DRAW_WIN_SWAP
+        sn_imgs = retex.build_mcp_live_reload_snippet("a.blend", mode="reload_images")
+        compile(sn_imgs, "<mcp_reload_gpu>", "exec")
+        self.assertIn("gl_free()", sn_imgs)
+        self.assertIn("DRAW_WIN_SWAP", sn_imgs)
+
+        # 4. Docs, skill & rules codify zero-stretch UV, back texel balance, unified frame & dual MCP protocols
+        gotchas_txt = (REPO_ROOT / "docs" / "BLENDER_52_GOTCHAS.md").read_text(encoding="utf-8")
+        for tok in ("gl_free", "DRAW_WIN_SWAP", "ahujasid/blender-mcp", "lab_blender_org.mcp", "audit_uv_anisotropic_stretch", "audit_region_texel_density_balance"):
+            self.assertIn(tok, gotchas_txt)
+
+        skill_txt = (REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-in-place-retexture" / "SKILL.md").read_text(encoding="utf-8")
+        for tok in ("unwrap_side_strip_isotropic", "audit_uv_anisotropic_stretch", "audit_region_texel_density_balance", "audit_3d_overlay_vs_reference"):
+            self.assertIn(tok, skill_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
