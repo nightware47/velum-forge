@@ -2904,6 +2904,7 @@ def build_mitered_u_arch_surround_bmesh(
     *,
     mat_idx: int = 0,
     cap_ends: bool = True,
+    cap_mode: str = "strip",
     bridge_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build ONE 100% pure-quad, analytically mitered U-arch portal surround (ZERO Booleans, ZERO tris!).
@@ -2912,8 +2913,12 @@ def build_mitered_u_arch_surround_bmesh(
     Bottom-Left -> Top-Left Miter -> Curved/Straight Header -> Top-Right Miter -> Bottom-Right.
     Every corner is a single shared miter ring (zero stepped notches, zero Boolean sliver shards!).
 
-    Supports 4-vertex or 6-vertex (or any even `2*m >= 4`) cross-sections with pure-quad end caps
-    (splitting 6-vertex caps cleanly across `[0,1,4,5]` + `[1,2,3,4]` so `ngons == 0` and `tris == 0`).
+    Supports:
+      - `cap_mode="strip"` (default): any convex even `2*m >= 4` cross-section with pure-quad end caps.
+      - `cap_mode="stepped_2tier"`: 12-vertex 2-tier stepped bezel cross-section
+        `[0:back_in, 1:v0_in, 2:v1_in, 3:collar_in, 4:proud_in, 5:proud_step, 6:collar_step, 7:collar_out, 8:v1_out, 9:v0_out, 10:back_out, 11:back_step]`
+        capped with 7 convex coplanar pure quads (zero T-junctions, zero concave quads, zero tris!),
+        preserving full 2-tier stepped architectural bezel detail cleanly mitered 45° around both top corners!
 
     Optional `bridge_spec`:
       {
@@ -2948,6 +2953,28 @@ def build_mitered_u_arch_surround_bmesh(
             seg_faces[(s_idx, k)] = f
 
     def _cap_ring_pure_quad(ring_vs: list[bmesh.types.BMVert], flip: bool) -> None:
+        if cap_mode == "stepped_2tier" and len(ring_vs) == 12:
+            # 7 convex coplanar pure quads tiling the 12-vert L-stepped 2-tier bezel cross-section cleanly
+            denom = max((ring_vs[10].co - ring_vs[0].co).length, 1e-6)
+            t_step = max(0.15, min(0.85, (ring_vs[11].co - ring_vs[0].co).length / denom))
+            c_v0 = bm.verts.new(ring_vs[1].co.lerp(ring_vs[9].co, t_step))
+            c_v1 = bm.verts.new(ring_vs[2].co.lerp(ring_vs[8].co, t_step))
+            quads = [
+                [ring_vs[0], ring_vs[1], c_v0, ring_vs[11]],
+                [ring_vs[1], ring_vs[2], c_v1, c_v0],
+                [ring_vs[2], ring_vs[3], ring_vs[6], c_v1],
+                [ring_vs[3], ring_vs[4], ring_vs[5], ring_vs[6]],
+                [ring_vs[11], c_v0, ring_vs[9], ring_vs[10]],
+                [c_v0, c_v1, ring_vs[8], ring_vs[9]],
+                [c_v1, ring_vs[6], ring_vs[7], ring_vs[8]],
+            ]
+            for quad in quads:
+                if flip:
+                    quad = list(reversed(quad))
+                fc = bm.faces.new(quad)
+                fc.material_index = int(mat_idx)
+            return
+
         # Pair vertices (0, 1, ..., m-1) along inner side with (n-1, n-2, ..., m) along outer side
         # -> (m - 1) pure quads, ZERO ngons, ZERO tris!
         m = len(ring_vs) // 2

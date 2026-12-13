@@ -144,22 +144,44 @@ weld_slop_res = arch.weld_mesh_islands_manifold(ob_slop, keep_quads=True, sharp_
 bad_slop_errs = integrity.audit_monolithic_welding([ob_slop])
 
 # ---------------------------------------------------------------------------
-# C. POSITIVE TEST 1: Pure-Quad Mitered U-Arch Surround + Bridged Visor + Fascia
+# C. POSITIVE TEST 1: Pure-Quad 2-Tier Stepped Mitered U-Arch Surround + Bridged Visor + Fascia
+#    (12-vertex stepped bezel profile: outer collar + proud inner bezel + 45 deg mitered corners!)
 # ---------------------------------------------------------------------------
 def mk_ring(z, side):
-    x0, x1 = 0.0, 1.2
-    yi, yo = side * 1.5, side * 1.7
-    p_bi = Vector((x0, yi, z)); p_fi = Vector((x1, yi, z))
-    p_fo = Vector((x1, yo, z)); p_bo = Vector((x0, yo, z))
-    return [p_bi, p_bi.lerp(p_fi, 0.2), p_bi.lerp(p_fi, 0.8), p_fi, p_fo, p_bo.lerp(p_fo, 0.8), p_bo.lerp(p_fo, 0.2), p_bo]
+    x0, x_col, x_prd = 0.0, 1.2, 1.26
+    yi, y_st, yo = side * 1.5, side * 1.61, side * 1.70
+    p_bi = Vector((x0, yi, z))
+    p_pf = Vector((0.2, yi, z))
+    p_prd_in = Vector((x_prd, yi, z))
+    p_col_in = Vector((x_col, yi, z))
+    p_iv1 = Vector((0.9, yi, z))
+    p_prd_st = Vector((x_prd, y_st, z))
+    p_col_st = Vector((x_col, y_st, z))
+    p_col_out = Vector((x_col, yo, z))
+    p_ov1 = Vector((0.9, yo, z))
+    p_po = Vector((0.2, yo, z))
+    p_bo = Vector((x0, yo, z))
+    p_bs = Vector((x0, y_st, z))
+    return [p_bi, p_pf, p_iv1, p_col_in, p_prd_in, p_prd_st, p_col_st, p_col_out, p_ov1, p_po, p_bo, p_bs]
 
 def mk_top(frac):
     s = -1.0 + 2.0 * frac
-    yi, yo = s * 1.5, s * 1.7
-    x_curve = 1.2 + 0.15 * (1.0 - s * s)
-    p_bi = Vector((0.0, yi, 2.8)); p_fi = Vector((x_curve, yi, 2.8))
-    p_fo = Vector((x_curve, yo, 3.0)); p_bo = Vector((0.0, yo, 3.0))
-    return [p_bi, p_bi.lerp(p_fi, 0.2), p_bi.lerp(p_fi, 0.8), p_fi, p_fo, p_bo.lerp(p_fo, 0.8), p_bo.lerp(p_fo, 0.2), p_bo]
+    yi, y_st, yo = s * 1.5, s * 1.61, s * 1.70
+    xc = 1.2 + 0.15 * (1.0 - s * s)
+    xp = xc + 0.06
+    p_bi = Vector((0.0, yi, 2.8))
+    p_pf = Vector((0.2, yi, 2.8))
+    p_col_in = Vector((xc, yi, 2.8))
+    p_iv1 = p_pf.lerp(p_col_in, 0.55)
+    p_prd_in = Vector((xp, yi, 2.8))
+    p_prd_st = Vector((xp, y_st, 2.92))
+    p_col_st = Vector((xc, y_st, 2.92))
+    p_col_out = Vector((xc, yo, 3.00))
+    p_po = Vector((0.2, yo, 3.00))
+    p_ov1 = p_po.lerp(p_col_out, 0.55)
+    p_bo = Vector((0.0, yo, 3.00))
+    p_bs = Vector((0.0, y_st, 2.92))
+    return [p_bi, p_pf, p_iv1, p_col_in, p_prd_in, p_prd_st, p_col_st, p_col_out, p_ov1, p_po, p_bo, p_bs]
 
 rings = [mk_ring(0.0, -1.0), mk_ring(1.5, -1.0), mk_ring(1.65, -1.0)]
 for k in range(5):
@@ -168,7 +190,7 @@ rings.extend([mk_ring(1.65, 1.0), mk_ring(1.5, 1.0), mk_ring(0.0, 1.0)])
 
 bm_hood = bmesh.new()
 hood_build = arch.build_mitered_u_arch_surround_bmesh(
-    bm_hood, rings, mat_idx=0, cap_ends=True,
+    bm_hood, rings, mat_idx=0, cap_ends=True, cap_mode="stepped_2tier",
     bridge_spec={{"left_seg": 1, "right_seg": 8, "edge_idx": 1, "mat_idx": 0, "fascia": {{"depth_x": 0.02, "inset_z": 0.01, "inset_y": 0.015, "mat_idx": 1}}}},
 )
 me_hood = bpy.data.meshes.new("Entrance_PortalHood")
