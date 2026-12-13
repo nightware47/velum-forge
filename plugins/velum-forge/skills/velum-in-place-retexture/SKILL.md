@@ -131,6 +131,7 @@ When retexturing an existing project `.blend`:
     1. Set **`bevel_depth = 0.0`**, **`bevel_resolution = 0`**, **`resolution_u = 2`**, and **`render_resolution_u = 0`** on every text object.
     2. Seat back faces **EXACTLY FLUSH** at the target face datum (`z_loc = retexture.compute_flush_text_z(z_face, extrude, face_normal_sign=...)`, `0.000 mm` clipping into the mesh — verified via a grazing side-profile render!).
     3. Split paragraph rows via `retexture.create_roblox_safe_3d_text_rows(...)` so **EVERY single `FONT` object stays strictly `< 20,000` tris** (verified via `depsgraph` evaluated mesh).
+    4. **NEVER use `align_x = "FLUSH"`** (stretches character spacing unevenly between lines!). Always keep `align_x = "LEFT"` with uniform `space_character` across all sibling rows, justify full lines strictly via inter-word spaces (`retexture.justify_text_lines_word_only`), and pass `retexture.audit_3d_text_spacing_consistency(text_objs)`.
 - Visually inspect **all four proofs** before reporting done:
   1. 1:1 cropped insignia/trace overlay (`verify_insignia_1to1.png` / `verify_macro_left/center/right.png`).
   2. Zoomed `Normal.png` + `Displacement.png` relief depth check (`R,G=[0..255]`, `Disp=[0..142+]`).

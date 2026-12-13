@@ -1436,6 +1436,125 @@ def partition_text_rows_by_char_budget(
     return chunks
 
 
+def compute_word_only_space_kerning(
+    natural_right_x: float,
+    target_col_width: float,
+    word_space_count: int,
+    per_kern_m: float,
+) -> tuple[int, int]:
+    """Pure-Python solver for word-space-only justification (NEVER stretches letter kerning!).
+
+    Returns `(base_kern_per_space, remainder_units)` to distribute ONLY onto internal `' '` characters
+    via `TextCurve.body_format[idx].kerning`, keeping `align_x = 'LEFT'` and 100% uniform letter tracking!
+    """
+    if int(word_space_count) <= 0 or float(per_kern_m) <= 1e-12:
+        return 0, 0
+    total_units = int(round((float(target_col_width) - float(natural_right_x)) / float(per_kern_m)))
+    base = int(total_units // int(word_space_count)) if total_units >= 0 else -int((-total_units) // int(word_space_count))
+    rem = int(total_units - base * int(word_space_count))
+    return base, rem
+
+
+def justify_text_lines_word_only(
+    obj: Any,
+    target_col_width: float,
+    *,
+    justify_lines: list[bool] | None = None,
+) -> dict[str, Any]:
+    """Apply exact word-space-only justification to a Blender `FONT` object using `align_x = 'LEFT'`.
+
+    Replaces Blender's broken `align_x = 'FLUSH'` (which pulls letters apart unevenly across lines!) by
+    keeping `align_x = 'LEFT'` and distributing exact width delta strictly onto internal `' '` spaces via
+    `body_format[char_i].kerning` (leading indent spaces and all letters stay strictly `kerning = 0`).
+    """
+    _require_bpy()
+    cu = obj.data
+    cu.align_x = "LEFT"
+    cu.text_boxes[0].width = 0.0
+    scale_x = float(obj.scale.x)
+    size = float(cu.size)
+    sp_char = float(cu.space_character)
+    sp_word = float(cu.space_word)
+    font_vf = cu.font
+
+    def _eval_right_x(text: str, space_kern: int = 0) -> float:
+        tmp_cu = bpy.data.curves.new(f"{TEMP_PREFIX}JProbe", type="FONT")
+        tmp_cu.font = font_vf
+        tmp_cu.size = size
+        tmp_cu.align_x = "LEFT"
+        tmp_cu.space_character = sp_char
+        tmp_cu.space_word = sp_word
+        tmp_cu.resolution_u = 1
+        tmp_cu.body = text
+        lead = len(text) - len(text.lstrip(" "))
+        if space_kern != 0:
+            for i in range(lead, len(text)):
+                if text[i] == " ":
+                    tmp_cu.body_format[i].kerning = int(space_kern)
+        tmp_ob = bpy.data.objects.new(f"{TEMP_PREFIX}JProbe", tmp_cu)
+        tmp_ob.scale = mathutils.Vector((scale_x, 1.0, 1.0))
+        bpy.context.scene.collection.objects.link(tmp_ob)
+        bpy.context.view_layer.update()
+        ev = tmp_ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        me = ev.to_mesh()
+        rx = max((v.co.x for v in me.vertices), default=0.0) * scale_x
+        ev.to_mesh_clear()
+        bpy.data.objects.remove(tmp_ob, do_unlink=True)
+        bpy.data.curves.remove(tmp_cu, do_unlink=True)
+        return float(rx)
+
+    per_kern_m = (_eval_right_x("A B", 10) - _eval_right_x("A B", 0)) / 10.0
+    for i in range(len(cu.body_format)):
+        cu.body_format[i].kerning = 0
+
+    lines = cu.body.split("\n")
+    flags = justify_lines if justify_lines is not None else [True] * len(lines)
+    offset = 0
+    kerns_applied: list[int] = []
+    for li, ln in enumerate(lines):
+        lead = len(ln) - len(ln.lstrip(" "))
+        sp_indices = [offset + i for i in range(lead, len(ln)) if ln[i] == " "]
+        if li < len(flags) and flags[li] and len(sp_indices) > 0 and per_kern_m > 1e-12:
+            rx_nat = _eval_right_x(ln, 0)
+            base_k, rem_k = compute_word_only_space_kerning(rx_nat, target_col_width, len(sp_indices), per_kern_m)
+            # Fine-tune 1 pass against actual evaluated width
+            rx_mid = _eval_right_x(ln, base_k)
+            rem_exact = int(round((float(target_col_width) - rx_mid) / per_kern_m))
+            for si_i, char_i in enumerate(sp_indices):
+                extra = 1 if (rem_exact > 0 and si_i < rem_exact) else (-1 if (rem_exact < 0 and si_i < -rem_exact) else 0)
+                cu.body_format[char_i].kerning = base_k + extra
+            kerns_applied.append(base_k)
+        offset += len(ln) + 1
+    bpy.context.view_layer.update()
+    return {"per_kern_m": round(per_kern_m, 7), "kerns_applied": kerns_applied}
+
+
+def audit_3d_text_spacing_consistency(text_objs: list[Any]) -> dict[str, Any]:
+    """Hard QA gate rejecting Blender `align_x == 'FLUSH'`, mismatched tracking, or non-space kerning across 3D body text."""
+    _require_bpy()
+    errors: list[str] = []
+    if not text_objs:
+        return {"passed": True, "errors": [], "checked": 0}
+    ref_sc = round(float(text_objs[0].data.space_character), 4)
+    ref_sx = round(float(text_objs[0].scale.x), 4)
+    ref_sz = round(float(text_objs[0].data.size), 5)
+    for o in text_objs:
+        cu = o.data
+        if cu.align_x == "FLUSH":
+            errors.append(f"{o.name}: uses align_x='FLUSH' (stretches character spacing unevenly! Use align_x='LEFT' + word-only kerning)")
+        if abs(float(cu.space_character) - ref_sc) > 1e-3:
+            errors.append(f"{o.name}: space_character={cu.space_character:.4f} differs from sibling {ref_sc:.4f}")
+        if abs(float(o.scale.x) - ref_sx) > 1e-3:
+            errors.append(f"{o.name}: scale.x={o.scale.x:.4f} differs from sibling {ref_sx:.4f}")
+        if abs(float(cu.size) - ref_sz) > 1e-4:
+            errors.append(f"{o.name}: size={cu.size:.5f} differs from sibling {ref_sz:.5f}")
+        for idx, ch in enumerate(cu.body):
+            if idx < len(cu.body_format) and ch != " " and int(cu.body_format[idx].kerning) != 0:
+                errors.append(f"{o.name}: non-space character {ch!r} at index {idx} has non-zero kerning={cu.body_format[idx].kerning}")
+                break
+    return {"passed": len(errors) == 0, "errors": errors, "checked": len(text_objs)}
+
+
 def create_roblox_safe_3d_text_rows(
     ob_parent: Any,
     collection: Any,
@@ -1449,20 +1568,23 @@ def create_roblox_safe_3d_text_rows(
     z_face: float,
     line_pitch: float,
     size: float,
-    scale_x: float = 0.85,
+    scale_x: float = 1.0,
     box_width: float = 0.0,
     extrude: float = 0.0014,
     face_normal_sign: int = -1,
     max_tris: int = DEFAULT_ROBLOX_TEXT_MAX_TRIS,
     resolution_u: int = DEFAULT_ROBLOX_TEXT_RES_U,
     space_character: float = 1.0,
-    space_word: float = 0.96,
+    space_word: float = 0.90,
 ) -> tuple[list[Any], dict[str, int]]:
     """Create flush, non-clipping, strictly `< 20,000`-tri Blender `FONT` row objects parented to `ob_parent`.
 
     Enforces:
       - `bevel_depth = 0.0`, `bevel_resolution = 0`, `resolution_u = 2`, `render_resolution_u = 0`
       - Exact flush seating (`compute_flush_text_z`: `0.000 mm` clipping behind `z_face`)
+      - **NEVER uses `align_x = 'FLUSH'`** (which pulls letters apart unevenly!); always uses `align_x = 'LEFT'`
+        with 100% uniform `space_character` across all rows + exact **word-space-only** justification via
+        `justify_text_lines_word_only` when `box_width > 0`!
       - Dynamic `depsgraph`-measured row chunking guaranteeing EVERY object has strictly `< max_tris` (< 20k)!
     """
     _require_bpy()
@@ -1471,7 +1593,7 @@ def create_roblox_safe_3d_text_rows(
     z_loc = compute_flush_text_z(z_face, extrude, face_normal_sign=face_normal_sign)
     rot_y = 3.141592653589793 if int(face_normal_sign) < 0 else 0.0
 
-    def _build_chunk(name: str, body: str, row_idx: int, is_flush: bool):
+    def _build_chunk(name: str, body: str, row_idx: int):
         cu = bpy.data.curves.new(name=name, type="FONT")
         cu.body = body
         cu.font = font_vf
@@ -1481,13 +1603,12 @@ def create_roblox_safe_3d_text_rows(
         cu.bevel_resolution = 0
         cu.resolution_u = int(resolution_u)
         cu.render_resolution_u = 0
-        cu.align_x = "FLUSH" if is_flush else "LEFT"
+        cu.align_x = "LEFT"  # NEVER 'FLUSH' -> guarantees 100% identical character spacing on every row!
         cu.align_y = "TOP_BASELINE"
         cu.space_character = float(space_character)
         cu.space_word = float(space_word)
         cu.space_line = float(line_pitch) / max(float(size), 1e-5)
-        if box_width > 0.0:
-            cu.text_boxes[0].width = float(box_width)
+        cu.text_boxes[0].width = 0.0
         if material is not None:
             cu.materials.append(material)
         obj = bpy.data.objects.new(name, cu)
@@ -1518,7 +1639,6 @@ def create_roblox_safe_3d_text_rows(
                 f"{TEMP_PREFIX}Probe_{prefix}_{idx}",
                 "\n".join(t for t, _ in lines[idx:cand_end]),
                 idx,
-                is_flush,
             )
             collection.objects.link(probe)
             t_cnt = _eval_tris(probe)
@@ -1538,9 +1658,14 @@ def create_roblox_safe_3d_text_rows(
             obj_name,
             "\n".join(t for t, _ in lines[idx:best_end]),
             idx,
-            is_flush,
         )
         collection.objects.link(ob_chunk)
+        if is_flush and float(box_width) > 0.0:
+            justify_text_lines_word_only(
+                ob_chunk,
+                float(box_width) * float(scale_x),
+                justify_lines=[True] * (best_end - idx),
+            )
         ob_chunk.parent = ob_parent
         ob_chunk.matrix_parent_inverse = mathutils.Matrix.Identity(4)
         tris = _eval_tris(ob_chunk)

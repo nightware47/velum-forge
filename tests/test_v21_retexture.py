@@ -578,6 +578,15 @@ Path(r"{report_json}").write_text(json.dumps({{
         self.assertFalse(iso_bad["passed"])
         self.assertEqual(len(iso_bad["errors"]), 1)
 
+        # 6. Word-space-only justification math (NEVER align_x='FLUSH' character stretching!)
+        base_k, rem_k = retex.compute_word_only_space_kerning(0.5754, 0.6540, 8, 0.0001288)
+        self.assertGreater(base_k, 0)
+        self.assertLess(abs(rem_k), 8)
+        self.assertAlmostEqual(0.5754 + (base_k * 8 + rem_k) * 0.0001288, 0.6540, delta=0.0002)
+        self.assertIn("justify_text_lines_word_only", skill_txt)
+        self.assertIn("audit_3d_text_spacing_consistency", skill_txt)
+        self.assertIn("align_x = \"FLUSH\"", gotchas_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
