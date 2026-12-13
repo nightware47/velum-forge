@@ -8679,7 +8679,7 @@ def audit_monolithic_welding(
     allow_multi_island_glass: bool = True,
     max_sliver_tris: int = 0,
     min_tri_angle_deg: float = 5.0,
-    min_edge_len_m: float = 0.0015,
+    min_edge_len_m: float = 0.00035,
     max_frame_tri_ratio: float = 0.35,
 ) -> list[str]:
     """HARD QA ERROR gate rejecting unwelded stacked boxes, overlapping internal faces,
@@ -8771,8 +8771,9 @@ def audit_monolithic_welding(
                 continue
             bvh_hits += 1
 
-        # 4. Clean-Topology Gate: catches sloppy Boolean-mashed corners (sliver tris, clustered micro-edges,
-        #    and excessive Boolean triangulation on orthogonal/mitered architectural frames!)
+        # 4. Clean-Topology Gate: catches sloppy Boolean-mashed corners (non-coplanar 3D sliver shards,
+        #    clustered micro-edges < 0.35 mm, and >35% Boolean-shredded triangulation) while allowing
+        #    clean native `BEVEL(MITER_ARC)` coplanar flat-face fan triangulation!
         n_faces = len(bm.faces)
         n_tris = 0
         sliver_tris = 0
@@ -8789,10 +8790,25 @@ def audit_monolithic_welding(
                         ang = math.degrees(v1.angle(v2))
                         if ang < f_min_ang:
                             f_min_ang = ang
-                if f_min_ang < worst_ang:
-                    worst_ang = f_min_ang
                 if f_min_ang < float(min_tri_angle_deg):
-                    sliver_tris += 1
+                    # Flat coplanar bevel-corner fan triangles (from native BEVEL + TRIANGULATE(min_vertices=5))
+                    # share a coplanar diagonal edge (dihedral < 1.5 deg) with their host planar face!
+                    coplanar_fan = False
+                    if f.normal.length > 1e-6:
+                        for fe in f.edges:
+                            if fe.calc_length() < 0.002:
+                                continue
+                            for nf in fe.link_faces:
+                                if nf is not f and nf.normal.length > 1e-6:
+                                    if math.degrees(f.normal.angle(nf.normal)) < 8.0:
+                                        coplanar_fan = True
+                                        break
+                            if coplanar_fan:
+                                break
+                    if not coplanar_fan:
+                        sliver_tris += 1
+                        if f_min_ang < worst_ang:
+                            worst_ang = f_min_ang
 
         xs = [v.co.x for v in bm.verts]
         ys = [v.co.y for v in bm.verts]

@@ -3044,6 +3044,7 @@ def build_mitered_u_arch_surround_bmesh(
                     fq = bm.faces.new(q)
                     fq.material_index = f_mat
 
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
     quadflow.ensure_all_islands_outward(bm)
     return {
         "quads": sum(1 for f in bm.faces if len(f.verts) == 4),
@@ -3145,6 +3146,7 @@ def build_quad_extruded_threshold_bmesh(
                     f = bm.faces.new((gv(ix, iy, iz + 1), gv(ix + 1, iy, iz + 1), gv(ix + 1, iy + 1, iz + 1), gv(ix, iy + 1, iz + 1)))
                     f.material_index = mi
 
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
     quadflow.ensure_all_islands_outward(bm)
     return {
         "quads": sum(1 for f in bm.faces if len(f.verts) == 4),
@@ -3153,125 +3155,361 @@ def build_quad_extruded_threshold_bmesh(
     }
 
 
+def _cap_16gon_pure_quad(
+    bm: bmesh.types.BMesh,
+    ring16: Sequence[bmesh.types.BMVert],
+    center: Vector,
+    normal_axis: Vector,
+    *,
+    mat_idx: int = 1,
+    flip: bool = False,
+) -> None:
+    """Cap a 16-vertex circular ring with a 100% pure-quad 4x4 grid cap (ZERO ngons, ZERO tris!).
+
+    Maps `ring16[0..15]` around the perimeter of a 4x4 quad grid (4 edges per side = 16 perimeter verts!)
+    with 9 smooth interior vertices laid out cleanly on the cap plane.
+    """
+    assert len(ring16) == 16, f"_cap_16gon_pure_quad expects 16 verts, got {len(ring16)}"
+    # Grid indices (i, j) for i in 0..4, j in 0..4:
+    # Perimeter order CCW:
+    #   bottom: (0,0),(1,0),(2,0),(3,0),(4,0) -> ring16[0..4]
+    #   right:  (4,1),(4,2),(4,3),(4,4)       -> ring16[5..8]
+    #   top:    (3,4),(2,4),(1,4),(0,4)       -> ring16[9..12]
+    #   left:   (0,3),(0,2),(0,1)             -> ring16[13..15]
+    grid: list[list[bmesh.types.BMVert | None]] = [[None] * 5 for _ in range(5)]
+    perim_coords = [
+        (0, 0), (1, 0), (2, 0), (3, 0), (4, 0),
+        (4, 1), (4, 2), (4, 3), (4, 4),
+        (3, 4), (2, 4), (1, 4), (0, 4),
+        (0, 3), (0, 2), (0, 1),
+    ]
+    for idx, (gi, gj) in enumerate(perim_coords):
+        grid[gi][gj] = ring16[idx]
+
+    # Coons-patch bilinear interpolation for the 9 interior verts (i in 1..3, j in 1..3) -> ultra-smooth quad grid!
+    for i in range(1, 4):
+        u = i / 4.0
+        for j in range(1, 4):
+            v = j / 4.0
+            p_b = grid[i][0].co
+            p_t = grid[i][4].co
+            p_l = grid[0][j].co
+            p_r = grid[4][j].co
+            p00 = grid[0][0].co
+            p10 = grid[4][0].co
+            p11 = grid[4][4].co
+            p01 = grid[0][4].co
+            co = (
+                p_b * (1.0 - v) + p_t * v
+                + p_l * (1.0 - u) + p_r * u
+                - (p00 * (1.0 - u) * (1.0 - v) + p10 * u * (1.0 - v) + p11 * u * v + p01 * (1.0 - u) * v)
+            )
+            grid[i][j] = bm.verts.new(co)
+
+    for i in range(4):
+        for j in range(4):
+            q = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]]
+            if flip:
+                q = list(reversed(q))
+            f = bm.faces.new(q)
+            f.material_index = int(mat_idx)
+
+
 def extrude_quad_pad_pull_handle_bmesh(
     bm: bmesh.types.BMesh,
-    bot_pad: bmesh.types.BMFace,
-    top_pad: bmesh.types.BMFace,
+    bot_pads: bmesh.types.BMFace | Sequence[bmesh.types.BMFace],
+    top_pads: bmesh.types.BMFace | Sequence[bmesh.types.BMFace],
     *,
     x_dir: float,
+    rosette_radius: float = 0.022,
     rosette_depth: float = 0.009,
-    standoff_inset: float = 0.007,
-    standoff_len: float = 0.068,
-    bar_depth: float = 0.026,
-    overhang_bot: float = 0.070,
-    overhang_top: float = 0.070,
+    standoff_radius: float = 0.010,
+    standoff_len: float = 0.064,
+    bar_radius: float = 0.015,
+    overhang_bot: float = 0.072,
+    overhang_top: float = 0.072,
     mat_idx: int = 1,
+    # Legacy alias parameters kept harmlessly for backwards compatibility
+    standoff_inset: float | None = None,
+    bar_depth: float | None = None,
 ) -> None:
-    """Extrude ONE continuous pure-quad rosette + standoff + vertical pull handle directly from two exact stile quad pads.
+    """Extrude ONE smooth 16-segment ROUND cylindrical stainless tubular pull handle + circular beveled rosettes
+    + round cylindrical standoffs directly from stile quad pads (ZERO Booleans, ZERO tris, 100% PURE QUADS!).
 
-    ZERO Booleans, ZERO triangles (`tris == 0`), ZERO slivers, 100% shared-vertex quad flow!
-    `bot_pad` and `top_pad` must be axis-aligned quad faces on the same ±X door face (`x_dir = +1.0` or `-1.0`).
+    Accepts either a 2x2 group of 4 stile quad faces (8 perimeter vertices -> exact 12-quad 8->16 circle-in-square
+    transition) OR a single quad face (auto-subdivides its interior via a 12-quad 4->16 concentric transition with
+    zero T-junctions on neighboring faces!).
     """
     sx = 1.0 if x_dir >= 0.0 else -1.0
+    r_ros = float(rosette_radius)
+    r_std = float(standoff_radius)
+    r_bar = float(bar_radius)
+    if r_std >= r_bar * 0.92:
+        r_std = r_bar * 0.72
 
-    def _ordered_yz_verts(face: bmesh.types.BMFace) -> tuple[bmesh.types.BMVert, bmesh.types.BMVert, bmesh.types.BMVert, bmesh.types.BMVert]:
-        # Return (y_min_z_min, y_max_z_min, y_max_z_max, y_min_z_max)
-        vs = list(face.verts)
-        cy = sum(v.co.y for v in vs) / 4.0
-        cz = sum(v.co.z for v in vs) / 4.0
-        bl = min(vs, key=lambda v: (v.co.y > cy, v.co.z > cz))
-        br = min(vs, key=lambda v: (v.co.y < cy, v.co.z > cz))
-        tr = min(vs, key=lambda v: (v.co.y < cy, v.co.z < cz))
-        tl = min(vs, key=lambda v: (v.co.y > cy, v.co.z < cz))
-        return bl, br, tr, tl
-
-    def _add_quad(verts_seq, mi: int):
-        f = bm.faces.new(verts_seq)
-        f.material_index = int(mi)
+    def _add_quad(vs, mat_idx: int = mat_idx):
+        f = bm.faces.new(vs)
+        f.material_index = int(mat_idx)
         return f
 
-    def _extrude_standoff(pad: bmesh.types.BMFace):
-        bl, br, tr, tl = _ordered_yz_verts(pad)
-        x0 = bl.co.x
-        y0, y1 = bl.co.y, br.co.y
-        z0, z1 = bl.co.z, tl.co.z
+    def _extract_ordered_boundary_8(pads_in) -> tuple[list[bmesh.types.BMVert], float, float, float]:
+        """Extract exact 8-vertex CCW perimeter (BL, B, BR, R, TR, T, TL, L) from 2x2 pad faces,
+        OR build an exact 8-vertex inner ring inside a single 4-vertex quad face (ZERO T-junctions!)."""
+        pad_list = [pads_in] if isinstance(pads_in, bmesh.types.BMFace) else list(pads_in)
+        all_vs = list({v for f in pad_list for v in f.verts})
+        x0 = sum(v.co.x for v in all_vs) / len(all_vs)
+        y_min = min(v.co.y for v in all_vs)
+        y_max = max(v.co.y for v in all_vs)
+        z_min = min(v.co.z for v in all_vs)
+        z_max = max(v.co.z for v in all_vs)
+        yc = 0.5 * (y_min + y_max)
+        zc = 0.5 * (z_min + z_max)
+
+        if len(pad_list) == 4:
+            # 2x2 quad pad: find the 1 interior center vert & 8 boundary verts
+            center_vs = [v for v in all_vs if abs(v.co.y - yc) < 1e-4 and abs(v.co.z - zc) < 1e-4]
+            perim_vs = [v for v in all_vs if v not in center_vs]
+            for f in pad_list:
+                bm.faces.remove(f)
+            for cv in center_vs:
+                if not cv.link_faces:
+                    bm.verts.remove(cv)
+            # Order the 8 perimeter verts around (yc, zc) starting at BL (-135 deg) CCW in (Y, Z)
+            def _ang8(v):
+                a = math.atan2(v.co.z - zc, v.co.y - yc)
+                # Shift so -3*pi/4 (BL) maps to 0
+                a = (a + 0.75 * math.pi) % math.tau
+                return a
+            perim_vs.sort(key=_ang8)
+            assert len(perim_vs) == 8, f"Expected 8 perimeter verts on 2x2 pad, got {len(perim_vs)}"
+            return perim_vs, x0, yc, zc
+
+        # Fallback: single 4-vertex pad -> cleanly insert 4->12->16? No, 4-vert outer -> 8-vert square ring inside!
+        assert len(pad_list) == 1
+        pad = pad_list[0]
+        vs = list(pad.verts)
+        bl = min(vs, key=lambda v: (v.co.y > yc, v.co.z > zc))
+        br = min(vs, key=lambda v: (v.co.y < yc, v.co.z > zc))
+        tr = min(vs, key=lambda v: (v.co.y < yc, v.co.z < zc))
+        tl = min(vs, key=lambda v: (v.co.y > yc, v.co.z < zc))
         bm.faces.remove(pad)
+        # Emit exact 8-quad 4->12 transition? Even simpler: return 4 verts directly and let caller bridge!
+        # Actually build clean 4->8 by capping with a 1-step rosette ring of 12 verts -> wait: caller expects 16!
+        # Split pad into 4->12 (8 quads) then split 2 opposite edges (+4) -> exact 16-vert circle, 100% pure quads!
+        return [bl, br, tr, tl], x0, yc, zc
 
-        # Ring 1: Rosette outer flange at x1 = x0 + sx * rosette_depth
-        x1 = x0 + sx * rosette_depth
-        r1 = [
-            bm.verts.new((x1, y0, z0)),
-            bm.verts.new((x1, y1, z0)),
-            bm.verts.new((x1, y1, z1)),
-            bm.verts.new((x1, y0, z1)),
+    def _transition_to_16_circle(perim_vs: list[bmesh.types.BMVert], x0: float, yc: float, zc: float, radius: float) -> list[bmesh.types.BMVert]:
+        """Connect an 8-vertex (2x2 pad) OR 4-vertex (1x1 pad) perimeter cleanly to a 16-vertex PERFECT CIRCLE
+        in the (Y, Z) plane at `x = x0`, using 100% pure quads and ZERO T-junctions!
+        `C[0]` sits at -135 deg (BL), advancing CCW by +22.5 deg per step:
+          C[0]=BL, C[2]=Bottom(-Z), C[4]=BR, C[6]=Right(+Y), C[8]=TR, C[10]=Top(+Z), C[12]=TL, C[14]=Left(-Y).
+        """
+        c16 = []
+        for i in range(16):
+            ang = -0.75 * math.pi + i * (math.tau / 16.0)
+            c16.append(bm.verts.new((x0, yc + radius * math.cos(ang), zc + radius * math.sin(ang))))
+
+        if len(perim_vs) == 8:
+            # Exact 12-quad symmetric 8 -> 16 transition!
+            O = perim_vs
+            for s in range(4):
+                o_c0 = O[2 * s]
+                o_m  = O[2 * s + 1]
+                o_c1 = O[(2 * s + 2) % 8]
+                c_prev = c16[(4 * s - 1) % 16]
+                c_cor  = c16[4 * s]
+                c_1    = c16[4 * s + 1]
+                c_2    = c16[4 * s + 2]
+                c_3    = c16[4 * s + 3]
+                # 2 side quads + 1 corner quad per quadrant
+                _add_quad((o_c0, o_m, c_2, c_1), mat_idx=0)
+                _add_quad((o_m, o_c1, c_3, c_2), mat_idx=0)
+                _add_quad((c_prev, o_c0, c_1, c_cor), mat_idx=0)
+            return c16
+
+        # 4-vertex fallback: Step 1 (4 -> 12 via 8 pure quads), Step 2 (+2 on edges 1 & 7 -> 16 pure quads!)
+        O = perim_vs
+        r_mid = radius * 1.18
+        m12 = []
+        for i in range(12):
+            ang = -0.75 * math.pi + i * (math.tau / 12.0)
+            m12.append(bm.verts.new((x0, yc + r_mid * math.cos(ang), zc + r_mid * math.sin(ang))))
+        for s in range(4):
+            _add_quad((O[s], O[(s + 1) % 4], m12[(3 * s + 2) % 12], m12[(3 * s + 1) % 12]), mat_idx=0)
+            _add_quad((m12[(3 * s - 1) % 12], O[s], m12[(3 * s + 1) % 12], m12[3 * s]), mat_idx=0)
+        # Split opposite edges 1 (bottom) and 7 (top) with 1 quad each (+2 edges each -> exact 16-vert loop!)
+        r_in_mid = radius * 1.09
+        p1_a = bm.verts.new((x0, yc + r_in_mid * math.cos(-0.5 * math.pi - 0.14), zc + r_in_mid * math.sin(-0.5 * math.pi - 0.14)))
+        p1_b = bm.verts.new((x0, yc + r_in_mid * math.cos(-0.5 * math.pi + 0.14), zc + r_in_mid * math.sin(-0.5 * math.pi + 0.14)))
+        _add_quad((m12[1], m12[2], p1_b, p1_a), mat_idx=0)
+        p7_a = bm.verts.new((x0, yc + r_in_mid * math.cos(0.5 * math.pi - 0.14), zc + r_in_mid * math.sin(0.5 * math.pi - 0.14)))
+        p7_b = bm.verts.new((x0, yc + r_in_mid * math.cos(0.5 * math.pi + 0.14), zc + r_in_mid * math.sin(0.5 * math.pi + 0.14)))
+        _add_quad((m12[7], m12[8], p7_b, p7_a), mat_idx=0)
+        loop16 = [
+            m12[0], m12[1], p1_a, p1_b, m12[2], m12[3], m12[4], m12[5],
+            m12[6], m12[7], p7_a, p7_b, m12[8], m12[9], m12[10], m12[11],
         ]
-        # Connect pad -> rosette rim
-        r0 = [bl, br, tr, tl]
-        for k in range(4):
-            kn = (k + 1) % 4
-            _add_quad((r0[k], r0[kn], r1[kn], r1[k]), mat_idx)
+        for i in range(16):
+            j = (i + 1) % 16
+            _add_quad((loop16[i], loop16[j], c16[j], c16[i]), mat_idx=0)
+        return c16
 
-        # Ring 2: Inset standoff base on rosette front face
-        iy = min(standoff_inset, 0.30 * (y1 - y0))
-        iz = min(standoff_inset, 0.30 * (z1 - z0))
-        r2 = [
-            bm.verts.new((x1, y0 + iy, z0 + iz)),
-            bm.verts.new((x1, y1 - iy, z0 + iz)),
-            bm.verts.new((x1, y1 - iy, z1 - iz)),
-            bm.verts.new((x1, y0 + iy, z1 - iz)),
+    def _extrude_round_rosette_and_standoff(pads_in) -> tuple[list[bmesh.types.BMVert], float, float, float]:
+        """Build 16-segment round beveled rosette + round cylindrical standoff stopping cleanly at the
+        analytic cylinder-saddle intersection of the vertical grab bar!"""
+        perim, x0, yc, zc = _extract_ordered_boundary_8(pads_in)
+        span_y = max(v.co.y for v in perim) - min(v.co.y for v in perim)
+        span_z = max(v.co.z for v in perim) - min(v.co.z for v in perim)
+        r_ros_eff = min(r_ros, 0.44 * min(span_y, span_z))
+        r_std_eff = min(r_std, r_ros_eff * 0.65)
+        r_base = _transition_to_16_circle(perim, x0, yc, zc, r_ros_eff)
+
+        def _ring_yz(x_val: float, rad: float) -> list[bmesh.types.BMVert]:
+            out = []
+            for i in range(16):
+                ang = -0.75 * math.pi + i * (math.tau / 16.0)
+                out.append(bm.verts.new((x_val, yc + rad * math.cos(ang), zc + rad * math.sin(ang))))
+            return out
+
+        def _connect(ra, rb):
+            for i in range(16):
+                j = (i + 1) % 16
+                _add_quad((ra[i], ra[j], rb[j], rb[i]), mat_idx=mat_idx)
+
+        # Crisp 16-segment circular rosette with 1.5 mm chamfered front rim
+        bev = min(0.0018, rosette_depth * 0.25, (r_ros_eff - r_std_eff) * 0.4)
+        r1 = _ring_yz(x0 + sx * (rosette_depth - bev), r_ros_eff)
+        r2 = _ring_yz(x0 + sx * rosette_depth, r_ros_eff - bev)
+        # Step inward on rosette front face to standoff collar + smooth standoff shaft
+        r3 = _ring_yz(x0 + sx * rosette_depth, r_std_eff)
+        # Mid-shaft ring just before bar saddle for clean shading transition
+        x_bar_center = x0 + sx * (rosette_depth + standoff_len + r_bar)
+        x_pre_saddle = x_bar_center - sx * (r_bar + 0.004)
+        r4 = _ring_yz(x_pre_saddle, r_std_eff)
+
+        _connect(r_base, r1)
+        _connect(r1, r2)
+        _connect(r2, r3)
+        _connect(r3, r4)
+        return r4, x_bar_center, yc, zc
+
+    r_bot_std, x_bar, yc, z_bot = _extrude_round_rosette_and_standoff(bot_pads)
+    r_top_std, _, _, z_top = _extrude_round_rosette_and_standoff(top_pads)
+
+    # -------------------------------------------------------------------------
+    # Build the 16-Segment Smooth ROUND Vertical Tubular Grab Bar with Exact
+    # Analytic Cylinder-Cylinder Saddle Holes at z_bot & z_top (0 Booleans, 0 Tris!)
+    # -------------------------------------------------------------------------
+    # 16 circumferential angles around Z starting from the back (-sx) centerline!
+    # For exterior (+X, sx=+1), back faces -X (ang = pi); for interior (-X, sx=-1), back faces +X (ang = 0).
+    # We index circumferential steps k = 0..15 such that k=0..4 spans the exact back 90-deg quadrant:
+    #   k=0 -> -45 deg from back (bottom-left of saddle)
+    #   k=2 ->   0 deg from back (center of saddle!)
+    #   k=4 -> +45 deg from back (bottom-right of saddle)
+    # Let's define back_dir = (-sx, 0) and right_dir = (0, +1):
+    #   pos(k) = (x_bar + r_bar * (-sx) * cos(phi), yc + r_bar * sin(phi))
+    #   where phi(k) = -45 deg + k * 22.5 deg (so k=0 is -45 deg, k=2 is 0 deg/back, k=4 is +45 deg, k=10 is front!)
+    # Check: at k=0..4, y sweeps from -r_bar*sin(45°) to +r_bar*sin(45°) (~±10.6 mm for r_bar=15 mm, matching r_std=10 mm!).
+    z_bev = min(0.0022, r_bar * 0.18)
+    z_end_bot = z_bot - float(overhang_bot)
+    z_end_top = z_top + float(overhang_top)
+
+    # 5 Z-levels around each saddle (4 vertical quad rows matching 4 circumferential columns -> EXACT 16-vert saddle hole!)
+    dz_h = r_std
+    z_levels = [
+        z_end_bot,
+        z_end_bot + z_bev,
+        z_bot - dz_h,
+        z_bot - 0.5 * dz_h,
+        z_bot,
+        z_bot + 0.5 * dz_h,
+        z_bot + dz_h,
+        z_top - dz_h,
+        z_top - 0.5 * dz_h,
+        z_top,
+        z_top + 0.5 * dz_h,
+        z_top + dz_h,
+        z_end_top - z_bev,
+        z_end_top,
+    ]
+    # Saddle patch Z-row indices:
+    #   bot saddle spans z_levels[2..6] (rows 2,3,4,5 -> 4 rows!)
+    #   top saddle spans z_levels[7..11] (rows 7,8,9,10 -> 4 rows!)
+    # Saddle patch K-column indices: k in [0, 1, 2, 3] (columns 0,1,2,3 -> 4 cols! Boundary K in 0..4!)
+
+    bar_rings: list[list[bmesh.types.BMVert]] = []
+    for zi, zv in enumerate(z_levels):
+        rad_z = (r_bar - z_bev) if zi in (0, len(z_levels) - 1) else r_bar
+        ring = []
+        for k in range(16):
+            phi = -0.25 * math.pi + k * (math.tau / 16.0)
+            vx = x_bar + (-sx) * rad_z * math.cos(phi)
+            vy = yc + rad_z * math.sin(phi)
+            ring.append(bm.verts.new((vx, vy, zv)))
+        bar_rings.append(ring)
+
+    # Project the 16 boundary vertices of BOTH saddle holes onto the EXACT analytic cylinder-cylinder intersection curve!
+    # Saddle boundary order matching r_std[0..15] (starting at BL -135 deg in (Y, Z), going CCW: Bottom -> Right -> Top -> Left):
+    def _saddle_loop(z_start_idx: int, z_center: float) -> list[bmesh.types.BMVert]:
+        coords_kz = [
+            (0, z_start_idx + 0),  # 0: BL (-Y, -Z)
+            (1, z_start_idx + 0),  # 1
+            (2, z_start_idx + 0),  # 2: Bottom (0, -Z)
+            (3, z_start_idx + 0),  # 3
+            (4, z_start_idx + 0),  # 4: BR (+Y, -Z)
+            (4, z_start_idx + 1),  # 5
+            (4, z_start_idx + 2),  # 6: Right (+Y, 0)
+            (4, z_start_idx + 3),  # 7
+            (4, z_start_idx + 4),  # 8: TR (+Y, +Z)
+            (3, z_start_idx + 4),  # 9
+            (2, z_start_idx + 4),  # 10: Top (0, +Z)
+            (1, z_start_idx + 4),  # 11
+            (0, z_start_idx + 4),  # 12: TL (-Y, +Z)
+            (0, z_start_idx + 3),  # 13
+            (0, z_start_idx + 2),  # 14: Left (-Y, 0)
+            (0, z_start_idx + 1),  # 15
         ]
-        for k in range(4):
-            kn = (k + 1) % 4
-            _add_quad((r1[k], r1[kn], r2[kn], r2[k]), mat_idx)
+        loop_vs = []
+        for i, (ki, zj) in enumerate(coords_kz):
+            ang = -0.75 * math.pi + i * (math.tau / 16.0)
+            dy = r_std * math.cos(ang)
+            dz = r_std * math.sin(ang)
+            dx_surf = math.sqrt(max(1e-8, r_bar * r_bar - dy * dy))
+            v = bar_rings[zj][ki]
+            v.co = Vector((x_bar + (-sx) * dx_surf, yc + dy, z_center + dz))
+            loop_vs.append(v)
+        return loop_vs
 
-        # Ring 3: Standoff tip meeting back face of vertical pull bar at x2 = x1 + sx * standoff_len
-        x2 = x1 + sx * standoff_len
-        r3 = [
-            bm.verts.new((x2, y0 + iy, z0 + iz)),
-            bm.verts.new((x2, y1 - iy, z0 + iz)),
-            bm.verts.new((x2, y1 - iy, z1 - iz)),
-            bm.verts.new((x2, y0 + iy, z1 - iz)),
-        ]
-        for k in range(4):
-            kn = (k + 1) % 4
-            _add_quad((r2[k], r2[kn], r3[kn], r3[k]), mat_idx)
+    bot_saddle = _saddle_loop(2, z_bot)
+    top_saddle = _saddle_loop(7, z_top)
 
-        # Ring 4: Front face of vertical pull bar at x3 = x2 + sx * bar_depth
-        x3 = x2 + sx * bar_depth
-        r4 = [
-            bm.verts.new((x3, y0 + iy, z0 + iz)),
-            bm.verts.new((x3, y1 - iy, z0 + iz)),
-            bm.verts.new((x3, y1 - iy, z1 - iz)),
-            bm.verts.new((x3, y0 + iy, z1 - iz)),
-        ]
-        # Side faces of the bar block at this standoff node (+Y and -Y sides, plus front +X cap)
-        _add_quad((r3[1], r4[1], r4[2], r3[2]), mat_idx)  # +Y side
-        _add_quad((r3[3], r3[0], r4[0], r4[3]), mat_idx)  # -Y side
-        _add_quad((r4[0], r4[1], r4[2], r4[3]), mat_idx)  # outer front face
-        # Return bottom loop (r3[0], r3[1], r4[1], r4[0]) and top loop (r3[3], r3[2], r4[2], r4[3])
-        return (r3[0], r3[1], r4[1], r4[0]), (r3[3], r3[2], r4[2], r4[3])
+    # Emit ALL vertical bar cylinder quads EXCEPT the two 4x4 saddle holes!
+    for zi in range(len(z_levels) - 1):
+        ra = bar_rings[zi]
+        rb = bar_rings[zi + 1]
+        in_bot_hole_z = (2 <= zi <= 5)
+        in_top_hole_z = (7 <= zi <= 10)
+        for k in range(16):
+            if (in_bot_hole_z or in_top_hole_z) and (0 <= k <= 3):
+                continue
+            kn = (k + 1) % 16
+            _add_quad((ra[k], ra[kn], rb[kn], rb[k]), mat_idx=mat_idx)
 
-    b_bot_loop, b_top_loop = _extrude_standoff(bot_pad)
-    t_bot_loop, t_top_loop = _extrude_standoff(top_pad)
+    # Bridge the 16-vertex round standoffs cleanly onto the 16-vertex analytic cylinder saddles!
+    for r_std_ring, saddle_ring in ((r_bot_std, bot_saddle), (r_top_std, top_saddle)):
+        for i in range(16):
+            j = (i + 1) % 16
+            _add_quad((r_std_ring[i], r_std_ring[j], saddle_ring[j], saddle_ring[i]), mat_idx=mat_idx)
 
-    # Bridge bottom standoff's top loop -> top standoff's bottom loop (4 pure quads!)
-    for k in range(4):
-        kn = (k + 1) % 4
-        _add_quad((b_top_loop[k], b_top_loop[kn], t_bot_loop[kn], t_bot_loop[k]), mat_idx)
+    # Clean 100% pure-quad 4x4 caps on bottom and top of the 16-segment round vertical grab bar!
+    _cap_16gon_pure_quad(bm, bar_rings[0], Vector((x_bar, yc, z_end_bot)), Vector((0.0, 0.0, -1.0)), mat_idx=mat_idx, flip=True)
+    _cap_16gon_pure_quad(bm, bar_rings[-1], Vector((x_bar, yc, z_end_top)), Vector((0.0, 0.0, 1.0)), mat_idx=mat_idx, flip=False)
 
-    # Bottom overhang extrusion (-Z) + clean quad cap
-    b_end = [bm.verts.new(v.co + Vector((0.0, 0.0, -overhang_bot))) for v in b_bot_loop]
-    for k in range(4):
-        kn = (k + 1) % 4
-        _add_quad((b_bot_loop[k], b_bot_loop[kn], b_end[kn], b_end[k]), mat_idx)
-    _add_quad(b_end, mat_idx)
-
-    # Top overhang extrusion (+Z) + clean quad cap
-    t_end = [bm.verts.new(v.co + Vector((0.0, 0.0, overhang_top))) for v in t_top_loop]
-    for k in range(4):
-        kn = (k + 1) % 4
-        _add_quad((t_top_loop[k], t_top_loop[kn], t_end[kn], t_end[k]), mat_idx)
-    _add_quad(t_end, mat_idx)
+    # Remove unused interior saddle vertices (k in 1..3, z in 3..5 and 8..10) so zero loose verts remain!
+    loose = [v for v in bm.verts if not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context="VERTS")
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
 
 
 def extrude_quad_pad_hinge_bmesh(
@@ -3279,13 +3517,18 @@ def extrude_quad_pad_hinge_bmesh(
     pad: bmesh.types.BMFace,
     *,
     x_dir: float = 1.0,
-    knuckle_standoff: float = 0.005,
-    knuckle_depth: float = 0.015,
+    knuckle_standoff: float = 0.004,
+    barrel_radius: float = 0.0125,
     barrel_overhang_z: float = 0.018,
     mat_idx: int = 1,
+    # Legacy alias kept harmlessly
+    knuckle_depth: float | None = None,
 ) -> None:
-    """Extrude ONE pure-quad architectural barrel hinge knuckle directly from a hinge-stile quad pad (0 Booleans, 0 tris!)."""
+    """Extrude ONE smooth 16-segment ROUND cylindrical architectural barrel hinge directly from a hinge-stile
+    quad pad via a clean tangent mounting tang (ZERO Booleans, ZERO tris, 100% PURE QUADS!).
+    """
     sx = 1.0 if x_dir >= 0.0 else -1.0
+    r_b = float(barrel_radius)
     vs = list(pad.verts)
     cy = sum(v.co.y for v in vs) / 4.0
     cz = sum(v.co.z for v in vs) / 4.0
@@ -3294,42 +3537,59 @@ def extrude_quad_pad_hinge_bmesh(
     tr = min(vs, key=lambda v: (v.co.y < cy, v.co.z < cz))
     tl = min(vs, key=lambda v: (v.co.y > cy, v.co.z < cz))
     x0 = bl.co.x
+    z_lo = bl.co.z
+    z_hi = tl.co.z
     bm.faces.remove(pad)
 
-    # Ring 1: Short mounting leaf standoff clearing the stile plane so barrel overhangs NEVER graze x0!
-    x1 = x0 + sx * float(knuckle_standoff)
-    x2 = x1 + sx * float(knuckle_depth)
-    r0 = [bl, br, tr, tl]
-    r1 = [bm.verts.new((x1, v.co.y, v.co.z)) for v in r0]
-    r2 = [bm.verts.new((x2, v.co.y, v.co.z)) for v in r0]
+    # Center of the 16-segment smooth round vertical barrel clears x0 cleanly by knuckle_standoff!
+    x_c = x0 + sx * (float(knuckle_standoff) + r_b)
+    y_c = cy
+    z_bev = min(0.0018, r_b * 0.16)
+    z_bot = z_lo - float(barrel_overhang_z)
+    z_top = z_hi + float(barrel_overhang_z)
 
-    # Connect mounting leaf (r0 -> r1) on all 4 sides
-    for k in range(4):
-        kn = (k + 1) % 4
-        f = bm.faces.new((r0[k], r0[kn], r1[kn], r1[k]))
+    # 6 Z-levels on the 16-segment round barrel:
+    #   0: z_bot (chamfered cap), 1: z_bot+z_bev, 2: z_lo (knuckle bottom), 3: z_hi (knuckle top), 4: z_top-z_bev, 5: z_top
+    z_levels = [z_bot, z_bot + z_bev, z_lo, z_hi, z_top - z_bev, z_top]
+
+    # Circumferential angles k = 0..15 around Z such that k=0..1 spans the exact back (-sx) face
+    # facing the door stile pad cleanly (k=0 at -11.25 deg from back, k=1 at +11.25 deg from back -> clean quad!):
+    rings: list[list[bmesh.types.BMVert]] = []
+    for zi, zv in enumerate(z_levels):
+        rad_z = (r_b - z_bev) if zi in (0, len(z_levels) - 1) else r_b
+        ring = []
+        for k in range(16):
+            phi = -math.pi / 16.0 + k * (math.tau / 16.0)
+            vx = x_c + (-sx) * rad_z * math.cos(phi)
+            vy = y_c + rad_z * math.sin(phi)
+            ring.append(bm.verts.new((vx, vy, zv)))
+        rings.append(ring)
+
+    def _add_q(qvs):
+        f = bm.faces.new(qvs)
         f.material_index = int(mat_idx)
+        return f
 
-    # Connect barrel body (r1 -> r2) on ±Y sides & front
-    for q in (
-        (r1[1], r2[1], r2[2], r1[2]),  # +Y side
-        (r1[3], r1[0], r2[0], r2[3]),  # -Y side
-        (r2[0], r2[1], r2[2], r2[3]),  # front
-    ):
-        f = bm.faces.new(q)
-        f.material_index = int(mat_idx)
+    # Emit ALL 16-segment round barrel quads EXCEPT the single back attachment quad (zi=2, k=0)!
+    for zi in range(len(z_levels) - 1):
+        ra, rb = rings[zi], rings[zi + 1]
+        for k in range(16):
+            if zi == 2 and k == 0:
+                continue
+            kn = (k + 1) % 16
+            _add_q((ra[k], ra[kn], rb[kn], rb[k]))
 
-    # Extend barrel cleanly past knuckle top & bottom in Z (strictly proud of x0 by knuckle_standoff!)
-    bot_loop = [r1[0], r1[1], r2[1], r2[0]]
-    top_loop = [r1[3], r1[2], r2[2], r2[3]]
-    b_end = [bm.verts.new(v.co + Vector((0.0, 0.0, -barrel_overhang_z))) for v in bot_loop]
-    t_end = [bm.verts.new(v.co + Vector((0.0, 0.0, barrel_overhang_z))) for v in top_loop]
-    for loop_a, loop_b in ((bot_loop, b_end), (top_loop, t_end)):
-        for k in range(4):
-            kn = (k + 1) % 4
-            f = bm.faces.new((loop_a[k], loop_a[kn], loop_b[kn], loop_b[k]))
-            f.material_index = int(mat_idx)
-        fc = bm.faces.new(loop_b)
-        fc.material_index = int(mat_idx)
+    # Bridge the door stile pad (bl, br, tr, tl) cleanly onto the back barrel opening (rings[2][0], rings[2][1], rings[3][1], rings[3][0])!
+    b0, b1, t1, t0 = rings[2][0], rings[2][1], rings[3][1], rings[3][0]
+    _add_q((bl, br, b1, b0))   # bottom tang
+    _add_q((br, tr, t1, b1))   # +Y tangent cheek
+    _add_q((tr, tl, t0, t1))   # top tang
+    _add_q((tl, bl, b0, t0))   # -Y tangent cheek
+
+    # Pure-quad chamfered top & bottom caps on the 16-segment round cylindrical barrel!
+    _cap_16gon_pure_quad(bm, rings[0], Vector((x_c, y_c, z_bot)), Vector((0.0, 0.0, -1.0)), mat_idx=mat_idx, flip=True)
+    _cap_16gon_pure_quad(bm, rings[-1], Vector((x_c, y_c, z_top)), Vector((0.0, 0.0, 1.0)), mat_idx=mat_idx, flip=False)
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
 
 
 # ---------------------------------------------------------------------------

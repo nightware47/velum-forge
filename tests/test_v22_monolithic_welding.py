@@ -187,29 +187,43 @@ col.objects.link(ob_thr)
 assign_clean_uvs(ob_thr)
 
 # ---------------------------------------------------------------------------
-# E. POSITIVE TEST 3: Pivoted Pure-Quad Door Leaf + Quad-Pad Pull Handle & Hinges
+# E. POSITIVE TEST 3: Pivoted Pure-Quad Door Leaf + 16-Seg Smooth ROUND Pull Handle & Barrel Hinge
 # ---------------------------------------------------------------------------
 bm_door = bmesh.new()
 xs = [-0.056, 0.0]
-ys = [0.0, 0.020, 0.10, 0.85, 0.90, 0.936, 1.00]
-zs = [0.0, 0.25, 0.35, 0.80, 0.836, 1.40, 1.436, 2.10, 2.20]
+ys = [0.0, 0.005, 0.022, 0.10, 0.85, 0.89, 0.916, 0.942, 1.00]
+zs = [0.0, 0.25, 0.35, 0.774, 0.80, 0.826, 1.374, 1.40, 1.426, 2.10, 2.20]
 arch._emit_cell_grid_bmesh(
     bm_door, xs, ys, zs,
     lambda ix, iy, iz: 0 if (ys[iy] < 0.10 or ys[iy+1] > 0.85 or zs[iz] < 0.25 or zs[iz+1] > 2.10) else None,
 )
 bm_door.faces.ensure_lookup_table()
-def find_pad(tx, y0, y1, z0, z1, nxs):
-    yc, zc = 0.5*(y0+y1), 0.5*(z0+z1)
+def find_pads(tx, y0, y1, z0, z1, nxs):
+    found = []
     for f in bm_door.faces:
         c = f.calc_center_median()
-        if abs(c.x - tx) < 1e-4 and abs(c.y - yc) < 1e-4 and abs(c.z - zc) < 1e-4 and f.normal.x * nxs > 0.5:
-            return f
-    raise RuntimeError("Pad not found")
+        if abs(c.x - tx) < 1e-4 and (y0 < c.y < y1) and (z0 < c.z < z1) and f.normal.x * nxs > 0.5:
+            found.append(f)
+    if not found:
+        raise RuntimeError("Pad not found")
+    return found
 arch.extrude_quad_pad_pull_handle_bmesh(
-    bm_door, find_pad(0.0, 0.90, 0.936, 0.80, 0.836, 1.0), find_pad(0.0, 0.90, 0.936, 1.40, 1.436, 1.0),
-    x_dir=1.0, mat_idx=1,
+    bm_door,
+    find_pads(0.0, 0.89, 0.942, 0.774, 0.826, 1.0),
+    find_pads(0.0, 0.89, 0.942, 1.374, 1.426, 1.0),
+    x_dir=1.0,
+    rosette_radius=0.022,
+    standoff_radius=0.010,
+    bar_radius=0.015,
+    mat_idx=1,
 )
-arch.extrude_quad_pad_hinge_bmesh(bm_door, find_pad(0.0, 0.0, 0.020, 0.25, 0.35, 1.0), x_dir=1.0, mat_idx=1)
+arch.extrude_quad_pad_hinge_bmesh(
+    bm_door,
+    find_pads(0.0, 0.005, 0.022, 0.25, 0.35, 1.0)[0],
+    x_dir=1.0,
+    barrel_radius=0.0125,
+    mat_idx=1,
+)
 quadflow.ensure_all_islands_outward(bm_door)
 me_door = bpy.data.meshes.new("Entrance_Door_L")
 bm_door.to_mesh(me_door); bm_door.free()
@@ -279,7 +293,7 @@ Path(r"{report_path}").write_text(json.dumps({{
             self.assertEqual(rep["thr_build"]["tris"], 0)
             self.assertEqual(rep["thr_build"]["ngons"], 0)
             self.assertEqual(rep["door_tris"], 0)
-            self.assertGreater(rep["door_quads"], 40)
+            self.assertGreater(rep["door_quads"], 400)  # proves 16-segment round hardware, NOT 4-sided cubes!
             self.assertEqual(rep["hood_mats"], [0, 1])
             self.assertEqual(rep["door_mats"], [0, 1])
 
