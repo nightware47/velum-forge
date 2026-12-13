@@ -1441,17 +1441,35 @@ def compute_word_only_space_kerning(
     target_col_width: float,
     word_space_count: int,
     per_kern_m: float,
+    *,
+    base_word_space_m: float = 0.0,
+    min_word_ratio: float = 0.92,
+    max_word_ratio: float = 1.35,
 ) -> tuple[int, int]:
-    """Pure-Python solver for word-space-only justification (NEVER stretches letter kerning!).
+    """Pure-Python solver for clamped word-space-only justification (NEVER stretches letters or creates word rivers!).
 
     Returns `(base_kern_per_space, remainder_units)` to distribute ONLY onto internal `' '` characters
-    via `TextCurve.body_format[idx].kerning`, keeping `align_x = 'LEFT'` and 100% uniform letter tracking!
+    via `TextCurve.body_format[idx].kerning`, keeping `align_x = 'LEFT'` and 100% uniform letter tracking.
+    When `base_word_space_m > 0`, clamps every word space strictly within `[min_word_ratio, max_word_ratio]`
+    of `base_word_space_m` (default `0.92x..1.35x`) so short lines never turn into `5x` wide word rivers
+    and long lines never get cramped!
     """
     if int(word_space_count) <= 0 or float(per_kern_m) <= 1e-12:
         return 0, 0
     total_units = int(round((float(target_col_width) - float(natural_right_x)) / float(per_kern_m)))
     base = int(total_units // int(word_space_count)) if total_units >= 0 else -int((-total_units) // int(word_space_count))
     rem = int(total_units - base * int(word_space_count))
+    if float(base_word_space_m) > 1e-9:
+        min_k = -int(round((float(base_word_space_m) * max(0.0, 1.0 - float(min_word_ratio))) / float(per_kern_m)))
+        max_k = int(round((float(base_word_space_m) * max(0.0, float(max_word_ratio) - 1.0)) / float(per_kern_m)))
+        if base < min_k:
+            return min_k, 0
+        if base > max_k:
+            return max_k, 0
+        if base == max_k and rem > 0:
+            rem = 0
+        if base == min_k and rem < 0:
+            rem = 0
     return base, rem
 
 
@@ -1460,12 +1478,14 @@ def justify_text_lines_word_only(
     target_col_width: float,
     *,
     justify_lines: list[bool] | None = None,
+    min_word_ratio: float = 0.92,
+    max_word_ratio: float = 1.35,
 ) -> dict[str, Any]:
-    """Apply exact word-space-only justification to a Blender `FONT` object using `align_x = 'LEFT'`.
+    """Apply clamped word-space-only justification to a Blender `FONT` object using `align_x = 'LEFT'`.
 
-    Replaces Blender's broken `align_x = 'FLUSH'` (which pulls letters apart unevenly across lines!) by
-    keeping `align_x = 'LEFT'` and distributing exact width delta strictly onto internal `' '` spaces via
-    `body_format[char_i].kerning` (leading indent spaces and all letters stay strictly `kerning = 0`).
+    Replaces Blender's broken `align_x = 'FLUSH'` (which pulls letters apart unevenly!) AND prevents
+    unclamped word-space justification from creating giant `5x` word rivers on short lines by clamping
+    every inter-word space strictly to `[min_word_ratio, max_word_ratio]` (default `0.92x..1.35x`).
     """
     _require_bpy()
     cu = obj.data
@@ -1503,7 +1523,8 @@ def justify_text_lines_word_only(
         bpy.data.curves.remove(tmp_cu, do_unlink=True)
         return float(rx)
 
-    per_kern_m = (_eval_right_x("A B", 10) - _eval_right_x("A B", 0)) / 10.0
+    base_sp_m = max(1e-6, _eval_right_x("H H", 0) - _eval_right_x("HH", 0))
+    per_kern_m = (_eval_right_x("H H", 10) - _eval_right_x("H H", 0)) / 10.0
     for i in range(len(cu.body_format)):
         cu.body_format[i].kerning = 0
 
@@ -1516,17 +1537,22 @@ def justify_text_lines_word_only(
         sp_indices = [offset + i for i in range(lead, len(ln)) if ln[i] == " "]
         if li < len(flags) and flags[li] and len(sp_indices) > 0 and per_kern_m > 1e-12:
             rx_nat = _eval_right_x(ln, 0)
-            base_k, rem_k = compute_word_only_space_kerning(rx_nat, target_col_width, len(sp_indices), per_kern_m)
-            # Fine-tune 1 pass against actual evaluated width
-            rx_mid = _eval_right_x(ln, base_k)
-            rem_exact = int(round((float(target_col_width) - rx_mid) / per_kern_m))
+            base_k, rem_k = compute_word_only_space_kerning(
+                rx_nat,
+                target_col_width,
+                len(sp_indices),
+                per_kern_m,
+                base_word_space_m=base_sp_m,
+                min_word_ratio=min_word_ratio,
+                max_word_ratio=max_word_ratio,
+            )
             for si_i, char_i in enumerate(sp_indices):
-                extra = 1 if (rem_exact > 0 and si_i < rem_exact) else (-1 if (rem_exact < 0 and si_i < -rem_exact) else 0)
+                extra = 1 if (rem_k > 0 and si_i < rem_k) else (-1 if (rem_k < 0 and si_i < -rem_k) else 0)
                 cu.body_format[char_i].kerning = base_k + extra
             kerns_applied.append(base_k)
         offset += len(ln) + 1
     bpy.context.view_layer.update()
-    return {"per_kern_m": round(per_kern_m, 7), "kerns_applied": kerns_applied}
+    return {"base_word_space_m": round(base_sp_m, 6), "per_kern_m": round(per_kern_m, 7), "kerns_applied": kerns_applied}
 
 
 def audit_3d_text_spacing_consistency(text_objs: list[Any]) -> dict[str, Any]:
