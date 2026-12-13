@@ -120,7 +120,13 @@ def main() -> int:
         return 2
 
     sc = bpy.context.scene
+    orig_engine = sc.render.engine
     backend = bake.enable_cycles_gpu(sc, use_denoising=True)
+    # Restore non-Cycles source engine (e.g. BLENDER_EEVEE) so in-place `.blend` scripts
+    # preserve the source project's exact render engine; _SafeOpProxy still enforces GPU-only
+    # Cycles whenever a Cycles bake or render pass actually executes.
+    if orig_engine != "CYCLES":
+        sc.render.engine = orig_engine
     _install_guards()
 
     denoiser = getattr(sc.cycles, "denoiser", "N/A")

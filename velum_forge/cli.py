@@ -327,7 +327,29 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--allow-qa-warnings", action="store_true", help="Do not cap rating on QA warnings during iterative review")
     p_gen.add_argument("--focus-notes", default="", help="Optional review critic focus instructions")
     p_gen.add_argument("--engine", default="parametric", choices=["parametric", "claude", "codex", "gemini", "handoff"], help="Generation engine")
+    p_gen.add_argument("--source-blend", default=None, help="[retexture] Path to existing source .blend file")
+    p_gen.add_argument("--object", default=None, help="[retexture] Target MESH object name inside source .blend (defaults to active/selected MESH)")
+    p_gen.add_argument("--textures-dir", default=None, help="[retexture] Output folder for baked PBR + Height/Displacement maps")
+    p_gen.add_argument("--in-place", action=argparse.BooleanOptionalAction, default=True, help="[retexture] Save directly into source .blend with automatic safety backup (default: True)")
     p_gen.add_argument("--dir", default=str(EXAMPLES_DIR), help="Parent output directory")
+
+    # 1B. RETEXTURE (Dedicated In-Place UV Unwrap, Texturing, Engraving & Baking on Existing .blend Objects)
+    p_ret = sub.add_parser("retexture", help="UV unwrap, texture, engrave & bake an EXISTING object directly inside its source .blend")
+    p_ret.add_argument("source_blend", help="Path to the existing source .blend file (e.g. 'D:\\Blender\\Blender Saves\\Project Americas9.blend')")
+    p_ret.add_argument("--object", default="", help="Target MESH object name (defaults to the active/selected MESH inside the .blend)")
+    p_ret.add_argument("--name", default="", help="Optional project slug/name (defaults to target object or blend stem)")
+    p_ret.add_argument("--subcategory", default="stone_engraving", choices=["stone_engraving", "painted_decal", "sculpt_bake", "pbr_resurface"], help="Retexture methodology subcategory")
+    p_ret.add_argument("--prompt", default="", help="Reference/material/engraving description")
+    p_ret.add_argument("--ref", action="append", default=[], help="Reference photo path(s) — repeatable")
+    p_ret.add_argument("--textures-dir", default=None, help="Output folder for baked PBR + 16-bit Height maps")
+    p_ret.add_argument("--bake-res", type=int, default=None, help="Final PBR map resolution (default: 1024 for stone_engraving, 2048 otherwise)")
+    p_ret.add_argument("--in-place", action=argparse.BooleanOptionalAction, default=True, help="Save directly into source .blend with timestamped .pre_retexture backup (default: True)")
+    p_ret.add_argument("--out-blend", default="", help="Optional explicit output .blend path instead of modifying source in-place")
+    p_ret.add_argument("--engine", default="handoff", choices=["handoff", "parametric", "claude", "codex", "gemini"], help="Execution mode (default: handoff AI prompt; parametric runs baseline in-place unwrap+bake immediately)")
+    p_ret.add_argument("--dir", default=str(EXAMPLES_DIR), help="Parent workspace directory for staging scripts/references")
+    p_ret.add_argument("--threads", type=int, default=None)
+    p_ret.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"])
+    p_ret.add_argument("--user-addons", action="store_true")
 
     # 2. ADD-REF, ANALYZE-REF & BRIEF
     p_ref = sub.add_parser("add-ref", help="Attach reference image(s) to an asset folder and analyze palette/cameras")
@@ -449,12 +471,16 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("setup-gui", help="Launch the Setup & Workflow Installer GUI")
 
-    p_new = sub.add_parser("new", help="Scaffold a blank 3D asset generator (`building`, `arch`, `ugc`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`)")
+    p_new = sub.add_parser("new", help="Scaffold a blank 3D asset generator (`building`, `arch`, `ugc`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`, `retexture`)")
     p_new.add_argument("kind", choices=list(VALID_KINDS))
     p_new.add_argument("name", help="Asset name or slug")
-    p_new.add_argument("--subcategory", default=None, help="Optional genre subcategory (e.g. commercial_retail, hospitality_cafe, industrial_bay, hat, back)")
+    p_new.add_argument("--subcategory", default=None, help="Optional genre subcategory (e.g. commercial_retail, hospitality_cafe, industrial_bay, hat, back, stone_engraving)")
     p_new.add_argument("--ugc-type", default=None, help="Optional UGC accessory slot (hat, hair, face, neck, shoulder, front, back, waist)")
     p_new.add_argument("--prompt", default="", help="Optional prompt used to resolve subcategory methodology")
+    p_new.add_argument("--source-blend", default=None, help="[retexture] Existing source .blend file path")
+    p_new.add_argument("--object", default=None, help="[retexture] Target MESH object name inside source .blend")
+    p_new.add_argument("--textures-dir", default=None, help="[retexture] Output folder for baked PBR + Height maps")
+    p_new.add_argument("--in-place", action=argparse.BooleanOptionalAction, default=True, help="[retexture] Save directly into source .blend with backup")
     p_new.add_argument("--dir", default=str(EXAMPLES_DIR))
     p_new.add_argument("--botanics", action="store_true", help="Opt-in: include 3D botanicals (default: OFF)")
     p_new.add_argument("--roads", action="store_true", help="Opt-in: include sidewalk apron/road datum (default: OFF — walls flush at Z=0)")
@@ -565,6 +591,10 @@ def main(argv: list[str] | None = None) -> int:
             generate_variants=bool(args.variants),
             detail_tier=resolved_tier,
             detail_overrides=clean_overrides,
+            source_blend=args.source_blend,
+            target_object=args.object,
+            in_place=bool(args.in_place),
+            textures_out_dir=args.textures_dir,
         )
         print(f"[Velum Forge] Staged spec & baseline generator at: {asset_dir}")
         if args.engine == "handoff":
@@ -578,6 +608,22 @@ def main(argv: list[str] | None = None) -> int:
                 print(build_agent_handoff_prompt(asset_dir))
                 return 1
             return subprocess.call(ai_cmd, cwd=str(asset_dir))
+
+        if c_kind == "retexture":
+            if not args.source_blend:
+                print("ERROR: `--kind retexture` with `--engine parametric` requires `--source-blend <path.blend>`.", file=sys.stderr)
+                return 2
+            retex_args: list[str] = []
+            if args.object:
+                retex_args.extend(["--object", args.object])
+            if args.textures_dir:
+                retex_args.extend(["--textures-dir", str(Path(args.textures_dir).resolve())])
+            retex_args.append("--in-place" if args.in_place else "--no-in-place")
+            return _run_safe_blender_script(
+                created["build_script"],
+                blend_file=str(Path(args.source_blend).resolve()),
+                extra_script_args=retex_args,
+            )
 
         gen_max_tris = 0 if hp_on else (4000 if resolved_profile == "roblox-ugc" else 300000)
         rc = _run_qa_cli(
@@ -604,6 +650,59 @@ def main(argv: list[str] | None = None) -> int:
                 with gpu_bake_lock(enabled=True, label=slug):
                     return subprocess.call(cmd, env=env, creationflags=windows_creationflags())
         return 0
+
+    if args.cmd == "retexture":
+        src_blend = Path(args.source_blend).resolve()
+        raw_name = args.name or args.object or f"{src_blend.stem}_retexture"
+        slug = slugify(raw_name)
+        title = raw_name.replace("_", " ").title()
+        asset_dir = Path(args.dir).resolve() / slug
+        staged = stage_local_reference_files(asset_dir, args.ref) if args.ref else []
+        in_place_eff = bool(args.in_place) and not bool(args.out_blend)
+        created = generate_parametric_scripts(
+            asset_dir,
+            slug=slug,
+            title=title,
+            kind="retexture",
+            subcategory=args.subcategory,
+            prompt=args.prompt or f"Retexture and UV unwrap {args.object or title} inside {src_blend.name}",
+            references=staged,
+            bake_res=args.bake_res,
+            source_blend=str(src_blend),
+            target_object=args.object or None,
+            in_place=in_place_eff,
+            textures_out_dir=args.textures_dir,
+        )
+        print(f"[Velum Forge] Staged in-place retexture project at: {asset_dir}")
+        if args.engine == "handoff":
+            print("\n=== COPY & PASTE INTO ANTIGRAVITY / CURSOR / CLAUDE ===\n")
+            print(build_agent_handoff_prompt(asset_dir, subcategory=args.subcategory))
+            return 0
+        if args.engine in ("claude", "codex", "gemini"):
+            ai_cmd = build_ai_cli_invocation(args.engine, asset_dir)
+            if not ai_cmd:
+                print(f"ERROR: AI CLI '{args.engine}' not found on PATH. Printing AI Handoff Prompt instead:\n", file=sys.stderr)
+                print(build_agent_handoff_prompt(asset_dir, subcategory=args.subcategory))
+                return 1
+            return subprocess.call(ai_cmd, cwd=str(asset_dir))
+        retex_args: list[str] = []
+        if args.object:
+            retex_args.extend(["--object", args.object])
+        if args.textures_dir:
+            retex_args.extend(["--textures-dir", str(Path(args.textures_dir).resolve())])
+        if args.out_blend:
+            retex_args.extend(["--out-blend", str(Path(args.out_blend).resolve())])
+        retex_args.append("--in-place" if in_place_eff else "--no-in-place")
+        if args.bake_res:
+            retex_args.extend(["--res", str(int(args.bake_res))])
+        return _run_safe_blender_script(
+            created["build_script"],
+            blend_file=str(src_blend),
+            threads=args.threads,
+            device=args.device,
+            user_addons=args.user_addons,
+            extra_script_args=retex_args,
+        )
 
     if args.cmd == "add-ref":
         ad = Path(args.asset_dir).resolve()
@@ -877,6 +976,10 @@ def main(argv: list[str] | None = None) -> int:
             generate_variants=bool(args.variants),
             detail_tier=args.detail_tier,
             detail_overrides=normalize_detail_overrides(args.detail_override),
+            source_blend=args.source_blend,
+            target_object=args.object,
+            in_place=bool(args.in_place),
+            textures_out_dir=args.textures_dir,
         )
         print(json.dumps(res, indent=2))
         return 0

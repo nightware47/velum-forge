@@ -56,6 +56,7 @@ Stage 6: Clean LOD0 Export + Animations/Manifest (0 `_src`; opt-in --lods for LO
 | **`boat` / `vehicle` / `prop`** | `velum-cad-brep` + `velum-pbr-bake-lods` — Refs: `examples/sunrunner_24/`, `examples/cruiser_boat_7c/` | `--profile roblox` (or `--profile game` for high-poly) |
 | **`fish` / `creature` / `organic`** | `velum-organic-species` + `velum-pbr-bake-lods` — Ref: `examples/mahi_mahi/` | `--profile roblox` (or `--profile game` for high-poly) |
 | **`cad`** (precision mechanical assembly) | `velum-cad-brep` + `velum-pbr-bake-lods` | `--profile roblox` / `--profile print` |
+| **`retexture`** (UV unwrap, texture, engrave & bake existing `.blend` objects in-place) | `velum-in-place-retexture` + `velum-pbr-bake-lods` (`vforge retexture <source.blend>`) | In-place source `.blend` preservation (scenes, workspaces, render & unit settings untouched) |
 
 5. **Reference Mode & Opt-In Web Research (`--web-research` / `--ref-url`, OFF by default):**
    - **Perspective photos (`projection: "perspective"`):** Mount matched Blender perspective cameras (`refs.load_references` / `refs.add_perspective_ref_camera`) — never force ortho planes or `--ortho-grid` onto perspective photos!

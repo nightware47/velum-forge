@@ -2,7 +2,7 @@
 
 Provides reusable engineering contracts (proportion grammars, construction rules, anti-pattern
 banlists, active QA profiles/audits, macro camera recipes, post-export verifiers, and scale
-contracts) across all 6 core 3D categories and 27 subcategories — never copy-paste templates.
+contracts) across all 7 core 3D categories and 31 subcategories — never copy-paste templates.
 """
 from __future__ import annotations
 
@@ -13,6 +13,10 @@ KIND_ALIASES: dict[str, str] = {
     "arch": "building",
     "boat": "vehicle",
     "fish": "organic",
+    "texture": "retexture",
+    "engrave": "retexture",
+    "uv_texture": "retexture",
+    "resurface": "retexture",
 }
 
 SUBCATEGORY_ALIASES: dict[str, dict[str, str]] = {
@@ -85,6 +89,32 @@ SUBCATEGORY_ALIASES: dict[str, dict[str, str]] = {
         "botanical": "botanical_hero",
         "plant": "botanical_hero",
         "tree": "botanical_hero",
+    },
+    "retexture": {
+        "monument": "stone_engraving",
+        "memorial": "stone_engraving",
+        "plaque": "stone_engraving",
+        "carving": "stone_engraving",
+        "engrave": "stone_engraving",
+        "granite": "stone_engraving",
+        "stone": "stone_engraving",
+        "decal": "painted_decal",
+        "signage": "painted_decal",
+        "label": "painted_decal",
+        "livery": "painted_decal",
+        "graphics": "painted_decal",
+        "print": "painted_decal",
+        "sculpt": "sculpt_bake",
+        "highpoly": "sculpt_bake",
+        "highpoly_bake": "sculpt_bake",
+        "rock_bake": "sculpt_bake",
+        "relief": "sculpt_bake",
+        "normal_bake": "sculpt_bake",
+        "resurface": "pbr_resurface",
+        "material": "pbr_resurface",
+        "reuv": "pbr_resurface",
+        "reunwrap": "pbr_resurface",
+        "lookdev": "pbr_resurface",
     },
 }
 
@@ -224,6 +254,80 @@ _UGC_SCALE_CONTRACT: dict[str, Any] = {
     "roblox_studs_per_meter": 1.0 / 0.28,
     "export_formats": ["blend", "fbx", "glb", "ugc_manifest.json", "studio_setup.luau"],
 }
+
+_RETEXTURE_COMMON_RULES: tuple[str, ...] = (
+    "Work directly inside the existing source `.blend` via `vforge run <script.py> --blend <source.blend>` wrapped in `vflib.retexture.preserve_source_blend_context()` — NEVER call `reset_scene_with_project_layout()`, delete sibling objects/collections, or alter project workspaces, render settings, color management, or unit scale!",
+    "Resolve the target mesh via `vflib.retexture.resolve_target_object(object_name)` (explicit `--object` or active/selected MESH) and preserve its exact original world location, rotation, scale, collection membership, and clean low-poly topology.",
+    "Check `vflib.retexture.detect_newer_blender_autosave(blend_path)` before saving in-place, and save via `vflib.retexture.save_source_blend_safely(..., in_place=True, backup=True)` so an automatic timestamped `.pre_retexture_*.blend` safety backup is always created.",
+    "Unwrap zero-stretch seam-bordered conformal `ANGLE_BASED` UVs via `vflib.retexture.unwrap_conformal_by_regions(...)` with hero-weighted upright `+U/+V` allocation for plaques/decals/engravings.",
+    "Isolate sibling scene geometry during Selected-to-Active Cycles GPU (`OPTIX`) 2x-supersampled baking using a watertight position-grouped averaged-normal cage (`vflib.retexture.build_averaged_normal_bake_cage`) to eliminate 90-degree corner ray-miss stripes and false AO.",
+    "Wire the final single Substance3d-style Principled BSDF material (`BaseColor` sRGB, `Normal` OpenGL, `Displacement`, `Roughness`, `Metallic`, plus 16-bit `Height`, `AO`, `ORM`) via `vflib.retexture.wire_substance_pbr_material(...)` and drop auxiliary `GraphicUV` layers.",
+)
+
+_RETEXTURE_COMMON_BANLIST: tuple[str, ...] = (
+    "NEVER call `core.reset_scene_with_project_layout()` or delete scenes/workspaces/sibling objects when retexturing an existing `.blend`.",
+    "NEVER alter the source project's unit settings, render engine, color management, or the target object's world transform.",
+    "NEVER use raw binary photo-thresholding for engraved line art or decals (creates broken dotted/pixelated artifacts — use 1:1 Dijkstra ridge-snapped continuous vector tracing via `vflib.retexture.trace_ridge_curve`).",
+    "NEVER bake soft blurry Cycles `ShaderNodeBump` as the sole normal for fine carved typography — inject Substance Painter-parity Scharr/Sobel V-carve normals (`gain=19.0`, RNM-blended) + full `0.557 -> 0.000` displacement plunge via `vflib.retexture.inject_substance_engraving_maps`.",
+    "NEVER use naive planar projection + Laplacian relax on 3D rock/side walls (causes corner UV stretching).",
+    "NEVER leave underside/bottom/rear faces with a flat untextured solid color placeholder — EVERY surface zone (including bottom bases) MUST receive real textured PBR grain/bump verified by `audit_no_flat_untextured_regions` AND a bottom/underside render!",
+    "NEVER invoke raw `blender.exe` / `blender -b` directly — always run via `vforge run ... --blend <source.blend>`.",
+)
+
+_RETEXTURE_COMMON_AUDITS: tuple[str, ...] = (
+    "uv-budget-audit",
+    "island-normal-uv-audit",
+    "ref-audit",
+)
+
+_RETEXTURE_COMMON_MACROS: tuple[str, ...] = (
+    "6-panel baked verification sheet (Real Close-Up vs Baked Front, Hero Close-Up Macro, Real 3/4 vs Baked 3/4, Surface Relief Macro) + dedicated Bottom/Underside verification render",
+    "3-tile macro-zoom red-overlay trace verification (`verify_macro_left/center/right.png`) locking 1:1 (< 0.5 px) before baking",
+    "Normal + Displacement side-by-side macro verification confirming full [0..255] OpenGL tangent V-bevels and [0..142] height plunge",
+)
+
+_RETEXTURE_SCALE_CONTRACT: dict[str, Any] = {
+    "authoring_unit": "PRESERVE SOURCE .blend EXACTLY (units, scale, workspaces, scenes, render settings untouched)",
+    "blend_scale_factor": 1.0,
+    "in_place_source_blend": True,
+    "export_formats": ["source_blend_in_place", "BaseColor.png", "Normal.png", "Displacement.png", "Height_16bit.png", "Roughness.png", "Metallic.png", "AO.png", "ORM.png"],
+}
+
+
+def _retexture_entry(
+    subcategory: str,
+    label: str,
+    description: str,
+    proportion_grammar: dict[str, str],
+    extra_rules: tuple[str, ...],
+    extra_banlist: tuple[str, ...] = (),
+    *,
+    default_bake_res: int = 1024,
+    keywords: tuple[str, ...] = (),
+) -> GenreMethodology:
+    return GenreMethodology(
+        kind="retexture",
+        subcategory=subcategory,
+        label=label,
+        description=description,
+        proportion_grammar=proportion_grammar,
+        construction_rules=_RETEXTURE_COMMON_RULES + extra_rules,
+        anti_pattern_banlist=_RETEXTURE_COMMON_BANLIST + extra_banlist,
+        recommended_skills=("velum-in-place-retexture", "velum-pbr-bake-lods", "velum-3d-workflow"),
+        qa_profile="game",
+        enabled_audits=_RETEXTURE_COMMON_AUDITS,
+        macro_camera_recipe=_RETEXTURE_COMMON_MACROS,
+        post_export_verifiers=(
+            "Source .blend context check (exact original scenes, workspaces, render engine, units, sibling objects & target transform preserved)",
+            "Texture map check (BaseColor sRGB, Normal OpenGL R/G [0..255], Displacement [0..142+], 16-bit Height, Roughness, Metallic, AO, ORM)",
+            "Visual close-up sheet + 1:1 macro red-overlay lock verification",
+        ),
+        scale_export_contract=dict(_RETEXTURE_SCALE_CONTRACT),
+        default_max_tris=300000,
+        default_bake_res=default_bake_res,
+        default_length_m=1.0,
+        default_subcategories_keywords=keywords,
+    )
 
 
 def _arch_entry(
@@ -957,6 +1061,75 @@ GENRE_REGISTRY: dict[str, dict[str, GenreMethodology]] = {
             default_subcategories_keywords=("tree", "palm", "plant", "flower", "botanical", "fern", "shrub", "cactus", "bush"),
         ),
     },
+    "retexture": {
+        "stone_engraving": _retexture_entry(
+            "stone_engraving",
+            "Retexture — Stone Engraving, Monuments & Plaques",
+            "In-place UV unwrapping, 1:1 ridge-snapped emblem tracing, sculpted high-to-low rock-pitched granite baking, and Substance Painter-parity V-carved text/insignia engraving directly inside the source `.blend`.",
+            {
+                "hero_face_aspect_ratio": "Exact physical width / height of the engraved face (matched 1:1 to artwork canvas)",
+                "hero_uv_allocation": "Hero inscription face UV box (e.g. ~55-65% width x 49% height on 1024/2048 atlas)",
+                "rock_relief_depth": "Physical high-poly rock-pitched chisel depth relative to mesh scale",
+                "engraving_normal_gain": "Substance Painter Scharr/Sobel OpenGL normal gain (default 19.0) & displacement plunge (142 -> 0)",
+            },
+            (
+                "Trace real-life monument emblems/illustrations 1:1 using `vflib.retexture.build_ridge_field` + `trace_ridge_curve` (banded Dijkstra ridge snapping) and verify 3 macro-zoom red-overlay crops BEFORE baking.",
+                "Physically sculpt high-poly (~60K-100K) rock-pitched granite faces with a `POINT` `FLOAT` `RockHeight` mesh attribute and bake Selected-to-Active (`DIFFUSE`, `AO`, `NORMAL`, `ROUGHNESS`, `EMIT`->`Displacement`) through `build_averaged_normal_bake_cage`.",
+                "Inject Substance Painter-parity V-carved typography & line art directly in UV space via `vflib.retexture.inject_substance_engraving_maps(..., gain=19.0)` + 16-bit `*_Height.png`.",
+            ),
+            ("NEVER paint blurry warped Voronoi blotches into BaseColor instead of baking true 3D sculpted rock normals + displacement.",),
+            default_bake_res=1024,
+            keywords=("memorial", "monument", "engrave", "engraving", "granite", "stone", "plaque", "tombstone", "headstone", "carve", "carving", "inscription", "thresher", "apollo"),
+        ),
+        "painted_decal": _retexture_entry(
+            "painted_decal",
+            "Retexture — Painted Decals, Signage & Livery",
+            "In-place UV unwrapping and crisp painted graphics, typography, emblems, or livery baking onto existing meshes inside the source `.blend`.",
+            {
+                "hero_panel_aspect_ratio": "Physical width / height of the primary graphic panel",
+                "uv_orientation": "Strict upright +U right / +V up handedness (zero mirrored lettering)",
+                "texel_density_px_per_m": "Target pixel density on primary signage/decal zone",
+            },
+            (
+                "Use `vflib.retexture.build_ridge_field` + `trace_ridge_curve` for crisp 1:1 logo/emblem outlines and supersampled PIL typography for signage/decals.",
+                "Verify zero backwards/mirrored text and clean edge seams across multi-panel surfaces.",
+            ),
+            default_bake_res=2048,
+            keywords=("decal", "sign", "signage", "livery", "label", "logo", "paint", "painted", "graphic", "graphics", "print", "billboard", "emblem"),
+        ),
+        "sculpt_bake": _retexture_entry(
+            "sculpt_bake",
+            "Retexture — High-to-Low Sculpted Surface Baking",
+            "Non-destructive high-poly procedural/sculpted relief creation baked Selected-to-Active onto an existing low-poly mesh inside the source `.blend`.",
+            {
+                "cage_inflate_units": "Averaged-normal watertight bake cage inflation clearing peak high-poly relief",
+                "max_ray_distance": "Selected-to-Active ray distance covering deepest hollows without cross-wall hits",
+                "displacement_range": "Midlevel 0.50 centered height range + 16-bit Height export",
+            },
+            (
+                "Keep the target object's existing low-poly mesh count and world transform untouched while baking high-poly sculpted `Normal`, `Displacement`, 16-bit `Height`, and `AO` via `build_averaged_normal_bake_cage`.",
+                "Verify zero corner ray-miss stripes and zero inverted tangent-space normal islands.",
+            ),
+            default_bake_res=2048,
+            keywords=("sculpt", "highpoly", "rock", "relief", "bake", "normal", "displacement", "brick", "masonry", "bark", "chisel"),
+        ),
+        "pbr_resurface": _retexture_entry(
+            "pbr_resurface",
+            "Retexture — General UV Unwrap & PBR Resurfacing",
+            "Clean zero-stretch conformal UV re-unwrapping, multi-zone procedural/reference PBR lookdev, and 2x-supersampled baking directly inside the source `.blend`.",
+            {
+                "uv_stretch_ratio": "Target conformal UV stretch <= 1.15x across all visible islands",
+                "texel_density_uniformity": "Uniform texel density across secondary walls with hero priority on primary faces",
+                "pbr_map_set": "BaseColor (sRGB), Normal (OpenGL), Displacement, Height (16-bit), Roughness, Metallic, AO, ORM",
+            },
+            (
+                "Classify mesh faces cleanly by geometric/material zones and unwrap with `vflib.retexture.unwrap_conformal_by_regions` (zero corner stretching or stray fragments).",
+                "Match real-life reference palette, grain scale, and roughness response verified via side-by-side Cycles renders.",
+            ),
+            default_bake_res=2048,
+            keywords=("retexture", "texture", "resurface", "unwrap", "uv", "material", "pbr", "reuv", "reunwrap", "lookdev", "existing"),
+        ),
+    },
 }
 
 _DEFAULT_SUBCATEGORY_BY_KIND: dict[str, str] = {
@@ -966,6 +1139,7 @@ _DEFAULT_SUBCATEGORY_BY_KIND: dict[str, str] = {
     "cad": "mechanical_hardware",
     "vehicle": "marine_boat",
     "organic": "fish_marine",
+    "retexture": "stone_engraving",
 }
 
 

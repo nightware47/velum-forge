@@ -1,0 +1,369 @@
+"""Velum Forge v2.1 Dedicated `retexture` Category & In-Place Source `.blend` Test Suite.
+
+Verifies:
+1. `retexture` category & 4 subcategories (`stone_engraving`, `painted_decal`, `sculpt_bake`, `pbr_resurface`),
+   aliases, `classify_asset_kind`, `scaffold_asset`, `generate_parametric_scripts`, `build_agent_handoff_prompt`,
+   and CLI `vforge retexture` wiring.
+2. Pure-Python `vflib.retexture` 1:1 Dijkstra ridge-snapping (`build_ridge_field` + `trace_ridge_curve`)
+   and Substance Painter-parity V-carved Normal/Displacement/16-bit Height injection
+   (`build_vcarve_height_profile` + `inject_substance_engraving_maps`).
+3. Real headless Blender integration test via `vforge run`: creates a mock Project Americas-style
+   multi-scene / custom-units / multi-object source `.blend`, runs in-place retexturing on ONE selected
+   target object, and proves 100% preservation of scenes, workspaces, render engine, unit scale,
+   sibling objects, target world transform, safety backup creation, and Substance3d PBR material wiring.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from velum_forge import brief, doctor, generator, references, scaffold  # noqa: E402
+from velum_forge.genres import registry  # noqa: E402
+
+
+def _load_retexture_mod():
+    p = REPO_ROOT / "engine" / "blender" / "vflib" / "retexture.py"
+    spec = importlib.util.spec_from_file_location("vflib_retexture_test", str(p))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+retex = _load_retexture_mod()
+
+
+class TestVelumForgeV21RetextureCategory(unittest.TestCase):
+    def test_registry_aliases_classification_and_brief(self) -> None:
+        subs = registry.list_subcategories("retexture")
+        self.assertEqual(subs, ["stone_engraving", "painted_decal", "sculpt_bake", "pbr_resurface"])
+
+        self.assertEqual(registry.canonical_kind("texture"), "retexture")
+        self.assertEqual(registry.canonical_kind("engrave"), "retexture")
+        self.assertEqual(registry.canonical_kind("resurface"), "retexture")
+
+        m_stone = registry.resolve_methodology("retexture", subcategory="memorial")
+        self.assertEqual(m_stone.kind, "retexture")
+        self.assertEqual(m_stone.subcategory, "stone_engraving")
+        self.assertEqual(m_stone.default_bake_res, 1024)
+        self.assertIn("velum-in-place-retexture", m_stone.recommended_skills)
+
+        m_decal = registry.resolve_methodology("retexture", prompt="painted livery logo decal")
+        self.assertEqual(m_decal.subcategory, "painted_decal")
+
+        self.assertEqual(
+            references.classify_asset_kind("Retexture and UV unwrap existing stone plaque")[0],
+            "retexture",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            ad = Path(td) / "retex_brief"
+            b = brief.build_asset_brief(ad, kind="retexture", subcategory="stone_engraving", prompt="Engrave monument")
+            self.assertEqual(b["category"], "retexture")
+            self.assertEqual(b["subcategory"], "stone_engraving")
+            self.assertEqual(b["anchor_datum"]["mode"], "in_place_source_blend")
+            self.assertTrue(b["anchor_datum"]["preserve_project_workspaces"])
+
+    def test_scaffold_generator_handoff_and_cli_wiring(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_blend = root / "Project_Americas9.blend"
+            fake_blend.write_bytes(b"")
+
+            sc = scaffold.scaffold_asset(
+                "retexture",
+                "uss_thresher_memorial",
+                root / "scaff",
+                subcategory="stone_engraving",
+                prompt="Engrave USS Thresher memorial directly in source blend",
+                source_blend=str(fake_blend),
+                target_object="USS Thresher Memorial",
+                in_place=True,
+            )
+            retex_py = Path(sc["retexture_script"])
+            self.assertTrue(retex_py.is_file())
+            code = retex_py.read_text(encoding="utf-8")
+            compile(code, str(retex_py), "exec")
+            self.assertIn("preserve_source_blend_context", code)
+            self.assertIn("resolve_target_object", code)
+            self.assertIn("save_source_blend_safely", code)
+            self.assertNotIn("reset_scene_with_project_layout", code)
+
+            gen = generator.generate_parametric_scripts(
+                root / "gen_retex",
+                slug="uss_thresher_memorial",
+                title="USS Thresher Memorial",
+                kind="retexture",
+                subcategory="stone_engraving",
+                prompt="Texture and engrave USS Thresher Memorial in-place",
+                references=[],
+                source_blend=str(fake_blend),
+                target_object="USS Thresher Memorial",
+                in_place=True,
+            )
+            spec = json.loads((root / "gen_retex" / "asset_spec.json").read_text(encoding="utf-8"))
+            self.assertEqual(spec["kind"], "retexture")
+            self.assertEqual(spec["subcategory"], "stone_engraving")
+            self.assertTrue(spec["retexture"]["in_place"])
+            self.assertEqual(spec["retexture"]["target_object"], "USS Thresher Memorial")
+
+            handoff = generator.build_agent_handoff_prompt(root / "gen_retex")
+            self.assertIn("velum-in-place-retexture", handoff)
+            self.assertIn("preserve_source_blend_context", handoff)
+            self.assertIn("USS Thresher Memorial", handoff)
+
+        cli_src = (REPO_ROOT / "velum_forge" / "cli.py").read_text(encoding="utf-8")
+        for tok in ('add_parser("retexture"', 'if args.cmd == "retexture":', '"--source-blend"', '"--in-place"'):
+            self.assertIn(tok, cli_src)
+
+    def test_pure_python_ridge_trace_and_substance_engraving_math(self) -> None:
+        # 1. Synthetic curved black wave on speckled gray granite -> Dijkstra ridge-snap must stay < 1.5 px
+        w, h = 400, 200
+        rng = np.random.default_rng(42)
+        bg = np.clip(210 + rng.normal(0, 10, (h, w)), 150, 245).astype(np.uint8)
+        im = Image.fromarray(bg, mode="L")
+        dr = ImageDraw.Draw(im)
+        true_pts = [(float(x), float(100.0 + 18.0 * np.sin((x - 40.0) / 320.0 * np.pi))) for x in range(40, 361, 4)]
+        dr.line(true_pts, fill=28, width=4)
+
+        ridge = retex.build_ridge_field(im, out_size=(w, h), bg_sigma=16.0, ridge_sigma=1.5)
+        # Deliberately pass straight-line anchors skipping the sine crest -> Dijkstra must follow the crest!
+        traced = retex.trace_ridge_curve(ridge, [(10.0, 50.0), (90.0, 50.0)], corridor=32, snap_radius=6, smooth_sigma=1.5, guide_weight=0.0005)
+        self.assertGreater(len(traced), 200)
+        mid_pts = [y for x, y in traced if 185.0 <= x <= 215.0]
+        self.assertTrue(mid_pts)
+        # True sine crest at x=200 is y=118.0 (18 px below straight guide y=100!)
+        self.assertGreater(float(np.mean(mid_pts)), 114.0)
+        self.assertLess(float(np.mean(mid_pts)), 122.0)
+
+        # 2. Substance Painter-parity V-carve height + Scharr OpenGL Normal + 16-bit Height
+        ink = np.zeros((256, 256), dtype=np.float32)
+        ink[96:160, 118:138] = 1.0  # Crisp vertical carved bar
+        h_src = retex.build_vcarve_height_profile(ink, surface_level=0.557)
+
+        res = 256
+        bc = np.full((res, res, 4), 0.72, dtype=np.float32)
+        nrm = np.zeros((res, res, 4), dtype=np.float32)
+        nrm[:, :, 0] = 0.5
+        nrm[:, :, 1] = 0.5
+        nrm[:, :, 2] = 1.0
+        nrm[:, :, 3] = 1.0
+        disp = np.full((res, res, 4), 0.50, dtype=np.float32)
+        rgh = np.full((res, res, 4), 0.62, dtype=np.float32)
+        ao = np.ones((res, res, 4), dtype=np.float32)
+
+        h16, stats = retex.inject_substance_engraving_maps(
+            bc, nrm, disp, rgh, ao, h_src, ink, uv_rect=(0.05, 0.45, 0.65, 0.95), gain=19.0
+        )
+        self.assertEqual(h16.shape, (res, res))
+        # Must hit full Substance Painter dynamic range on carved V-bevel walls
+        self.assertLessEqual(stats["normal_r_range"][0], 20)
+        self.assertGreaterEqual(stats["normal_r_range"][1], 235)
+        self.assertLessEqual(stats["normal_g_range"][0], 20)
+        self.assertGreaterEqual(stats["normal_g_range"][1], 235)
+        self.assertEqual(stats["disp_range"][0], 0)
+        self.assertGreaterEqual(stats["disp_range"][1], 140)
+        # Verify OpenGL tangent sign: left wall of vertical bar (entering groove) has R > 0.7 (+X), right wall R < 0.3 (-X)
+        ix0, iy0, ix1, iy1 = stats["pixel_box"]
+        mid_row = (iy0 + iy1) // 2
+        row_r = nrm[mid_row, ix0:ix1, 0]
+        self.assertLess(int(np.argmax(row_r)), int(np.argmin(row_r)))
+
+        # 3. Audit no flat untextured regions (catches untextured solid-color bottom face!)
+        bc_test = np.full((256, 256, 3), 0.30, dtype=np.float32)  # flat gray bottom at right-bottom
+        bc_test[0:128, 0:128, :] = np.clip(0.65 + rng.normal(0, 0.08, (128, 128, 3)), 0.0, 1.0)
+        aud = retex.audit_no_flat_untextured_regions(
+            bc_test,
+            {"top_granite": (0.0, 0.5, 0.5, 1.0), "bottom_flat": (0.75, 0.0, 1.0, 0.25)},
+        )
+        self.assertFalse(aud["pass"])
+        self.assertEqual(aud["flat_regions"], ["bottom_flat"])
+        self.assertTrue(aud["regions"]["top_granite"]["textured_ok"])
+
+    def test_live_blender_in_place_retexture_preserves_project_context(self) -> None:
+        if not doctor.find_blender_exe():
+            self.skipTest("Blender executable not installed in test environment")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_blend = root / "Mock_Project_Americas.blend"
+            tex_dir = root / "textures_Target_Monument"
+            report_json = root / "in_place_report.json"
+
+            # Step 1: Create a multi-scene, custom-unit, multi-object source .blend
+            setup_py = root / "make_source.py"
+            setup_py.write_text(
+                f"""
+import bpy
+sc = bpy.context.scene
+sc.name = "NxG_Custom"
+sc.render.engine = "BLENDER_EEVEE"
+sc.unit_settings.system = "METRIC"
+sc.unit_settings.scale_length = 0.1
+sc.unit_settings.length_unit = "CENTIMETERS"
+sc.view_settings.view_transform = "AgX"
+
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.object.delete()
+
+# Sibling object that MUST stay 100% untouched
+bpy.ops.mesh.primitive_cube_add(size=2.0, location=(12.0, -4.0, 1.0))
+sib = bpy.context.active_object
+sib.name = "Sibling_Building"
+
+# Target object selected & active inside its own collection
+col = bpy.data.collections.new("Target Collection")
+sc.collection.children.link(col)
+bpy.ops.mesh.primitive_cube_add(size=1.5, location=(0.0, 15.0, 0.75))
+tgt = bpy.context.active_object
+tgt.name = "Target Monument"
+for c in list(tgt.users_collection):
+    c.objects.unlink(tgt)
+col.objects.link(tgt)
+bpy.ops.object.select_all(action="DESELECT")
+tgt.select_set(True)
+bpy.context.view_layer.objects.active = tgt
+
+# Second scene that MUST stay intact
+sc2 = bpy.data.scenes.new("Secondary_Scene")
+bpy.context.window.scene = sc
+
+bpy.ops.wm.save_as_mainfile(filepath=r"{src_blend}")
+""",
+                encoding="utf-8",
+            )
+            rc1 = subprocess.call(
+                [sys.executable, "-m", "velum_forge.cli", "run", str(setup_py)],
+                cwd=str(REPO_ROOT),
+            )
+            self.assertEqual(rc1, 0)
+            self.assertTrue(src_blend.is_file())
+
+            # Step 2: Run in-place retexture directly inside src_blend using vflib.retexture
+            run_py = root / "run_in_place.py"
+            bl_engine = str(REPO_ROOT / "engine" / "blender").replace("\\", "\\\\")
+            run_py.write_text(
+                f"""
+import json, sys
+from pathlib import Path
+import bpy, numpy as np
+sys.path.insert(0, "{bl_engine}")
+from vflib import bake as vf_bake, retexture
+
+sc = bpy.context.scene
+# Resolve WITHOUT passing name -> must pick active/selected 'Target Monument'!
+ob = retexture.resolve_target_object(None, scene=sc)
+ctx_before = retexture.inspect_source_blend_context(ob)
+
+with retexture.preserve_source_blend_context(sc):
+    retexture.unwrap_conformal_by_regions(
+        ob,
+        lambda f: "front" if f.normal.y < -0.5 else "other",
+        hero_region="front",
+        hero_uv_box=(0.05, 0.45, 0.65, 0.95),
+    )
+    ob_hi = ob.copy()
+    ob_hi.name = f"{{retexture.TEMP_PREFIX}}Hi"
+    ob_hi.data = ob.data.copy()
+    ob_hi.data.name = f"{{retexture.TEMP_PREFIX}}HiMesh"
+    sc.collection.objects.link(ob_hi)
+    m_hi = bpy.data.materials.new(f"{{retexture.TEMP_PREFIX}}Mat")
+    m_hi.use_nodes = True
+    bsdf = m_hi.node_tree.nodes.get("Principled BSDF")
+    bsdf.inputs["Base Color"].default_value = (0.6, 0.62, 0.66, 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.55
+    bsdf.inputs["Emission Color"].default_value = (0.557, 0.557, 0.557, 1.0)
+    bsdf.inputs["Emission Strength"].default_value = 1.0
+    ob_hi.data.materials.clear()
+    ob_hi.data.materials.append(m_hi)
+
+    cage = retexture.build_averaged_normal_bake_cage(ob, inflate=0.08, scene=sc)
+    sc.render.engine = "CYCLES"
+    vf_bake.enable_cycles_gpu(sc)
+    w = bpy.data.worlds.new(f"{{retexture.TEMP_PREFIX}}W")
+    w.use_nodes = True
+    sc.world = w
+    ob.data.materials.clear()
+
+    bc = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, cage, "DIFFUSE", res=256, samples=4)
+    ao = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, cage, "AO", res=256, samples=4)
+    nrm = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, cage, "NORMAL", res=256, samples=4)
+    rgh = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, cage, "ROUGHNESS", res=256, samples=4)
+    disp = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, cage, "EMIT", res=256, samples=4)
+
+    ink = np.zeros((256, 256), dtype=np.float32)
+    ink[100:156, 112:144] = 1.0
+    h_src = retexture.build_vcarve_height_profile(ink)
+    h16, stats = retexture.inject_substance_engraving_maps(bc, nrm, disp, rgh, ao, h_src, ink, (0.05, 0.45, 0.65, 0.95))
+
+    tex_dir = Path(r"{tex_dir}")
+    met = np.zeros((256, 256, 4), dtype=np.float32); met[:, :, 3] = 1.0
+    paths = {{
+        "BaseColor": retexture.save_png_atomic(bc, tex_dir / "Target Monument_BaseColor.png", is_srgb=True),
+        "Normal": retexture.save_png_atomic(nrm, tex_dir / "Target Monument_Normal.png"),
+        "Displacement": retexture.save_png_atomic(disp, tex_dir / "Target Monument_Displacement.png"),
+        "Height": retexture.save_png16_atomic(h16, tex_dir / "Target Monument_Height.png"),
+        "Roughness": retexture.save_png_atomic(rgh, tex_dir / "Target Monument_Roughness.png"),
+        "Metallic": retexture.save_png_atomic(met, tex_dir / "Target Monument_Metallic.png"),
+        "AO": retexture.save_png_atomic(ao, tex_dir / "Target Monument_AO.png"),
+    }}
+    retexture.wire_substance_pbr_material(ob, "Target Monument", paths)
+
+save_info = retexture.save_source_blend_safely(in_place=True, backup=True)
+ctx_after = retexture.inspect_source_blend_context(ob)
+leftover_tmp = [o.name for o in bpy.data.objects if o.name.startswith(retexture.TEMP_PREFIX)]
+Path(r"{report_json}").write_text(json.dumps({{
+    "ctx_before": ctx_before,
+    "ctx_after": ctx_after,
+    "save_info": save_info,
+    "stats": stats,
+    "leftover_tmp": leftover_tmp,
+    "has_sibling": "Sibling_Building" in bpy.data.objects,
+    "has_second_scene": "Secondary_Scene" in bpy.data.scenes,
+}}, indent=2), encoding="utf-8")
+""",
+                encoding="utf-8",
+            )
+            rc2 = subprocess.call(
+                [sys.executable, "-m", "velum_forge.cli", "run", str(run_py), "--blend", str(src_blend)],
+                cwd=str(REPO_ROOT),
+            )
+            self.assertEqual(rc2, 0)
+            rep = json.loads(report_json.read_text(encoding="utf-8"))
+
+            # Verify 100% source project preservation!
+            self.assertEqual(rep["ctx_after"]["scene_name"], "NxG_Custom")
+            self.assertEqual(rep["ctx_after"]["render_engine"], "BLENDER_EEVEE")
+            self.assertAlmostEqual(rep["ctx_after"]["unit_scale"], 0.1, places=5)
+            self.assertEqual(rep["ctx_after"]["length_unit"], "CENTIMETERS")
+            self.assertEqual(rep["ctx_after"]["workspaces"], rep["ctx_before"]["workspaces"])
+            self.assertTrue(rep["has_sibling"])
+            self.assertTrue(rep["has_second_scene"])
+            self.assertEqual(rep["leftover_tmp"], [])
+            # Verify target transform, collection, single UVMap & Substance3d PBR material
+            tgt_after = rep["ctx_after"]["target_object"]
+            self.assertEqual(tgt_after["location"], [0.0, 15.0, 0.75])
+            self.assertEqual(tgt_after["collections"], ["Target Collection"])
+            self.assertEqual(tgt_after["uv_layers"], ["UVMap"])
+            self.assertEqual(tgt_after["materials"], ["Target Monument"])
+            # Verify in-place save + timestamped safety backup + 16-bit Height map
+            self.assertTrue(rep["save_info"]["in_place"])
+            self.assertTrue(Path(rep["save_info"]["backup_blend"]).is_file())
+            self.assertTrue((tex_dir / "Target Monument_Height.png").is_file())
+            self.assertLessEqual(rep["stats"]["normal_r_range"][0], 20)
+            self.assertGreaterEqual(rep["stats"]["normal_r_range"][1], 235)
+
+
+if __name__ == "__main__":
+    unittest.main()
