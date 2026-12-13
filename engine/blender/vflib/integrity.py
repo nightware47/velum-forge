@@ -8776,6 +8776,7 @@ def audit_monolithic_welding(
         #    clean native `BEVEL(MITER_ARC)` coplanar flat-face fan triangulation!
         n_faces = len(bm.faces)
         n_tris = 0
+        non_bevel_tris = 0
         sliver_tris = 0
         worst_ang = 180.0
         for f in bm.faces:
@@ -8790,25 +8791,27 @@ def audit_monolithic_welding(
                         ang = math.degrees(v1.angle(v2))
                         if ang < f_min_ang:
                             f_min_ang = ang
-                if f_min_ang < float(min_tri_angle_deg):
-                    # Flat coplanar bevel-corner fan triangles (from native BEVEL + TRIANGULATE(min_vertices=5))
-                    # share a coplanar diagonal edge (dihedral < 1.5 deg) with their host planar face!
-                    coplanar_fan = False
-                    if f.normal.length > 1e-6:
-                        for fe in f.edges:
-                            if fe.calc_length() < 0.002:
-                                continue
-                            for nf in fe.link_faces:
-                                if nf is not f and nf.normal.length > 1e-6:
-                                    if math.degrees(f.normal.angle(nf.normal)) < 8.0:
-                                        coplanar_fan = True
-                                        break
-                            if coplanar_fan:
-                                break
-                    if not coplanar_fan:
-                        sliver_tris += 1
-                        if f_min_ang < worst_ang:
-                            worst_ang = f_min_ang
+                # Check whether this triangle is a flat/smooth bevel-corner fan (shares a >= 2mm edge with
+                # a near-coplanar neighbor quad/tri < 8 deg) vs an arbitrary Boolean-shredded triangle!
+                coplanar_fan = False
+                has_bevel_quad_nbr = False
+                if f.normal.length > 1e-6:
+                    for fe in f.edges:
+                        if fe.calc_length() < 0.002:
+                            continue
+                        for nf in fe.link_faces:
+                            if nf is not f and nf.normal.length > 1e-6:
+                                dih = math.degrees(f.normal.angle(nf.normal))
+                                if dih < 8.0:
+                                    coplanar_fan = True
+                                    if len(nf.verts) == 4:
+                                        has_bevel_quad_nbr = True
+                if not has_bevel_quad_nbr:
+                    non_bevel_tris += 1
+                if f_min_ang < float(min_tri_angle_deg) and not coplanar_fan:
+                    sliver_tris += 1
+                    if f_min_ang < worst_ang:
+                        worst_ang = f_min_ang
 
         xs = [v.co.x for v in bm.verts]
         ys = [v.co.y for v in bm.verts]
@@ -8819,7 +8822,7 @@ def audit_monolithic_welding(
             tiny_edges = sum(1 for e in bm.edges if e.calc_length() < float(min_edge_len_m))
         bm.free()
 
-        tri_ratio = n_tris / max(n_faces, 1)
+        tri_ratio = non_bevel_tris / max(n_faces, 1)
 
         issues = []
         if islands > 1:
@@ -8853,14 +8856,136 @@ def audit_monolithic_welding(
     return violations
 
 
+def audit_assembly_seam_gaps(
+    objs,
+    *,
+    min_gap_m: float = 0.00008,
+    max_gap_m: float = 0.015,
+    ignore_pairs: set[tuple[str, str]] | None = None,
+) -> list[str]:
+    """UNIVERSAL HARD QA ERROR gate rejecting unintended hairline / air gaps (`0.08 mm .. 15 mm`)
+    between adjacent static parts across ALL Velum Forge categories (buildings, vehicles, boats,
+    props, UGC, and in-place retextures).
+
+    Exact `0.0000 mm` snapped vertex/edge/face contact (`d_min <= 0.08 mm`) AND slight flush pocket
+    tuck (`d_min == 0.0`) PASS cleanly. Articulated/moving parts (`vf_movable`, `vf_door_leaf`,
+    `vf_bay_door`, `vf_wheel`) are automatically exempted so functional clearances stay intact.
+    """
+    from mathutils.bvhtree import BVHTree
+
+    def _is_articulated(ob) -> bool:
+        low = ob.name.lower()
+        return (
+            bool(ob.get("vf_movable"))
+            or bool(ob.get("vf_door_leaf"))
+            or bool(ob.get("vf_bay_door"))
+            or ob.get("vf_bay_door_id") is not None
+            or bool(ob.get("vf_wheel"))
+            or str(ob.get("vf_door_role") or "").strip().lower() == "leaf"
+            or "door_l" in low
+            or "door_r" in low
+        )
+
+    meshes = sorted(
+        [
+            o for o in (objs or [])
+            if o is not None and o.type == "MESH" and o.data is not None
+            and len(o.data.polygons) > 0 and not _is_articulated(o)
+        ],
+        key=lambda o: o.name,
+    )
+    if len(meshes) < 2:
+        return []
+
+    bpy.context.view_layer.update()
+    data_map: dict[str, tuple[BVHTree, list[Vector], Vector, Vector]] = {}
+    for o in meshes:
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        bmesh.ops.transform(bm, matrix=o.matrix_world, verts=bm.verts)
+        bvh = BVHTree.FromBMesh(bm)
+        pts = [v.co.copy() for v in bm.verts] + [f.calc_center_median().copy() for f in bm.faces]
+        xs = [v.co.x for v in bm.verts]
+        ys = [v.co.y for v in bm.verts]
+        zs = [v.co.z for v in bm.verts]
+        mn = Vector((min(xs), min(ys), min(zs)))
+        mx = Vector((max(xs), max(ys), max(zs)))
+        data_map[o.name] = (bvh, pts, mn, mx)
+        bm.free()
+
+    ign = ignore_pairs or set()
+    violations: list[str] = []
+    for i in range(len(meshes)):
+        for j in range(i + 1, len(meshes)):
+            na, nb = meshes[i].name, meshes[j].name
+            if (na, nb) in ign or (nb, na) in ign:
+                continue
+            # Skip parent/child glass-on-door pairs already handled above
+            bvh_a, pts_a, mn_a, mx_a = data_map[na]
+            bvh_b, pts_b, mn_b, mx_b = data_map[nb]
+
+            # Quick AABB proximity reject (> max_gap_m apart on any axis)
+            axis_gaps = [
+                max(0.0, mn_a[k] - mx_b[k], mn_b[k] - mx_a[k])
+                for k in range(3)
+            ]
+            if max(axis_gaps) > float(max_gap_m):
+                continue
+
+            # Require meaningful lateral overlap (>= 10 mm on at least 2 axes) so unrelated corner-near objects don't false-trigger
+            axis_overlaps = [
+                min(mx_a[k], mx_b[k]) - max(mn_a[k], mn_b[k])
+                for k in range(3)
+            ]
+            if sum(1 for ov in axis_overlaps if ov >= 0.010) < 2:
+                continue
+
+            # If meshes already touch / overlap cleanly (0.000 mm snapped or tucked), zero air gap!
+            if bvh_a.overlap(bvh_b):
+                continue
+
+            # Measure exact minimum surface-to-surface gap distance between A and B
+            d_min = float("inf")
+            for p in pts_a:
+                if (
+                    mn_b.x - max_gap_m <= p.x <= mx_b.x + max_gap_m
+                    and mn_b.y - max_gap_m <= p.y <= mx_b.y + max_gap_m
+                    and mn_b.z - max_gap_m <= p.z <= mx_b.z + max_gap_m
+                ):
+                    _, _, _, d = bvh_b.find_nearest(p, float(max_gap_m) + 0.002)
+                    if d is not None and d < d_min:
+                        d_min = d
+            for p in pts_b:
+                if (
+                    mn_a.x - max_gap_m <= p.x <= mx_a.x + max_gap_m
+                    and mn_a.y - max_gap_m <= p.y <= mx_a.y + max_gap_m
+                    and mn_a.z - max_gap_m <= p.z <= mx_a.z + max_gap_m
+                ):
+                    _, _, _, d = bvh_a.find_nearest(p, float(max_gap_m) + 0.002)
+                    if d is not None and d < d_min:
+                        d_min = d
+
+            if float(min_gap_m) < d_min <= float(max_gap_m):
+                violations.append(
+                    f"SEAM GAP FAILURE: '{na}' <-> '{nb}' separated by unintended {d_min * 1000.0:.2f} mm air gap "
+                    f"(snap mating vertices/edges to EXACT 0.000 mm contact via vflib.arch.snap_boundary_vertices_to_mesh_surface "
+                    f"or tuck <= 4 mm cleanly into the mating surface — ZERO hairline/sky gaps!)."
+                )
+    return violations
+
+
 def audit_pairwise_inter_object_clipping(
     objs,
     *,
-    max_pair_overlaps: int = 0,
+    max_penetration_m: float = 0.008,
     ignore_pairs: set[tuple[str, str]] | None = None,
 ) -> list[str]:
-    """HARD QA ERROR gate verifying ZERO pairwise inter-object BVH face clipping across an assembly
-    (e.g., PortalHood <-> Storefront_Frame <-> Storefront_Glass <-> Doors <-> Threshold <-> SoffitLight).
+    """HARD QA ERROR gate catching GROSS volumetric inter-object clipping (`penetration > max_penetration_m`,
+    default `8 mm`) using true 3D point-in-solid ray-parity + surface-distance measurement.
+
+    REWARDS exact `0.000 mm` snapped coplanar contact (`penetration == 0.0`) AND permits minor `<= 8 mm`
+    flush structural tuck when curved/non-coplanar parts cannot snap vertex-for-vertex, while hard-failing
+    gross structural clipping (e.g., a frame poking `100 mm` through a hood or a seat poking through a floor).
     """
     from mathutils.bvhtree import BVHTree
 
@@ -8872,26 +8997,80 @@ def audit_pairwise_inter_object_clipping(
         return []
 
     bpy.context.view_layer.update()
-    bvhs: dict[str, BVHTree] = {}
+    ray_dirs = (
+        Vector((0.9132, 0.3114, 0.2627)).normalized(),
+        Vector((-0.4271, 0.8593, 0.2814)).normalized(),
+        Vector((0.2319, -0.3712, 0.8991)).normalized(),
+    )
+
+    def _is_strictly_inside(pt: Vector, bvh_target: BVHTree) -> bool:
+        inside_votes = 0
+        for rd in ray_dirs:
+            hits = 0
+            cur = pt.copy()
+            for _ in range(32):
+                loc, nrm, idx, dist = bvh_target.ray_cast(cur, rd)
+                if loc is None:
+                    break
+                hits += 1
+                cur = loc + rd * 1e-4
+            if (hits % 2) == 1:
+                inside_votes += 1
+        return inside_votes >= 2
+
+    data_map: dict[str, tuple[BVHTree, list[Vector], Vector, Vector]] = {}
     for o in meshes:
         bm = bmesh.new()
         bm.from_mesh(o.data)
         bmesh.ops.transform(bm, matrix=o.matrix_world, verts=bm.verts)
-        bvhs[o.name] = BVHTree.FromBMesh(bm)
+        bvh = BVHTree.FromBMesh(bm)
+        # Sample vertices, edge midpoints, and face centers for accurate volumetric penetration detection
+        pts = [v.co.copy() for v in bm.verts]
+        pts.extend(0.5 * (e.verts[0].co + e.verts[1].co) for e in bm.edges)
+        pts.extend(f.calc_center_median().copy() for f in bm.faces)
+        xs = [v.co.x for v in bm.verts]
+        ys = [v.co.y for v in bm.verts]
+        zs = [v.co.z for v in bm.verts]
+        data_map[o.name] = (bvh, pts, Vector((min(xs), min(ys), min(zs))), Vector((max(xs), max(ys), max(zs))))
         bm.free()
 
     ign = ignore_pairs or set()
     violations: list[str] = []
+    eps_surf = 0.0004  # 0.4 mm surface tolerance so exact 0.0000 mm snapped contact has 0 penetration!
+
     for i in range(len(meshes)):
         for j in range(i + 1, len(meshes)):
             na, nb = meshes[i].name, meshes[j].name
             if (na, nb) in ign or (nb, na) in ign:
                 continue
-            hits = bvhs[na].overlap(bvhs[nb])
-            if len(hits) > int(max_pair_overlaps):
+            bvh_a, pts_a, mn_a, mx_a = data_map[na]
+            bvh_b, pts_b, mn_b, mx_b = data_map[nb]
+            if not bvh_a.overlap(bvh_b):
+                continue
+
+            max_pen = 0.0
+            deep_pts = 0
+            for src_pts, dst_bvh, dst_mn, dst_mx in ((pts_a, bvh_b, mn_b, mx_b), (pts_b, bvh_a, mn_a, mx_a)):
+                for p in src_pts:
+                    if not (
+                        dst_mn.x + eps_surf < p.x < dst_mx.x - eps_surf
+                        and dst_mn.y + eps_surf < p.y < dst_mx.y - eps_surf
+                        and dst_mn.z + eps_surf < p.z < dst_mx.z - eps_surf
+                    ):
+                        continue
+                    _, _, _, d_surf = dst_bvh.find_nearest(p)
+                    if d_surf is None or d_surf <= float(max_penetration_m):
+                        continue
+                    if _is_strictly_inside(p, dst_bvh):
+                        deep_pts += 1
+                        if d_surf > max_pen:
+                            max_pen = d_surf
+
+            if deep_pts > 0 and max_pen > float(max_penetration_m):
                 violations.append(
-                    f"INTER-OBJECT CLIPPING: '{na}' <-> '{nb}' overlap on {len(hits)} face pairs "
-                    f"(seat objects cleanly inside clear datums with >= 0.5 mm clearance — ZERO clipping!)."
+                    f"INTER-OBJECT CLIPPING: '{na}' <-> '{nb}' deep volumetric clipping "
+                    f"(max_penetration={max_pen * 1000.0:.1f} mm > {max_penetration_m * 1000.0:.1f} mm at {deep_pts} interior sample(s) — "
+                    f"snap mating vertices/edges cleanly at 0.000 mm or limit structural tuck <= {max_penetration_m * 1000.0:.0f} mm!)."
                 )
     return violations
 

@@ -3592,6 +3592,49 @@ def extrude_quad_pad_hinge_bmesh(
     bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
 
 
+def snap_boundary_vertices_to_mesh_surface(
+    bm: bmesh.types.BMesh,
+    target_ob: bpy.types.Object,
+    vert_filter_fn,
+    *,
+    bm_world_matrix: Matrix | None = None,
+    max_snap_dist: float = 0.05,
+    inset_embed: float = 0.0,
+) -> int:
+    """Snap every vertex in `bm` matching `vert_filter_fn(v, world_co)` to EXACT `0.0000 mm` coincidence
+    on `target_ob`'s surface (face, edge, or vertex) via `BVHTree.find_nearest`.
+
+    Use universally across buildings, vehicles, props, UGC, and in-place retextures so mating parts
+    NEVER leave sky-leaking `0.2–5 mm` hairline air gaps! Optionally pass `inset_embed > 0` (e.g. `0.001`)
+    strictly when snapping onto a curved/irregular mesh where exact shared edge tessellation is impossible.
+    Returns the number of snapped vertices.
+    """
+    from mathutils.bvhtree import BVHTree
+
+    if target_ob is None or target_ob.type != "MESH" or target_ob.data is None:
+        return 0
+    bpy.context.view_layer.update()
+    bm_t = bmesh.new()
+    bm_t.from_mesh(target_ob.data)
+    bmesh.ops.transform(bm_t, matrix=target_ob.matrix_world, verts=bm_t.verts)
+    bvh_t = BVHTree.FromBMesh(bm_t)
+    bm_t.free()
+
+    mw = bm_world_matrix if bm_world_matrix is not None else Matrix.Identity(4)
+    mw_inv = mw.inverted()
+    snapped = 0
+    for v in bm.verts:
+        wco = mw @ v.co
+        if not vert_filter_fn(v, wco):
+            continue
+        loc, nrm, idx, dist = bvh_t.find_nearest(wco, float(max_snap_dist))
+        if loc is not None:
+            dst = loc - nrm * float(inset_embed) if (inset_embed != 0.0 and nrm is not None and nrm.length > 1e-6) else loc
+            v.co = mw_inv @ dst
+            snapped += 1
+    return snapped
+
+
 # ---------------------------------------------------------------------------
 # sweep_profile_along_path — Single Welded Mitered Trim, Eyebrows & Copings
 # ---------------------------------------------------------------------------
@@ -7946,6 +7989,7 @@ __all__ = [
     "extrude_quad_pad_hinge_bmesh",
     "extrude_quad_pad_pull_handle_bmesh",
     "finalize_hard_surface",
+    "snap_boundary_vertices_to_mesh_surface",
     "split_glass_from_object",
     "sweep_profile_along_path",
     "tag_window_metadata",

@@ -737,6 +737,10 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in weld_viols:
         flag("arch", f"monolithic-weld-audit: {msg}")
 
+    seam_gap_viols = vf_integrity.audit_assembly_seam_gaps(obs)
+    for msg in seam_gap_viols:
+        flag("arch", f"seam-gap-audit: {msg}")
+
     trim_viols = vf_integrity.audit_trim_and_opening_clearances(obs)
     for msg in trim_viols:
         flag("arch", f"trim-clearance-audit: {msg}")

@@ -2555,6 +2555,7 @@ def audit_in_place_added_meshes(
     max_bvh_overlaps: int = 0,
     uv_name: str = "UVMap",
     check_inter_object_clipping: bool = True,
+    check_seam_gaps: bool = True,
 ) -> dict[str, Any]:
     """Hard QA gate for architectural meshes modeled in-place inside a source `.blend` (doors,
     portal hoods, storefronts, thresholds, stairs, trim).
@@ -2562,13 +2563,19 @@ def audit_in_place_added_meshes(
     Enforces:
       1. `vflib.integrity.audit_monolithic_welding` (`islands == 1`, `non_adjacent_bvh_overlaps == 0`,
          `non_manifold_edges == 0`, `boundary_edges == 0`, `ngons == 0`, `sliver_tris == 0`, `signed_volume > 0`).
-      2. `vflib.integrity.audit_pairwise_inter_object_clipping` (`0` face overlaps between ANY two objects!).
-      3. `ZERO_UV == 0` on `uv_name` for every mesh.
+      2. `vflib.integrity.audit_assembly_seam_gaps` (`0` unintended `0.08–15 mm` air gaps — exact `0.000 mm` snapped contact!).
+      3. `vflib.integrity.audit_pairwise_inter_object_clipping` (`0` gross volumetric clipping `> 8 mm`, allowing `0.000 mm` exact snapping & minor tuck!).
+      4. `ZERO_UV == 0` on `uv_name` for every mesh.
     """
     _require_bpy()
     from . import integrity as vf_integrity
 
     weld_errors = vf_integrity.audit_monolithic_welding(objs, max_bvh_overlaps=max_bvh_overlaps)
+    gap_errors = (
+        vf_integrity.audit_assembly_seam_gaps(objs)
+        if check_seam_gaps
+        else []
+    )
     clip_errors = (
         vf_integrity.audit_pairwise_inter_object_clipping(objs)
         if check_inter_object_clipping
@@ -2595,11 +2602,12 @@ def audit_in_place_added_meshes(
         if zero_uv > 0:
             uv_errors.append(f"'{ob.name}': {zero_uv} zero-area UV polygons on '{uv_name}'")
 
-    all_errors = list(weld_errors) + list(clip_errors) + list(uv_errors)
+    all_errors = list(weld_errors) + list(gap_errors) + list(clip_errors) + list(uv_errors)
     return {
         "passed": len(all_errors) == 0,
         "errors": all_errors,
         "weld_errors": weld_errors,
+        "gap_errors": gap_errors,
         "clip_errors": clip_errors,
         "uv_errors": uv_errors,
     }

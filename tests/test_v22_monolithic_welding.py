@@ -35,14 +35,18 @@ class TestVelumForgeV22MonolithicWelding(unittest.TestCase):
         qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
         self.assertIn("audit_monolithic_welding", qa_src)
         self.assertIn("monolithic-weld-audit", qa_src)
+        self.assertIn("audit_assembly_seam_gaps", qa_src)
+        self.assertIn("seam-gap-audit", qa_src)
 
         agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         for tok in (
             "build_mitered_u_arch_surround_bmesh",
             "build_quad_extruded_threshold_bmesh",
             "extrude_quad_pad_pull_handle_bmesh",
+            "snap_boundary_vertices_to_mesh_surface",
             "weld_mesh_islands_manifold",
             "audit_monolithic_welding",
+            "audit_assembly_seam_gaps",
             "audit_in_place_added_meshes",
         ):
             self.assertIn(tok, agents_md)
@@ -50,6 +54,7 @@ class TestVelumForgeV22MonolithicWelding(unittest.TestCase):
         gotchas_md = (REPO_ROOT / "docs" / "BLENDER_52_GOTCHAS.md").read_text(encoding="utf-8")
         self.assertIn("save_png_atomic(..., is_srgb=True)", gotchas_md)
         self.assertIn("build_mitered_u_arch_surround_bmesh", gotchas_md)
+        self.assertIn("seam-gap-audit", gotchas_md)
 
     def test_headless_blender_pure_quad_builders_and_sliver_rejection(self) -> None:
         """Real headless Blender test via `vforge run`."""
@@ -170,7 +175,7 @@ col.objects.link(ob_hood)
 assign_clean_uvs(ob_hood)
 
 # ---------------------------------------------------------------------------
-# D. POSITIVE TEST 2: Pure-Quad Extruded Trapezoidal Threshold (seated strictly INSIDE PortalHood ±1.50!)
+# D. POSITIVE TEST 2: Pure-Quad Extruded Trapezoidal Threshold (EXACT 0.0000 mm snapped to PortalHood ±1.50!)
 # ---------------------------------------------------------------------------
 bm_thr = bmesh.new()
 x_t = [0.0, 0.3, 0.5, 1.0, 1.2]
@@ -178,6 +183,10 @@ y_r = [[-1.495, -1.42, -1.0, 1.0, 1.42, 1.495] for _ in x_t]
 thr_build = arch.build_quad_extruded_threshold_bmesh(
     bm_thr, x_t, y_r, -0.01,
     lambda ix, iy, cx, cy: (0.020, 1) if (0.3 <= cx <= 0.5 and abs(cy) <= 1.0) else ((0.018, 2) if (0.5 <= cx <= 1.0 and abs(cy) <= 1.0) else (0.012, 2)),
+)
+# Snap outer threshold verts cleanly onto PortalHood's inner ±1.50 cheek face to EXACT 0.0000 mm!
+snapped_cnt = arch.snap_boundary_vertices_to_mesh_surface(
+    bm_thr, ob_hood, lambda v, wco: abs(abs(wco.y) - 1.495) < 0.01, max_snap_dist=0.05, inset_embed=0.0,
 )
 me_thr = bpy.data.meshes.new("Entrance_Threshold")
 bm_thr.to_mesh(me_thr); bm_thr.free()
@@ -244,7 +253,7 @@ ob_gl["sc_role"] = "glass"
 col.objects.link(ob_gl)
 assign_clean_uvs(ob_gl)
 
-# NEGATIVE TEST 3: Clipping frame sticking 100 mm through PortalHood MUST FAIL pairwise clipping audit!
+# NEGATIVE TEST 3: Gross clipping frame sticking 100 mm through PortalHood MUST FAIL pairwise clipping audit!
 bm_clip = bmesh.new()
 add_box(bm_clip, 0.05, 0.15, -1.60, 1.60, 0.10, 2.90, mat_idx=0)
 me_clip = bpy.data.meshes.new("Bad_Clipping_Storefront")
@@ -253,15 +262,38 @@ ob_clip = bpy.data.objects.new("Bad_Clipping_Storefront", me_clip)
 col.objects.link(ob_clip)
 bad_clip_errs = integrity.audit_pairwise_inter_object_clipping([ob_hood, ob_clip])
 
+# NEGATIVE TEST 4: Tiny 0.30 mm hairline air gap between mating static parts MUST FAIL seam-gap audit!
+bm_gap = bmesh.new()
+add_box(bm_gap, 0.05, 0.15, -1.4997, 1.4997, 0.02, 2.7997, mat_idx=0)  # 0.30 mm air gap off ±1.5000 cheek!
+me_gap = bpy.data.meshes.new("Bad_Gap_Storefront")
+bm_gap.to_mesh(me_gap); bm_gap.free()
+ob_gap = bpy.data.objects.new("Bad_Gap_Storefront", me_gap)
+col.objects.link(ob_gap)
+bad_gap_errs = integrity.audit_assembly_seam_gaps([ob_hood, ob_gap])
+
+# POSITIVE TEST 4: Exact 0.0000 mm snapped contact AND slight 2 mm flush tuck MUST PASS BOTH gap & clipping audits!
+bm_tuck = bmesh.new()
+add_box(bm_tuck, 0.05, 0.15, -1.502, 1.502, 0.02, 2.802, mat_idx=0)  # 2 mm flush tuck into ±1.50 cheek!
+me_tuck = bpy.data.meshes.new("Good_Tucked_Storefront")
+bm_tuck.to_mesh(me_tuck); bm_tuck.free()
+ob_tuck = bpy.data.objects.new("Good_Tucked_Storefront", me_tuck)
+col.objects.link(ob_tuck)
+tuck_gap_errs = integrity.audit_assembly_seam_gaps([ob_hood, ob_tuck])
+tuck_clip_errs = integrity.audit_pairwise_inter_object_clipping([ob_hood, ob_tuck])
+
 good_obs = [ob_hood, ob_thr, ob_door, ob_gl]
 good_weld = integrity.audit_monolithic_welding(good_obs)
-good_in_place = retexture.audit_in_place_added_meshes(good_obs, check_inter_object_clipping=True)
+good_in_place = retexture.audit_in_place_added_meshes(good_obs, check_inter_object_clipping=True, check_seam_gaps=True)
 
 Path(r"{report_path}").write_text(json.dumps({{
     "bad_stack_errs": bad_stack_errs,
     "weld_slop_res": weld_slop_res,
     "bad_slop_errs": bad_slop_errs,
     "bad_clip_errs": bad_clip_errs,
+    "bad_gap_errs": bad_gap_errs,
+    "snapped_cnt": snapped_cnt,
+    "tuck_gap_errs": tuck_gap_errs,
+    "tuck_clip_errs": tuck_clip_errs,
     "hood_build": hood_build,
     "thr_build": thr_build,
     "door_tris": sum(1 for p in ob_door.data.polygons if len(p.vertices) == 3),
@@ -282,10 +314,14 @@ Path(r"{report_path}").write_text(json.dumps({{
             self.assertEqual(rc, 0, "Headless Blender pure-quad monolithic test script failed")
             rep = json.loads(report_path.read_text(encoding="utf-8"))
 
-            # All three negative cases MUST fail!
+            # All four negative cases MUST fail!
             self.assertGreaterEqual(len(rep["bad_stack_errs"]), 1, "Stacked boxes must fail audit")
             self.assertGreaterEqual(len(rep["bad_slop_errs"]), 1, f"Boolean-slop corner must fail audit: {rep['weld_slop_res']}")
-            self.assertGreaterEqual(len(rep["bad_clip_errs"]), 1, "Clipping frame must fail pairwise clipping audit")
+            self.assertGreaterEqual(len(rep["bad_clip_errs"]), 1, "Gross 100 mm clipping frame must fail volumetric clipping audit")
+            self.assertGreaterEqual(len(rep["bad_gap_errs"]), 1, "0.30 mm hairline air gap must fail seam-gap audit")
+            self.assertGreater(rep["snapped_cnt"], 0, "snap_boundary_vertices_to_mesh_surface must snap boundary verts")
+            self.assertEqual(rep["tuck_gap_errs"], [], "2 mm flush tuck must have 0 seam gaps")
+            self.assertEqual(rep["tuck_clip_errs"], [], "2 mm flush tuck must pass volumetric clipping audit")
 
             # All positive pure-quad builds MUST have 0 tris & 0 ngons & preserve material slots
             self.assertEqual(rep["hood_build"]["tris"], 0)
@@ -297,9 +333,10 @@ Path(r"{report_path}").write_text(json.dumps({{
             self.assertEqual(rep["hood_mats"], [0, 1])
             self.assertEqual(rep["door_mats"], [0, 1])
 
-            # Post-build audits MUST PASS with 0 errors (including 0 pairwise inter-object clips!)
+            # Post-build audits MUST PASS with 0 errors (0 weld errors, 0 seam gaps, 0 gross clips!)
             self.assertEqual(rep["good_weld"], [], f"good_weld failed: {rep['good_weld']}")
             self.assertTrue(rep["good_in_place"]["passed"], f"good_in_place failed: {rep['good_in_place']}")
+            self.assertEqual(rep["good_in_place"]["gap_errors"], [])
             self.assertEqual(rep["good_in_place"]["clip_errors"], [])
             self.assertEqual(rep["good_in_place"]["errors"], [])
 
