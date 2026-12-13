@@ -134,3 +134,15 @@ Renaming conflicting source objects to `<name>_src` inside `export_roblox()` wit
 ## 15. True Ceiling Soffit Datums & Separate `*_Bulb` (`sc_role="neon"`) Light Objects
 Floor slabs with lower drip moldings or architectural soffits drop the visible ceiling plane below `Z_F2_BOT` (e.g., `Z_CEILING_INT = Z_F2_BOT - 0.060`). Mounting pendant canopies or recessed downlights at `Z_F2_BOT` buries them upward inside the ceiling slab. Additionally, merging light bulbs into metal lamp housings prevents Roblox Studio from assigning `Enum.Material.Neon` to bulbs independently of PBR `SurfaceAppearance`.
 - **Fix:** Anchor every ceiling/soffit light strictly flush at `Z_CEILING_INT` (`max_z <= Z_CEILING_INT`, `0.000 m` upward penetration), split EVERY glowing bulb/LED/candle flame into its own separate mesh object (`<Fixture>_Bulb_01`, `sc_role="neon"`, `vf_is_bulb=True`), exclude `sc_role == "neon"` objects from PBR texture baking, and export them with `role="neon"` (`material="Neon"`).
+
+---
+
+## 16. Cycles `DIFFUSE` Bake Darkens Metallic Surfaces (`BaseColor * (1 - Metallic)`)
+In Cycles, `bpy.ops.object.bake(type="DIFFUSE")` with `use_pass_color = True` outputs **`BaseColor * (1.0 - Metallic)`**. On metallic surfaces (`Metallic = 0.4–0.9`, e.g., cast aluminum plaques, machined silver borders, bronze tablets, brushed steel), `DIFFUSE` baking crushes `BaseColor` near black and collapses luminance variance!
+- **Fix:** When baking PBR `BaseColor` for materials with `Metallic > 0.0`, temporarily route the pure un-attenuated `BaseColor` node into an `Emission` shader and bake via `type="EMIT"` instead of `DIFFUSE` (then restore the `Principled BSDF` link before `NORMAL`/`ROUGHNESS`/`AO` passes).
+
+---
+
+## 17. Blender 5.3 `ShaderNodeTexSky.sky_type`: `"NISHITA"` Removed
+In Blender 5.3+, `sky.sky_type = "NISHITA"` raises `TypeError: enum "NISHITA" not found in ('SINGLE_SCATTERING', 'MULTIPLE_SCATTERING', 'PREETHAM', 'HOSEK_WILKIE')`.
+- **Fix:** Use `sky.sky_type = "MULTIPLE_SCATTERING"` (physical Nishita-successor sky in Blender 5.3+) or guard with `if "NISHITA" in sky.bl_rna.properties["sky_type"].enum_items` when supporting both 5.2 and 5.3.

@@ -27,10 +27,15 @@ When retexturing an existing project `.blend`:
    - Every object's `hide_viewport`, `hide_render`, selection state, and active object
    - Automatically removes ONLY temporary `__VF_Retex_*` objects, meshes, materials, worlds, and images!
 3. **Preserve Target Object Identity:** Keep the target object's exact original name, collection(s), parent, world `location`, `rotation_euler`, `scale`, and clean low-poly topology.
-4. **Live GUI Session & Safety Backup Protocol:**
-   - Before writing back to `<source.blend>`, check `retexture.detect_newer_blender_autosave(source_blend)`.
-   - If the user has `<source.blend>` open in Blender with unsaved edits (a newer `*_autosave.blend` exists in `%TEMP%`), warn them to save (`Ctrl+S`) first OR read the target from the autosave and save safely (never silently destroy unsaved GUI work!).
-   - Save via `retexture.save_source_blend_safely(source_blend, in_place=True, backup=True)`, which writes a timestamped `<stem>.pre_retexture_<YYYYMMDD_HHMMSS>.blend` backup before saving directly into `<source.blend>` (so the user can simply click `File -> Revert` in Blender and see the retextured object immediately with all their workspaces/scenes/settings intact!).
+4. **Live Blender MCP Hybrid Protocol & Safety Backup Protocol:**
+   - **When a live `Blender` MCP server is active (`ping` succeeds):**
+     - **Stage 1 Discovery & Dirty-State Guard:** Run `retexture.build_mcp_inspect_snippet()` via `execute_code` to read the EXACT open `bpy.data.filepath`, `is_dirty`, `active_object`, and `selected_meshes` directly from the running Blender GUI (never guess from window titles or `%TEMP%` autosaves!). If `is_dirty == True`, prompt the user to save (`Ctrl+S`) or save cleanly via `bpy.ops.wm.save_mainfile()` with confirmation BEFORE running the headless GPU bake.
+     - **Heavy Cycles GPU Baking (Still `vforge run`):** Always run multi-pass 2K/4K Cycles GPU bakes via `vforge run <script.py> --blend "<source.blend>"` (`safe_bake_runner.py`: GPU-only OPTIX, `FIXED <= 8` threads, `512px` tiles, `BELOW_NORMAL_PRIORITY_CLASS`) so the live Blender GUI never freezes, crashes, or hits CPU+GPU power spikes.
+     - **Automatic Live Viewport Sync (ZERO Manual `File -> Revert`):** Right after `vforge run` saves `<source.blend>` and textures, run `retexture.build_mcp_live_reload_snippet(source_blend, mode="revert_if_clean")` via `execute_code` (or `mode="reload_images"` for texture-only updates) — it automatically verifies `same_file` and `not is_dirty` before calling `bpy.ops.wm.revert_mainfile()`, then verify live with `get_viewport_screenshot`!
+     - **Lightweight Non-Bake Tweaks Directly Live:** Small non-bake adjustments (3D `FONT` size/copy/spacing, shader sliders, object selection/focus) can execute directly inside the open Blender session via `execute_code`.
+   - **Headless Fallback (When `Blender` MCP is offline):**
+     - Check `retexture.detect_newer_blender_autosave(source_blend)` before writing back to `<source.blend>`. If a newer `*_autosave.blend` exists in `%TEMP%`, warn the user to save (`Ctrl+S`) first (never silently destroy unsaved GUI work!).
+     - Save via `retexture.save_source_blend_safely(source_blend, in_place=True, backup=True)`, which writes a timestamped `<stem>.pre_retexture_<YYYYMMDD_HHMMSS>.blend` backup before saving directly into `<source.blend>`, and instruct the user to click `File -> Revert` in Blender.
 
 ---
 
@@ -88,7 +93,7 @@ When retexturing an existing project `.blend`:
 - Inside `with retexture.preserve_source_blend_context(sc):`:
   - Duplicate the target mesh into a temporary `__VF_Retex_HighPoly` cage (`60K–100K` polys for rock-pitched stone), sculpt true 3D multi-scale chiseled relief, and write a native `POINT` `FLOAT` mesh attribute `RockHeight` (remember: `ShaderNodeAttribute` reads `me.attributes.new(..., type="FLOAT", domain="POINT")`, NOT `bm.verts.layers.float`, and never call `me.materials.clear()` after assigning polygon `material_index`!).
   - Build a watertight position-grouped averaged-normal bake cage (`ob_cage = retexture.build_averaged_normal_bake_cage(ob, inflate=0.16)`) so 90° corners NEVER produce green/pink ray-miss stripes.
-  - Bake `DIFFUSE`, `AO`, `NORMAL`, `ROUGHNESS`, and `EMIT` (Displacement) at **`2×` supersampling** (`2048 -> 1024` or `4096 -> 2048`) via `retexture.bake_selected_to_active_pass(...)` (which automatically isolates `ob_hi`/`ob_low` from sibling objects in the source `.blend` so nearby buildings/trees never cast false AO!).
+  - Bake `DIFFUSE` (or **`EMIT` for metallic `BaseColor`** — remember Cycles `DIFFUSE` multiplies by `1 - Metallic`, turning aluminum/bronze/chrome near-black!), `AO`, `NORMAL`, `ROUGHNESS`, and `EMIT` (Displacement/Metallic) at **`2×` supersampling** (`2048 -> 1024` or `4096 -> 2048`) via `retexture.bake_selected_to_active_pass(...)` (which automatically isolates `ob_hi`/`ob_low` from sibling objects in the source `.blend` so nearby buildings/trees never cast false AO!).
   - **Do NOT bake blurry Cycles `ShaderNodeBump` for fine carved text/linework** — keep only the fine stone/material micro-grain bump in Cycles so Stage 5 injects razor-sharp Substance-grade V-carve normals directly in UV space!
 
 ### Stage 5 — Substance Painter-Parity Engraving Height, 16-Bit Height & OpenGL Normal Synthesis
@@ -112,7 +117,7 @@ When retexturing an existing project `.blend`:
 ### Stage 6 — In-Place Material Wiring, Safe Save & Visual Proof
 - Wire the Substance3d-style Principled BSDF (`BaseColor`, `Metallic`, `Roughness`, `Normal`, `Displacement`) directly onto `ob` via `retexture.wire_substance_pbr_material(ob, ob.name, tex_paths)` (drops auxiliary `GraphicUV` leaving clean single `UVMap`).
 - Exit `preserve_source_blend_context()` (automatically restoring 100% of the source project's scenes, workspaces, render engine, world, color management, units, and object visibility/selection).
-- Save safely via `retexture.save_source_blend_safely(source_blend, in_place=True, backup=True)`.
+- Save safely via `retexture.save_source_blend_safely(source_blend, in_place=True, backup=True)`. If a live `Blender` MCP server is active, immediately run `retexture.build_mcp_live_reload_snippet(source_blend)` via `execute_code` so the open Blender viewport updates live (zero manual `File -> Revert`) and capture a live `get_viewport_screenshot`.
 - Visually inspect **all four proofs** before reporting done:
   1. 3-tile macro 1:1 trace red-overlay (`verify_macro_left/center/right.png`).
   2. Zoomed `Normal.png` + `Displacement.png` engraving depth check (`R,G=[0..255]`, `Disp=[0..142+]`).

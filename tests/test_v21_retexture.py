@@ -121,6 +121,8 @@ class TestVelumForgeV21RetextureCategory(unittest.TestCase):
             handoff = generator.build_agent_handoff_prompt(root / "gen_retex")
             self.assertIn("velum-in-place-retexture", handoff)
             self.assertIn("preserve_source_blend_context", handoff)
+            self.assertIn("build_mcp_inspect_snippet", handoff)
+            self.assertIn("build_mcp_live_reload_snippet", handoff)
             self.assertIn("USS Thresher Memorial", handoff)
 
         cli_src = (REPO_ROOT / "velum_forge" / "cli.py").read_text(encoding="utf-8")
@@ -378,6 +380,42 @@ Path(r"{report_json}").write_text(json.dumps({{
             self.assertTrue((tex_dir / "Target Monument_Height.png").is_file())
             self.assertLessEqual(rep["stats"]["normal_r_range"][0], 20)
             self.assertGreaterEqual(rep["stats"]["normal_r_range"][1], 235)
+
+    def test_live_blender_mcp_hybrid_helpers_and_docs(self) -> None:
+        # 1. Inspect snippet compiles cleanly & reads filepath, is_dirty, active_object, selected_meshes
+        sn_inspect = retex.build_mcp_inspect_snippet()
+        compile(sn_inspect, "<mcp_inspect>", "exec")
+        for tok in ("bpy.data.filepath", "bpy.data.is_dirty", "selected_meshes", "active_object"):
+            self.assertIn(tok, sn_inspect)
+
+        # 2. Live reload snippet (`revert_if_clean` + `reload_images`) compiles cleanly & guards dirty edits
+        sn_revert = retex.build_mcp_live_reload_snippet(Path("D:/Blender/Project_Test.blend"), mode="revert_if_clean")
+        compile(sn_revert, "<mcp_revert>", "exec")
+        for tok in ("dirty_unsaved_edits", "different_file", "bpy.ops.wm.revert_mainfile()"):
+            self.assertIn(tok, sn_revert)
+
+        sn_imgs = retex.build_mcp_live_reload_snippet(Path("D:/Blender/Project_Test.blend"), mode="reload_images")
+        compile(sn_imgs, "<mcp_reload_images>", "exec")
+        self.assertIn("im.reload()", sn_imgs)
+        self.assertIn("tag_redraw()", sn_imgs)
+
+        with self.assertRaises(ValueError):
+            retex.build_mcp_live_reload_snippet("a.blend", mode="invalid_mode")
+
+        # 3. Skill, rules, and Blender 5.3 gotchas document the Live Blender MCP Hybrid Protocol & metallic EMIT bake
+        skill_txt = (REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-in-place-retexture" / "SKILL.md").read_text(encoding="utf-8")
+        for tok in ("build_mcp_inspect_snippet", "build_mcp_live_reload_snippet", "revert_mainfile", "get_viewport_screenshot", "EMIT"):
+            self.assertIn(tok, skill_txt)
+
+        gotchas_txt = (REPO_ROOT / "docs" / "BLENDER_52_GOTCHAS.md").read_text(encoding="utf-8")
+        for tok in ("BaseColor * (1.0 - Metallic)", "MULTIPLE_SCATTERING", "NISHITA"):
+            self.assertIn(tok, gotchas_txt)
+
+        for rule_p in (REPO_ROOT / "AGENTS.md", REPO_ROOT / "plugins" / "velum-forge" / "rules" / "AGENTS.md"):
+            rt = rule_p.read_text(encoding="utf-8")
+            self.assertIn("build_mcp_inspect_snippet", rt)
+            self.assertIn("build_mcp_live_reload_snippet", rt)
+            self.assertLess(len(rt.encode("utf-8")), 24000)
 
 
 if __name__ == "__main__":

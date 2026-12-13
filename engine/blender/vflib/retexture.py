@@ -839,7 +839,11 @@ def preserve_source_blend_context(scene: Any = None, target_obj: Any = None) -> 
                     pass
         act = snap["active_obj"]
         if act is not None and act.name in bpy.data.objects:
-            bpy.context.view_layer.objects.active = act
+            try:
+                if act.name in bpy.context.view_layer.objects:
+                    bpy.context.view_layer.objects.active = act
+            except Exception:
+                pass
 
 
 def unwrap_conformal_by_regions(
@@ -1289,3 +1293,80 @@ def save_source_blend_safely(
         "backup_blend": str(backup_path) if backup_path else None,
         "newer_autosave_warning": str(newer_autosave) if newer_autosave else None,
     }
+
+
+# =============================================================================
+# 4. LIVE BLENDER MCP HYBRID SYNC HELPERS (PURE-PYTHON SNIPPET BUILDERS)
+# =============================================================================
+def build_mcp_inspect_snippet() -> str:
+    """Return a safe `execute_code` snippet for live Blender MCP pre-bake discovery & dirty-state check.
+
+    Reads the live open `.blend` filepath, `is_dirty` unsaved-edits flag, active scene, active object,
+    and selected MESH objects directly from the running Blender GUI so agents never have to guess from
+    window titles or `%TEMP%` autosaves when a `Blender` MCP server is active.
+    """
+    return (
+        "import json, bpy\n"
+        "sc = bpy.context.scene\n"
+        "act = bpy.context.view_layer.objects.active\n"
+        "sel_meshes = [o.name for o in bpy.context.selected_objects if o.type == 'MESH']\n"
+        "print(json.dumps({\n"
+        "    'filepath': str(bpy.data.filepath or ''),\n"
+        "    'is_dirty': bool(bpy.data.is_dirty),\n"
+        "    'scene': sc.name,\n"
+        "    'blender_version': '.'.join(str(x) for x in bpy.app.version),\n"
+        "    'active_object': act.name if act else None,\n"
+        "    'active_type': act.type if act else None,\n"
+        "    'selected_meshes': sel_meshes,\n"
+        "}))\n"
+    )
+
+
+def build_mcp_live_reload_snippet(
+    saved_blend_path: str | Path,
+    *,
+    mode: str = "revert_if_clean",
+) -> str:
+    """Return a safe `execute_code` snippet to sync a live Blender GUI window right after `vforge run` saves.
+
+    Modes:
+      - `"revert_if_clean"` (default): Verifies the live Blender window has the exact `saved_blend_path`
+        open AND `not bpy.data.is_dirty`, then calls `bpy.ops.wm.revert_mainfile()` so newly baked UVs,
+        materials, and 3D child objects appear immediately without manual `File -> Revert`. Never clobbers
+        unsaved GUI edits (`is_dirty == True`) or a different open file.
+      - `"reload_images"`: Reloads all `bpy.data.images` in-place and redraws all viewports (safe even
+        when `is_dirty == True` for texture-only updates).
+    """
+    if mode not in ("revert_if_clean", "reload_images"):
+        raise ValueError(f"Unsupported live reload mode: {mode!r} (expected 'revert_if_clean' or 'reload_images')")
+    target_norm = str(Path(saved_blend_path).resolve())
+    if mode == "reload_images":
+        return (
+            "import json, bpy\n"
+            "reloaded = []\n"
+            "for im in bpy.data.images:\n"
+            "    if im.filepath:\n"
+            "        try:\n"
+            "            im.reload()\n"
+            "            reloaded.append(im.name)\n"
+            "        except Exception:\n"
+            "            pass\n"
+            "for win in bpy.context.window_manager.windows:\n"
+            "    for area in win.screen.areas:\n"
+            "        area.tag_redraw()\n"
+            "print(json.dumps({'reloaded': True, 'mode': 'reload_images', 'images': reloaded}))\n"
+        )
+    return (
+        "import json, os, bpy\n"
+        f"target = os.path.normcase(os.path.abspath({target_norm!r}))\n"
+        "cur_raw = str(bpy.data.filepath or '')\n"
+        "cur = os.path.normcase(os.path.abspath(cur_raw)) if cur_raw else ''\n"
+        "if not cur or cur != target:\n"
+        "    print(json.dumps({'reloaded': False, 'reason': 'different_file', 'open_filepath': cur_raw}))\n"
+        "elif bool(bpy.data.is_dirty):\n"
+        "    print(json.dumps({'reloaded': False, 'reason': 'dirty_unsaved_edits', 'open_filepath': cur_raw}))\n"
+        "else:\n"
+        "    bpy.ops.wm.revert_mainfile()\n"
+        "    print(json.dumps({'reloaded': True, 'mode': 'revert_if_clean', 'open_filepath': cur_raw}))\n"
+    )
+
