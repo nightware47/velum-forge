@@ -118,8 +118,16 @@ When retexturing an existing project `.blend`:
 - Wire the Substance3d-style Principled BSDF (`BaseColor`, `Metallic`, `Roughness`, `Normal`, `Displacement`) directly onto `ob` via `retexture.wire_substance_pbr_material(ob, ob.name, tex_paths)` (drops auxiliary `GraphicUV` leaving clean single `UVMap`).
 - Exit `preserve_source_blend_context()` (automatically restoring 100% of the source project's scenes, workspaces, render engine, world, color management, units, and object visibility/selection).
 - Save safely via `retexture.save_source_blend_safely(source_blend, in_place=True, backup=True)`. If a live `Blender` MCP server is active, immediately run `retexture.build_mcp_live_reload_snippet(source_blend)` via `execute_code` so the open Blender viewport updates live (zero manual `File -> Revert`) and capture a live `get_viewport_screenshot`.
+- **Mandatory Actual-Workspace Color Verification & 1:1 Cropped Insignia Comparison:**
+  - **NEVER** verify final colors only inside a fabricated bright sky temp scene — always render verification views inside the source `.blend`'s **ACTUAL scene, render engine (`BLENDER_EEVEE` / `CYCLES`), color management (`Khronos PBR Neutral` / `AgX`), and active Layout Material Preview `studio_light` HDRI** (e.g., `city.exr` @ `studiolight_rotate_z`) so colors match the user's open workspace and Roblox Studio 1:1!
+  - Always crop the real reference photo tightly around any medallion/insignia/emblem and produce a **1:1 cropped side-by-side + alignment overlay** (`verify_insignia_1to1.png`) verifying a 10/10 match before final save.
+- **Roblox-Safe `< 20,000`-Tri Flush 3D Blender `FONT` Standard (`create_roblox_safe_3d_text_rows`):**
+  - Whenever an asset requires **3D Blender `FONT` text** (e.g., cast-aluminum historical markers, plaques, raised signage):
+    1. Set **`bevel_depth = 0.0`**, **`bevel_resolution = 0`**, **`resolution_u = 2`**, and **`render_resolution_u = 0`** on every text object.
+    2. Seat back faces **EXACTLY FLUSH** at the target face datum (`z_loc = retexture.compute_flush_text_z(z_face, extrude, face_normal_sign=...)`, `0.000 mm` clipping into the mesh — verified via a grazing side-profile render!).
+    3. Split paragraph rows via `retexture.create_roblox_safe_3d_text_rows(...)` so **EVERY single `FONT` object stays strictly `< 20,000` tris** (verified via `depsgraph` evaluated mesh).
 - Visually inspect **all four proofs** before reporting done:
-  1. 3-tile macro 1:1 trace red-overlay (`verify_macro_left/center/right.png`).
-  2. Zoomed `Normal.png` + `Displacement.png` engraving depth check (`R,G=[0..255]`, `Disp=[0..142+]`).
-  3. 6-panel Cycles rendered verification sheet (Real Close-Up vs Baked Front, Hero Engraved Close-Up, Real 3/4 vs Baked 3/4, Sculpted Relief Close-Up).
+  1. 1:1 cropped insignia/trace overlay (`verify_insignia_1to1.png` / `verify_macro_left/center/right.png`).
+  2. Zoomed `Normal.png` + `Displacement.png` relief depth check (`R,G=[0..255]`, `Disp=[0..142+]`).
+  3. 6-panel **actual-workspace** verification sheet (Real Photo vs Actual Workspace Front, 1:1 Cropped Insignia vs Actual Workspace Insignia, Text/Relief Macro, Grazing Side-Profile Flush Proof for 3D text).
   4. **Mandatory Bottom / Underside Verification Render & `audit_no_flat_untextured_regions`:** NEVER assign a flat solid-color placeholder material to the bottom/underside or rear faces — every UV region must have real PBR texture + grain/bump (`std_lum >= 0.008`) verified visually from underneath!

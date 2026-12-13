@@ -415,7 +415,21 @@ Path(r"{report_json}").write_text(json.dumps({{
             rt = rule_p.read_text(encoding="utf-8")
             self.assertIn("build_mcp_inspect_snippet", rt)
             self.assertIn("build_mcp_live_reload_snippet", rt)
+            self.assertIn("create_roblox_safe_3d_text_rows", rt)
+            self.assertIn("compute_flush_text_z", rt)
             self.assertLess(len(rt.encode("utf-8")), 24000)
+
+        # 4. Roblox-safe (<20k-tri) flush 3D Blender FONT pure-Python helpers
+        self.assertAlmostEqual(retex.compute_flush_text_z(-0.005, 0.0014, face_normal_sign=-1), -0.0064, places=6)
+        self.assertAlmostEqual(retex.compute_flush_text_z(0.005, 0.0014, face_normal_sign=+1), 0.0064, places=6)
+        sample_lines = [(f"LINE {i:02d} ARLINGTON CEMETERY HISTORICAL MARKER TEXT", True) for i in range(10)] + [
+            ("OWNERSHIP AND MAINTENANCE.", False)
+        ]
+        chunks = retex.partition_text_rows_by_char_budget(sample_lines, max_chars_per_chunk=160)
+        self.assertGreaterEqual(len(chunks), 4)
+        self.assertFalse(chunks[-1][3])  # final short line stays LEFT-aligned separate from FLUSH lines
+        self.assertTrue(all(c[3] for c in chunks[:-1]))
+        self.assertEqual(sum(c[1] - c[0] for c in chunks), len(sample_lines))
 
 
 if __name__ == "__main__":

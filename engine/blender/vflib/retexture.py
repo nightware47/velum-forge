@@ -751,10 +751,14 @@ def preserve_source_blend_context(scene: Any = None, target_obj: Any = None) -> 
         "cycles_device": getattr(sc.cycles, "device", "GPU"),
         "bake_use_s2a": sc.render.bake.use_selected_to_active,
         "bake_use_cage": sc.render.bake.use_cage,
-        "bake_cage_obj": sc.render.bake.cage_object,
+        "bake_cage_obj_name": sc.render.bake.cage_object.name if sc.render.bake.cage_object else None,
         "bake_margin": sc.render.bake.margin,
         "bake_use_clear": sc.render.bake.use_clear,
-        "active_obj": bpy.context.view_layer.objects.active,
+        "active_obj_name": (
+            bpy.context.view_layer.objects.active.name
+            if bpy.context.view_layer.objects.active is not None
+            else None
+        ),
         "target_transform": (
             target_obj.name,
             tuple(float(v) for v in target_obj.location),
@@ -820,11 +824,8 @@ def preserve_source_blend_context(scene: Any = None, target_obj: Any = None) -> 
             sc.cycles.device = snap["cycles_device"]
         sc.render.bake.use_selected_to_active = snap["bake_use_s2a"]
         sc.render.bake.use_cage = snap["bake_use_cage"]
-        sc.render.bake.cage_object = (
-            snap["bake_cage_obj"]
-            if snap["bake_cage_obj"] and snap["bake_cage_obj"].name in bpy.data.objects
-            else None
-        )
+        cage_name = snap["bake_cage_obj_name"]
+        sc.render.bake.cage_object = bpy.data.objects.get(cage_name) if cage_name else None
         sc.render.bake.margin = snap["bake_margin"]
         sc.render.bake.use_clear = snap["bake_use_clear"]
 
@@ -837,8 +838,9 @@ def preserve_source_blend_context(scene: Any = None, target_obj: Any = None) -> 
                     o.select_set(sel)
                 except Exception:
                     pass
-        act = snap["active_obj"]
-        if act is not None and act.name in bpy.data.objects:
+        act_name = snap["active_obj_name"]
+        act = bpy.data.objects.get(act_name) if act_name else None
+        if act is not None:
             try:
                 if act.name in bpy.context.view_layer.objects:
                     bpy.context.view_layer.objects.active = act
@@ -1369,4 +1371,173 @@ def build_mcp_live_reload_snippet(
         "    bpy.ops.wm.revert_mainfile()\n"
         "    print(json.dumps({'reloaded': True, 'mode': 'revert_if_clean', 'open_filepath': cur_raw}))\n"
     )
+
+
+# =============================================================================
+# 5. ROBLOX-SAFE (<20K-TRI) FLUSH 3D BLENDER FONT HELPERS
+# =============================================================================
+DEFAULT_ROBLOX_TEXT_MAX_TRIS = 19500
+DEFAULT_ROBLOX_TEXT_RES_U = 2
+
+
+def compute_flush_text_z(z_face: float, extrude: float, *, face_normal_sign: int = -1) -> float:
+    """Compute exact `obj.location.z` so an extruded Blender `FONT` sits 100% FLUSH on `z_face` (0.000 mm clip).
+
+    Blender `FONT.extrude = E` extrudes symmetrically `[-E, +E]` around the object's local Z origin.
+    - When the plaque front faces `-Z` (`face_normal_sign = -1`): `z_loc = z_face - extrude`
+      so back face is at `z_loc + extrude == z_face` and front face protrudes to `z_face - 2 * extrude`.
+    - When the plaque front faces `+Z` (`face_normal_sign = +1`): `z_loc = z_face + extrude`
+      so back face is at `z_loc - extrude == z_face` and front face protrudes to `z_face + 2 * extrude`.
+    """
+    sign = -1 if int(face_normal_sign) < 0 else 1
+    return float(z_face) + sign * abs(float(extrude))
+
+
+def partition_text_rows_by_char_budget(
+    lines: list[tuple[str, bool]],
+    *,
+    max_chars_per_chunk: int = 240,
+) -> list[tuple[int, int, str, bool]]:
+    """Pure-Python row splitter grouping consecutive same-alignment lines under a character/tri budget.
+
+    Each input entry is `(line_text, is_flush)`. Returns `(start_idx, end_idx_exclusive, joined_body, is_flush)`
+    chunks that preserve alignment boundaries (`FLUSH` vs `LEFT`) so paragraphs split cleanly under Roblox's
+    20,000-triangle per-MeshPart limit when rendered with `bevel_depth=0`, `bevel_resolution=0`, `resolution_u=2`.
+    """
+    chunks: list[tuple[int, int, str, bool]] = []
+    n = len(lines)
+    i = 0
+    cap = max(1, int(max_chars_per_chunk))
+    while i < n:
+        _, is_flush = lines[i]
+        chars = 0
+        j = i
+        while j < n and lines[j][1] == is_flush:
+            line_len = len(lines[j][0].strip())
+            if j > i and chars + line_len > cap:
+                break
+            chars += line_len
+            j += 1
+        body = "\n".join(lines[k][0] for k in range(i, j))
+        chunks.append((i, j, body, is_flush))
+        i = j
+    return chunks
+
+
+def create_roblox_safe_3d_text_rows(
+    ob_parent: Any,
+    collection: Any,
+    prefix: str,
+    lines: list[tuple[str, bool]],
+    font_vf: Any,
+    material: Any,
+    *,
+    left_x: float,
+    start_y: float,
+    z_face: float,
+    line_pitch: float,
+    size: float,
+    scale_x: float = 0.85,
+    box_width: float = 0.0,
+    extrude: float = 0.0014,
+    face_normal_sign: int = -1,
+    max_tris: int = DEFAULT_ROBLOX_TEXT_MAX_TRIS,
+    resolution_u: int = DEFAULT_ROBLOX_TEXT_RES_U,
+    space_character: float = 1.0,
+    space_word: float = 0.96,
+) -> tuple[list[Any], dict[str, int]]:
+    """Create flush, non-clipping, strictly `< 20,000`-tri Blender `FONT` row objects parented to `ob_parent`.
+
+    Enforces:
+      - `bevel_depth = 0.0`, `bevel_resolution = 0`, `resolution_u = 2`, `render_resolution_u = 0`
+      - Exact flush seating (`compute_flush_text_z`: `0.000 mm` clipping behind `z_face`)
+      - Dynamic `depsgraph`-measured row chunking guaranteeing EVERY object has strictly `< max_tris` (< 20k)!
+    """
+    _require_bpy()
+    created: list[Any] = []
+    tri_report: dict[str, int] = {}
+    z_loc = compute_flush_text_z(z_face, extrude, face_normal_sign=face_normal_sign)
+    rot_y = 3.141592653589793 if int(face_normal_sign) < 0 else 0.0
+
+    def _build_chunk(name: str, body: str, row_idx: int, is_flush: bool):
+        cu = bpy.data.curves.new(name=name, type="FONT")
+        cu.body = body
+        cu.font = font_vf
+        cu.size = float(size)
+        cu.extrude = float(extrude)
+        cu.bevel_depth = 0.0
+        cu.bevel_resolution = 0
+        cu.resolution_u = int(resolution_u)
+        cu.render_resolution_u = 0
+        cu.align_x = "FLUSH" if is_flush else "LEFT"
+        cu.align_y = "TOP_BASELINE"
+        cu.space_character = float(space_character)
+        cu.space_word = float(space_word)
+        cu.space_line = float(line_pitch) / max(float(size), 1e-5)
+        if box_width > 0.0:
+            cu.text_boxes[0].width = float(box_width)
+        if material is not None:
+            cu.materials.append(material)
+        obj = bpy.data.objects.new(name, cu)
+        obj.location = mathutils.Vector((float(left_x), float(start_y) - row_idx * float(line_pitch), z_loc))
+        obj.rotation_euler = mathutils.Euler((0.0, rot_y, 0.0), "XYZ")
+        obj.scale = mathutils.Vector((float(scale_x), 1.0, 1.0))
+        return obj
+
+    def _eval_tris(obj: Any) -> int:
+        bpy.context.view_layer.update()
+        deps = bpy.context.evaluated_depsgraph_get()
+        ev = obj.evaluated_get(deps)
+        me = ev.to_mesh()
+        try:
+            return sum(max(1, len(p.vertices) - 2) for p in me.polygons)
+        finally:
+            ev.to_mesh_clear()
+
+    n = len(lines)
+    idx = 0
+    while idx < n:
+        _, is_flush = lines[idx]
+        best_end = idx + 1
+        for cand_end in range(idx + 1, n + 1):
+            if lines[cand_end - 1][1] != is_flush:
+                break
+            probe = _build_chunk(
+                f"{TEMP_PREFIX}Probe_{prefix}_{idx}",
+                "\n".join(t for t, _ in lines[idx:cand_end]),
+                idx,
+                is_flush,
+            )
+            collection.objects.link(probe)
+            t_cnt = _eval_tris(probe)
+            cu_p = probe.data
+            bpy.data.objects.remove(probe, do_unlink=True)
+            bpy.data.curves.remove(cu_p, do_unlink=True)
+            if t_cnt <= int(max_tris) - 1000:
+                best_end = cand_end
+            else:
+                if cand_end == idx + 1:
+                    best_end = cand_end
+                break
+
+        r0, r1 = idx + 1, best_end
+        obj_name = f"{prefix}_R{r0:02d}_{r1:02d}" if r1 > r0 else f"{prefix}_R{r0:02d}"
+        ob_chunk = _build_chunk(
+            obj_name,
+            "\n".join(t for t, _ in lines[idx:best_end]),
+            idx,
+            is_flush,
+        )
+        collection.objects.link(ob_chunk)
+        ob_chunk.parent = ob_parent
+        ob_chunk.matrix_parent_inverse = mathutils.Matrix.Identity(4)
+        tris = _eval_tris(ob_chunk)
+        if tris >= 20000:
+            raise RuntimeError(f"Roblox 20k-tri limit exceeded on 3D FONT '{obj_name}': {tris} tris")
+        created.append(ob_chunk)
+        tri_report[obj_name] = tris
+        idx = best_end
+
+    return created, tri_report
+
 

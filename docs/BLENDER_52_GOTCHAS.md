@@ -146,3 +146,11 @@ In Cycles, `bpy.ops.object.bake(type="DIFFUSE")` with `use_pass_color = True` ou
 ## 17. Blender 5.3 `ShaderNodeTexSky.sky_type`: `"NISHITA"` Removed
 In Blender 5.3+, `sky.sky_type = "NISHITA"` raises `TypeError: enum "NISHITA" not found in ('SINGLE_SCATTERING', 'MULTIPLE_SCATTERING', 'PREETHAM', 'HOSEK_WILKIE')`.
 - **Fix:** Use `sky.sky_type = "MULTIPLE_SCATTERING"` (physical Nishita-successor sky in Blender 5.3+) or guard with `if "NISHITA" in sky.bl_rna.properties["sky_type"].enum_items` when supporting both 5.2 and 5.3.
+
+---
+
+## 18. Actual-Workspace Color Verification (`BLENDER_EEVEE` + `Khronos PBR Neutral` + Material Preview HDRI) & Roblox `< 20k`-Tri 3D Font Budget
+Verifying an in-place retextured object inside a fabricated bright Cycles sky temp scene hides severe color/metallic dark-out when viewed in the source `.blend`'s actual workspace (`BLENDER_EEVEE` + `Khronos PBR Neutral` + Material Preview `studio_light` HDRI like `city.exr`, calibrated to match Roblox Studio — where high `Metallic >= 0.4` on flat vertical borders/letters reflects dark studio horizon and turns bright silver dark gray!). Meanwhile, beveled high-resolution Blender `FONT` paragraphs easily explode to `300,000+` triangles (violating Roblox's `20,000`-tri MeshPart limit) and clip into the plaque face if centered improperly.
+- **Fix:**
+  1. Always verify colors inside the source `.blend`'s ACTUAL scene (`engine`, `view_transform`, `look`, `exposure`, and active Layout viewport `studio_light` HDRI when `world is None`), and keep painted enamel / light-silver front faces low-metallic (`0.02–0.08`) when targeting Roblox Studio / EEVEE parity.
+  2. For 3D Blender `FONT` text, strictly enforce `bevel_depth = 0.0`, `bevel_resolution = 0`, `resolution_u = 2`, `render_resolution_u = 0`, exact flush Z seating (`compute_flush_text_z`: `z_loc = z_face ± extrude`, `0.000 mm` clipping verified with a side-profile render), and split paragraph rows via `vflib.retexture.create_roblox_safe_3d_text_rows(...)` so EVERY `FONT` object stays strictly `< 20,000` tris.
