@@ -1,4 +1,4 @@
-"""Scaffold new Velum Forge 3D asset projects (`building`, `arch`, `ugc`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`)."""
+"""Scaffold new Velum Forge 3D asset projects (`building`, `arch`, `ugc`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`, `retexture`)."""
 from __future__ import annotations
 
 import re
@@ -88,6 +88,10 @@ def scaffold_asset(
     generate_variants: bool = False,
     detail_tier: str = "standard",
     detail_overrides: dict[str, Any] | list[str] | str | None = None,
+    source_blend: str | None = None,
+    target_object: str | None = None,
+    in_place: bool = True,
+    textures_out_dir: str | None = None,
 ) -> dict[str, str]:
     slug = _slugify(name)
     pascal = _pascal(slug)
@@ -115,6 +119,7 @@ def scaffold_asset(
         "cad": 0.22,
         "prop": 0.85,
         "ugc": 0.35,
+        "retexture": 1.0,
     }
 
     spec_path = write_asset_spec(
@@ -133,6 +138,10 @@ def scaffold_asset(
         generate_variants=variants_on,
         detail_tier=resolved_tier,
         detail_overrides=clean_overrides,
+        source_blend=source_blend,
+        target_object=target_object,
+        in_place=in_place,
+        textures_out_dir=textures_out_dir,
     )
     brief_info = build_asset_brief(
         out_dir,
@@ -145,6 +154,214 @@ def scaffold_asset(
 
     bl_engine = str(BLENDER_ENGINE_DIR).replace("\\", "\\\\")
     cad_engine = str(CAD_ENGINE_DIR).replace("\\", "\\\\")
+
+    if c_kind == "retexture":
+        retex_py = out_dir / f"retexture_{slug}.py"
+        tex_dir_default = str(Path(textures_out_dir).resolve()).replace("\\", "\\\\") if textures_out_dir else ""
+        src_obj_default = str(target_object or "")
+        retex_py.write_text(
+            f'''"""Velum Forge In-Place Retexture, UV Unwrap & Engraving Pipeline — {pascal} (`{methodology.subcategory}`).
+
+Run strictly via `vforge run` on the existing source `.blend` (NEVER raw `blender.exe`):
+    vforge run "{retex_py.name}" --blend "<source.blend>" -- --object "{src_obj_default or pascal}" --in-place
+
+Preserves 100% of the source `.blend` project: scenes, workspaces, render settings, color management,
+unit scale, collections, sibling objects, and the target object's exact world transform.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+import bpy
+import numpy as np
+
+THIS_DIR = Path(__file__).resolve().parent
+if "{bl_engine}" not in sys.path:
+    sys.path.insert(0, "{bl_engine}")
+
+from vflib import bake as vf_bake  # noqa: E402
+from vflib import retexture  # noqa: E402
+
+SUBCATEGORY = "{methodology.subcategory}"
+FINAL_RES = {int(methodology.default_bake_res)}
+BAKE_RES = FINAL_RES * 2
+
+
+def _parse_args() -> argparse.Namespace:
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(description="In-place UV unwrap, texture, engrave & bake on existing Blender object.")
+    ap.add_argument("--object", default="{src_obj_default}", help="Target MESH object name (defaults to active/selected MESH)")
+    ap.add_argument("--textures-dir", default="{tex_dir_default}", help="Output folder for baked PBR + Height/Displacement maps")
+    ap.add_argument("--in-place", action=argparse.BooleanOptionalAction, default={bool(in_place)}, help="Save directly into source .blend with automatic safety backup")
+    ap.add_argument("--out-blend", default="", help="Optional explicit output .blend path instead of in-place overwrite")
+    ap.add_argument("--no-backup", action="store_true", help="Skip pre-retexture safety backup .blend")
+    ap.add_argument("--res", type=int, default=FINAL_RES, help="Final texture resolution (1024 or 2048; baked at 2x)")
+    return ap.parse_args(argv)
+
+
+def _classify_face_region(face) -> str:
+    n = face.normal
+    if n.z > 0.72:
+        return "top"
+    if n.z < -0.72:
+        return "bottom"
+    if abs(n.y) >= abs(n.x):
+        return "front" if n.y < 0.0 else "back"
+    return "right" if n.x > 0.0 else "left"
+
+
+def run_retexture(args: argparse.Namespace) -> dict:
+    sc = bpy.context.scene
+    ob = retexture.resolve_target_object(args.object or None, scene=sc)
+    ctx_before = retexture.inspect_source_blend_context(ob)
+    safe_obj = ob.name.replace(" ", "_")
+    tex_dir = Path(args.textures_dir) if args.textures_dir else (THIS_DIR / f"textures_{{safe_obj}}")
+    tex_dir.mkdir(parents=True, exist_ok=True)
+
+    final_res = int(args.res)
+    bake_res = final_res * 2
+
+    with retexture.preserve_source_blend_context(sc, target_obj=ob):
+        # 1. Zero-stretch conformal UV unwrap by geometric zones
+        region_counts = retexture.unwrap_conformal_by_regions(
+            ob,
+            _classify_face_region,
+            hero_region="front",
+            hero_uv_box=(0.012, 0.496, 0.636, 0.988),
+        )
+
+        # 2. Build temporary high-poly source & smooth averaged-normal bake cage
+        ob_hi = ob.copy()
+        ob_hi.name = f"{{retexture.TEMP_PREFIX}}HighPoly"
+        ob_hi.data = ob.data.copy()
+        ob_hi.data.name = f"{{retexture.TEMP_PREFIX}}HighPolyMesh"
+        sc.collection.objects.link(ob_hi)
+
+        mat_hi = bpy.data.materials.new(f"{{retexture.TEMP_PREFIX}}SourceMat")
+        if getattr(mat_hi, "node_tree", None) is None:
+            mat_hi.use_nodes = True
+        nt = mat_hi.node_tree
+        bsdf = nt.nodes.get("Principled BSDF")
+        if bsdf:
+            bsdf.inputs["Base Color"].default_value = (0.58, 0.61, 0.65, 1.0)
+            bsdf.inputs["Roughness"].default_value = 0.62
+            bsdf.inputs["Emission Color"].default_value = (0.557, 0.557, 0.557, 1.0)
+            bsdf.inputs["Emission Strength"].default_value = 1.0
+        ob_hi.data.materials.clear()
+        ob_hi.data.materials.append(mat_hi)
+
+        ob_cage = retexture.build_averaged_normal_bake_cage(ob, inflate=0.08, scene=sc)
+
+        # 3. GPU-only Selected-to-Active Cycles bake (isolated from sibling scene objects!)
+        sc.render.engine = "CYCLES"
+        vf_bake.enable_cycles_gpu(sc)
+        w = bpy.data.worlds.new(f"{{retexture.TEMP_PREFIX}}BakeWorld")
+        if getattr(w, "node_tree", None) is None:
+            w.use_nodes = True
+        w.node_tree.nodes["Background"].inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+        sc.world = w
+
+        ob.data.materials.clear()
+        bc_2k = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, ob_cage, "DIFFUSE", res=bake_res, samples=16)
+        ao_2k = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, ob_cage, "AO", res=bake_res, samples=32)
+        nrm_2k = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, ob_cage, "NORMAL", res=bake_res, samples=16)
+        rgh_2k = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, ob_cage, "ROUGHNESS", res=bake_res, samples=16)
+        disp_2k = retexture.bake_selected_to_active_pass(sc, ob_hi, ob, ob_cage, "EMIT", res=bake_res, samples=16)
+
+        bc_1k = retexture.downsample_image_array(bc_2k, final_res, is_normal=False)
+        ao_1k = retexture.downsample_image_array(ao_2k, final_res, is_normal=False)
+        nrm_1k = retexture.downsample_image_array(nrm_2k, final_res, is_normal=True)
+        rgh_1k = retexture.downsample_image_array(rgh_2k, final_res, is_normal=False)
+        disp_1k = retexture.downsample_image_array(disp_2k, final_res, is_normal=False)
+        met_1k = np.zeros((final_res, final_res, 4), dtype=np.float32)
+        met_1k[:, :, 3] = 1.0
+
+        # Optional: for stone_engraving / painted_decal, inject crisp Substance-grade V-carve maps:
+        # height_16, _ = retexture.inject_substance_engraving_maps(bc_1k, nrm_1k, disp_1k, rgh_1k, ao_1k, h_src, ink_src, (0.012, 0.496, 0.636, 0.988), gain=19.0)
+        height_16 = disp_1k[:, :, 0].astype(np.float64)
+
+        orm_1k = np.zeros((final_res, final_res, 4), dtype=np.float32)
+        orm_1k[:, :, 0] = ao_1k[:, :, 0]
+        orm_1k[:, :, 1] = rgh_1k[:, :, 0]
+        orm_1k[:, :, 3] = 1.0
+
+        tex_paths = {{
+            "BaseColor": tex_dir / f"{{ob.name}}_BaseColor.png",
+            "Normal": tex_dir / f"{{ob.name}}_Normal.png",
+            "Displacement": tex_dir / f"{{ob.name}}_Displacement.png",
+            "Height": tex_dir / f"{{ob.name}}_Height.png",
+            "Roughness": tex_dir / f"{{ob.name}}_Roughness.png",
+            "Metallic": tex_dir / f"{{ob.name}}_Metallic.png",
+            "AO": tex_dir / f"{{ob.name}}_AO.png",
+            "ORM": tex_dir / f"{{ob.name}}_ORM.png",
+        }}
+        retexture.save_png_atomic(bc_1k, tex_paths["BaseColor"], is_srgb=True)
+        retexture.save_png_atomic(nrm_1k, tex_paths["Normal"], is_srgb=False)
+        retexture.save_png_atomic(disp_1k, tex_paths["Displacement"], is_srgb=False)
+        retexture.save_png16_atomic(height_16, tex_paths["Height"])
+        retexture.save_png_atomic(rgh_1k, tex_paths["Roughness"], is_srgb=False)
+        retexture.save_png_atomic(met_1k, tex_paths["Metallic"], is_srgb=False)
+        retexture.save_png_atomic(ao_1k, tex_paths["AO"], is_srgb=False)
+        retexture.save_png_atomic(orm_1k, tex_paths["ORM"], is_srgb=False)
+
+        # 4. Wire Substance3d-style PBR + Displacement material directly onto target object
+        retexture.wire_substance_pbr_material(ob, ob.name, tex_paths)
+        uv_boxes = retexture.collect_region_uv_boxes(ob, _classify_face_region)
+        flat_audit = retexture.audit_no_flat_untextured_regions(bc_1k, uv_boxes)
+
+    # 5. Source project settings are now 100% restored! Save safely in-place (with backup) or to --out-blend
+    save_info = retexture.save_source_blend_safely(
+        bpy.data.filepath or None,
+        in_place=bool(args.in_place),
+        backup=not bool(args.no_backup),
+        out_blend_path=args.out_blend or None,
+    )
+    ctx_after = retexture.inspect_source_blend_context(ob)
+    report = {{
+        "ok": True,
+        "subcategory": SUBCATEGORY,
+        "region_counts": region_counts,
+        "flat_region_audit": flat_audit,
+        "textures": {{k: str(v) for k, v in tex_paths.items()}},
+        "save": save_info,
+        "context_preserved": {{
+            "scene_match": ctx_before["scene_name"] == ctx_after["scene_name"],
+            "workspaces_match": ctx_before["workspaces"] == ctx_after["workspaces"],
+            "render_engine_match": ctx_before["render_engine"] == ctx_after["render_engine"],
+            "color_management_match": (
+                ctx_before["view_transform"] == ctx_after["view_transform"]
+                and ctx_before["look"] == ctx_after["look"]
+            ),
+            "units_match": ctx_before["unit_scale"] == ctx_after["unit_scale"],
+            "transform_match": (
+                ctx_before.get("target_object", {{}}).get("location") == ctx_after.get("target_object", {{}}).get("location")
+                and ctx_before.get("target_object", {{}}).get("rotation_euler") == ctx_after.get("target_object", {{}}).get("rotation_euler")
+                and ctx_before.get("target_object", {{}}).get("scale") == ctx_after.get("target_object", {{}}).get("scale")
+            ),
+        }},
+    }}
+    (THIS_DIR / "retexture_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return report
+
+
+if __name__ == "__main__":
+    run_retexture(_parse_args())
+''',
+            encoding="utf-8",
+        )
+        return {
+            "slug": slug,
+            "dir": str(out_dir),
+            "spec": str(spec_path),
+            "brief": str(brief_info["brief_path"]),
+            "build_script": str(retex_py),
+            "retexture_script": str(retex_py),
+        }
 
     if c_kind == "cad":
         build_py = out_dir / f"build_{slug}_cad.py"

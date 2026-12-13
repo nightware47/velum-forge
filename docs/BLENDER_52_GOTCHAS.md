@@ -134,3 +134,77 @@ Renaming conflicting source objects to `<name>_src` inside `export_roblox()` wit
 ## 15. True Ceiling Soffit Datums & Separate `*_Bulb` (`sc_role="neon"`) Light Objects
 Floor slabs with lower drip moldings or architectural soffits drop the visible ceiling plane below `Z_F2_BOT` (e.g., `Z_CEILING_INT = Z_F2_BOT - 0.060`). Mounting pendant canopies or recessed downlights at `Z_F2_BOT` buries them upward inside the ceiling slab. Additionally, merging light bulbs into metal lamp housings prevents Roblox Studio from assigning `Enum.Material.Neon` to bulbs independently of PBR `SurfaceAppearance`.
 - **Fix:** Anchor every ceiling/soffit light strictly flush at `Z_CEILING_INT` (`max_z <= Z_CEILING_INT`, `0.000 m` upward penetration), split EVERY glowing bulb/LED/candle flame into its own separate mesh object (`<Fixture>_Bulb_01`, `sc_role="neon"`, `vf_is_bulb=True`), exclude `sc_role == "neon"` objects from PBR texture baking, and export them with `role="neon"` (`material="Neon"`).
+
+---
+
+## 16. Cycles `DIFFUSE` Bake Darkens Metallic Surfaces (`BaseColor * (1 - Metallic)`)
+In Cycles, `bpy.ops.object.bake(type="DIFFUSE")` with `use_pass_color = True` outputs **`BaseColor * (1.0 - Metallic)`**. On metallic surfaces (`Metallic = 0.4–0.9`, e.g., cast aluminum plaques, machined silver borders, bronze tablets, brushed steel), `DIFFUSE` baking crushes `BaseColor` near black and collapses luminance variance!
+- **Fix:** When baking PBR `BaseColor` for materials with `Metallic > 0.0`, temporarily route the pure un-attenuated `BaseColor` node into an `Emission` shader and bake via `type="EMIT"` instead of `DIFFUSE` (then restore the `Principled BSDF` link before `NORMAL`/`ROUGHNESS`/`AO` passes).
+
+---
+
+## 17. Blender 5.3 `ShaderNodeTexSky.sky_type`: `"NISHITA"` Removed
+In Blender 5.3+, `sky.sky_type = "NISHITA"` raises `TypeError: enum "NISHITA" not found in ('SINGLE_SCATTERING', 'MULTIPLE_SCATTERING', 'PREETHAM', 'HOSEK_WILKIE')`.
+- **Fix:** Use `sky.sky_type = "MULTIPLE_SCATTERING"` (physical Nishita-successor sky in Blender 5.3+) or guard with `if "NISHITA" in sky.bl_rna.properties["sky_type"].enum_items` when supporting both 5.2 and 5.3.
+
+---
+
+## 18. Actual-Workspace Color Verification (`BLENDER_EEVEE` + `Khronos PBR Neutral` + Material Preview HDRI) & Roblox `< 20k`-Tri 3D Font Budget
+Verifying an in-place retextured object inside a fabricated bright Cycles sky temp scene hides severe color/metallic dark-out when viewed in the source `.blend`'s actual workspace (`BLENDER_EEVEE` + `Khronos PBR Neutral` + Material Preview `studio_light` HDRI like `city.exr`, calibrated to match Roblox Studio — where high `Metallic >= 0.4` on flat vertical borders/letters reflects dark studio horizon and turns bright silver dark gray!). Meanwhile, beveled high-resolution Blender `FONT` paragraphs easily explode to `300,000+` triangles (violating Roblox's `20,000`-tri MeshPart limit) and clip into the plaque face if centered improperly.
+- **Fix:**
+  1. Always verify colors inside the source `.blend`'s ACTUAL scene (`engine`, `view_transform`, `look`, `exposure`, and active Layout viewport `studio_light` HDRI when `world is None`), and keep painted enamel / light-silver front faces low-metallic (`0.02–0.08`) when targeting Roblox Studio / EEVEE parity.
+  2. For 3D Blender `FONT` text, strictly enforce `bevel_depth = 0.0`, `bevel_resolution = 0`, `resolution_u = 2`, `render_resolution_u = 0`, exact flush Z seating (`compute_flush_text_z`: `z_loc = z_face ± extrude`, `0.000 mm` clipping verified with a side-profile render), and split paragraph rows via `vflib.retexture.create_roblox_safe_3d_text_rows(...)` so EVERY `FONT` object stays strictly `< 20,000` tris.
+
+---
+
+## 19. Live Blender MCP EEVEE GPU Texture Reload & Viewport Capture (`gl_free` + `DRAW_WIN_SWAP`)
+Calling `im.reload()` and `area.tag_redraw()` inside a live Blender 5.x MCP `execute_code` call does **not** flush EEVEE's cached GPU texture handles or force an immediate viewport swap — `bpy.ops.screen.screenshot_area` will capture the **stale pre-reload framebuffer** (or partially uploaded texture handles showing chrome/mirror artifacts).
+- **Fix:** Always call `im.reload(); im.gl_free()` on reloaded `bpy.data.images`, pump `bpy.ops.wm.redraw_timer(type="DRAW_WIN_SWAP", iterations=2)` inside a `VIEW_3D` `temp_override`, and use `bpy.ops.render.opengl(write_still=True)` (restoring viewport camera/resolution/overlays in `try`/`finally`) when capturing live multi-angle verification renders. `vflib.retexture.build_mcp_live_reload_snippet(..., mode="reload_images")` now embeds `im.gl_free()` + `DRAW_WIN_SWAP` automatically.
+
+---
+
+## 20. Dual Blender MCP Socket Protocols on `127.0.0.1:9876` (`ahujasid` vs `lab_blender_org.mcp`)
+Two popular Blender 5.x MCP add-ons both default to `127.0.0.1:9876` with incompatible wire framing:
+- **`ahujasid/blender-mcp`** (`scripts/addons/blender_mcp.py`): expects raw JSON (`{"type": "ping"}`, **NO trailing `\0`**) and replies with raw JSON **without closing the socket or appending `\n`** (sending `\0` triggers silent `JSONDecodeError`; waiting for `\n` or EOF hangs until socket timeout).
+- **Official Blender Lab `lab_blender_org.mcp`** (`extensions/lab_blender_org/mcp`): expects **null-byte `\0`-delimited** `{"type": "execute", "code": "...", "strict_json": false}\0` and closes after sending `\0`-delimited JSON.
+- **Fix:** Bridge scripts connecting to `127.0.0.1:9876` should parse raw JSON incrementally on receive (returning as soon as `json.loads` succeeds without waiting for `\n`/EOF), support fallback to `\0`-delimited `lab_blender_org.mcp`, and hot-reload their worker module on `mtime` changes so Antigravity 2.0's long-lived stdio host never runs stale code.
+
+---
+
+## 21. Zero-Stretch UV Anisotropy (`<= 2.2×`), Back-Face Texel Balance & Unified Cast-Frame Continuity
+Unrolling a long thin perimeter rim (e.g., `4.0 m × 22 mm`) or recessed step wall (`6.0 m × 6 mm`) into a single tall ribbon produces **`25×–148×` anisotropic UV stretch** (ugly vertical streaks & barcode stripes on close-up). Meanwhile, cramming a full-size back panel (`0.87 m²`) into a tiny UV corner starves it by `40×` relative to the front, and painting cast-metal frame side walls pitch black breaks physical continuity with the raised frame.
+- **Fix:**
+  1. Unwrap thin side/rim strips via `vflib.retexture.unwrap_side_strip_isotropic(...)` (multi-row `1:1` meter strips) and enforce **`audit_uv_anisotropic_stretch(..., max_stretch_ratio=2.2)`**.
+  2. Enforce **`audit_region_texel_density_balance(..., max_density_ratio=2.5)`** so major secondary surfaces (e.g., back panels) match front resolution (`2048×2048` atlas).
+  3. Keep raised border faces, outer perimeter rim, and frame step walls in the **same unified physical material** (never fake-paint side returns pitch black unless the real reference explicitly has dark painted returns!).
+
+---
+
+## 22. EEVEE 8-Bit `Displacement` Staircase Teeth & Contour Rings, Isolated Material UV Boxes & Native-4K Multi-Band Noise
+Wiring an 8-bit `Displacement.png` into `ShaderNodeDisplacement -> Material Output.Displacement` alongside a `Normal Map` causes **Blender EEVEE** to compute screen-space `dFdx`/`dFdy` bump derivatives on 256 quantized height levels — producing ugly contour-ring banding AND massive 3D staircase teeth along any curved boundary where two materials/elevations touch in UV space (e.g., raised flange touching a recessed back panel, or raised medallion ring touching a recessed channel). Meanwhile, upsampling coarse noise grids via `Image.resize()` leaves visible square pixelation blocks at 1-inch macro zoom, and assigning a different `UV/m` scale or albedo to recessed channels makes them look mismatched from the main field.
+- **Fix:**
+  1. Leave `wire_substance_pbr_material(..., connect_displacement=False)` (default) for EEVEE & Roblox Studio targets so pure tangent-space `NormalMap` drives all surface micro-relief (ZERO 8-bit contour rings, ZERO staircase teeth; keep `Displacement.png` & 16-bit `Height.png` on disk for Cycles/Substance).
+  2. Separate every distinct material/elevation into its **own isolated UV box** (`>= 0.008` UV gap, verified by `vflib.retexture.audit_uv_material_island_isolation`), and fill each padded box seamlessly with **ZERO 1-bit curved polygon mask cutoffs** so GPU hardware geometry edges slice every curve cleanly.
+  3. Synthesize micro-grain via **2×-SSAA native multi-band Gaussian noise downsampled cleanly with Lanczos to Roblox-native `1024×1024` (1K)** (ZERO coarse-grid `resize()` upsampling, ZERO unnecessary 4K bloat on single props; pack uniform trim/frame swatches compactly so hero front & back panels maximize 1K texel density), and enforce **identical `UV/m` scale, color, roughness, and grain** across matching physical surfaces (e.g. medallion channel vs outer pebbled field).
+
+---
+
+## 23. Blender `TextCurve.align_x = "FLUSH"` Destroys Character Spacing (Use `align_x = "LEFT"` + Word-Only `body_format[i].kerning`)
+Blender's `TextCurve.align_x = "FLUSH"` stretches **character spacing (`space_character`) between every letter** to fill `text_boxes[0].width` (producing `E M M E T T   E .` on justified rows while short final lines with `align_x = "LEFT"` stay tightly kerned), and Blender's `align_x = "JUSTIFY"` ignores lines terminated by explicit `\n` breaks.
+- **Fix:** **NEVER use `align_x = "FLUSH"`** on multi-line 3D plaque/signage paragraphs. Always set `align_x = "LEFT"` with identical `size`, `scale.x`, `space_character` (`~1.00–1.02`), and natural `space_word` (`~1.20–1.30`, NEVER cramped `< 0.95` or cavernous `2.0`), and justify full lines strictly via **clamped** inter-word spacing (`vflib.retexture.justify_text_lines_word_only(..., min_word_ratio=0.92, max_word_ratio=1.35)` — preventing `5×` word rivers on short lines and cramped spaces on long lines!) + `vflib.retexture.audit_3d_text_spacing_consistency(...)`.
+
+---
+
+## 24. Double-Gamma Encoding on `retexture.save_png_atomic(..., is_srgb=True)` & Disconnected Stacked Architectural Boxes
+Two subtle bugs produce washed-out textures and broken wireframe corners:
+1. **`save_png_atomic(..., is_srgb=True)` ALREADY calls `lin_arr_to_srgb()` internally!** Passing an already sRGB-encoded array with `is_srgb=True` double-gamma-encodes `BaseColor` (turning charcoal steel mid-grey and RAL 3020 crimson red pastel salmon). Pass **scene-linear** `[0..1]` arrays when `is_srgb=True`, or pass `is_srgb=False` if the array is already in sRGB!
+2. **Ad-hoc `add_box_bm` / `add_lofted_prism_bm` stacked bars** on custom portal hoods, storefronts, thresholds, canopies, or hinged door leaves leave `10–26` loose disconnected islands and hundreds of non-adjacent BVH self-intersections / internal hidden faces visible in wireframe/Edit Mode.
+- **Fix:** Build orthogonal frames/storefronts/door leaves via `vflib.arch._emit_cell_grid_bmesh`, curved/sloped portal hoods via **`vflib.arch.build_mitered_u_arch_surround_bmesh`**, multi-height thresholds via **`vflib.arch.build_quad_extruded_threshold_bmesh`**, and smooth 16-segment round door hardware via **`vflib.arch.extrude_quad_pad_pull_handle_bmesh` / `extrude_quad_pad_hinge_bmesh`** (NEVER downgrade round handles/hinges to 4-sided cubes; keep exposed `MITER_ARC` bevels while leaving hidden contact pockets crisp `90°`!). Reserve `vflib.arch.weld_mesh_islands_manifold(ob, keep_quads=True)` strictly for genuinely non-grid intersections, and pass **`vflib.integrity.audit_monolithic_welding(objs)`** (`monolithic-weld-audit`) / **`vflib.retexture.audit_in_place_added_meshes(objs)`**.
+
+---
+
+## 25. Universal Zero-Gap Exact Vertex Snapping (`seam-gap-audit`) & Axis-Locked Datum Planarity (`datum-planarity-audit`)
+Backing mating static parts apart by `0.2–0.5 mm` to avoid raw `BVHTree.overlap` hits creates visible bright hairline sky cracks in Blender/Roblox/Unreal across buildings, vehicles, props, and UGC accessories. Conversely, running **unconstrained 3D `BVHTree.find_nearest` + `inset_embed`** on a shared floor/wall corner grabs the target's orthogonal bottom cap (`n = (0, 0, -1)`) or rear cap (`n = (-1, 0, 0)`) and lifts flat bottom vertices `+0.5 mm` off the floor, turning a flat threshold underside into a visibly sloped ramp!
+- **Fix:**
+  1. Always snap mating vertices/edges/faces to **EXACT `0.0000 mm` coincidence** using shared datums or **`vflib.arch.snap_boundary_vertices_to_mesh_surface(bm, target_ob, ..., snap_axis="Y", lock_axes=("X", "Z"), min_normal_dot=0.5)`**. Passing `snap_axis` / `lock_axes` automatically strips orthogonal cap faces from the target BVH, intersects strictly along the snap line (exact ray-cast + analytic line-plane fallback on shared boundary edges like `Z = Z_FLOOR`), keeps locked datum axes bit-exact (`0.0000 mm` drift!), and restricts any optional `inset_embed` strictly along `snap_axis` (never lifting flat undersides or tilting vertical ends!). When coplanar resting bottoms meet (e.g. threshold + portal hood both at `Z = Z_FLOOR`), use `inset_embed = 0.0` to eliminate BOTH underside slope AND underside Z-fighting!
+  2. `qa_check.py` and `retexture.audit_in_place_added_meshes` enforce **`seam-gap-audit`** (`vflib.integrity.audit_assembly_seam_gaps`: rejects unintended `0.08–15 mm` air gaps across ALL categories), **`datum-planarity-audit`** (`vflib.integrity.audit_datum_planarity_and_coplanar_seams`: rejects unintentionally sloped/warped flat resting bottoms `> 0.15 mm` or twisted bottom quads `> 0.08 mm`), and true 3D volumetric **`audit_pairwise_inter_object_clipping`** (`> 8 mm`) so exact `0.0000 mm` coplanar contact and minor `<= 4 mm` flush tuck PASS cleanly!

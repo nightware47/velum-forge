@@ -470,6 +470,14 @@ def analyze_references_dir(asset_dir: str | Path) -> dict[str, Any]:
 
 
 def _default_anchor_datum(kind: str, subcategory: str, ugc_type: str | None) -> dict[str, Any]:
+    if kind == "retexture":
+        return {
+            "mode": "in_place_source_blend",
+            "preserve_project_workspaces": True,
+            "preserve_render_and_units": True,
+            "preserve_object_transform": True,
+            "subcategory": subcategory,
+        }
     if kind == "ugc":
         return {
             "authoring_scale": "1:1 m (NEVER ARCH_SCALE 4.0x)",

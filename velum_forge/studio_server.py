@@ -648,11 +648,15 @@ class StudioHandler(BaseHTTPRequestHandler):
             else:
                 qa_profile = raw_profile
             raw_bake_res = body.get("bake_res")
-            bake_res = int(raw_bake_res) if raw_bake_res not in (None, "") else (1024 if c_kind == "ugc" else 2048)
+            bake_res = int(raw_bake_res) if raw_bake_res not in (None, "") else (1024 if c_kind in ("ugc", "retexture") else 2048)
             prompt = str(body.get("prompt") or title).strip()
             meth = resolve_methodology(kind, subcategory=subcategory or ugc_type, prompt=prompt)
             raw_len = body.get("length_m")
             length_m = float(raw_len) if raw_len not in (None, "") else (0.35 if c_kind == "ugc" else meth.default_length_m)
+            source_blend = str(body.get("source_blend") or "").strip() or None
+            target_object = str(body.get("target_object") or "").strip() or None
+            in_place = bool(body.get("in_place", True))
+            textures_out_dir = str(body.get("textures_out_dir") or "").strip() or None
             engine = str(body.get("engine") or "parametric")
             ortho_grid = bool(body.get("ortho_blueprint_grid", False))
             review_loop = dict(body.get("review_loop")) if isinstance(body.get("review_loop"), dict) else None
@@ -710,6 +714,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                 generate_variants=generate_variants,
                 detail_tier=detail_tier,
                 detail_overrides=detail_overrides,
+                source_blend=source_blend,
+                target_object=target_object,
+                in_place=in_place,
+                textures_out_dir=textures_out_dir,
             )
             handoff = build_agent_handoff_prompt(asset_dir, subcategory=meth.subcategory)
 
@@ -760,6 +768,39 @@ class StudioHandler(BaseHTTPRequestHandler):
                     )
                     return
                 build_script = created["build_script"]
+                if c_kind == "retexture":
+                    if not source_blend:
+                        self._send_json(
+                            {"ok": False, "error": "Retexture requires a Source .blend Path (or use AI Handoff mode).", "handoff_prompt": handoff},
+                            status=400,
+                        )
+                        return
+                    rx_args: list[str] = []
+                    if target_object:
+                        rx_args.extend(["--object", target_object])
+                    if textures_out_dir:
+                        rx_args.extend(["--textures-dir", textures_out_dir])
+                    rx_args.append("--in-place" if in_place else "--no-in-place")
+                    rx_args.extend(["--res", str(bake_res)])
+                    steps.append(
+                        (
+                            f"In-Place Retexture & Bake ({target_object or 'Active Mesh'})",
+                            build_safe_blender_bake_cmd(
+                                blender_exe,
+                                build_script,
+                                blend_file=source_blend,
+                                extra_script_args=rx_args,
+                            ),
+                            str(asset_dir),
+                        )
+                    )
+                    job_id = _start_background_job(
+                        f"Retexture: {title}",
+                        steps,
+                        env_overrides=build_safe_cycles_env(detail_tier=detail_tier),
+                    )
+                    self._send_json({"ok": True, "mode": "job", "job_id": job_id, "created": created, "handoff_prompt": handoff})
+                    return
                 iter_enabled = bool((review_loop or {}).get("enabled", False))
                 steps.append(
                     (

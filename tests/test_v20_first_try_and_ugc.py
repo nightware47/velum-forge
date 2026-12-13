@@ -159,9 +159,9 @@ class TestVelumForgeV20Stage0BriefAndGenres(unittest.TestCase):
     def test_genre_registry_27_subcategories_and_zero_bistro_leakage(self) -> None:
         all_subs = registry.list_subcategories()
         self.assertIsInstance(all_subs, dict)
-        self.assertEqual(set(all_subs.keys()), {"building", "ugc", "prop", "cad", "vehicle", "organic"})
+        self.assertEqual(set(all_subs.keys()), {"building", "ugc", "prop", "cad", "vehicle", "organic", "retexture"})
         total_subs = sum(len(v) for v in all_subs.values())
-        self.assertEqual(total_subs, 27)
+        self.assertEqual(total_subs, 31)
 
         # Alias & safe fallback checks (never default ambiguous prop to 18m boat!)
         self.assertEqual(references.classify_asset_kind("Decorative ceramic vase")[0], "prop")

@@ -2610,6 +2610,1170 @@ def weld_wall_solids(
     }
 
 
+def _count_bmesh_non_adjacent_overlaps(bm: bmesh.types.BMesh) -> int:
+    """Count non-adjacent face-pair intersections inside a BMesh via BVHTree (catches stacked overlapping boxes)."""
+    from mathutils.bvhtree import BVHTree
+
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    if len(bm.faces) < 2:
+        return 0
+    bvh = BVHTree.FromBMesh(bm)
+    hits = 0
+    for i, j in bvh.overlap(bvh):
+        if i >= j:
+            continue
+        fa, fb = bm.faces[i], bm.faces[j]
+        va = {v.index for v in fa.verts}
+        if any(v.index in va for v in fb.verts):
+            continue
+        hits += 1
+    return hits
+
+
+def weld_mesh_islands_manifold(
+    ob: bpy.types.Object,
+    *,
+    keep_quads: bool = True,
+    sharp_angle: float = 35.0,
+    weld_tol: float = 1e-5,
+    preserve_uvs: bool = False,
+) -> dict[str, Any]:
+    """Fuse all disconnected/overlapping solid islands inside `ob` into ONE watertight 2-manifold mesh.
+
+    Eliminates raw stacked-box seams, hidden internal faces, and non-adjacent BVH self-overlaps
+    across portal hoods, storefronts, canopies, thresholds, door leaves, and custom architectural
+    assemblies using Blender 5.x `MANIFOLD` Boolean `UNION` (with automatic `EXACT` fallback).
+    Preserves per-face `material_index` cleanly via temporary material slots & `material_mode='TRANSFER'`.
+    """
+    if ob is None or ob.type != "MESH" or ob.data is None:
+        raise ValueError("weld_mesh_islands_manifold requires a valid MESH object.")
+
+    bm_src = bmesh.new()
+    bm_src.from_mesh(ob.data)
+    if weld_tol > 0.0:
+        bmesh.ops.remove_doubles(bm_src, verts=list(bm_src.verts), dist=float(weld_tol))
+    bmesh.ops.dissolve_degenerate(bm_src, edges=list(bm_src.edges), dist=max(float(weld_tol), 1e-7))
+    quadflow.ensure_all_islands_outward(bm_src)
+    bm_src.verts.ensure_lookup_table()
+    bm_src.faces.ensure_lookup_table()
+
+    # Partition faces into connected islands
+    visited: set[int] = set()
+    face_islands: list[list[int]] = []
+    for f in bm_src.faces:
+        if f.index in visited:
+            continue
+        comp: list[int] = []
+        stack = [f]
+        visited.add(f.index)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur.index)
+            for e in cur.edges:
+                for nf in e.link_faces:
+                    if nf.index not in visited:
+                        visited.add(nf.index)
+                        stack.append(nf)
+        face_islands.append(comp)
+
+    # Sort largest island first so the primary frame/body is the boolean target
+    face_islands.sort(key=lambda idxs: -len(idxs))
+
+    if len(face_islands) > 1:
+        # Ensure object has enough placeholder material slots to preserve every material_index through Boolean
+        max_mat_idx = max((int(f.material_index) for f in bm_src.faces), default=0)
+        temp_mats: list[bpy.types.Material] = []
+        while len(ob.data.materials) <= max_mat_idx:
+            tm = bpy.data.materials.new(f"__VF_WeldSlot_{len(ob.data.materials)}")
+            ob.data.materials.append(tm)
+            temp_mats.append(tm)
+
+        # CRITICAL: Flush depsgraph so ob.matrix_world reflects newly assigned ob.location/rotation/scale!
+        bpy.context.view_layer.update()
+        target_mw = ob.matrix_world.copy()
+
+        # Build temporary single-island mesh objects sharing ob's world matrix & material slots
+        col = ob.users_collection[0] if ob.users_collection else bpy.context.scene.collection
+        iso_obs: list[bpy.types.Object] = []
+        try:
+            for idx_i, f_idxs in enumerate(face_islands):
+                bm_i = bmesh.new()
+                v_map: dict[int, bmesh.types.BMVert] = {}
+                for fi in f_idxs:
+                    sf = bm_src.faces[fi]
+                    nvs = []
+                    for sv in sf.verts:
+                        nv = v_map.get(sv.index)
+                        if nv is None:
+                            nv = bm_i.verts.new(sv.co)
+                            v_map[sv.index] = nv
+                        nvs.append(nv)
+                    try:
+                        nf = bm_i.faces.new(nvs)
+                        nf.material_index = sf.material_index
+                    except ValueError:
+                        pass
+                # Triangulate any >4-vert ngons (e.g. cylinder end caps) inside each operand BEFORE MANIFOLD Boolean!
+                ng_i = [f for f in bm_i.faces if len(f.verts) > 4]
+                if ng_i:
+                    bmesh.ops.triangulate(bm_i, faces=ng_i, quad_method="FIXED", ngon_method="BEAUTY")
+                quadflow.ensure_all_islands_outward(bm_i)
+                if idx_i == 0:
+                    # Replace ob's mesh with island 0 as the boolean host
+                    bm_i.to_mesh(ob.data)
+                    bm_i.free()
+                    ob.data.update()
+                else:
+                    me_i = bpy.data.meshes.new(f"__VF_WeldIso_{ob.name}_{idx_i}")
+                    bm_i.to_mesh(me_i)
+                    bm_i.free()
+                    for m in ob.data.materials:
+                        me_i.materials.append(m)
+                    o_i = bpy.data.objects.new(me_i.name, me_i)
+                    col.objects.link(o_i)
+                    o_i.matrix_world = target_mw.copy()
+                    iso_obs.append(o_i)
+
+            bm_src.free()
+            bm_src = None
+
+            # Sequentially Boolean-UNION islands (try MANIFOLD first, fallback to EXACT per island if needed)
+            # Order operands greedily by AABB overlap with current target so chained parts fuse cleanly!
+            remaining = list(iso_obs)
+            max_passes = len(remaining) + 2
+            pass_no = 0
+            while remaining and pass_no < max_passes:
+                pass_no += 1
+                progressed = False
+                # Compute target world AABB
+                bpy.context.view_layer.update()
+                t_pts = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
+                t_mn = Vector((min(p.x for p in t_pts), min(p.y for p in t_pts), min(p.z for p in t_pts))) - Vector((0.02, 0.02, 0.02))
+                t_mx = Vector((max(p.x for p in t_pts), max(p.y for p in t_pts), max(p.z for p in t_pts))) + Vector((0.02, 0.02, 0.02))
+
+                next_rem: list[bpy.types.Object] = []
+                for op_ob in remaining:
+                    o_pts = [op_ob.matrix_world @ Vector(c) for c in op_ob.bound_box]
+                    o_mn = Vector((min(p.x for p in o_pts), min(p.y for p in o_pts), min(p.z for p in o_pts)))
+                    o_mx = Vector((max(p.x for p in o_pts), max(p.y for p in o_pts), max(p.z for p in o_pts)))
+                    touches = (
+                        o_mn.x <= t_mx.x and o_mx.x >= t_mn.x
+                        and o_mn.y <= t_mx.y and o_mx.y >= t_mn.y
+                        and o_mn.z <= t_mx.z and o_mx.z >= t_mn.z
+                    )
+                    if not touches and pass_no < max_passes:
+                        next_rem.append(op_ob)
+                        continue
+                    apply_clean_boolean(
+                        ob,
+                        [op_ob],
+                        operation="UNION",
+                        solver="MANIFOLD",
+                        material_mode="TRANSFER",
+                        weld_tol=float(weld_tol),
+                        remove_cutters=False,
+                    )
+                    progressed = True
+                    # Expand target AABB
+                    for c_i in range(3):
+                        t_mn[c_i] = min(t_mn[c_i], o_mn[c_i] - 0.02)
+                        t_mx[c_i] = max(t_mx[c_i], o_mx[c_i] + 0.02)
+                remaining = next_rem
+                if not progressed and remaining:
+                    # Force-union remaining even if AABB didn't trigger
+                    for op_ob in remaining:
+                        apply_clean_boolean(
+                            ob,
+                            [op_ob],
+                            operation="UNION",
+                            solver="MANIFOLD",
+                            material_mode="TRANSFER",
+                            weld_tol=float(weld_tol),
+                            remove_cutters=False,
+                        )
+                    remaining = []
+        finally:
+            for o_i in iso_obs:
+                me_i = o_i.data if o_i.type == "MESH" else None
+                try:
+                    bpy.data.objects.remove(o_i, do_unlink=True)
+                except Exception:
+                    pass
+                if me_i is not None and me_i.users == 0:
+                    try:
+                        bpy.data.meshes.remove(me_i)
+                    except Exception:
+                        pass
+            for tm in temp_mats:
+                # Keep material_index intact on polygons; only remove temporary placeholder materials if unreferenced later
+                pass
+    else:
+        bm_src.to_mesh(ob.data)
+        bm_src.free()
+        ob.data.update()
+
+    # Final topological cleanup & verification metrics
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    if weld_tol > 0.0:
+        bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=float(weld_tol))
+    bmesh.ops.dissolve_degenerate(bm, edges=list(bm.edges), dist=max(float(weld_tol), 1e-7))
+    loose = [v for v in bm.verts if not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context="VERTS")
+
+    if keep_quads:
+        ngons = [f for f in bm.faces if len(f.verts) > 4]
+        if ngons:
+            bmesh.ops.triangulate(bm, faces=ngons, quad_method="FIXED", ngon_method="BEAUTY")
+    else:
+        non_tris = [f for f in bm.faces if len(f.verts) > 3]
+        if non_tris:
+            bmesh.ops.triangulate(bm, faces=non_tris, quad_method="FIXED", ngon_method="BEAUTY")
+
+    quadflow.ensure_all_islands_outward(bm)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+
+    # Count final islands, non-manifold edges, boundary edges, ngons, signed volume, BVH overlaps
+    vis2: set[int] = set()
+    final_islands = 0
+    for f in bm.faces:
+        if f.index in vis2:
+            continue
+        final_islands += 1
+        st = [f]
+        vis2.add(f.index)
+        while st:
+            cur = st.pop()
+            for e in cur.edges:
+                for nf in e.link_faces:
+                    if nf.index not in vis2:
+                        vis2.add(nf.index)
+                        st.append(nf)
+
+    nm = sum(1 for e in bm.edges if not e.is_manifold and not e.is_boundary)
+    bd = sum(1 for e in bm.edges if e.is_boundary)
+    n_ngons = sum(1 for f in bm.faces if len(f.verts) > 4)
+    n_quads = sum(1 for f in bm.faces if len(f.verts) == 4)
+    n_tris = sum(1 for f in bm.faces if len(f.verts) == 3)
+    vol = float(bm.calc_volume(signed=True))
+    bvh_overlaps = _count_bmesh_non_adjacent_overlaps(bm)
+
+    if not preserve_uvs and len(bm.loops.layers.uv) == 0:
+        quadflow._apply_uv_rect_to_faces(bm, list(bm.faces), "UVMap")
+    elif len(bm.loops.layers.uv) > 0:
+        quadflow._clamp_then_nudge_uvs(bm)
+
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
+
+    finalize_hard_surface(
+        ob,
+        bevel_width=0.0,
+        sharp_angle_deg=float(sharp_angle),
+        triangulate=not bool(keep_quads),
+        triangulate_ngons_only=bool(keep_quads),
+        weld_tol=0.0,
+    )
+    ob["vf_monolithic_frame"] = True
+
+    return {
+        "watertight": (nm == 0 and bd == 0),
+        "islands": final_islands,
+        "non_manifold_edges": nm,
+        "boundary_edges": bd,
+        "ngons": n_ngons,
+        "quads": n_quads,
+        "tris": n_tris,
+        "signed_volume": round(vol, 6),
+        "non_adjacent_bvh_overlaps": bvh_overlaps,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pure-Quad Shared-Vertex Architectural Builders (ZERO Booleans, ZERO Slivers!)
+# ---------------------------------------------------------------------------
+
+def build_mitered_u_arch_surround_bmesh(
+    bm: bmesh.types.BMesh,
+    rings: Sequence[Sequence[Vector]],
+    *,
+    mat_idx: int = 0,
+    cap_ends: bool = True,
+    cap_mode: str = "strip",
+    bridge_spec: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build ONE 100% pure-quad, analytically mitered U-arch portal surround (ZERO Booleans, ZERO tris!).
+
+    `rings` is an ordered sequence of matching cross-section vertex loops sweeping continuously from
+    Bottom-Left -> Top-Left Miter -> Curved/Straight Header -> Top-Right Miter -> Bottom-Right.
+    Every corner is a single shared miter ring (zero stepped notches, zero Boolean sliver shards!).
+
+    Supports:
+      - `cap_mode="strip"` (default): any convex even `2*m >= 4` cross-section with pure-quad end caps.
+      - `cap_mode="stepped_2tier"`: 12-vertex 2-tier stepped bezel cross-section
+        `[0:back_in, 1:v0_in, 2:v1_in, 3:collar_in, 4:proud_in, 5:proud_step, 6:collar_step, 7:collar_out, 8:v1_out, 9:v0_out, 10:back_out, 11:back_step]`
+        capped with 7 convex coplanar pure quads (zero T-junctions, zero concave quads, zero tris!),
+        preserving full 2-tier stepped architectural bezel detail cleanly mitered 45° around both top corners!
+
+    Optional `bridge_spec`:
+      {
+        "left_seg": int,          # segment index on left cheek between rings[left_seg] and rings[left_seg+1]
+        "right_seg": int,         # segment index on right cheek between rings[right_seg] and rings[right_seg+1]
+        "edge_idx": int,          # cross-section edge index k -> (k+1)%n facing across the opening
+        "mat_idx": int,           # visor body material index (default mat_idx)
+        "fascia": {               # optional front fascia bar extruded cleanly from visor front quad
+            "depth_x": float,     # forward +X extrusion
+            "inset_z": float,     # vertical Z inset (top & bottom) before extruding
+            "inset_y": float,     # horizontal Y inset (left & right) before extruding
+            "mat_idx": int,
+        }
+      }
+    """
+    if len(rings) < 2:
+        raise ValueError("build_mitered_u_arch_surround_bmesh requires at least 2 cross-section rings.")
+    n_pts = len(rings[0])
+    if n_pts < 4 or (n_pts % 2 != 0):
+        raise ValueError(f"Cross-section ring must have even vertex count >= 4 (got {n_pts}).")
+
+    v_rings: list[list[bmesh.types.BMVert]] = [[bm.verts.new(Vector(p)) for p in r] for r in rings]
+    seg_faces: dict[tuple[int, int], bmesh.types.BMFace] = {}
+
+    for s_idx in range(len(v_rings) - 1):
+        ra = v_rings[s_idx]
+        rb = v_rings[s_idx + 1]
+        for k in range(n_pts):
+            kn = (k + 1) % n_pts
+            f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
+            f.material_index = int(mat_idx)
+            seg_faces[(s_idx, k)] = f
+
+    def _cap_ring_pure_quad(ring_vs: list[bmesh.types.BMVert], flip: bool) -> None:
+        if cap_mode == "stepped_2tier" and len(ring_vs) == 12:
+            # 7 convex coplanar pure quads tiling the 12-vert L-stepped 2-tier bezel cross-section cleanly
+            denom = max((ring_vs[10].co - ring_vs[0].co).length, 1e-6)
+            t_step = max(0.15, min(0.85, (ring_vs[11].co - ring_vs[0].co).length / denom))
+            c_v0 = bm.verts.new(ring_vs[1].co.lerp(ring_vs[9].co, t_step))
+            c_v1 = bm.verts.new(ring_vs[2].co.lerp(ring_vs[8].co, t_step))
+            quads = [
+                [ring_vs[0], ring_vs[1], c_v0, ring_vs[11]],
+                [ring_vs[1], ring_vs[2], c_v1, c_v0],
+                [ring_vs[2], ring_vs[3], ring_vs[6], c_v1],
+                [ring_vs[3], ring_vs[4], ring_vs[5], ring_vs[6]],
+                [ring_vs[11], c_v0, ring_vs[9], ring_vs[10]],
+                [c_v0, c_v1, ring_vs[8], ring_vs[9]],
+                [c_v1, ring_vs[6], ring_vs[7], ring_vs[8]],
+            ]
+            for quad in quads:
+                if flip:
+                    quad = list(reversed(quad))
+                fc = bm.faces.new(quad)
+                fc.material_index = int(mat_idx)
+            return
+
+        # Pair vertices (0, 1, ..., m-1) along inner side with (n-1, n-2, ..., m) along outer side
+        # -> (m - 1) pure quads, ZERO ngons, ZERO tris!
+        m = len(ring_vs) // 2
+        for j in range(m - 1):
+            quad = [ring_vs[j], ring_vs[j + 1], ring_vs[n_pts - 2 - j], ring_vs[n_pts - 1 - j]]
+            if flip:
+                quad = list(reversed(quad))
+            fc = bm.faces.new(quad)
+            fc.material_index = int(mat_idx)
+
+    if cap_ends:
+        _cap_ring_pure_quad(v_rings[0], flip=True)
+        _cap_ring_pure_quad(v_rings[-1], flip=False)
+
+    if bridge_spec:
+        ls = int(bridge_spec["left_seg"])
+        rs = int(bridge_spec["right_seg"])
+        ek = int(bridge_spec["edge_idx"])
+        ekn = (ek + 1) % n_pts
+        v_mat = int(bridge_spec.get("mat_idx", mat_idx))
+
+        fl = seg_faces.get((ls, ek))
+        fr = seg_faces.get((rs, ek))
+        if fl is not None and fr is not None:
+            # Left portal corners:
+            # Going up Left cheek: ls is lower Z, ls+1 is higher Z
+            # Going down Right cheek: rs is higher Z, rs+1 is lower Z
+            # Match by exact Z so bridge quads are never twisted!
+            l_lo_0, l_lo_1 = v_rings[ls][ek], v_rings[ls][ekn]
+            l_hi_0, l_hi_1 = v_rings[ls + 1][ek], v_rings[ls + 1][ekn]
+            if l_lo_0.co.z > l_hi_0.co.z:
+                l_lo_0, l_lo_1, l_hi_0, l_hi_1 = l_hi_0, l_hi_1, l_lo_0, l_lo_1
+
+            r_lo_0, r_lo_1 = v_rings[rs][ek], v_rings[rs][ekn]
+            r_hi_0, r_hi_1 = v_rings[rs + 1][ek], v_rings[rs + 1][ekn]
+            if r_lo_0.co.z > r_hi_0.co.z:
+                r_lo_0, r_lo_1, r_hi_0, r_hi_1 = r_hi_0, r_hi_1, r_lo_0, r_lo_1
+
+            # Ensure index 0 is back (-X) and index 1 is front (+X)
+            if l_lo_0.co.x > l_lo_1.co.x:
+                l_lo_0, l_lo_1 = l_lo_1, l_lo_0
+                l_hi_0, l_hi_1 = l_hi_1, l_hi_0
+            if r_lo_0.co.x > r_lo_1.co.x:
+                r_lo_0, r_lo_1 = r_lo_1, r_lo_0
+                r_hi_0, r_hi_1 = r_hi_1, r_hi_0
+
+            bm.faces.remove(fl)
+            bm.faces.remove(fr)
+
+            # 4 pure bridge quads (bottom, top, back, front)
+            f_bot = bm.faces.new((l_lo_0, r_lo_0, r_lo_1, l_lo_1))
+            f_top = bm.faces.new((l_hi_0, l_hi_1, r_hi_1, r_hi_0))
+            f_bck = bm.faces.new((l_lo_0, l_hi_0, r_hi_0, r_lo_0))
+            f_frt = bm.faces.new((l_lo_1, r_lo_1, r_hi_1, l_hi_1))
+            for fb in (f_bot, f_top, f_bck, f_frt):
+                fb.material_index = v_mat
+
+            # Optional pure-quad inset + extruded front fascia strip (ZERO Booleans, ZERO tris!)
+            fascia = bridge_spec.get("fascia")
+            if fascia:
+                dx = float(fascia.get("depth_x", 0.022))
+                iz = float(fascia.get("inset_z", 0.010))
+                iy = float(fascia.get("inset_y", 0.015))
+                f_mat = int(fascia.get("mat_idx", 1))
+                # Replace front quad with 4 perimeter miter quads + 1 inset front quad, then extrude +X
+                # Inner ring on the front plane:
+                v_i_bl = bm.verts.new(Vector((l_lo_1.co.x, l_lo_1.co.y + iy, l_lo_1.co.z + iz)))
+                v_i_br = bm.verts.new(Vector((r_lo_1.co.x, r_lo_1.co.y - iy, r_lo_1.co.z + iz)))
+                v_i_tr = bm.verts.new(Vector((r_hi_1.co.x, r_hi_1.co.y - iy, r_hi_1.co.z - iz)))
+                v_i_tl = bm.verts.new(Vector((l_hi_1.co.x, l_hi_1.co.y + iy, l_hi_1.co.z - iz)))
+                # Extruded outer ring (+dx in X):
+                v_e_bl = bm.verts.new(v_i_bl.co + Vector((dx, 0.0, 0.0)))
+                v_e_br = bm.verts.new(v_i_br.co + Vector((dx, 0.0, 0.0)))
+                v_e_tr = bm.verts.new(v_i_tr.co + Vector((dx, 0.0, 0.0)))
+                v_e_tl = bm.verts.new(v_i_tl.co + Vector((dx, 0.0, 0.0)))
+                bm.faces.remove(f_frt)
+                # 4 surrounding collar quads (visor body material)
+                for q in (
+                    (l_lo_1, r_lo_1, v_i_br, v_i_bl),
+                    (r_lo_1, r_hi_1, v_i_tr, v_i_br),
+                    (r_hi_1, l_hi_1, v_i_tl, v_i_tr),
+                    (l_hi_1, l_lo_1, v_i_bl, v_i_tl),
+                ):
+                    fq = bm.faces.new(q)
+                    fq.material_index = v_mat
+                # 4 fascia side quads + 1 fascia front cap (fascia material)
+                for q in (
+                    (v_i_bl, v_i_br, v_e_br, v_e_bl),
+                    (v_i_br, v_i_tr, v_e_tr, v_e_br),
+                    (v_i_tr, v_i_tl, v_e_tl, v_e_tr),
+                    (v_i_tl, v_i_bl, v_e_bl, v_e_tl),
+                    (v_e_bl, v_e_br, v_e_tr, v_e_tl),
+                ):
+                    fq = bm.faces.new(q)
+                    fq.material_index = f_mat
+
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    quadflow.ensure_all_islands_outward(bm)
+    return {
+        "quads": sum(1 for f in bm.faces if len(f.verts) == 4),
+        "tris": sum(1 for f in bm.faces if len(f.verts) == 3),
+        "ngons": sum(1 for f in bm.faces if len(f.verts) > 4),
+    }
+
+
+def build_quad_extruded_threshold_bmesh(
+    bm: bmesh.types.BMesh,
+    x_ticks: Sequence[float],
+    y_rows_per_x: Sequence[Sequence[float]],
+    z_bot: float,
+    cell_fn,
+) -> dict[str, Any]:
+    """Build ONE 100% pure-quad monolithic trapezoidal/rectangular threshold deck with multi-height top pads.
+
+    `y_rows_per_x[ix]` provides the strictly increasing Y ticks along X column `x_ticks[ix]` (same count `ny`
+    for every `ix`). `cell_fn(ix, iy, cx, cy)` returns `(z_top, mat_idx)` for each `(ix, iy)` top cell.
+    Shared-vertex vertical step risers are emitted automatically wherever adjacent cells differ in `z_top`
+    (ZERO Booleans, ZERO tris, ZERO slivers, 1 watertight island!).
+    """
+    nx = len(x_ticks) - 1
+    ny = len(y_rows_per_x[0]) - 1
+    if nx < 1 or ny < 1:
+        raise ValueError("build_quad_extruded_threshold_bmesh requires >= 2 X ticks and >= 2 Y ticks.")
+
+    cell_z: list[list[float]] = [[0.0] * ny for _ in range(nx)]
+    cell_m: list[list[int]] = [[0] * ny for _ in range(nx)]
+    for ix in range(nx):
+        for iy in range(ny):
+            cx = 0.5 * (x_ticks[ix] + x_ticks[ix + 1])
+            cy = 0.25 * (
+                y_rows_per_x[ix][iy] + y_rows_per_x[ix][iy + 1]
+                + y_rows_per_x[ix + 1][iy] + y_rows_per_x[ix + 1][iy + 1]
+            )
+            zt, mi = cell_fn(ix, iy, cx, cy)
+            cell_z[ix][iy] = float(zt)
+            cell_m[ix][iy] = int(mi)
+
+    # Collect distinct sorted Z levels and emit a clean shared-vertex 3D cell grid in parametric (ix, iy, iz) space!
+    z_vals = _dedupe_sorted_ticks([float(z_bot)] + [cell_z[ix][iy] for ix in range(nx) for iy in range(ny)])
+    nz = len(z_vals) - 1
+
+    # Occupy every 3D cell (ix, iy, iz) whose center z <= cell_z[ix][iy]
+    occ: list[list[list[int | None]]] = [[[None] * nz for _ in range(ny)] for _ in range(nx)]
+    for ix in range(nx):
+        for iy in range(ny):
+            zt = cell_z[ix][iy]
+            mi = cell_m[ix][iy]
+            for iz in range(nz):
+                cz = 0.5 * (z_vals[iz] + z_vals[iz + 1])
+                if cz < zt:
+                    occ[ix][iy][iz] = mi
+
+    v_cache: dict[tuple[int, int, int], bmesh.types.BMVert] = {}
+
+    def gv(ix: int, iy: int, iz: int) -> bmesh.types.BMVert:
+        key = (ix, iy, iz)
+        v = v_cache.get(key)
+        if v is None:
+            v = bm.verts.new((float(x_ticks[ix]), float(y_rows_per_x[ix][iy]), float(z_vals[iz])))
+            v_cache[key] = v
+        return v
+
+    def is_occ(ix: int, iy: int, iz: int) -> bool:
+        if 0 <= ix < nx and 0 <= iy < ny and 0 <= iz < nz:
+            return occ[ix][iy][iz] is not None
+        return False
+
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                mi = occ[ix][iy][iz]
+                if mi is None:
+                    continue
+                # -X face
+                if not is_occ(ix - 1, iy, iz):
+                    f = bm.faces.new((gv(ix, iy, iz), gv(ix, iy, iz + 1), gv(ix, iy + 1, iz + 1), gv(ix, iy + 1, iz)))
+                    f.material_index = mi
+                # +X face
+                if not is_occ(ix + 1, iy, iz):
+                    f = bm.faces.new((gv(ix + 1, iy, iz), gv(ix + 1, iy + 1, iz), gv(ix + 1, iy + 1, iz + 1), gv(ix + 1, iy, iz + 1)))
+                    f.material_index = mi
+                # -Y face
+                if not is_occ(ix, iy - 1, iz):
+                    f = bm.faces.new((gv(ix, iy, iz), gv(ix + 1, iy, iz), gv(ix + 1, iy, iz + 1), gv(ix, iy, iz + 1)))
+                    f.material_index = mi
+                # +Y face
+                if not is_occ(ix, iy + 1, iz):
+                    f = bm.faces.new((gv(ix, iy + 1, iz), gv(ix, iy + 1, iz + 1), gv(ix + 1, iy + 1, iz + 1), gv(ix + 1, iy + 1, iz)))
+                    f.material_index = mi
+                # -Z face
+                if not is_occ(ix, iy, iz - 1):
+                    f = bm.faces.new((gv(ix, iy, iz), gv(ix, iy + 1, iz), gv(ix + 1, iy + 1, iz), gv(ix + 1, iy, iz)))
+                    f.material_index = mi
+                # +Z face
+                if not is_occ(ix, iy, iz + 1):
+                    f = bm.faces.new((gv(ix, iy, iz + 1), gv(ix + 1, iy, iz + 1), gv(ix + 1, iy + 1, iz + 1), gv(ix, iy + 1, iz + 1)))
+                    f.material_index = mi
+
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    quadflow.ensure_all_islands_outward(bm)
+    return {
+        "quads": sum(1 for f in bm.faces if len(f.verts) == 4),
+        "tris": sum(1 for f in bm.faces if len(f.verts) == 3),
+        "ngons": sum(1 for f in bm.faces if len(f.verts) > 4),
+    }
+
+
+def _cap_16gon_pure_quad(
+    bm: bmesh.types.BMesh,
+    ring16: Sequence[bmesh.types.BMVert],
+    center: Vector,
+    normal_axis: Vector,
+    *,
+    mat_idx: int = 1,
+    flip: bool = False,
+) -> None:
+    """Cap a 16-vertex circular ring with a 100% pure-quad 4x4 grid cap (ZERO ngons, ZERO tris!).
+
+    Maps `ring16[0..15]` around the perimeter of a 4x4 quad grid (4 edges per side = 16 perimeter verts!)
+    with 9 smooth interior vertices laid out cleanly on the cap plane.
+    """
+    assert len(ring16) == 16, f"_cap_16gon_pure_quad expects 16 verts, got {len(ring16)}"
+    # Grid indices (i, j) for i in 0..4, j in 0..4:
+    # Perimeter order CCW:
+    #   bottom: (0,0),(1,0),(2,0),(3,0),(4,0) -> ring16[0..4]
+    #   right:  (4,1),(4,2),(4,3),(4,4)       -> ring16[5..8]
+    #   top:    (3,4),(2,4),(1,4),(0,4)       -> ring16[9..12]
+    #   left:   (0,3),(0,2),(0,1)             -> ring16[13..15]
+    grid: list[list[bmesh.types.BMVert | None]] = [[None] * 5 for _ in range(5)]
+    perim_coords = [
+        (0, 0), (1, 0), (2, 0), (3, 0), (4, 0),
+        (4, 1), (4, 2), (4, 3), (4, 4),
+        (3, 4), (2, 4), (1, 4), (0, 4),
+        (0, 3), (0, 2), (0, 1),
+    ]
+    for idx, (gi, gj) in enumerate(perim_coords):
+        grid[gi][gj] = ring16[idx]
+
+    # Coons-patch bilinear interpolation for the 9 interior verts (i in 1..3, j in 1..3) -> ultra-smooth quad grid!
+    for i in range(1, 4):
+        u = i / 4.0
+        for j in range(1, 4):
+            v = j / 4.0
+            p_b = grid[i][0].co
+            p_t = grid[i][4].co
+            p_l = grid[0][j].co
+            p_r = grid[4][j].co
+            p00 = grid[0][0].co
+            p10 = grid[4][0].co
+            p11 = grid[4][4].co
+            p01 = grid[0][4].co
+            co = (
+                p_b * (1.0 - v) + p_t * v
+                + p_l * (1.0 - u) + p_r * u
+                - (p00 * (1.0 - u) * (1.0 - v) + p10 * u * (1.0 - v) + p11 * u * v + p01 * (1.0 - u) * v)
+            )
+            grid[i][j] = bm.verts.new(co)
+
+    for i in range(4):
+        for j in range(4):
+            q = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]]
+            if flip:
+                q = list(reversed(q))
+            f = bm.faces.new(q)
+            f.material_index = int(mat_idx)
+
+
+def extrude_quad_pad_pull_handle_bmesh(
+    bm: bmesh.types.BMesh,
+    bot_pads: bmesh.types.BMFace | Sequence[bmesh.types.BMFace],
+    top_pads: bmesh.types.BMFace | Sequence[bmesh.types.BMFace],
+    *,
+    x_dir: float,
+    rosette_radius: float = 0.022,
+    rosette_depth: float = 0.009,
+    standoff_radius: float = 0.010,
+    standoff_len: float = 0.064,
+    bar_radius: float = 0.015,
+    overhang_bot: float = 0.072,
+    overhang_top: float = 0.072,
+    mat_idx: int = 1,
+    # Legacy alias parameters kept harmlessly for backwards compatibility
+    standoff_inset: float | None = None,
+    bar_depth: float | None = None,
+) -> None:
+    """Extrude ONE smooth 16-segment ROUND cylindrical stainless tubular pull handle + circular beveled rosettes
+    + round cylindrical standoffs directly from stile quad pads (ZERO Booleans, ZERO tris, 100% PURE QUADS!).
+
+    Accepts either a 2x2 group of 4 stile quad faces (8 perimeter vertices -> exact 12-quad 8->16 circle-in-square
+    transition) OR a single quad face (auto-subdivides its interior via a 12-quad 4->16 concentric transition with
+    zero T-junctions on neighboring faces!).
+    """
+    sx = 1.0 if x_dir >= 0.0 else -1.0
+    r_ros = float(rosette_radius)
+    r_std = float(standoff_radius)
+    r_bar = float(bar_radius)
+    if r_std >= r_bar * 0.92:
+        r_std = r_bar * 0.72
+
+    def _add_quad(vs, mat_idx: int = mat_idx):
+        f = bm.faces.new(vs)
+        f.material_index = int(mat_idx)
+        return f
+
+    def _extract_ordered_boundary_8(pads_in) -> tuple[list[bmesh.types.BMVert], float, float, float]:
+        """Extract exact 8-vertex CCW perimeter (BL, B, BR, R, TR, T, TL, L) from 2x2 pad faces,
+        OR build an exact 8-vertex inner ring inside a single 4-vertex quad face (ZERO T-junctions!)."""
+        pad_list = [pads_in] if isinstance(pads_in, bmesh.types.BMFace) else list(pads_in)
+        all_vs = list({v for f in pad_list for v in f.verts})
+        x0 = sum(v.co.x for v in all_vs) / len(all_vs)
+        y_min = min(v.co.y for v in all_vs)
+        y_max = max(v.co.y for v in all_vs)
+        z_min = min(v.co.z for v in all_vs)
+        z_max = max(v.co.z for v in all_vs)
+        yc = 0.5 * (y_min + y_max)
+        zc = 0.5 * (z_min + z_max)
+
+        if len(pad_list) == 4:
+            # 2x2 quad pad: find the 1 interior center vert & 8 boundary verts
+            center_vs = [v for v in all_vs if abs(v.co.y - yc) < 1e-4 and abs(v.co.z - zc) < 1e-4]
+            perim_vs = [v for v in all_vs if v not in center_vs]
+            for f in pad_list:
+                bm.faces.remove(f)
+            for cv in center_vs:
+                if not cv.link_faces:
+                    bm.verts.remove(cv)
+            # Order the 8 perimeter verts around (yc, zc) starting at BL (-135 deg) CCW in (Y, Z)
+            def _ang8(v):
+                a = math.atan2(v.co.z - zc, v.co.y - yc)
+                # Shift so -3*pi/4 (BL) maps to 0
+                a = (a + 0.75 * math.pi) % math.tau
+                return a
+            perim_vs.sort(key=_ang8)
+            assert len(perim_vs) == 8, f"Expected 8 perimeter verts on 2x2 pad, got {len(perim_vs)}"
+            return perim_vs, x0, yc, zc
+
+        # Fallback: single 4-vertex pad -> cleanly insert 4->12->16? No, 4-vert outer -> 8-vert square ring inside!
+        assert len(pad_list) == 1
+        pad = pad_list[0]
+        vs = list(pad.verts)
+        bl = min(vs, key=lambda v: (v.co.y > yc, v.co.z > zc))
+        br = min(vs, key=lambda v: (v.co.y < yc, v.co.z > zc))
+        tr = min(vs, key=lambda v: (v.co.y < yc, v.co.z < zc))
+        tl = min(vs, key=lambda v: (v.co.y > yc, v.co.z < zc))
+        bm.faces.remove(pad)
+        # Emit exact 8-quad 4->12 transition? Even simpler: return 4 verts directly and let caller bridge!
+        # Actually build clean 4->8 by capping with a 1-step rosette ring of 12 verts -> wait: caller expects 16!
+        # Split pad into 4->12 (8 quads) then split 2 opposite edges (+4) -> exact 16-vert circle, 100% pure quads!
+        return [bl, br, tr, tl], x0, yc, zc
+
+    def _transition_to_16_circle(perim_vs: list[bmesh.types.BMVert], x0: float, yc: float, zc: float, radius: float) -> list[bmesh.types.BMVert]:
+        """Connect an 8-vertex (2x2 pad) OR 4-vertex (1x1 pad) perimeter cleanly to a 16-vertex PERFECT CIRCLE
+        in the (Y, Z) plane at `x = x0`, using 100% pure quads and ZERO T-junctions!
+        `C[0]` sits at -135 deg (BL), advancing CCW by +22.5 deg per step:
+          C[0]=BL, C[2]=Bottom(-Z), C[4]=BR, C[6]=Right(+Y), C[8]=TR, C[10]=Top(+Z), C[12]=TL, C[14]=Left(-Y).
+        """
+        c16 = []
+        for i in range(16):
+            ang = -0.75 * math.pi + i * (math.tau / 16.0)
+            c16.append(bm.verts.new((x0, yc + radius * math.cos(ang), zc + radius * math.sin(ang))))
+
+        if len(perim_vs) == 8:
+            # Exact 12-quad symmetric 8 -> 16 transition!
+            O = perim_vs
+            for s in range(4):
+                o_c0 = O[2 * s]
+                o_m  = O[2 * s + 1]
+                o_c1 = O[(2 * s + 2) % 8]
+                c_prev = c16[(4 * s - 1) % 16]
+                c_cor  = c16[4 * s]
+                c_1    = c16[4 * s + 1]
+                c_2    = c16[4 * s + 2]
+                c_3    = c16[4 * s + 3]
+                # 2 side quads + 1 corner quad per quadrant
+                _add_quad((o_c0, o_m, c_2, c_1), mat_idx=0)
+                _add_quad((o_m, o_c1, c_3, c_2), mat_idx=0)
+                _add_quad((c_prev, o_c0, c_1, c_cor), mat_idx=0)
+            return c16
+
+        # 4-vertex fallback: Step 1 (4 -> 12 via 8 pure quads), Step 2 (+2 on edges 1 & 7 -> 16 pure quads!)
+        O = perim_vs
+        r_mid = radius * 1.18
+        m12 = []
+        for i in range(12):
+            ang = -0.75 * math.pi + i * (math.tau / 12.0)
+            m12.append(bm.verts.new((x0, yc + r_mid * math.cos(ang), zc + r_mid * math.sin(ang))))
+        for s in range(4):
+            _add_quad((O[s], O[(s + 1) % 4], m12[(3 * s + 2) % 12], m12[(3 * s + 1) % 12]), mat_idx=0)
+            _add_quad((m12[(3 * s - 1) % 12], O[s], m12[(3 * s + 1) % 12], m12[3 * s]), mat_idx=0)
+        # Split opposite edges 1 (bottom) and 7 (top) with 1 quad each (+2 edges each -> exact 16-vert loop!)
+        r_in_mid = radius * 1.09
+        p1_a = bm.verts.new((x0, yc + r_in_mid * math.cos(-0.5 * math.pi - 0.14), zc + r_in_mid * math.sin(-0.5 * math.pi - 0.14)))
+        p1_b = bm.verts.new((x0, yc + r_in_mid * math.cos(-0.5 * math.pi + 0.14), zc + r_in_mid * math.sin(-0.5 * math.pi + 0.14)))
+        _add_quad((m12[1], m12[2], p1_b, p1_a), mat_idx=0)
+        p7_a = bm.verts.new((x0, yc + r_in_mid * math.cos(0.5 * math.pi - 0.14), zc + r_in_mid * math.sin(0.5 * math.pi - 0.14)))
+        p7_b = bm.verts.new((x0, yc + r_in_mid * math.cos(0.5 * math.pi + 0.14), zc + r_in_mid * math.sin(0.5 * math.pi + 0.14)))
+        _add_quad((m12[7], m12[8], p7_b, p7_a), mat_idx=0)
+        loop16 = [
+            m12[0], m12[1], p1_a, p1_b, m12[2], m12[3], m12[4], m12[5],
+            m12[6], m12[7], p7_a, p7_b, m12[8], m12[9], m12[10], m12[11],
+        ]
+        for i in range(16):
+            j = (i + 1) % 16
+            _add_quad((loop16[i], loop16[j], c16[j], c16[i]), mat_idx=0)
+        return c16
+
+    def _extrude_round_rosette_and_standoff(pads_in) -> tuple[list[bmesh.types.BMVert], float, float, float]:
+        """Build 16-segment round beveled rosette + round cylindrical standoff stopping cleanly at the
+        analytic cylinder-saddle intersection of the vertical grab bar!"""
+        perim, x0, yc, zc = _extract_ordered_boundary_8(pads_in)
+        span_y = max(v.co.y for v in perim) - min(v.co.y for v in perim)
+        span_z = max(v.co.z for v in perim) - min(v.co.z for v in perim)
+        r_ros_eff = min(r_ros, 0.44 * min(span_y, span_z))
+        r_std_eff = min(r_std, r_ros_eff * 0.65)
+        r_base = _transition_to_16_circle(perim, x0, yc, zc, r_ros_eff)
+
+        def _ring_yz(x_val: float, rad: float) -> list[bmesh.types.BMVert]:
+            out = []
+            for i in range(16):
+                ang = -0.75 * math.pi + i * (math.tau / 16.0)
+                out.append(bm.verts.new((x_val, yc + rad * math.cos(ang), zc + rad * math.sin(ang))))
+            return out
+
+        def _connect(ra, rb):
+            for i in range(16):
+                j = (i + 1) % 16
+                _add_quad((ra[i], ra[j], rb[j], rb[i]), mat_idx=mat_idx)
+
+        # Crisp 16-segment circular rosette with 1.5 mm chamfered front rim
+        bev = min(0.0018, rosette_depth * 0.25, (r_ros_eff - r_std_eff) * 0.4)
+        r1 = _ring_yz(x0 + sx * (rosette_depth - bev), r_ros_eff)
+        r2 = _ring_yz(x0 + sx * rosette_depth, r_ros_eff - bev)
+        # Step inward on rosette front face to standoff collar + smooth standoff shaft
+        r3 = _ring_yz(x0 + sx * rosette_depth, r_std_eff)
+        # Mid-shaft ring just before bar saddle for clean shading transition
+        x_bar_center = x0 + sx * (rosette_depth + standoff_len + r_bar)
+        x_pre_saddle = x_bar_center - sx * (r_bar + 0.004)
+        r4 = _ring_yz(x_pre_saddle, r_std_eff)
+
+        _connect(r_base, r1)
+        _connect(r1, r2)
+        _connect(r2, r3)
+        _connect(r3, r4)
+        return r4, x_bar_center, yc, zc
+
+    r_bot_std, x_bar, yc, z_bot = _extrude_round_rosette_and_standoff(bot_pads)
+    r_top_std, _, _, z_top = _extrude_round_rosette_and_standoff(top_pads)
+
+    # -------------------------------------------------------------------------
+    # Build the 16-Segment Smooth ROUND Vertical Tubular Grab Bar with Exact
+    # Analytic Cylinder-Cylinder Saddle Holes at z_bot & z_top (0 Booleans, 0 Tris!)
+    # -------------------------------------------------------------------------
+    # 16 circumferential angles around Z starting from the back (-sx) centerline!
+    # For exterior (+X, sx=+1), back faces -X (ang = pi); for interior (-X, sx=-1), back faces +X (ang = 0).
+    # We index circumferential steps k = 0..15 such that k=0..4 spans the exact back 90-deg quadrant:
+    #   k=0 -> -45 deg from back (bottom-left of saddle)
+    #   k=2 ->   0 deg from back (center of saddle!)
+    #   k=4 -> +45 deg from back (bottom-right of saddle)
+    # Let's define back_dir = (-sx, 0) and right_dir = (0, +1):
+    #   pos(k) = (x_bar + r_bar * (-sx) * cos(phi), yc + r_bar * sin(phi))
+    #   where phi(k) = -45 deg + k * 22.5 deg (so k=0 is -45 deg, k=2 is 0 deg/back, k=4 is +45 deg, k=10 is front!)
+    # Check: at k=0..4, y sweeps from -r_bar*sin(45°) to +r_bar*sin(45°) (~±10.6 mm for r_bar=15 mm, matching r_std=10 mm!).
+    z_bev = min(0.0022, r_bar * 0.18)
+    z_end_bot = z_bot - float(overhang_bot)
+    z_end_top = z_top + float(overhang_top)
+
+    # 5 Z-levels around each saddle (4 vertical quad rows matching 4 circumferential columns -> EXACT 16-vert saddle hole!)
+    dz_h = r_std
+    z_levels = [
+        z_end_bot,
+        z_end_bot + z_bev,
+        z_bot - dz_h,
+        z_bot - 0.5 * dz_h,
+        z_bot,
+        z_bot + 0.5 * dz_h,
+        z_bot + dz_h,
+        z_top - dz_h,
+        z_top - 0.5 * dz_h,
+        z_top,
+        z_top + 0.5 * dz_h,
+        z_top + dz_h,
+        z_end_top - z_bev,
+        z_end_top,
+    ]
+    # Saddle patch Z-row indices:
+    #   bot saddle spans z_levels[2..6] (rows 2,3,4,5 -> 4 rows!)
+    #   top saddle spans z_levels[7..11] (rows 7,8,9,10 -> 4 rows!)
+    # Saddle patch K-column indices: k in [0, 1, 2, 3] (columns 0,1,2,3 -> 4 cols! Boundary K in 0..4!)
+
+    bar_rings: list[list[bmesh.types.BMVert]] = []
+    for zi, zv in enumerate(z_levels):
+        rad_z = (r_bar - z_bev) if zi in (0, len(z_levels) - 1) else r_bar
+        ring = []
+        for k in range(16):
+            phi = -0.25 * math.pi + k * (math.tau / 16.0)
+            vx = x_bar + (-sx) * rad_z * math.cos(phi)
+            vy = yc + rad_z * math.sin(phi)
+            ring.append(bm.verts.new((vx, vy, zv)))
+        bar_rings.append(ring)
+
+    # Project the 16 boundary vertices of BOTH saddle holes onto the EXACT analytic cylinder-cylinder intersection curve!
+    # Saddle boundary order matching r_std[0..15] (starting at BL -135 deg in (Y, Z), going CCW: Bottom -> Right -> Top -> Left):
+    def _saddle_loop(z_start_idx: int, z_center: float) -> list[bmesh.types.BMVert]:
+        coords_kz = [
+            (0, z_start_idx + 0),  # 0: BL (-Y, -Z)
+            (1, z_start_idx + 0),  # 1
+            (2, z_start_idx + 0),  # 2: Bottom (0, -Z)
+            (3, z_start_idx + 0),  # 3
+            (4, z_start_idx + 0),  # 4: BR (+Y, -Z)
+            (4, z_start_idx + 1),  # 5
+            (4, z_start_idx + 2),  # 6: Right (+Y, 0)
+            (4, z_start_idx + 3),  # 7
+            (4, z_start_idx + 4),  # 8: TR (+Y, +Z)
+            (3, z_start_idx + 4),  # 9
+            (2, z_start_idx + 4),  # 10: Top (0, +Z)
+            (1, z_start_idx + 4),  # 11
+            (0, z_start_idx + 4),  # 12: TL (-Y, +Z)
+            (0, z_start_idx + 3),  # 13
+            (0, z_start_idx + 2),  # 14: Left (-Y, 0)
+            (0, z_start_idx + 1),  # 15
+        ]
+        loop_vs = []
+        for i, (ki, zj) in enumerate(coords_kz):
+            ang = -0.75 * math.pi + i * (math.tau / 16.0)
+            dy = r_std * math.cos(ang)
+            dz = r_std * math.sin(ang)
+            dx_surf = math.sqrt(max(1e-8, r_bar * r_bar - dy * dy))
+            v = bar_rings[zj][ki]
+            v.co = Vector((x_bar + (-sx) * dx_surf, yc + dy, z_center + dz))
+            loop_vs.append(v)
+        return loop_vs
+
+    bot_saddle = _saddle_loop(2, z_bot)
+    top_saddle = _saddle_loop(7, z_top)
+
+    # Emit ALL vertical bar cylinder quads EXCEPT the two 4x4 saddle holes!
+    for zi in range(len(z_levels) - 1):
+        ra = bar_rings[zi]
+        rb = bar_rings[zi + 1]
+        in_bot_hole_z = (2 <= zi <= 5)
+        in_top_hole_z = (7 <= zi <= 10)
+        for k in range(16):
+            if (in_bot_hole_z or in_top_hole_z) and (0 <= k <= 3):
+                continue
+            kn = (k + 1) % 16
+            _add_quad((ra[k], ra[kn], rb[kn], rb[k]), mat_idx=mat_idx)
+
+    # Bridge the 16-vertex round standoffs cleanly onto the 16-vertex analytic cylinder saddles!
+    for r_std_ring, saddle_ring in ((r_bot_std, bot_saddle), (r_top_std, top_saddle)):
+        for i in range(16):
+            j = (i + 1) % 16
+            _add_quad((r_std_ring[i], r_std_ring[j], saddle_ring[j], saddle_ring[i]), mat_idx=mat_idx)
+
+    # Clean 100% pure-quad 4x4 caps on bottom and top of the 16-segment round vertical grab bar!
+    _cap_16gon_pure_quad(bm, bar_rings[0], Vector((x_bar, yc, z_end_bot)), Vector((0.0, 0.0, -1.0)), mat_idx=mat_idx, flip=True)
+    _cap_16gon_pure_quad(bm, bar_rings[-1], Vector((x_bar, yc, z_end_top)), Vector((0.0, 0.0, 1.0)), mat_idx=mat_idx, flip=False)
+
+    # Remove unused interior saddle vertices (k in 1..3, z in 3..5 and 8..10) so zero loose verts remain!
+    loose = [v for v in bm.verts if not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context="VERTS")
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+
+
+def extrude_quad_pad_hinge_bmesh(
+    bm: bmesh.types.BMesh,
+    pad: bmesh.types.BMFace,
+    *,
+    x_dir: float = 1.0,
+    knuckle_standoff: float = 0.004,
+    barrel_radius: float = 0.0125,
+    barrel_overhang_z: float = 0.018,
+    mat_idx: int = 1,
+    # Legacy alias kept harmlessly
+    knuckle_depth: float | None = None,
+) -> None:
+    """Extrude ONE smooth 16-segment ROUND cylindrical architectural barrel hinge directly from a hinge-stile
+    quad pad via a clean tangent mounting tang (ZERO Booleans, ZERO tris, 100% PURE QUADS!).
+    """
+    sx = 1.0 if x_dir >= 0.0 else -1.0
+    r_b = float(barrel_radius)
+    vs = list(pad.verts)
+    cy = sum(v.co.y for v in vs) / 4.0
+    cz = sum(v.co.z for v in vs) / 4.0
+    bl = min(vs, key=lambda v: (v.co.y > cy, v.co.z > cz))
+    br = min(vs, key=lambda v: (v.co.y < cy, v.co.z > cz))
+    tr = min(vs, key=lambda v: (v.co.y < cy, v.co.z < cz))
+    tl = min(vs, key=lambda v: (v.co.y > cy, v.co.z < cz))
+    x0 = bl.co.x
+    z_lo = bl.co.z
+    z_hi = tl.co.z
+    bm.faces.remove(pad)
+
+    # Center of the 16-segment smooth round vertical barrel clears x0 cleanly by knuckle_standoff!
+    x_c = x0 + sx * (float(knuckle_standoff) + r_b)
+    y_c = cy
+    z_bev = min(0.0018, r_b * 0.16)
+    z_bot = z_lo - float(barrel_overhang_z)
+    z_top = z_hi + float(barrel_overhang_z)
+
+    # 6 Z-levels on the 16-segment round barrel:
+    #   0: z_bot (chamfered cap), 1: z_bot+z_bev, 2: z_lo (knuckle bottom), 3: z_hi (knuckle top), 4: z_top-z_bev, 5: z_top
+    z_levels = [z_bot, z_bot + z_bev, z_lo, z_hi, z_top - z_bev, z_top]
+
+    # Circumferential angles k = 0..15 around Z such that k=0..1 spans the exact back (-sx) face
+    # facing the door stile pad cleanly (k=0 at -11.25 deg from back, k=1 at +11.25 deg from back -> clean quad!):
+    rings: list[list[bmesh.types.BMVert]] = []
+    for zi, zv in enumerate(z_levels):
+        rad_z = (r_b - z_bev) if zi in (0, len(z_levels) - 1) else r_b
+        ring = []
+        for k in range(16):
+            phi = -math.pi / 16.0 + k * (math.tau / 16.0)
+            vx = x_c + (-sx) * rad_z * math.cos(phi)
+            vy = y_c + rad_z * math.sin(phi)
+            ring.append(bm.verts.new((vx, vy, zv)))
+        rings.append(ring)
+
+    def _add_q(qvs):
+        f = bm.faces.new(qvs)
+        f.material_index = int(mat_idx)
+        return f
+
+    # Emit ALL 16-segment round barrel quads EXCEPT the single back attachment quad (zi=2, k=0)!
+    for zi in range(len(z_levels) - 1):
+        ra, rb = rings[zi], rings[zi + 1]
+        for k in range(16):
+            if zi == 2 and k == 0:
+                continue
+            kn = (k + 1) % 16
+            _add_q((ra[k], ra[kn], rb[kn], rb[k]))
+
+    # Bridge the door stile pad (bl, br, tr, tl) cleanly onto the back barrel opening (rings[2][0], rings[2][1], rings[3][1], rings[3][0])!
+    b0, b1, t1, t0 = rings[2][0], rings[2][1], rings[3][1], rings[3][0]
+    _add_q((bl, br, b1, b0))   # bottom tang
+    _add_q((br, tr, t1, b1))   # +Y tangent cheek
+    _add_q((tr, tl, t0, t1))   # top tang
+    _add_q((tl, bl, b0, t0))   # -Y tangent cheek
+
+    # Pure-quad chamfered top & bottom caps on the 16-segment round cylindrical barrel!
+    _cap_16gon_pure_quad(bm, rings[0], Vector((x_c, y_c, z_bot)), Vector((0.0, 0.0, -1.0)), mat_idx=mat_idx, flip=True)
+    _cap_16gon_pure_quad(bm, rings[-1], Vector((x_c, y_c, z_top)), Vector((0.0, 0.0, 1.0)), mat_idx=mat_idx, flip=False)
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+
+
+def snap_boundary_vertices_to_mesh_surface(
+    bm: bmesh.types.BMesh,
+    target_ob: bpy.types.Object,
+    vert_filter_fn,
+    *,
+    bm_world_matrix: Matrix | None = None,
+    max_snap_dist: float = 0.05,
+    inset_embed: float = 0.0,
+    snap_axis: str | Vector | Sequence[float] | None = None,
+    lock_axes: Sequence[str] | None = None,
+    target_face_filter: Callable[[bmesh.types.BMFace], bool] | None = None,
+    min_normal_dot: float = 0.25,
+) -> int:
+    """Snap every vertex in `bm` matching `vert_filter_fn(v, world_co)` to EXACT `0.0000 mm` coincidence
+    on `target_ob`'s surface while preserving orthogonal datum planes (`X`, `Y`, `Z`).
+
+    CRITICAL DATUM SAFETY:
+      - Unconstrained 3D `find_nearest` + `inset_embed` on a shared floor/wall corner can accidentally grab
+        an orthogonal cap face (e.g. a bottom cap with `n = (0, 0, -1)`) and lift flat resting vertices off
+        the floor, turning flat undersides into sloped ramps!
+      - ALWAYS pass `snap_axis` (e.g. `"Y"`, `"X"`, `"Z"`, or a direction `Vector`) and/or `lock_axes`
+        (e.g. `("X", "Z")`) when snapping against cheeks, walls, jambs, or sloped surfaces:
+          * Orthogonal cap faces (`|n · snap_axis| < min_normal_dot`, or normals purely along `lock_axes`)
+            are automatically excluded from the target BVH BEFORE snapping.
+          * In `snap_axis` mode, vertices slide strictly along `snap_axis` to the EXACT ray-cast / analytic
+            line-plane intersection on the target triangle (`0.000000 mm` gap, `0.000000 mm` drift on the
+            other two orthogonal coordinates!). Any optional `inset_embed` is applied strictly along
+            `snap_axis` into the target solid (NEVER tilting horizontal resting floors or vertical ends).
+          * In general `find_nearest` mode, any axis listed in `lock_axes` stays bit-exact (`wco[k]`).
+
+    Use universally across buildings, vehicles, props, UGC, and in-place retextures so mating parts
+    NEVER leave sky-leaking `0.2–5 mm` hairline air gaps AND NEVER warp flat resting planes.
+    Returns the number of snapped vertices.
+    """
+    from mathutils.bvhtree import BVHTree
+
+    if target_ob is None or target_ob.type != "MESH" or target_ob.data is None:
+        return 0
+
+    axis_vec: Vector | None = None
+    if snap_axis is not None:
+        if isinstance(snap_axis, str):
+            ax_key = snap_axis.strip().upper()
+            _axis_lut = {
+                "X": Vector((1.0, 0.0, 0.0)), "+X": Vector((1.0, 0.0, 0.0)), "-X": Vector((-1.0, 0.0, 0.0)),
+                "Y": Vector((0.0, 1.0, 0.0)), "+Y": Vector((0.0, 1.0, 0.0)), "-Y": Vector((0.0, -1.0, 0.0)),
+                "Z": Vector((0.0, 0.0, 1.0)), "+Z": Vector((0.0, 0.0, 1.0)), "-Z": Vector((0.0, 0.0, -1.0)),
+            }
+            if ax_key not in _axis_lut:
+                raise ValueError(f"Unsupported snap_axis={snap_axis!r}; expected 'X'/'Y'/'Z' or a 3D Vector")
+            axis_vec = _axis_lut[ax_key]
+        else:
+            v_ax = Vector(snap_axis)
+            if v_ax.length < 1e-8:
+                raise ValueError("snap_axis vector must be non-zero")
+            axis_vec = v_ax.normalized()
+
+    locked_idxs: set[int] = set()
+    if lock_axes:
+        _idx_lut = {"X": 0, "Y": 1, "Z": 2}
+        for ax in lock_axes:
+            k = str(ax).strip().upper().lstrip("+-")
+            if k in _idx_lut:
+                locked_idxs.add(_idx_lut[k])
+
+    bpy.context.view_layer.update()
+    bm_t = bmesh.new()
+    bm_t.from_mesh(target_ob.data)
+    bmesh.ops.transform(bm_t, matrix=target_ob.matrix_world, verts=bm_t.verts)
+    bm_t.normal_update()
+
+    # Exclude non-matching / orthogonal cap faces so floor/ceiling/rear caps NEVER corrupt lateral snaps!
+    drop_faces: list[bmesh.types.BMFace] = []
+    min_nd = max(1e-4, float(min_normal_dot))
+    for f in bm_t.faces:
+        if target_face_filter is not None and not target_face_filter(f):
+            drop_faces.append(f)
+            continue
+        if axis_vec is not None and abs(float(f.normal.dot(axis_vec))) < min_nd:
+            drop_faces.append(f)
+            continue
+        if axis_vec is None and locked_idxs and target_face_filter is None:
+            # Exclude purely-locked-axis orthogonal caps (e.g. Z bottom cap when locking Z)
+            locked_energy = sum(float(f.normal[k]) ** 2 for k in locked_idxs)
+            if locked_energy > 0.96:
+                drop_faces.append(f)
+    if drop_faces:
+        bmesh.ops.delete(bm_t, geom=drop_faces, context="FACES_ONLY")
+    if len(bm_t.faces) == 0:
+        bm_t.free()
+        return 0
+
+    bvh_t = BVHTree.FromBMesh(bm_t)
+    bm_t.free()
+
+    mw = bm_world_matrix if bm_world_matrix is not None else Matrix.Identity(4)
+    mw_inv = mw.inverted()
+    max_d = float(max_snap_dist)
+    embed = float(inset_embed)
+    snapped = 0
+
+    for v in bm.verts:
+        wco = mw @ v.co
+        if not vert_filter_fn(v, wco):
+            continue
+
+        dst: Vector | None = None
+        if axis_vec is not None:
+            # 1) Exact bidirectional ray-cast along `axis_vec`
+            best_loc: Vector | None = None
+            best_nrm: Vector | None = None
+            best_d = max_d + 1.0
+            for sign in (1.0, -1.0):
+                ray_dir = axis_vec * sign
+                loc_r, nrm_r, _idx_r, d_r = bvh_t.ray_cast(wco, ray_dir, max_d)
+                if loc_r is not None and d_r is not None and d_r < best_d:
+                    best_loc = loc_r
+                    best_nrm = nrm_r
+                    best_d = d_r
+            # 2) Analytic line-plane fallback on nearest filtered target triangle (handles exact boundary edges like Z = Z_FLOOR!)
+            if best_loc is None:
+                loc_n, nrm_n, _idx_n, _d_n = bvh_t.find_nearest(wco, max_d)
+                if loc_n is not None and nrm_n is not None and nrm_n.length > 1e-6:
+                    denom = float(axis_vec.dot(nrm_n))
+                    if abs(denom) >= min_nd:
+                        t_hit = float((loc_n - wco).dot(nrm_n)) / denom
+                        if abs(t_hit) <= max_d:
+                            best_loc = wco + axis_vec * t_hit
+                            best_nrm = nrm_n
+            if best_loc is not None:
+                # Re-project strictly onto line `wco + t * axis_vec` so orthogonal axes stay bit-exact!
+                t_exact = float((best_loc - wco).dot(axis_vec))
+                dst = wco + axis_vec * t_exact
+                if embed != 0.0 and best_nrm is not None and best_nrm.length > 1e-6:
+                    denom = float(axis_vec.dot(best_nrm))
+                    if abs(denom) >= 1e-6:
+                        inward_sign = -1.0 if denom > 0.0 else 1.0
+                        dst = dst + axis_vec * (inward_sign * embed)
+        else:
+            loc, nrm, _idx, _dist = bvh_t.find_nearest(wco, max_d)
+            if loc is not None:
+                dst = (
+                    loc - nrm * embed
+                    if (embed != 0.0 and nrm is not None and nrm.length > 1e-6)
+                    else loc.copy()
+                )
+
+        if dst is not None:
+            for k in locked_idxs:
+                dst[k] = wco[k]
+            v.co = mw_inv @ dst
+            snapped += 1
+    return snapped
+
+
 # ---------------------------------------------------------------------------
 # sweep_profile_along_path — Single Welded Mitered Trim, Eyebrows & Copings
 # ---------------------------------------------------------------------------
@@ -6954,15 +8118,21 @@ __all__ = [
     "add_window_assembly",
     "add_window_assembly_bmesh",
     "apply_clean_boolean",
+    "build_mitered_u_arch_surround_bmesh",
     "build_parapet_coping",
     "build_parapet_coping_bmesh",
+    "build_quad_extruded_threshold_bmesh",
     "build_streetlight_fixture",
     "build_watertight_pavement_regions",
     "collect_glass_objects",
+    "extrude_quad_pad_hinge_bmesh",
+    "extrude_quad_pad_pull_handle_bmesh",
     "finalize_hard_surface",
+    "snap_boundary_vertices_to_mesh_surface",
     "split_glass_from_object",
     "sweep_profile_along_path",
     "tag_window_metadata",
+    "weld_mesh_islands_manifold",
     "weld_t_junctions_bmesh",
     "weld_wall_solids",
 ]

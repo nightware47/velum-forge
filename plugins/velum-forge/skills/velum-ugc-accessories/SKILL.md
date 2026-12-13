@@ -48,6 +48,7 @@ Spend polygons where the camera silhouette bends, never on flat interior faces o
 - **Primary Shell / Crown / Frame (`45–55%` of budget):** Smooth `20–32`-segment radial profiles (`add_curved_shell_with_thickness`) with real physical wall thickness (`>= 2.5 mm`, `UGC_MIN_THICKNESS_M = 0.0025`) and a hollow inner cavity that clears the avatar head/torso cleanly.
 - **Secondary Silhouettes (`25–35%`):** Visor/brim curves, straps, beveled buckles/keepers (`add_curved_strap_and_buckle`), RMF rim piping (`add_piping_welt_and_stitch_band`), or tapered hair strands (`add_layered_hair_strand_ribbon`).
 - **Inner Lining / Backside (`10–15%`):** Simplified watertight cavity walls (`>= 2.5 mm` inset) so underside/inside views show finished thickness instead of paper-thin backfaces.
+- **Zero-Gap Exact Snapping Between Accessory Sub-Parts (`seam-gap-audit`):** Straps, brims, buckles, piping welts, visors, badges, and mounts MUST snap to exact `0.0000 mm` coincidence (`vflib.arch.snap_boundary_vertices_to_mesh_surface`) or seat cleanly `1–3 mm` into the opaque base shell — NEVER leave floating `0.2–5 mm` air gaps or disconnected hovering hardware (`vflib.integrity.audit_assembly_seam_gaps`).
 
 ### B. The `< 2 mm` Texture-Only Relief Rule (`8–10 px/mm`)
 - **NEVER** sculpt `< 2 mm` raised embroidery, woven braid ridges, stitching threads, micro-rivets, or thin metal emblem reliefs as 3D triangles inside the `<= 4,000`-tri cage! Micro-3D reliefs bloat polycounts past `4k`, create Z-fighting pairs, and break `audit_detail_consistency`.

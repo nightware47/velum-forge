@@ -10,6 +10,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -353,7 +354,10 @@ class TestVelumForgeV12(unittest.TestCase):
         self.assertLess(cmd_blend.index("-P"), cmd_blend.index("--"))
         blend_arg = next(a for a in cmd_blend if a.endswith("asset.blend"))
         self.assertLess(cmd_blend.index(blend_arg), cmd_blend.index("-t"))
-        self.assertEqual(cmd_blend[-2:], [str(Path("closeups.py").resolve()), "out_dir"])
+        self.assertEqual(
+            [os.path.normcase(cmd_blend[-2]), cmd_blend[-1]],
+            [os.path.normcase(str(Path("closeups.py").resolve())), "out_dir"],
+        )
 
         parse_argv, forwarded = cli._split_script_argv(["run", "closeups.py", "--blend", "asset.blend", "--cooldown", "0.2", "--", "out_dir", "--flag"])
         self.assertEqual(parse_argv, ["run", "closeups.py", "--blend", "asset.blend", "--cooldown", "0.2"])
@@ -516,6 +520,7 @@ class TestVelumForgeMergedFeatures(unittest.TestCase):
                 "velum-3d-workflow",
                 "velum-architecture-environments",
                 "velum-cad-brep",
+                "velum-in-place-retexture",
                 "velum-organic-species",
                 "velum-pbr-bake-lods",
                 "velum-ugc-accessories",
@@ -524,7 +529,7 @@ class TestVelumForgeMergedFeatures(unittest.TestCase):
         rep = doctor.run_doctor()
         agy_chk = next((c for c in rep.get("checks") or [] if c.get("id") == "antigravity"), None)
         self.assertIsNotNone(agy_chk)
-        self.assertIn("6/6 skills", str(agy_chk.get("detail") or ""))
+        self.assertIn("7/7 skills", str(agy_chk.get("detail") or ""))
 
     def test_opt_in_web_research_reference_urls_and_arch_craft_guardrails(self) -> None:
         with tempfile.TemporaryDirectory() as td:

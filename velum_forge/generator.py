@@ -97,6 +97,7 @@ def build_agent_handoff_prompt(
     length_m = spec.get("target_length_m", methodology.default_length_m)
     is_arch = c_kind == "building"
     is_ugc = c_kind == "ugc"
+    is_retexture = c_kind == "retexture"
     hp_on = bool(spec.get("high_poly_uncapped", False)) if high_poly is None else bool(high_poly)
     bot_on = bool(spec.get("include_botanics", False)) if include_botanics is None else bool(include_botanics)
     roads_on = bool(spec.get("include_roads", False)) if include_roads is None else bool(include_roads)
@@ -254,12 +255,16 @@ def build_agent_handoff_prompt(
         ref_strategy = "   - Call `refs.load_references(THIS_DIR)` if references are added later."
 
     extra_skill = (
-        "`velum-architecture-environments`, "
-        if is_arch
+        "`velum-in-place-retexture`, "
+        if is_retexture
         else (
-            "`velum-ugc-accessories`, "
-            if is_ugc
-            else ("`velum-organic-species`, " if c_kind == "organic" else "")
+            "`velum-architecture-environments`, "
+            if is_arch
+            else (
+                "`velum-ugc-accessories`, "
+                if is_ugc
+                else ("`velum-organic-species`, " if c_kind == "organic" else "")
+            )
         )
     )
     if hp_on:
@@ -388,6 +393,30 @@ def build_agent_handoff_prompt(
             f"   - Run: `{bake_cmd}` (`isolate_for_ao=True`, Dual-UV `GraphicUV`, clean Outliner with `0` `_src` suffixes) and inspect {bake_inspect}."
         )
 
+    if is_retexture:
+        retex_meta = spec.get("retexture") or {}
+        src_b = retex_meta.get("source_blend") or "<path/to/source.blend>"
+        tgt_obj = retex_meta.get("target_object") or "<active/selected MESH object>"
+        tex_dir_hint = retex_meta.get("textures_out_dir") or f"{asset_dir / f'textures_{slug}'}"
+        in_place_on = bool(retex_meta.get("in_place", True))
+        return (
+            f"Retexture, UV-unwrap, and engrave an EXISTING Blender object (`{title}` — subcategory `{methodology.subcategory}`) "
+            f"DIRECTLY inside its source `.blend` using the Velum Forge `retexture` pipeline:\n"
+            f"- Asset Spec: `{spec_file}` | Stage 0 Brief: `{asset_dir / 'asset_brief.json'}`\n"
+            f"- Source `.blend`: `{src_b}` | Target Object: `{tgt_obj}` | Mode: `{'IN-PLACE (with automatic .pre_retexture backup)' if in_place_on else 'SIDE-CAR .blend'}`\n"
+            f"- Textures Output Dir: `{tex_dir_hint}` (`{bake_res}x{bake_res}` PBR + 16-bit Height)\n"
+            f"- Prompt: {prompt}\n"
+            f"- Extracted Reference Palette: {pal}\n"
+            f"- Reference Images:\n{ref_lines}\n\n"
+            f"MANDATORY IN-PLACE RETEXTURE WORKFLOW (read `velum-in-place-retexture`, `velum-pbr-bake-lods`, and `docs/BLENDER_52_GOTCHAS.md` first):\n"
+            f"1. **Live Blender MCP Hybrid & 100% Source `.blend` Preservation:** If a live `Blender` MCP server is connected (`ping` succeeds), run `vflib.retexture.build_mcp_inspect_snippet()` via `execute_code` first to read exact open `filepath`, `is_dirty`, and `active_object` (save before baking if dirty). NEVER call `core.reset_scene_with_project_layout()`, delete sibling objects/collections/scenes/workspaces, or alter project units, render engine, color management, or target transform. Wrap baking inside `with vflib.retexture.preserve_source_blend_context(sc, target_obj=ob):` and check `detect_newer_blender_autosave(source_blend)`.\n"
+            f"2. **Zero-Stretch Conformal UV Unwrap:** Resolve target via `vflib.retexture.resolve_target_object(\"{tgt_obj}\")` and unwrap via `vflib.retexture.unwrap_conformal_by_regions(...)` with hero-weighted upright `+U/+V` allocation for engraved/painted faces.\n"
+            f"3. **1:1 Ridge-Snapped Artwork & Typography (ZERO Dotted Photo Thresholding):** Trace reference engravings/insignia curve-for-curve via `vflib.retexture.build_ridge_field` + `trace_ridge_curve` and visually verify 3 macro-zoom red-overlay tiles (`< 0.5 px` lock) BEFORE baking.\n"
+            f"4. **Power-Safe Cycles GPU Bake + Substance Painter-Parity Engraving:** Always run heavy GPU baking via `vforge run \"{asset_dir / f'retexture_{slug}.py'}\" --blend \"{src_b}\" -- --object \"{tgt_obj}\" {'--in-place' if in_place_on else '--no-in-place'}` using `build_averaged_normal_bake_cage`, `bake_selected_to_active_pass` (2x supersampled; bake high-metallic `BaseColor` via `EMIT`, never `DIFFUSE`), and `inject_substance_engraving_maps(..., gain=19.0)` (full `[0..255]` OpenGL Scharr V-carve normals + `142->0` Displacement + 16-bit `Height.png`).\n"
+            f"5. **Wire, Save In-Place & Live-Reload Viewport:** Call `wire_substance_pbr_material(...)`, pass `audit_no_flat_untextured_regions(...)` + bottom render, verify via 6-panel close-up sheet, and save via `save_source_blend_safely(..., in_place={in_place_on}, backup=True)`. If `Blender` MCP is active, call `build_mcp_live_reload_snippet(\"{src_b}\")` via `execute_code` + `get_viewport_screenshot` for instant live reload (otherwise prompt user to click `File -> Revert`)."
+            f"{methodology_section}"
+        )
+
     return (
         f"Build and refine the Velum Forge 3D asset **{title}** (`{slug}`, archetype=`{kind}`, subcategory=`{methodology.subcategory}`, target_length=`{length_m} m`, detail_tier=`{resolved_tier}`) "
         f"in `{asset_dir}` following the Velum Forge v2.0 First-Try Quality Pipeline:\n\n"
@@ -442,6 +471,10 @@ def generate_parametric_scripts(
     generate_variants: bool = False,
     detail_tier: str | None = None,
     detail_overrides: dict[str, Any] | list[str] | str | None = None,
+    source_blend: str | None = None,
+    target_object: str | None = None,
+    in_place: bool = True,
+    textures_out_dir: str | None = None,
 ) -> dict[str, str]:
     """Write reference-calibrated multi-part `build_<slug>.py` + `bake_lod_variants.py` + `asset_spec.json` + `asset_brief.json`."""
     asset_dir.mkdir(parents=True, exist_ok=True)
@@ -457,7 +490,7 @@ def generate_parametric_scripts(
     methodology = resolve_methodology(kind, subcategory=sub_hint, prompt=prompt)
     resolved_ugc_type = (ugc_type or methodology.subcategory) if c_kind == "ugc" else None
     resolved_length_m = float(length_m) if length_m is not None else (0.35 if c_kind == "ugc" else DEFAULT_KIND_LENGTHS.get(kind, methodology.default_length_m))
-    resolved_bake_res = int(bake_res) if bake_res is not None else (1024 if c_kind == "ugc" else 2048)
+    resolved_bake_res = int(bake_res) if bake_res is not None else (methodology.default_bake_res if c_kind in ("ugc", "retexture") else 2048)
 
     if profile == "auto":
         if c_kind == "ugc":
@@ -492,6 +525,10 @@ def generate_parametric_scripts(
         allow_web_research=allow_web_research,
         ortho_blueprint_grid=ortho_blueprint_grid,
         review_loop=review_loop,
+        source_blend=source_blend,
+        target_object=target_object,
+        in_place=in_place,
+        textures_out_dir=textures_out_dir,
     )
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     brief_info = build_asset_brief(
@@ -517,6 +554,61 @@ def generate_parametric_scripts(
 
     build_py = asset_dir / f"build_{slug}.py"
     bake_py = asset_dir / "bake_lod_variants.py"
+
+    if c_kind == "retexture":
+        from .scaffold import scaffold_asset
+
+        scaff = scaffold_asset(
+            "retexture",
+            slug,
+            asset_dir.parent,
+            subcategory=methodology.subcategory,
+            prompt=prompt,
+            detail_tier=resolved_tier,
+            detail_overrides=detail_overrides,
+            source_blend=source_blend,
+            target_object=target_object,
+            in_place=in_place,
+            textures_out_dir=textures_out_dir,
+        )
+        # Re-write spec_path with full staged references & palettes preserved
+        write_asset_spec(
+            asset_dir,
+            slug=slug,
+            title=title,
+            kind=kind,
+            subcategory=methodology.subcategory,
+            prompt=prompt,
+            length_m=resolved_length_m,
+            profile=resolved_profile,
+            bake_res=resolved_bake_res,
+            rate_to_ten=rate_to_ten,
+            high_poly_uncapped=hp_on,
+            include_botanics=bot_on,
+            include_roads=roads_on,
+            generate_lods=lods_on,
+            generate_variants=variants_on,
+            detail_tier=resolved_tier,
+            detail_overrides=detail_overrides,
+            references=references,
+            reference_urls=reference_urls,
+            allow_web_research=allow_web_research,
+            ortho_blueprint_grid=ortho_blueprint_grid,
+            review_loop=review_loop,
+            source_blend=source_blend,
+            target_object=target_object,
+            in_place=in_place,
+            textures_out_dir=textures_out_dir,
+        )
+        return {
+            "slug": slug,
+            "dir": str(asset_dir),
+            "spec": str(spec_path),
+            "brief": str(brief_info["brief_path"]),
+            "build_script": scaff["retexture_script"],
+            "retexture_script": scaff["retexture_script"],
+            "bake_script": "",
+        }
 
     if c_kind == "organic":
         depth_ratio = round(max(0.16, min(0.42, 0.82 / ref_aspect)), 3) if ref_aspect and ref_aspect > 1.2 else 0.24

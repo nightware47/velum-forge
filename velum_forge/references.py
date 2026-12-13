@@ -16,7 +16,7 @@ from .brief import segment_foreground_mask
 from .genres.registry import canonical_kind, resolve_methodology
 from .review import normalize_review_config
 
-VALID_KINDS: tuple[str, ...] = ("building", "arch", "ugc", "prop", "cad", "vehicle", "boat", "organic", "fish")
+VALID_KINDS: tuple[str, ...] = ("building", "arch", "ugc", "prop", "cad", "vehicle", "boat", "organic", "fish", "retexture")
 DEFAULT_KIND_LENGTHS: dict[str, float] = {
     "building": 16.0,
     "arch": 16.0,
@@ -27,6 +27,7 @@ DEFAULT_KIND_LENGTHS: dict[str, float] = {
     "boat": 7.2,
     "organic": 1.2,
     "fish": 1.1,
+    "retexture": 1.0,
 }
 
 VALID_DETAIL_TIERS: tuple[str, ...] = ("low", "standard", "high", "ultra")
@@ -275,6 +276,9 @@ def classify_asset_kind(
         return raw_kind if raw_kind in VALID_KINDS else meth.kind, meth.subcategory
 
     low = f" {str(name_or_prompt or '').lower()} "
+    if any(k in low for k in ("retexture", "resurface", "re-unwrap", "reunwrap", "uv unwrap", "engrave existing", "texture existing", "in-place texture", "in place texture")):
+        meth = resolve_methodology("retexture", subcategory=explicit_subcategory, prompt=name_or_prompt)
+        return "retexture", meth.subcategory
     if any(k in low for k in ("hat", "cap", "helmet", "beanie", "fedora", "ugc", "hair", "pauldron", "backpack", "wings", "glasses", "mask", "collar", "scarf", "waist")):
         meth = resolve_methodology("ugc", subcategory=explicit_subcategory, prompt=name_or_prompt)
         return "ugc", meth.subcategory
@@ -481,6 +485,10 @@ def write_asset_spec(
     allow_web_research: bool = False,
     ortho_blueprint_grid: bool = False,
     review_loop: dict[str, Any] | None = None,
+    source_blend: str | None = None,
+    target_object: str | None = None,
+    in_place: bool = True,
+    textures_out_dir: str | None = None,
 ) -> Path:
     """Write `<asset_dir>/asset_spec.json` — the single source of truth read by Velum Forge & AI agents."""
     hp_on = bool(high_poly_uncapped)
@@ -504,7 +512,7 @@ def write_asset_spec(
         resolved_length_m = float(length_m)
 
     if bake_res is None:
-        resolved_bake_res = 1024 if c_kind == "ugc" else 2048
+        resolved_bake_res = methodology.default_bake_res if c_kind in ("ugc", "retexture") else 2048
     else:
         resolved_bake_res = int(bake_res)
 
@@ -569,6 +577,13 @@ def write_asset_spec(
     if variants_on:
         bake_cmd += " --variants"
 
+    retex_run_cmd = None
+    if c_kind == "retexture":
+        src_b = str(Path(source_blend).resolve()) if source_blend else "<path/to/source.blend>"
+        obj_flag = f' --object "{target_object}"' if target_object else ""
+        ip_flag = " --in-place" if in_place else " --no-in-place"
+        retex_run_cmd = f'vforge run "{asset_dir / f"retexture_{slug}.py"}" --blend "{src_b}" --{obj_flag}{ip_flag}'
+
     spec = {
         "schema": "velum-forge/asset-spec/v2",
         "slug": slug,
@@ -608,6 +623,16 @@ def write_asset_spec(
             "review_prompt": f'vforge review prompt "{asset_dir}"',
         },
     }
+    if c_kind == "retexture":
+        spec["retexture"] = {
+            "source_blend": str(Path(source_blend).resolve()) if source_blend else "",
+            "target_object": str(target_object or ""),
+            "in_place": bool(in_place),
+            "preserve_project_settings": True,
+            "backup_before_save": True,
+            "textures_out_dir": str(Path(textures_out_dir).resolve()) if textures_out_dir else "",
+        }
+        spec["workflow_commands"]["retexture_run"] = retex_run_cmd
     spec_path = asset_dir / "asset_spec.json"
     spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
     return spec_path
