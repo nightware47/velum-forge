@@ -431,6 +431,101 @@ Path(r"{report_json}").write_text(json.dumps({{
         self.assertTrue(all(c[3] for c in chunks[:-1]))
         self.assertEqual(sum(c[1] - c[0] for c in chunks), len(sample_lines))
 
+    def test_1to1_3d_overlay_reference_measurement_and_ghost_diff_audit(self) -> None:
+        """Verify 1:1 bbox/arc measurement, font solver, and hard Ghost/Red-Cyan Diff QA gate."""
+        h, w = 256, 256
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        cx, cy = 128.0, 128.0
+        rr = np.hypot(xx - cx, yy - cy)
+        ang = (np.rad2deg(np.arctan2(yy - cy, xx - cx)) + 360.0) % 360.0
+
+        def _synth_medallion(
+            *,
+            texas_x0: int,
+            texas_x1: int,
+            texas_y0: int,
+            texas_y1: int,
+            arc_half_span: float,
+            arc_r0: float,
+            arc_r1: float,
+            star_rad: float,
+        ) -> np.ndarray:
+            img = np.full((h, w), 0.72, dtype=np.float32)
+            # Annular channel between r=82..114
+            chan = (rr >= 82.0) & (rr <= 114.0)
+            img[chan] = 0.56
+            # Dark "TEXAS" lettering block inside center ROI
+            img[texas_y0:texas_y1, texas_x0:texas_x1] = 0.16
+            # Curved "TEXAS HISTORICAL COMMISSION" arc band centered at top (270 deg)
+            a_lo = 270.0 - arc_half_span
+            a_hi = 270.0 + arc_half_span
+            in_arc = (rr >= arc_r0) & (rr <= arc_r1) & (ang >= a_lo) & (ang <= a_hi)
+            # Simulate discrete letters along arc
+            letter_stripes = (((ang - a_lo) % 7.0) < 4.5)
+            img[in_arc & letter_stripes] = 0.94
+            # Bottom 3 bright stars around 90 deg (70, 90, 110 deg)
+            for s_ang in (70.0, 90.0, 110.0):
+                sx = cx + 98.0 * np.cos(np.deg2rad(s_ang))
+                sy = cy + 98.0 * np.sin(np.deg2rad(s_ang))
+                img[np.hypot(xx - sx, yy - sy) <= star_rad] = 0.96
+            return img
+
+        ref = _synth_medallion(
+            texas_x0=84, texas_x1=172, texas_y0=116, texas_y1=142,
+            arc_half_span=92.0, arc_r0=88.0, arc_r1=108.0, star_rad=9.0,
+        )
+        # 1. Exact measurements on reference
+        m_tex = retex.measure_reference_element_bbox(ref, (64, 96, 192, 160), polarity="dark")
+        self.assertTrue(m_tex["found"])
+        self.assertAlmostEqual(m_tex["width_px"], 88.0, delta=3.0)
+        self.assertAlmostEqual(m_tex["height_px"], 26.0, delta=3.0)
+        self.assertAlmostEqual(m_tex["center_rel"][0], 0.5, delta=0.03)
+
+        m_arc = retex.measure_reference_arc_band(ref, (cx, cy), 82.0, 114.0, angle_range_deg=(170.0, 370.0), polarity="bright")
+        self.assertTrue(m_arc["found"])
+        self.assertAlmostEqual(m_arc["span_deg"], 184.0, delta=6.0)
+        self.assertGreaterEqual(m_arc["radial_fill_ratio"], 0.50)
+
+        # 2. Font solver closes height + width simultaneously
+        solved = retex.fit_font_params_to_bbox(
+            cur_w=60.0, cur_h=18.0, target_w=88.0, target_h=26.0,
+            cur_size=0.04, cur_space_character=1.0, char_count=5,
+        )
+        self.assertAlmostEqual(solved["predicted_h"], 26.0, delta=0.1)
+        self.assertAlmostEqual(solved["predicted_w"], 88.0, delta=0.1)
+        self.assertGreater(solved["size"], 0.05)
+
+        regions = [
+            {"name": "TEXAS", "kind": "bbox", "roi": (64, 96, 192, 160), "polarity": "dark"},
+            {"name": "HEADER_ARC", "kind": "arc", "center_xy": (cx, cy), "r_inner_px": 82.0, "r_outer_px": 114.0, "angle_range_deg": (170.0, 370.0), "polarity": "bright"},
+            {"name": "STARS", "kind": "bbox", "roi": (80, 206, 176, 244), "polarity": "bright"},
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 3. Close match PASSES and writes 4-panel Ghost + Red/Cyan Diff PNG
+            ren_good = _synth_medallion(
+                texas_x0=85, texas_x1=171, texas_y0=116, texas_y1=142,
+                arc_half_span=90.0, arc_r0=88.5, arc_r1=107.5, star_rad=8.8,
+            )
+            diff_ok = Path(td) / "diff_pass.png"
+            rep_ok = retex.audit_3d_overlay_vs_reference(ref, ren_good, regions, out_diff_path=diff_ok)
+            self.assertTrue(rep_ok["passed"], rep_ok["errors"])
+            self.assertTrue(diff_ok.is_file())
+
+            # 4. Flawed overlay (too small & left-shifted TEXAS, short/thin 140-deg arc, tiny stars) MUST FAIL HARD!
+            ren_bad = _synth_medallion(
+                texas_x0=74, texas_x1=136, texas_y0=120, texas_y1=138,
+                arc_half_span=68.0, arc_r0=93.0, arc_r1=103.0, star_rad=5.0,
+            )
+            diff_fail = Path(td) / "diff_fail.png"
+            rep_fail = retex.audit_3d_overlay_vs_reference(ref, ren_bad, regions, out_diff_path=diff_fail)
+            self.assertFalse(rep_fail["passed"])
+            self.assertFalse(rep_fail["regions"]["TEXAS"]["passed"])
+            self.assertFalse(rep_fail["regions"]["HEADER_ARC"]["passed"])
+            self.assertFalse(rep_fail["regions"]["STARS"]["passed"])
+            self.assertGreaterEqual(len(rep_fail["errors"]), 5)
+            self.assertTrue(diff_fail.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

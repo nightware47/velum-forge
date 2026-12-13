@@ -1541,3 +1541,533 @@ def create_roblox_safe_3d_text_rows(
     return created, tri_report
 
 
+# =============================================================================
+# 6. 1:1 REFERENCE-MEASURED 3D OVERLAY / TYPOGRAPHY ALIGNMENT & GHOST-DIFF AUDIT
+# =============================================================================
+def _load_gray_float01(img_or_path: str | Path | np.ndarray | Any) -> np.ndarray:
+    """Load an image path, PIL Image, or NumPy array as a 2D float32 luminance array in `[0..1]`."""
+    if isinstance(img_or_path, np.ndarray):
+        arr = np.asarray(img_or_path, dtype=np.float32)
+        if arr.ndim == 3:
+            rgb = arr[:, :, :3]
+            arr = 0.2126 * rgb[:, :, 0] + 0.7152 * rgb[:, :, 1] + 0.0722 * rgb[:, :, 2]
+        if float(arr.max()) > 1.5:
+            arr = arr / 255.0
+        return np.clip(arr, 0.0, 1.0)
+    if Image is None:
+        raise RuntimeError("Loading image paths requires Pillow (run in Velum Forge .venv Python).")
+    if isinstance(img_or_path, Image.Image):
+        im = img_or_path.convert("L")
+    else:
+        with Image.open(img_or_path) as src:
+            im = src.convert("L")
+    return np.asarray(im, dtype=np.float32) / 255.0
+
+
+def _load_rgb_u8(img_or_path: str | Path | np.ndarray | Any) -> np.ndarray:
+    """Load an image path, PIL Image, or NumPy array as an `(H, W, 3)` uint8 RGB array."""
+    if isinstance(img_or_path, np.ndarray):
+        arr = np.asarray(img_or_path)
+        if arr.ndim == 2:
+            arr = np.stack([arr, arr, arr], axis=-1)
+        elif arr.shape[2] >= 3:
+            arr = arr[:, :, :3]
+        if arr.dtype != np.uint8:
+            scale = 255.0 if float(arr.max()) <= 1.5 else 1.0
+            arr = np.clip(arr * scale, 0.0, 255.0).astype(np.uint8)
+        return arr.copy()
+    if Image is None:
+        raise RuntimeError("Loading image paths requires Pillow (run in Velum Forge .venv Python).")
+    if isinstance(img_or_path, Image.Image):
+        im = img_or_path.convert("RGB")
+    else:
+        with Image.open(img_or_path) as src:
+            im = src.convert("RGB")
+    return np.asarray(im, dtype=np.uint8)
+
+
+def measure_reference_element_bbox(
+    ref_gray_or_path: str | Path | np.ndarray | Any,
+    roi_box: tuple[int, int, int, int],
+    *,
+    polarity: str = "auto",
+    bg_sigma: float = 0.0,
+    threshold_frac: float = 0.36,
+    min_contrast: float = 0.06,
+    min_area_px: int = 8,
+) -> dict[str, Any]:
+    """Measure the exact pixel and ROI-normalized bounding box of a 3D text/emblem element in a 1:1 reference crop.
+
+    Prevents eyeballing/guessing font size, letter tracking, star diameter, or center offset on plaques
+    and signage. Computes local background subtraction inside `roi_box = (x0, y0, x1, y1)` so shading
+    gradients do not skew the measured bounding box.
+    """
+    gray = _load_gray_float01(ref_gray_or_path)
+    h_img, w_img = gray.shape[:2]
+    x0 = max(0, min(w_img - 1, int(round(roi_box[0]))))
+    y0 = max(0, min(h_img - 1, int(round(roi_box[1]))))
+    x1 = max(x0 + 1, min(w_img, int(round(roi_box[2]))))
+    y1 = max(y0 + 1, min(h_img, int(round(roi_box[3]))))
+    roi_w = float(x1 - x0)
+    roi_h = float(y1 - y0)
+
+    patch = gray[y0:y1, x0:x1]
+    sig = float(bg_sigma) if bg_sigma > 0.0 else max(4.0, 0.14 * min(roi_w, roi_h))
+    bg = _gaussian_blur_2d_np(patch, sig)
+
+    dark_resp = np.clip(bg - patch, 0.0, 1.0)
+    bright_resp = np.clip(patch - bg, 0.0, 1.0)
+    pol = str(polarity).lower()
+    if pol == "dark":
+        resp = dark_resp
+        used_pol = "dark"
+    elif pol == "bright":
+        resp = bright_resp
+        used_pol = "bright"
+    elif pol == "abs":
+        resp = np.maximum(dark_resp, bright_resp)
+        used_pol = "abs"
+    else:
+        p99_d = float(np.percentile(dark_resp, 99.0))
+        p99_b = float(np.percentile(bright_resp, 99.0))
+        if p99_d >= p99_b:
+            resp = dark_resp
+            used_pol = "dark"
+        else:
+            resp = bright_resp
+            used_pol = "bright"
+
+    peak = float(np.percentile(resp, 99.5))
+    if peak < float(min_contrast):
+        return {
+            "found": False,
+            "polarity": used_pol,
+            "peak_contrast": round(peak, 4),
+            "roi_box": (x0, y0, x1, y1),
+            "mask_area_px": 0,
+        }
+
+    thr = max(float(min_contrast), peak * float(threshold_frac))
+    mask = resp >= thr
+    ys, xs = np.nonzero(mask)
+    if len(xs) < int(min_area_px):
+        return {
+            "found": False,
+            "polarity": used_pol,
+            "peak_contrast": round(peak, 4),
+            "roi_box": (x0, y0, x1, y1),
+            "mask_area_px": int(len(xs)),
+        }
+
+    # Robust 1%-99% bounds reject isolated dust/noise pixels while keeping glyph serifs/star tips intact
+    lx0 = float(np.percentile(xs, 0.5))
+    lx1 = float(np.percentile(xs, 99.5)) + 1.0
+    ly0 = float(np.percentile(ys, 0.5))
+    ly1 = float(np.percentile(ys, 99.5)) + 1.0
+    w_px = max(1.0, lx1 - lx0)
+    h_px = max(1.0, ly1 - ly0)
+    cx_local = 0.5 * (lx0 + lx1)
+    cy_local = 0.5 * (ly0 + ly1)
+    return {
+        "found": True,
+        "polarity": used_pol,
+        "peak_contrast": round(peak, 4),
+        "roi_box": (x0, y0, x1, y1),
+        "pixel_bbox": (round(x0 + lx0, 2), round(y0 + ly0, 2), round(x0 + lx1, 2), round(y0 + ly1, 2)),
+        "roi_rel_bbox": (
+            round(lx0 / roi_w, 4),
+            round(ly0 / roi_h, 4),
+            round(lx1 / roi_w, 4),
+            round(ly1 / roi_h, 4),
+        ),
+        "center_px": (round(x0 + cx_local, 2), round(y0 + cy_local, 2)),
+        "center_rel": (round(cx_local / roi_w, 4), round(cy_local / roi_h, 4)),
+        "width_px": round(w_px, 2),
+        "height_px": round(h_px, 2),
+        "width_rel": round(w_px / roi_w, 4),
+        "height_rel": round(h_px / roi_h, 4),
+        "aspect": round(w_px / h_px, 4),
+        "mask_area_px": int(len(xs)),
+    }
+
+
+def measure_reference_arc_band(
+    ref_gray_or_path: str | Path | np.ndarray | Any,
+    center_xy: tuple[float, float],
+    r_inner_px: float,
+    r_outer_px: float,
+    *,
+    angle_range_deg: tuple[float, float] = (170.0, 370.0),
+    polarity: str = "abs",
+    rim_margin_frac: float = 0.10,
+    radial_samples: int = 40,
+    angular_samples: int = 360,
+    threshold_frac: float = 0.34,
+    min_contrast: float = 0.055,
+) -> dict[str, Any]:
+    """Measure exact angular span (deg) and radial channel fill of curved arc text/stars inside an annular ring.
+
+    Angles use standard image polar coordinates (`0 deg = +X right`, `90 deg = +Y down`,
+    `180 deg = -X left`, `270 deg = -Y top`, `360 deg = +X right`).
+    Trims `rim_margin_frac` at the inner and outer ring rims so raised border walls do not bias measurements.
+    """
+    gray = _load_gray_float01(ref_gray_or_path)
+    h_img, w_img = gray.shape[:2]
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    r0 = float(r_inner_px)
+    r1 = float(r_outer_px)
+    if r1 <= r0 + 2.0:
+        raise ValueError(f"r_outer_px ({r1}) must exceed r_inner_px ({r0}) by > 2 px")
+
+    chan_w = r1 - r0
+    r_lo = r0 + chan_w * float(rim_margin_frac)
+    r_hi = r1 - chan_w * float(rim_margin_frac)
+    a0, a1 = float(angle_range_deg[0]), float(angle_range_deg[1])
+    if a1 <= a0:
+        raise ValueError(f"angle_range_deg end ({a1}) must be > start ({a0})")
+
+    rs = np.linspace(r_lo, r_hi, max(8, int(radial_samples)), dtype=np.float32)
+    thetas_deg = np.linspace(a0, a1, max(36, int(angular_samples)), dtype=np.float32)
+    thetas_rad = np.deg2rad(thetas_deg)
+
+    # Bilinear polar sampling: shape (radial_samples, angular_samples)
+    sx = cx + rs[:, None] * np.cos(thetas_rad)[None, :]
+    sy = cy + rs[:, None] * np.sin(thetas_rad)[None, :]
+    valid = (sx >= 0.0) & (sx <= w_img - 1.001) & (sy >= 0.0) & (sy <= h_img - 1.001)
+    sx_c = np.clip(sx, 0.0, w_img - 1.001)
+    sy_c = np.clip(sy, 0.0, h_img - 1.001)
+    x0i = np.floor(sx_c).astype(np.int32)
+    y0i = np.floor(sy_c).astype(np.int32)
+    wx = sx_c - x0i
+    wy = sy_c - y0i
+    band = (
+        gray[y0i, x0i] * (1.0 - wx) * (1.0 - wy)
+        + gray[y0i, x0i + 1] * wx * (1.0 - wy)
+        + gray[y0i + 1, x0i] * (1.0 - wx) * wy
+        + gray[y0i + 1, x0i + 1] * wx * wy
+    )
+
+    # Subtract smooth angular background along each radius so lighting across the plaque cancels out
+    bg_band = _gaussian_blur_2d_np(band, sigma=max(3.0, 0.08 * len(thetas_deg)))
+    dark_r = np.clip(bg_band - band, 0.0, 1.0)
+    bright_r = np.clip(band - bg_band, 0.0, 1.0)
+    pol = str(polarity).lower()
+    if pol == "dark":
+        resp = dark_r
+        used_pol = "dark"
+    elif pol == "bright":
+        resp = bright_r
+        used_pol = "bright"
+    elif pol == "abs":
+        resp = np.maximum(dark_r, bright_r)
+        used_pol = "abs"
+    else:
+        used_pol = "dark" if float(np.percentile(dark_r, 99.0)) >= float(np.percentile(bright_r, 99.0)) else "bright"
+        resp = dark_r if used_pol == "dark" else bright_r
+
+    resp = np.where(valid, resp, 0.0)
+    peak = float(np.percentile(resp, 99.5))
+    if peak < float(min_contrast):
+        return {
+            "found": False,
+            "polarity": used_pol,
+            "peak_contrast": round(peak, 4),
+            "span_deg": 0.0,
+            "radial_fill_ratio": 0.0,
+        }
+
+    thr = max(float(min_contrast), peak * float(threshold_frac))
+    mask = resp >= thr
+    # Collapse along radius for angular span, and along active angles for radial fill
+    ang_active = mask.sum(axis=0) >= max(2, int(round(0.10 * len(rs))))
+    ang_idx = np.nonzero(ang_active)[0]
+    if len(ang_idx) < 3:
+        return {
+            "found": False,
+            "polarity": used_pol,
+            "peak_contrast": round(peak, 4),
+            "span_deg": 0.0,
+            "radial_fill_ratio": 0.0,
+        }
+
+    t_start = float(thetas_deg[int(ang_idx[0])])
+    t_end = float(thetas_deg[int(ang_idx[-1])])
+    span_deg = max(0.0, t_end - t_start)
+
+    sub_mask = mask[:, ang_idx]
+    rad_active = sub_mask.mean(axis=1) >= 0.06
+    rad_idx = np.nonzero(rad_active)[0]
+    if len(rad_idx) < 2:
+        r_start, r_end = r_lo, r_hi
+    else:
+        r_start = float(rs[int(rad_idx[0])])
+        r_end = float(rs[int(rad_idx[-1])])
+    radial_fill = max(0.0, min(1.0, (r_end - r_start) / max(chan_w, 1e-5)))
+
+    return {
+        "found": True,
+        "polarity": used_pol,
+        "peak_contrast": round(peak, 4),
+        "theta_start_deg": round(t_start, 2),
+        "theta_end_deg": round(t_end, 2),
+        "center_angle_deg": round(0.5 * (t_start + t_end), 2),
+        "span_deg": round(span_deg, 2),
+        "r_start_px": round(r_start, 2),
+        "r_end_px": round(r_end, 2),
+        "center_radius_px": round(0.5 * (r_start + r_end), 2),
+        "radial_fill_ratio": round(radial_fill, 4),
+    }
+
+
+def fit_font_params_to_bbox(
+    cur_w: float,
+    cur_h: float,
+    target_w: float,
+    target_h: float,
+    *,
+    cur_size: float,
+    cur_space_character: float = 1.0,
+    min_space_character: float = 0.80,
+    max_space_character: float = 2.20,
+    char_count: int = 0,
+) -> dict[str, float]:
+    """Solve exact Blender `FONT` `(size, space_character, scale_x)` to match a reference-measured bbox 1:1.
+
+    Given an evaluated 3D `FONT` object's current `(cur_w, cur_h)` and the target `(target_w, target_h)`
+    measured from the registered reference photo:
+      1. Locks vertical cap height via `new_size = cur_size * (target_h / cur_h)`.
+      2. Adjusts `space_character` (tracking) within `[min_space_character, max_space_character]` to hit `target_w`.
+      3. Emits a residual `scale_x` (`1.0` whenever tracking alone reaches `target_w`) if glyph aspect differs.
+    """
+    cw = max(float(cur_w), 1e-6)
+    ch = max(float(cur_h), 1e-6)
+    tw = max(float(target_w), 1e-6)
+    th = max(float(target_h), 1e-6)
+
+    h_ratio = th / ch
+    new_size = float(cur_size) * h_ratio
+    scaled_w = cw * h_ratio
+    w_ratio = tw / max(scaled_w, 1e-6)
+
+    if int(char_count) > 1:
+        # Approximate advance contribution: (N - 1) inter-character strides scale linearly with space_character,
+        # while the last glyph width (~1/N) stays fixed at new_size.
+        n = float(char_count)
+        adv_frac = (n - 1.0) / n
+        desired_stride_mult = max(0.25, (w_ratio - (1.0 - adv_frac)) / max(adv_frac, 1e-4))
+        raw_spacing = float(cur_space_character) * desired_stride_mult
+    else:
+        raw_spacing = float(cur_space_character) * w_ratio
+
+    new_spacing = max(float(min_space_character), min(float(max_space_character), raw_spacing))
+    if int(char_count) > 1:
+        n = float(char_count)
+        adv_frac = (n - 1.0) / n
+        achieved_w_mult = (1.0 - adv_frac) + adv_frac * (new_spacing / max(float(cur_space_character), 1e-6))
+    else:
+        achieved_w_mult = new_spacing / max(float(cur_space_character), 1e-6)
+
+    pred_w_after_spacing = scaled_w * achieved_w_mult
+    scale_x = tw / max(pred_w_after_spacing, 1e-6)
+    return {
+        "size": round(new_size, 6),
+        "space_character": round(new_spacing, 4),
+        "scale_x": round(scale_x, 4),
+        "predicted_w": round(pred_w_after_spacing * scale_x, 6),
+        "predicted_h": round(ch * h_ratio, 6),
+    }
+
+
+def audit_3d_overlay_vs_reference(
+    ref_img_or_path: str | Path | np.ndarray | Any,
+    render_img_or_path: str | Path | np.ndarray | Any,
+    regions: list[dict[str, Any]],
+    *,
+    out_diff_path: str | Path | None = None,
+    max_center_err_pct: float = 4.5,
+    max_size_err_pct: float = 8.5,
+    max_span_err_deg: float = 10.0,
+    max_radial_fill_err_pct: float = 14.0,
+) -> dict[str, Any]:
+    """Hard quantitative + 4-panel Ghost/Red-Cyan Diff QA audit for 3D overlays (text/arcs/stars) vs reference photo.
+
+    Both `ref_img_or_path` and `render_img_or_path` MUST frame the exact same 1:1 registered bounding rect
+    (if dimensions differ, `render` is resized to `ref` resolution automatically).
+
+    Each item in `regions` is a dict:
+      - `kind == "bbox"`: `{"name": "TEXAS", "kind": "bbox", "roi": (x0, y0, x1, y1), "polarity": "dark"}`
+      - `kind == "arc"`:  `{"name": "HEADER", "kind": "arc", "center_xy": (cx, cy), "r_inner_px": r0, "r_outer_px": r1, "angle_range_deg": (170, 370), "polarity": "abs"}`
+
+    Returns `{"passed": bool, "errors": [...], "regions": {...}, "diff_path": ...}`.
+    """
+    ref_gray = _load_gray_float01(ref_img_or_path)
+    ren_gray_raw = _load_gray_float01(render_img_or_path)
+    rh, rw = ref_gray.shape[:2]
+    ren_gray = _resize_2d_float(ren_gray_raw, rw, rh) if ren_gray_raw.shape[:2] != (rh, rw) else ren_gray_raw
+
+    errors: list[str] = []
+    report_regions: dict[str, dict[str, Any]] = {}
+
+    for reg in regions:
+        name = str(reg.get("name", "region"))
+        kind = str(reg.get("kind", "bbox")).lower()
+        pol = str(reg.get("polarity", "auto"))
+
+        if kind == "bbox":
+            roi = tuple(reg["roi"])
+            m_ref = measure_reference_element_bbox(ref_gray, roi, polarity=pol)
+            m_ren = measure_reference_element_bbox(ren_gray, roi, polarity=pol)
+            reg_errs: list[str] = []
+            if not m_ref.get("found"):
+                reg_errs.append(f"{name}: reference feature not detected inside ROI {roi}")
+            if not m_ren.get("found"):
+                reg_errs.append(f"{name}: rendered 3D overlay not detected inside ROI {roi}")
+
+            metrics: dict[str, Any] = {"kind": "bbox", "ref": m_ref, "render": m_ren}
+            if m_ref.get("found") and m_ren.get("found"):
+                dcx_pct = abs(m_ren["center_rel"][0] - m_ref["center_rel"][0]) * 100.0
+                dcy_pct = abs(m_ren["center_rel"][1] - m_ref["center_rel"][1]) * 100.0
+                w_err_pct = abs(m_ren["width_px"] - m_ref["width_px"]) / max(m_ref["width_px"], 1.0) * 100.0
+                h_err_pct = abs(m_ren["height_px"] - m_ref["height_px"]) / max(m_ref["height_px"], 1.0) * 100.0
+                metrics.update({
+                    "center_dx_pct": round(dcx_pct, 2),
+                    "center_dy_pct": round(dcy_pct, 2),
+                    "width_err_pct": round(w_err_pct, 2),
+                    "height_err_pct": round(h_err_pct, 2),
+                })
+                if max(dcx_pct, dcy_pct) > float(max_center_err_pct):
+                    reg_errs.append(
+                        f"{name}: center drift dx={dcx_pct:.1f}% dy={dcy_pct:.1f}% > {max_center_err_pct:.1f}% "
+                        f"(ref={m_ref['center_rel']} vs render={m_ren['center_rel']})"
+                    )
+                if w_err_pct > float(max_size_err_pct):
+                    reg_errs.append(
+                        f"{name}: width error {w_err_pct:.1f}% > {max_size_err_pct:.1f}% "
+                        f"(ref={m_ref['width_px']:.1f}px vs render={m_ren['width_px']:.1f}px)"
+                    )
+                if h_err_pct > float(max_size_err_pct):
+                    reg_errs.append(
+                        f"{name}: height error {h_err_pct:.1f}% > {max_size_err_pct:.1f}% "
+                        f"(ref={m_ref['height_px']:.1f}px vs render={m_ren['height_px']:.1f}px)"
+                    )
+            metrics["passed"] = len(reg_errs) == 0
+            metrics["errors"] = reg_errs
+            errors.extend(reg_errs)
+            report_regions[name] = metrics
+
+        elif kind == "arc":
+            cxy = tuple(reg["center_xy"])
+            r0 = float(reg["r_inner_px"])
+            r1 = float(reg["r_outer_px"])
+            arange = tuple(reg.get("angle_range_deg", (170.0, 370.0)))
+            m_ref = measure_reference_arc_band(ref_gray, cxy, r0, r1, angle_range_deg=arange, polarity=pol)
+            m_ren = measure_reference_arc_band(ren_gray, cxy, r0, r1, angle_range_deg=arange, polarity=pol)
+            reg_errs = []
+            if not m_ref.get("found"):
+                reg_errs.append(f"{name}: reference arc feature not detected in annulus r=[{r0:.1f},{r1:.1f}]")
+            if not m_ren.get("found"):
+                reg_errs.append(f"{name}: rendered arc feature not detected in annulus r=[{r0:.1f},{r1:.1f}]")
+
+            metrics = {"kind": "arc", "ref": m_ref, "render": m_ren}
+            if m_ref.get("found") and m_ren.get("found"):
+                span_err = abs(m_ren["span_deg"] - m_ref["span_deg"])
+                center_ang_err = abs(m_ren["center_angle_deg"] - m_ref["center_angle_deg"])
+                fill_err_pct = abs(m_ren["radial_fill_ratio"] - m_ref["radial_fill_ratio"]) * 100.0
+                metrics.update({
+                    "span_err_deg": round(span_err, 2),
+                    "center_angle_err_deg": round(center_ang_err, 2),
+                    "radial_fill_err_pct": round(fill_err_pct, 2),
+                })
+                if span_err > float(max_span_err_deg):
+                    reg_errs.append(
+                        f"{name}: arc span error {span_err:.1f} deg > {max_span_err_deg:.1f} deg "
+                        f"(ref={m_ref['span_deg']:.1f} deg vs render={m_ren['span_deg']:.1f} deg)"
+                    )
+                if fill_err_pct > float(max_radial_fill_err_pct):
+                    reg_errs.append(
+                        f"{name}: radial channel fill error {fill_err_pct:.1f}% > {max_radial_fill_err_pct:.1f}% "
+                        f"(ref={m_ref['radial_fill_ratio']*100:.1f}% vs render={m_ren['radial_fill_ratio']*100:.1f}%)"
+                    )
+            metrics["passed"] = len(reg_errs) == 0
+            metrics["errors"] = reg_errs
+            errors.extend(reg_errs)
+            report_regions[name] = metrics
+        else:
+            errors.append(f"{name}: unsupported audit region kind {kind!r}")
+
+    saved_diff: str | None = None
+    if out_diff_path is not None and Image is not None and ImageDraw is not None:
+        ref_rgb = _load_rgb_u8(ref_img_or_path)
+        ren_rgb_raw = _load_rgb_u8(render_img_or_path)
+        if ren_rgb_raw.shape[:2] != (rh, rw):
+            ren_rgb = np.asarray(
+                Image.fromarray(ren_rgb_raw, mode="RGB").resize((rw, rh), Image.Resampling.LANCZOS),
+                dtype=np.uint8,
+            )
+        else:
+            ren_rgb = ren_rgb_raw
+
+        # Build 4-panel 1:1 Ghost + Red/Cyan Edge Diff sheet
+        p_ref = Image.fromarray(ref_rgb, mode="RGB")
+        p_ren = Image.fromarray(ren_rgb, mode="RGB")
+        ghost = np.clip(0.5 * ref_rgb.astype(np.float32) + 0.5 * ren_rgb.astype(np.float32), 0, 255).astype(np.uint8)
+        p_ghost = Image.fromarray(ghost, mode="RGB")
+
+        # High-pass local contrast edges: Red = Ref only, Cyan = Render only, White/Grey = Aligned
+        ref_hp = np.abs(ref_gray - _gaussian_blur_2d_np(ref_gray, 5.0))
+        ren_hp = np.abs(ren_gray - _gaussian_blur_2d_np(ren_gray, 5.0))
+        ref_e = np.clip(ref_hp / max(float(np.percentile(ref_hp, 98.5)), 1e-4), 0.0, 1.0)
+        ren_e = np.clip(ren_hp / max(float(np.percentile(ren_hp, 98.5)), 1e-4), 0.0, 1.0)
+        diff_rgb = np.zeros((rh, rw, 3), dtype=np.uint8)
+        diff_rgb[:, :, 0] = np.clip(ref_e * 255.0, 0, 255).astype(np.uint8)
+        diff_rgb[:, :, 1] = np.clip(ren_e * 255.0, 0, 255).astype(np.uint8)
+        diff_rgb[:, :, 2] = np.clip(ren_e * 255.0, 0, 255).astype(np.uint8)
+        p_diff = Image.fromarray(diff_rgb, mode="RGB")
+
+        d_ref = ImageDraw.Draw(p_ref)
+        d_ren = ImageDraw.Draw(p_ren)
+        d_gh = ImageDraw.Draw(p_ghost)
+        for name, m in report_regions.items():
+            if m.get("kind") == "bbox":
+                if m["ref"].get("found"):
+                    b = m["ref"]["pixel_bbox"]
+                    d_ref.rectangle(b, outline=(60, 240, 90), width=2)
+                    d_gh.rectangle(b, outline=(60, 240, 90), width=2)
+                if m["render"].get("found"):
+                    b = m["render"]["pixel_bbox"]
+                    d_ren.rectangle(b, outline=(60, 210, 255), width=2)
+                    d_gh.rectangle(b, outline=(60, 210, 255), width=2)
+
+        hdr = 28
+        gap = 8
+        sheet_w = rw * 2 + gap * 3
+        sheet_h = (rh + hdr) * 2 + gap * 3
+        sheet = Image.new("RGB", (sheet_w, sheet_h), (20, 22, 26))
+        ds = ImageDraw.Draw(sheet)
+        panels = [
+            (0, 0, "1. REGISTERED REF (Green = Target BBox)", p_ref),
+            (1, 0, "2. WORKSPACE RENDER (Cyan = Render BBox)", p_ren),
+            (0, 1, "3. 50/50 GHOST OVERLAY (Green=Ref, Cyan=Render)", p_ghost),
+            (1, 1, f"4. RED/CYAN DIFF ({'PASS' if not errors else f'FAIL: {len(errors)} err'})", p_diff),
+        ]
+        for col, row, title, im in panels:
+            px = gap + col * (rw + gap)
+            py = gap + row * (rh + hdr + gap)
+            ds.rectangle([px, py, px + rw, py + hdr], fill=(32, 36, 44))
+            ds.text((px + 8, py + 7), title, fill=(235, 240, 245))
+            sheet.paste(im, (px, py + hdr))
+
+        out_p = Path(out_diff_path).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(out_p)
+        saved_diff = str(out_p)
+
+    return {
+        "passed": len(errors) == 0,
+        "errors": errors,
+        "regions": report_regions,
+        "diff_path": saved_diff,
+    }
+
+
+
