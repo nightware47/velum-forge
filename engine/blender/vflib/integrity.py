@@ -8484,6 +8484,15 @@ def _run_post_export_roundtrip_in_blender(
             errors.append(f"blend glass-separation-audit: {mg}")
         for mm in blend_stats.get("multi_materials") or ():
             errors.append(f"blend single-material-audit: {mm}")
+        topo_res = audit_mesh_topology_hygiene(blend_meshes)
+        blend_stats["topology_hygiene"] = topo_res.get("per_object", {})
+        for te in topo_res.get("errors") or ():
+            if is_building:
+                warnings.append(f"blend topology-hygiene-audit: {te}")
+            else:
+                errors.append(f"blend topology-hygiene-audit: {te}")
+        for tw in topo_res.get("warnings") or ():
+            warnings.append(f"blend topology-hygiene-audit: {tw}")
 
         has_bay_rig = any(
             o.type == "ARMATURE"
@@ -9197,6 +9206,163 @@ def audit_datum_planarity_and_coplanar_seams(
             )
 
     return violations
+
+
+def audit_mesh_topology_hygiene(
+    objs,
+    *,
+    starburst_valence: int = 9,
+    max_starburst_curved: int = 2,
+    max_starburst_hard: int = 6,
+    min_sliver_angle_deg: float = 4.5,
+    max_sliver_aspect: float = 15.0,
+    max_sliver_tris: int = 22,
+    max_sliver_pct: float = 3.0,
+    smooth_kink_deg: float = 38.0,
+    max_smooth_kinks: int = 6,
+) -> dict:
+    """Universal hard mesh topology & shading-warp audit (catches Delaunay Steiner poles,
+    sliver fan clusters, diagonal smooth-shading kinks, and broken quad-flow).
+
+    Runs in both `qa_check.py` and `vforge verify-export` (`.blend` audit) so warped
+    OpenCascade Delaunay meshes can NEVER pass QA unnoticed.
+    """
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    errors: list[str] = []
+    warnings: list[str] = []
+    per_object: dict[str, dict] = {}
+    if not meshes:
+        return {"errors": errors, "warnings": warnings, "per_object": per_object}
+
+    kink_rad = math.radians(float(smooth_kink_deg))
+    cos_flat = math.cos(math.radians(5.0))
+
+    for ob in meshes:
+        low = ob.name.lower()
+        sc_role = str(ob.get("sc_role") or "").strip().lower()
+        if sc_role in ("glass", "neon") or bool(ob.get("vf_is_bulb")):
+            continue
+
+        bm = bmesh.new()
+        bm.from_mesh(ob.data)
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        n_faces = len(bm.faces)
+        if n_faces == 0:
+            bm.free()
+            continue
+
+        n_quads = sum(1 for f in bm.faces if len(f.verts) == 4)
+        n_tris = sum(1 for f in bm.faces if len(f.verts) == 3)
+        quad_pct = 100.0 * n_quads / max(1, n_faces)
+
+        # 1. Non-planar high-valence starburst / Steiner poles (ignores flat cylinder cap centers!)
+        starburst_poles = 0
+        max_valence = 0
+        for v in bm.verts:
+            val = len(v.link_edges)
+            if val > max_valence:
+                max_valence = val
+            if val < starburst_valence:
+                continue
+            lfaces = [f for f in v.link_faces if f.normal.length > 0.5]
+            if len(lfaces) < starburst_valence - 1:
+                continue
+            ref_n = lfaces[0].normal
+            min_dot = min(float(ref_n.dot(f.normal)) for f in lfaces[1:])
+            if min_dot >= cos_flat:
+                continue
+            starburst_poles += 1
+
+        # 2. Needle / sliver fan triangles on curved/Delaunay regions (ignores clean flat rectangular strips!)
+        sliver_tris = 0
+        for f in bm.faces:
+            if len(f.verts) != 3:
+                continue
+            area = float(f.calc_area())
+            if area < 1e-8:
+                continue
+            e_lens = [float(e.calc_length()) for e in f.edges]
+            max_e = max(e_lens)
+            if max_e <= 1e-9:
+                continue
+            alt = 2.0 * area / max_e
+            aspect = max_e / max(alt, 1e-12)
+            if aspect <= max_sliver_aspect:
+                continue
+            # Exclude clean flat rectangular quads/strips (all edges coplanar <1.5deg or crisp >=60deg AND normal valence<=6)
+            has_high_val = any(len(v.link_edges) >= 7 for v in f.verts)
+            has_curved_adj = any(
+                len(e.link_faces) == 2 and (0.026 < float(e.calc_face_angle(0.0)) < 1.05)
+                for e in f.edges
+            )
+            if not (has_high_val or has_curved_adj):
+                continue
+            vs = [v.co for v in f.verts]
+            min_ang = 180.0
+            for idx in range(3):
+                a = vs[(idx + 1) % 3] - vs[idx]
+                b = vs[(idx + 2) % 3] - vs[idx]
+                la, lb = a.length, b.length
+                if la > 1e-9 and lb > 1e-9:
+                    cval = max(-1.0, min(1.0, float(a.dot(b)) / (la * lb)))
+                    ang = math.degrees(math.acos(cval))
+                    if ang < min_ang:
+                        min_ang = ang
+            if min_ang < min_sliver_angle_deg:
+                sliver_tris += 1
+
+        # 3. Smooth-shading diagonal kinks (smooth edge bridging faces with dihedral > 38 deg)
+        smooth_kinks = 0
+        for e in bm.edges:
+            if len(e.link_faces) != 2 or not e.smooth:
+                continue
+            f0, f1 = e.link_faces[0], e.link_faces[1]
+            if not (f0.smooth and f1.smooth):
+                continue
+            if float(e.calc_face_angle(0.0)) > kink_rad:
+                smooth_kinks += 1
+
+        bm.free()
+
+        sliver_pct = 100.0 * sliver_tris / max(1, n_tris if n_tris > 0 else n_faces)
+        is_organic_or_quad = bool(ob.get("vf_quad_flow_required")) or any(
+            tok in low for tok in ("grip", "foregrip", "stock", "buttpad", "charginghandle", "trigger", "cheek", "shroud", "handle")
+        )
+        pole_limit = max_starburst_curved if is_organic_or_quad else max_starburst_hard
+
+        per_object[ob.name] = {
+            "faces": n_faces,
+            "quad_pct": round(quad_pct, 1),
+            "starburst_poles": starburst_poles,
+            "max_valence": max_valence,
+            "sliver_tris": sliver_tris,
+            "sliver_pct": round(sliver_pct, 2),
+            "smooth_kink_edges": smooth_kinks,
+        }
+
+        if starburst_poles > pole_limit:
+            errors.append(
+                f"{ob.name}: {starburst_poles} curved starburst Steiner pole(s) (valence>={starburst_valence}, limit {pole_limit}) "
+                f"— replace Delaunay CAD loft/boolean soup with aligned quad-flow topology!"
+            )
+        if sliver_tris >= max_sliver_tris and sliver_pct > max_sliver_pct:
+            errors.append(
+                f"{ob.name}: {sliver_tris} needle sliver fan triangles ({sliver_pct:.1f}%, min_angle<{min_sliver_angle_deg}deg, aspect>{max_sliver_aspect}) "
+                f"— eliminate Delaunay micro-sliver fans with clean quad bevels/rings!"
+            )
+        if smooth_kinks >= max_smooth_kinks:
+            errors.append(
+                f"{ob.name}: {smooth_kinks} smooth-shading diagonal kink edge(s) (dihedral>{smooth_kink_deg:.0f}deg across smooth tris) "
+                f"— causes warped clay shading; rebuild with clean aligned quad loops or mark hard creases!"
+            )
+        if bool(ob.get("vf_quad_flow_required")) and quad_pct < 70.0:
+            errors.append(
+                f"{ob.name}: vf_quad_flow_required=True but quad_pct={quad_pct:.1f}% < 70.0% — author as clean aligned quad-flow bmesh!"
+            )
+
+    return {"errors": errors, "warnings": warnings, "per_object": per_object}
 
 
 def _cli_main() -> int:

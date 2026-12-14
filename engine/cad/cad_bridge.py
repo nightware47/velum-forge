@@ -148,22 +148,49 @@ def _shape_to_trimesh(
     metallic: float = 0.2,
     roughness: float = 0.45,
 ) -> trimesh.Trimesh:
+    # OpenCascade's BRepMesh_IncrementalMesh is calibrated for millimeter coordinates (~1e-4 precision floor).
+    # Meter-scale CAD shapes with sub-millimeter fillets (`linear_deflection < 0.01`) can develop micro-cracks
+    # and bloated triangles if meshed directly in meters; scaling 1000x into mm-space for tessellation and
+    # multiplying vertices by 0.001 keeps exact 1:1 m dimensions while producing crisp, 100% watertight meshes.
+    tess_shape = shape
+    tess_tol = float(linear_deflection)
+    inv_scale = 1.0
+    if tess_tol < 0.01 and hasattr(shape, "scale") and hasattr(shape, "bounding_box"):
+        try:
+            bb = shape.bounding_box()
+            max_dim = max(float(bb.size.X), float(bb.size.Y), float(bb.size.Z))
+            if 0.0 < max_dim < 25.0:
+                tess_shape = shape.scale(1000.0)
+                tess_tol = tess_tol * 1000.0
+                inv_scale = 0.001
+        except Exception:
+            tess_shape = shape
+            tess_tol = float(linear_deflection)
+            inv_scale = 1.0
+
     try:
         from OCP.BRepTools import BRepTools
 
-        if getattr(shape, "wrapped", None) is not None:
-            BRepTools.Clean_s(shape.wrapped)
+        if getattr(tess_shape, "wrapped", None) is not None:
+            BRepTools.Clean_s(tess_shape.wrapped)
     except Exception:
         pass
 
-    verts, tris = shape.tessellate(tolerance=linear_deflection, angular_tolerance=angular_deflection)
+    verts, tris = tess_shape.tessellate(tolerance=tess_tol, angular_tolerance=angular_deflection)
     if not verts or not tris:
         raise ValueError("Shape tessellation produced empty geometry.")
 
-    v_arr = np.array([tuple(v) for v in verts], dtype=float) * float(scale_factor)
+    v_arr = np.array([tuple(v) for v in verts], dtype=float) * (float(scale_factor) * inv_scale)
     f_arr = np.array(tris, dtype=int)
     mesh = trimesh.Trimesh(vertices=v_arr, faces=f_arr, process=True)
-    mesh.update_faces(mesh.nondegenerate_faces(height=1e-8))
+    nondeg = mesh.nondegenerate_faces(height=1e-8)
+    if not np.all(nondeg):
+        cand = mesh.copy()
+        cand.update_faces(nondeg)
+        cand.remove_unreferenced_vertices()
+        # Only drop sliver triangles if doing so does not punch a pinhole in an already watertight solid!
+        if cand.is_watertight or not mesh.is_watertight:
+            mesh = cand
     mesh.remove_unreferenced_vertices()
     if not mesh.is_winding_consistent:
         mesh.fix_normals()
@@ -1051,6 +1078,223 @@ def import_cad_glb(
         ob["vf_detail_class"] = "cad_hardware"
 
     return out_obs
+
+
+def clean_cad_quads_bmesh(
+    bm: Any,
+    *,
+    max_face_angle_deg: float = 10.0,
+    max_shape_angle_deg: float = 35.0,
+    sharp_angle_deg: float = 28.0,
+) -> int:
+    """Join aligned coplanar/smooth CAD triangle pairs into clean symmetric quads while preserving sharp creases."""
+    import bmesh  # type: ignore
+
+    sharp_rad = math.radians(float(sharp_angle_deg))
+    for e in bm.edges:
+        if len(e.link_faces) == 2 and float(e.calc_face_angle(0.0)) >= sharp_rad:
+            e.smooth = False
+    tris = [f for f in bm.faces if len(f.verts) == 3]
+    if not tris:
+        return 0
+    before = len(bm.faces)
+    bmesh.ops.join_triangles(
+        bm,
+        faces=tris,
+        cmp_seam=True,
+        cmp_sharp=True,
+        cmp_uvs=False,
+        cmp_vcols=False,
+        cmp_materials=True,
+        angle_face_threshold=math.radians(float(max_face_angle_deg)),
+        angle_shape_threshold=math.radians(float(max_shape_angle_deg)),
+    )
+    return max(0, before - len(bm.faces))
+
+
+def audit_trimesh_topology_hygiene(
+    mesh: Any,
+    *,
+    starburst_valence: int = 9,
+    min_sliver_angle_deg: float = 4.5,
+    max_sliver_aspect: float = 15.0,
+) -> dict[str, Any]:
+    """Pure-Python trimesh pre-assembly CAD topology audit (detects Steiner poles & needle slivers BEFORE Blender!)."""
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    n_f = len(faces)
+    n_v = len(verts)
+    if n_f == 0 or n_v == 0:
+        return {"starburst_poles": 0, "sliver_tris": 0, "sliver_pct": 0.0, "max_valence": 0, "pole_indices": []}
+
+    # Face normals & areas
+    v0, v1, v2 = verts[faces[:, 0]], verts[faces[:, 1]], verts[faces[:, 2]]
+    e01, e12, e20 = v1 - v0, v2 - v1, v0 - v2
+    cross = np.cross(e01, -e20)
+    dbl_a = np.linalg.norm(cross, axis=1)
+    areas = 0.5 * dbl_a
+    norms = cross / np.maximum(dbl_a[:, None], 1e-15)
+
+    # Vertex valence + incident face normal spread (flat cap hubs excluded!)
+    edges_u = np.asarray(mesh.edges_unique, dtype=np.int64)
+    val = np.bincount(edges_u.ravel(), minlength=n_v)
+    max_val = int(val.max()) if n_v else 0
+    cand_v = np.nonzero(val >= starburst_valence)[0]
+    pole_indices: list[int] = []
+    if len(cand_v) > 0:
+        cand_set = set(int(i) for i in cand_v)
+        v_faces: dict[int, list[int]] = {i: [] for i in cand_set}
+        for fi, (a, b, c) in enumerate(faces):
+            if int(a) in v_faces:
+                v_faces[int(a)].append(fi)
+            if int(b) in v_faces:
+                v_faces[int(b)].append(fi)
+            if int(c) in v_faces:
+                v_faces[int(c)].append(fi)
+        cos_flat = math.cos(math.radians(5.0))
+        for vi, flist in v_faces.items():
+            if len(flist) < starburst_valence - 1:
+                continue
+            fn = norms[flist]
+            dots = fn @ fn[0]
+            if float(dots.min()) < cos_flat:
+                pole_indices.append(vi)
+
+    # Needle sliver triangles
+    l0 = np.linalg.norm(e01, axis=1)
+    l1 = np.linalg.norm(e12, axis=1)
+    l2 = np.linalg.norm(e20, axis=1)
+    max_e = np.maximum(l0, np.maximum(l1, l2))
+    alt = np.where(max_e > 1e-12, 2.0 * areas / np.maximum(max_e, 1e-12), 0.0)
+    aspect = np.where(alt > 1e-12, max_e / np.maximum(alt, 1e-12), 0.0)
+    c0 = np.clip(np.sum(e01 * (-e20), axis=1) / np.maximum(l0 * l2, 1e-15), -1.0, 1.0)
+    c1 = np.clip(np.sum((-e01) * e12, axis=1) / np.maximum(l0 * l1, 1e-15), -1.0, 1.0)
+    c2 = np.clip(np.sum((-e12) * e20, axis=1) / np.maximum(l1 * l2, 1e-15), -1.0, 1.0)
+    min_ang = np.degrees(np.arccos(np.maximum(c0, np.maximum(c1, c2))))
+    sliver_mask = (areas >= 1e-8) & (aspect > max_sliver_aspect) & (min_ang < min_sliver_angle_deg)
+    sliver_tris = int(np.sum(sliver_mask))
+
+    return {
+        "starburst_poles": len(pole_indices),
+        "sliver_tris": sliver_tris,
+        "sliver_pct": round(100.0 * sliver_tris / max(1, n_f), 2),
+        "max_valence": max_val,
+        "pole_indices": pole_indices[:64],
+    }
+
+
+def render_cad_preview_sheet(
+    mesh_items: Sequence[tuple[str, str | os.PathLike[str] | Any]],
+    out_png: str | os.PathLike[str],
+    *,
+    tile_w: int = 560,
+    tile_h: int = 380,
+    cols: int = 4,
+) -> dict[str, Any]:
+    """Headless `build123d` pre-assembly Clay + Wireframe + Pole-Highlight preview sheet (zero Blender startup!).
+
+    Renders every CAD part from a 3/4 isometric clay view with wireframe edges and red dots on
+    curved Steiner starburst poles (`valence >= 9`) so warped Delaunay tessellation is caught immediately.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    items = list(mesh_items)
+    if not items:
+        return {"out_png": "", "parts": {}}
+
+    n = len(items)
+    cols = max(1, min(int(cols), n))
+    rows = (n + cols - 1) // cols
+    pad = 12
+    hdr = 30
+    cw = cols * tile_w + (cols + 1) * pad
+    ch = rows * (tile_h + hdr) + (rows + 1) * pad
+    canvas = Image.new("RGB", (cw, ch), (22, 26, 34))
+    draw = ImageDraw.Draw(canvas)
+    try:
+        fnt = ImageFont.truetype("arialbd.ttf", 14)
+    except Exception:
+        fnt = ImageFont.load_default()
+
+    # Fixed 3/4 view basis (Z-up in CAD coords -> view from front-left-above)
+    fwd = np.array([0.62, -0.66, -0.42], dtype=np.float64)
+    fwd /= np.linalg.norm(fwd)
+    up_w = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    right = np.cross(fwd, up_w)
+    right /= np.linalg.norm(right)
+    up = np.cross(right, fwd)
+    light_d = np.array([-0.45, -0.35, 0.82], dtype=np.float64)
+    light_d /= np.linalg.norm(light_d)
+
+    summary: dict[str, Any] = {}
+    for idx, (label, src) in enumerate(items):
+        if isinstance(src, (str, os.PathLike)):
+            m = trimesh.load(str(src), force="mesh", process=True)
+            if str(src).lower().endswith((".glb", ".gltf")):
+                m.apply_transform(R_GLTF_TO_ZUP)
+        else:
+            m = src
+
+        hyg = audit_trimesh_topology_hygiene(m)
+        summary[label] = {**hyg, "tris": int(len(m.faces)), "watertight": bool(m.is_watertight)}
+
+        verts = np.asarray(m.vertices, dtype=np.float64)
+        faces = np.asarray(m.faces, dtype=np.int64)
+        tile = Image.new("RGB", (tile_w, tile_h), (48, 52, 60))
+        td = ImageDraw.Draw(tile)
+        if len(verts) > 0 and len(faces) > 0:
+            ctr = 0.5 * (verts.min(axis=0) + verts.max(axis=0))
+            vp = verts - ctr[None, :]
+            px = vp @ right
+            py = vp @ up
+            pz = vp @ fwd
+            span = max(float(px.max() - px.min()), float(py.max() - py.min()), 1e-6)
+            sc_f = min((tile_w - 36) / max(float(px.max() - px.min()), 1e-6), (tile_h - 36) / max(float(py.max() - py.min()), 1e-6))
+            sx = tile_w * 0.5 + (px - 0.5 * (px.max() + px.min())) * sc_f
+            sy = tile_h * 0.5 - (py - 0.5 * (py.max() + py.min())) * sc_f
+
+            # Painter's algorithm sorted back-to-front with clay shading + wireframe outline
+            v0, v1, v2 = verts[faces[:, 0]], verts[faces[:, 1]], verts[faces[:, 2]]
+            fn = np.cross(v1 - v0, v2 - v0)
+            fl = np.linalg.norm(fn, axis=1, keepdims=True)
+            fn = fn / np.maximum(fl, 1e-15)
+            f_z = (pz[faces[:, 0]] + pz[faces[:, 1]] + pz[faces[:, 2]]) / 3.0
+            # Backface cull (facing camera: dot(fn, -fwd) > -0.05)
+            facing = (fn @ (-fwd)) > -0.05
+            order = np.argsort(f_z)[::-1]  # farthest first (largest +fwd depth first)
+            ndotl = np.clip(fn @ light_d, 0.0, 1.0)
+            ndotv = np.clip(fn @ (-fwd), 0.0, 1.0)
+            shade = np.clip(0.28 + 0.52 * ndotl + 0.22 * ndotv, 0.0, 1.0)
+
+            for fi in order:
+                if not facing[fi]:
+                    continue
+                i0, i1, i2 = int(faces[fi, 0]), int(faces[fi, 1]), int(faces[fi, 2])
+                c = int(round(shade[fi] * 228))
+                td.polygon(
+                    [(float(sx[i0]), float(sy[i0])), (float(sx[i1]), float(sy[i1])), (float(sx[i2]), float(sy[i2]))],
+                    fill=(c, c, min(255, c + 4)),
+                    outline=(42, 48, 58),
+                )
+            # Highlight starburst Steiner poles in bright red!
+            for pi in hyg["pole_indices"]:
+                x_p, y_p = float(sx[pi]), float(sy[pi])
+                td.ellipse([x_p - 4, y_p - 4, x_p + 4, y_p + 4], fill=(245, 55, 55), outline=(255, 255, 255))
+
+        ci, ri = idx % cols, idx // cols
+        x0 = pad + ci * (tile_w + pad)
+        y0 = pad + ri * (tile_h + hdr + pad)
+        bad = hyg["starburst_poles"] > 2 or (hyg["sliver_tris"] >= 22 and hyg["sliver_pct"] > 3.0)
+        hcol = (120, 32, 36) if bad else (30, 42, 58)
+        draw.rectangle([x0, y0, x0 + tile_w, y0 + hdr], fill=hcol)
+        tag = f"{label} | {len(faces):,}t | poles:{hyg['starburst_poles']} sliv:{hyg['sliver_tris']}"
+        draw.text((x0 + 8, y0 + 7), tag, fill=(240, 244, 248), font=fnt)
+        canvas.paste(tile, (x0, y0 + hdr))
+
+    out_p = Path(out_png).resolve()
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_p, format="PNG")
+    return {"out_png": str(out_p), "parts": summary}
 
 
 def main(argv: list[str] | None = None) -> int:

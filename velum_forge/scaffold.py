@@ -1,4 +1,4 @@
-"""Scaffold new Velum Forge 3D asset projects (`building`, `arch`, `ugc`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`, `retexture`)."""
+"""Scaffold new Velum Forge 3D asset projects (`building`, `arch`, `ugc`, `weapon`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`, `retexture`)."""
 from __future__ import annotations
 
 import re
@@ -120,6 +120,7 @@ def scaffold_asset(
         "prop": 0.85,
         "ugc": 0.35,
         "retexture": 1.0,
+        "weapon": 0.72,
     }
 
     spec_path = write_asset_spec(

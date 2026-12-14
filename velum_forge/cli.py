@@ -8,6 +8,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, EXAMPLES_DIR, REPO_ROOT, __version__
@@ -33,14 +34,79 @@ from .references import (
 )
 from .review import (
     build_next_iteration_prompt,
+    compute_active_display_iteration,
+    get_active_session_status,
     get_review_config,
     load_review_history,
     record_iteration_review,
     set_review_config,
     snapshot_iteration_renders,
+    start_new_review_session,
 )
 from .scaffold import scaffold_asset
 from .studio_server import launch_studio
+
+
+_QA_SUPPORTED_EXTS = (".blend", ".py", ".glb", ".gltf", ".fbx", ".step", ".stp", ".obj", ".stl")
+
+
+def _resolve_qa_input_path(asset_path: str | Path) -> Path:
+    """Resolve a file OR asset directory passed to `vforge qa` into a concrete supported asset file.
+
+    Allows calling `vforge qa examples/cmp9_smg` cleanly instead of failing with
+    `Unsupported --input extension: ` when given an asset folder.
+    """
+    p = Path(asset_path).resolve()
+    if p.is_file():
+        return p
+    if not p.is_dir():
+        return p
+
+    spec_slug = ""
+    spec_p = p / "asset_spec.json"
+    if spec_p.is_file():
+        try:
+            spec_slug = str(json.loads(spec_p.read_text(encoding="utf-8-sig")).get("slug") or "").strip()
+        except Exception:
+            spec_slug = ""
+
+    # 1. Exact primary `<slug>.blend` or `<dir.name>.blend`
+    preferred_stems = [s for s in (spec_slug, p.name) if s]
+    for stem in preferred_stems:
+        cand = p / f"{stem}.blend"
+        if cand.is_file():
+            return cand
+
+    # 2. Primary non-baked, non-backup `.blend` in asset folder
+    blends = sorted(f for f in p.glob("*.blend") if f.is_file())
+    primary_blends = [
+        f
+        for f in blends
+        if not f.stem.endswith(("_baked", "_on", "_off")) and ".pre_retexture" not in f.name
+    ]
+    if primary_blends:
+        return primary_blends[0]
+    if blends:
+        return blends[0]
+
+    # 3. Builder script `build_<slug>.py` / `build_*.py`
+    for stem in preferred_stems:
+        cand_py = p / f"build_{stem}.py"
+        if cand_py.is_file():
+            return cand_py
+    build_pys = sorted(f for f in p.glob("build_*.py") if f.is_file())
+    if build_pys:
+        return build_pys[0]
+
+    # 4. Mesh/CAD exports (`.glb`, `.fbx`, `.step`, `.stp`)
+    for ext in (".glb", ".fbx", ".step", ".stp"):
+        files = sorted(f for f in p.glob(f"*{ext}") if f.is_file() and "_lod" not in f.stem.lower())
+        if files:
+            return files[0]
+
+    raise FileNotFoundError(
+        f"No QA-supported asset file ({', '.join(_QA_SUPPORTED_EXTS)}) found inside directory: {p}"
+    )
 
 
 def _run_qa_cli(
@@ -59,7 +125,11 @@ def _run_qa_cli(
     detail_tier: str | None = None,
 ) -> int:
     t_count = max(1, int(threads if threads is not None else default_safe_threads()))
-    asset_p = Path(asset_path).resolve()
+    try:
+        asset_p = _resolve_qa_input_path(asset_path)
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     asset_dir = asset_p.parent
     spec: dict = {}
     if (asset_dir / "asset_spec.json").is_file():
@@ -101,7 +171,7 @@ def _run_qa_cli(
             "-File",
             str(CAD_ENGINE_DIR / "run_qa.ps1"),
             "-Asset",
-            asset_path,
+            str(asset_p),
             "-Profile",
             resolved_profile,
             "-MaxTris",
@@ -130,6 +200,8 @@ def _run_qa_cli(
         return subprocess.call(cmd, cwd=str(REPO_ROOT), creationflags=windows_creationflags())
 
     # Cross-platform macOS / Linux path: run Blender QA pipeline + compose_sheet.py + optional snapshot
+    qa_start_ts = time.time()
+    active_iter = compute_active_display_iteration(asset_dir, for_new_snapshot=snapshot_iteration)
     blender_exe = find_blender_exe() or "blender"
     out_d = REPO_ROOT / ".qa-out" / asset_p.stem
     out_d.mkdir(parents=True, exist_ok=True)
@@ -198,6 +270,8 @@ def _run_qa_cli(
             c_cmd.extend(["--ref-dir", str(asset_dir / "references")])
         if (asset_dir / "reviews" / "review_history.json").is_file():
             c_cmd.extend(["--review-history", str(asset_dir / "reviews" / "review_history.json")])
+        if active_iter > 0:
+            c_cmd.extend(["--iteration", str(active_iter)])
 
         rc_c = subprocess.call(c_cmd, cwd=str(REPO_ROOT))
         if rc_c != 0:
@@ -208,6 +282,11 @@ def _run_qa_cli(
     for src_name, dst_name in (
         ("contact_sheet_material.png", "qa_contact_material.png"),
         ("contact_sheet_diagnostic.png", "qa_contact_diagnostic.png"),
+        ("contact_sheet_topology.png", "qa_contact_topology.png"),
+        ("contact_sheet_arch_audit.png", "contact_sheet_arch_audit.png"),
+        ("contact_sheet_ugc_audit.png", "contact_sheet_ugc_audit.png"),
+        ("contact_sheet_surface_audit.png", "contact_sheet_surface_audit.png"),
+        ("contact_sheet_normal_audit.png", "qa_contact_normal_audit.png"),
         ("ref_comparison.png", "ref_comparison.png"),
         ("qa_report.json", "qa_report.json"),
     ):
@@ -218,7 +297,7 @@ def _run_qa_cli(
         shutil.copy2(rc_tile, renders_dir / rc_tile.name.replace("tile_", "", 1))
 
     if snapshot_iteration:
-        snapshot_iteration_renders(asset_dir)
+        snapshot_iteration_renders(asset_dir, iteration=active_iter, fresh_since_ts=qa_start_ts, qa_out_dir=out_d)
     return 0
 
 
@@ -359,8 +438,21 @@ def main(argv: list[str] | None = None) -> int:
     p_ref.add_argument("--projection", default="auto", choices=["auto", "perspective", "ortho_blueprint"])
     p_ref.add_argument("--lens", type=float, default=None, help="Optional focal length in mm for perspective photos (e.g. 28, 35, 50)")
 
-    p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px/%% measurement grids & 3x crops on references/")
+    p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px grids, Nano Banana 3 depth/normal maps, per-part feature cards & cross-ref reconciliation")
     p_anref.add_argument("asset_dir", help="Target asset directory")
+    p_anref.add_argument("--kind", default=None, choices=list(VALID_KINDS), help="Optional category override for per-part feature decomposition")
+    p_anref.add_argument("--nanobanana", action="store_true", help="Generate Nano Banana 3 OpenGL Normal maps (Normal-First default) + Gemini 4 per-part analysis")
+    p_anref.add_argument("--nanobanana-model", default="gemini-3-pro-image", help="Nano Banana image model (default: gemini-3-pro-image; also supports gemini-nano-banana-2.1, gemini-3.1-flash-lite-image)")
+    p_anref.add_argument("--include-depth", action="store_true", help="Opt-in: also generate/display Nano Banana 3 Depth Map panel (default: OFF — Normal-First per A/B benchmark)")
+    p_anref.add_argument("--turnaround", action="store_true", help="With --nanobanana, also synthesize a clean studio orthographic turnaround sheet")
+    p_anref.add_argument("--import-depth", action="append", default=[], help="Opt-in: import an externally generated Nano Banana depth map as 'ref_stem=/path/to/depth.png' (repeatable)")
+    p_anref.add_argument("--import-normal", action="append", default=[], help="Import an externally generated Nano Banana OpenGL normal map as 'ref_stem=/path/to/normal.png' (repeatable)")
+
+    p_rver = sub.add_parser("roblox-verify", help="Generate matched-perspective Roblox Studio reference verification camera script (<Slug>_RobloxVerifyCam.luau)")
+    p_rver.add_argument("asset_dir", help="Target asset directory containing asset_spec.json")
+    p_rver.add_argument("--model-name", default="", help="Model name inside Roblox Workspace (default: asset slug)")
+    p_rver.add_argument("--studs-per-meter", type=float, default=3.0, help="Roblox export scale in studs/m (default: 3.0; 4.0 for ARCH_SCALE buildings)")
+    p_rver.add_argument("--out", default="", help="Optional explicit output .luau path")
 
     p_brf = sub.add_parser("brief", help="Print AI Agent Handoff Prompt or build Stage 0 asset_brief.json + PROPORTION_SHEET.md")
     p_brf.add_argument("asset_dir", help="Target asset directory")
@@ -425,7 +517,9 @@ def main(argv: list[str] | None = None) -> int:
     p_rcfg.add_argument("--detail-override", action="append", default=None, help="Set per-category segment override(s) as 'category=segs' (repeatable)")
     p_rcfg.add_argument("--ref-url", action="append", default=None, help="Set reference URL(s) (Google Maps, website) on this asset (repeatable)")
     p_rcfg.add_argument("--target", type=float, default=None, help="Target honest rating (locked at 10.0/10)")
-    p_rcfg.add_argument("--max-iter", type=int, default=None, help="Optional iteration tracking cap (0 = unlimited; never approves below 10.0/10)")
+    p_rcfg.add_argument("--max-iter", type=int, default=None, help="Optional global lifetime iteration cap (0 = unlimited)")
+    p_rcfg.add_argument("--session-budget", type=int, default=None, help="Per-session iteration limit to save quota (default: 10)")
+    p_rcfg.add_argument("--plateau-patience", type=int, default=None, help="Consecutive flat iterations triggering 0-error hard-pass (default: 3)")
     p_rcfg.add_argument("--allow-qa-warnings", action="store_true", help="Allow QA warnings without capping rating at 8.9")
     p_rcfg.add_argument("--require-zero-warnings", action="store_true", help="Require 0 QA warnings to approve")
     p_rcfg.add_argument("--focus", default=None, help="Custom critic focus notes")
@@ -453,6 +547,12 @@ def main(argv: list[str] | None = None) -> int:
     p_rprm = rev_sub.add_parser("prompt", help="Print the targeted Next-Iteration Defect Fix prompt for an AI agent")
     p_rprm.add_argument("asset_dir", help="Target asset directory")
 
+    p_rns = rev_sub.add_parser("new-session", help="Start a fresh review session granting 10 more iterations for follow-up modifications")
+    p_rns.add_argument("asset_dir", help="Target asset directory")
+    p_rns.add_argument("--budget", type=int, default=None, help="Iterations allowed in this new session (default: 10)")
+    p_rns.add_argument("--reason", default="user_modification", help="Reason for opening a new modification session")
+    p_rns.add_argument("--json", action="store_true")
+
     # 4. SYSTEM / STUDIO / QA / BAKE / INSPECT
     p_doc = sub.add_parser("doctor", help="Check Blender 5.2+, CAD B-Rep venv, GPU & AI agent plugins")
     p_doc.add_argument("--json", action="store_true")
@@ -471,7 +571,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("setup-gui", help="Launch the Setup & Workflow Installer GUI")
 
-    p_new = sub.add_parser("new", help="Scaffold a blank 3D asset generator (`building`, `arch`, `ugc`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`, `retexture`)")
+    p_new = sub.add_parser("new", help="Scaffold a blank 3D asset generator (`building`, `arch`, `ugc`, `weapon`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`, `retexture`)")
     p_new.add_argument("kind", choices=list(VALID_KINDS))
     p_new.add_argument("name", help="Asset name or slug")
     p_new.add_argument("--subcategory", default=None, help="Optional genre subcategory (e.g. commercial_retail, hospitality_cafe, industrial_bay, hat, back, stone_engraving)")
@@ -490,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
     p_new.add_argument("--detail-override", action="append", default=[], help="Optional per-category segment override as 'category=segs'")
 
     p_qa = sub.add_parser("qa", help="Run the 10-view visual & geometric QA gate (+ matched perspective & multi-ref comparison)")
-    p_qa.add_argument("asset", help="Path to .py, .blend, .glb, .fbx, or .step asset")
+    p_qa.add_argument("asset", help="Path to asset directory or .py, .blend, .glb, .fbx, or .step file")
     p_qa.add_argument("--profile", default="auto", choices=["auto", "roblox", "roblox-ugc", "game", "render", "print"])
     p_qa.add_argument("--max-tris", type=int, default=None, help="BVH check tri threshold (default: 300000 or 0 when --high-poly; auto-reads asset_spec.json)")
     p_qa.add_argument("--high-poly", action="store_true", help="Opt-in High-Poly Uncapped Mode (no 300k BVH cap / no 20k part cap)")
@@ -713,14 +813,41 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "analyze-ref":
         ad = Path(args.asset_dir).resolve()
-        summary = analyze_references_dir(ad)
+
+        def _parse_map_kv(items: list[str]) -> dict[str, str]:
+            out_m: dict[str, str] = {}
+            for raw in items or []:
+                if "=" in raw:
+                    k, v = raw.split("=", 1)
+                    if k.strip() and v.strip():
+                        out_m[k.strip()] = v.strip()
+            return out_m
+
+        summary = analyze_references_dir(
+            ad,
+            kind=args.kind,
+            use_nanobanana=bool(args.nanobanana),
+            nanobanana_model=args.nanobanana_model,
+            include_depth=bool(args.include_depth),
+            generate_turnaround=bool(args.turnaround),
+            import_depth_maps=_parse_map_kv(args.import_depth) or None,
+            import_normal_maps=_parse_map_kv(args.import_normal) or None,
+        )
         ref_dir = ad / "references"
         if (ad / "asset_spec.json").is_file() and ref_dir.is_dir():
-            updated = [
-                analyze_reference_image(Path(item["source"]))
-                for item in summary.get("references") or []
-                if item.get("source") and Path(item["source"]).is_file()
-            ]
+            updated = []
+            for item in summary.get("references") or []:
+                if item.get("source") and Path(item["source"]).is_file():
+                    meta = analyze_reference_image(Path(item["source"]))
+                    if item.get("suggested_role"):
+                        meta["suggested_role"] = item["suggested_role"]
+                    if item.get("depth_path"):
+                        meta["depth_path"] = item["depth_path"]
+                    if item.get("normal_path"):
+                        meta["normal_path"] = item["normal_path"]
+                    if item.get("relief_sheet_path"):
+                        meta["relief_sheet_path"] = item["relief_sheet_path"]
+                    updated.append(meta)
             if updated:
                 sync_references_into_spec(ad, updated)
         print(json.dumps(summary, indent=2))
@@ -861,6 +988,8 @@ def main(argv: list[str] | None = None) -> int:
                 enabled=en,
                 target_score=args.target,
                 max_iterations=args.max_iter,
+                max_iterations_per_session=args.session_budget,
+                plateau_patience=args.plateau_patience,
                 require_zero_qa_warnings=req_w,
                 strict_ten=True if args.rate_to_10 else None,
                 focus_notes=args.focus,
@@ -916,8 +1045,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(hist, indent=2))
             else:
                 cfg = hist.get("config") or get_review_config(ad)
+                sess_st = get_active_session_status(hist, cfg)
                 print(f"=== Velum Forge Review Status: {hist.get('asset_title')} ===")
-                print(f"Iterative Mode: {'ENABLED' if cfg.get('enabled') else 'DISABLED (Optional)'} | Target: {cfg.get('target_score')}/10 | Max Iters: {cfg.get('max_iterations')}")
+                print(
+                    f"Iterative Mode: {'ENABLED' if cfg.get('enabled') else 'DISABLED (Optional)'} | Target: {cfg.get('target_score')}/10 | "
+                    f"Session #{sess_st['session_id']}: {sess_st['iterations_used']}/{sess_st['budget']} "
+                    f"(allowed up to Iter {sess_st['max_allowed_iteration']}, rem={sess_st['iterations_remaining']}) | "
+                    f"Plateau: {cfg.get('plateau_patience', 3)} flat iters"
+                )
                 print(f"Status: {hist.get('status')} | Latest: {hist.get('latest_rating')} | Best: {hist.get('best_rating')}")
                 for it in hist.get("iterations") or []:
                     d = it.get("delta_from_previous")
@@ -930,6 +1065,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.review_cmd == "prompt":
             print(build_next_iteration_prompt(ad))
+            return 0
+        if args.review_cmd == "new-session":
+            st = start_new_review_session(ad, budget=args.budget, reason=args.reason)
+            if args.json:
+                print(json.dumps(st, indent=2))
+            else:
+                print(
+                    f"Started Review Session #{st['session_id']} (iterations {st['start_iteration']}..{st['max_allowed_iteration']}, "
+                    f"budget={st['budget']})."
+                )
             return 0
 
     if args.cmd == "setup-gui":
@@ -1029,6 +1174,45 @@ def main(argv: list[str] | None = None) -> int:
             user_addons=args.user_addons,
             extra_script_args=extra_script_args,
         )
+
+    if args.cmd == "roblox-verify":
+        from .roblox_verify import generate_roblox_verify_luau
+
+        ad = Path(args.asset_dir).resolve()
+        spec_p = ad / "asset_spec.json"
+        if not spec_p.is_file():
+            print(f"ERROR: Missing asset_spec.json in {ad}", file=sys.stderr)
+            return 2
+        spec = json.loads(spec_p.read_text(encoding="utf-8-sig"))
+        qa_p = ad / "renders" / "qa_report.json"
+        bbox_min = (-0.03, -0.30, 0.0)
+        bbox_max = (0.03, 0.30, 0.25)
+        if qa_p.is_file():
+            try:
+                qa_d = json.loads(qa_p.read_text(encoding="utf-8-sig"))
+                bb = qa_d.get("bbox_m") or qa_d.get("bounds_m") or {}
+                if isinstance(bb, dict) and "min" in bb and "max" in bb:
+                    bbox_min = tuple(float(v) for v in bb["min"][:3])
+                    bbox_max = tuple(float(v) for v in bb["max"][:3])
+                elif isinstance(qa_d.get("dimensions_m"), (list, tuple)) and len(qa_d["dimensions_m"]) >= 3:
+                    dx, dy, dz = (float(v) for v in qa_d["dimensions_m"][:3])
+                    bbox_min = (-0.5 * dx, -0.5 * dy, 0.0)
+                    bbox_max = (0.5 * dx, 0.5 * dy, dz)
+            except Exception:
+                pass
+        slug_name = str(spec.get("slug") or ad.name)
+        model_nm = args.model_name.strip() or slug_name
+        out_luau = Path(args.out).resolve() if args.out else (ad / f"{slug_name}_RobloxVerifyCam.luau")
+        written = generate_roblox_verify_luau(
+            spec_p,
+            bbox_min,
+            bbox_max,
+            out_luau,
+            model_name=model_nm,
+            studs_per_meter=float(args.studs_per_meter),
+        )
+        print(json.dumps({"ok": True, "luau_path": str(written), "model_name": model_nm}, indent=2))
+        return 0
 
     if args.cmd == "inspect":
         py = find_venv_python()

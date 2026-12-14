@@ -1,0 +1,339 @@
+"""Stage 2 Modular Blender Assembly Script for the Caracal CMP 9 / CMP 9K 9mm SMG.
+
+Builds all 31 modular components with 100% structured pure-quad geometry (`cmp9_quad_core` +
+`cmp9_quad_attach` — ZERO OpenCascade Delaunay triangle soup, ZERO Steiner starburst poles,
+ZERO needle slivers, ZERO warped shading creases!) calibrated to `cmp9_dims.py` to 0.01 mm,
+while keeping archival `.step` + ultra-smooth `.stl` B-Rep CAD files in `cad_parts/`.
+
+Attaches 18 canonical `SOCKET_*` empties, assigns factory UAE rollmarks (`GraphicUV`) + realistic
+anodized/steel/polymer/glass PBR shaders, grounds the hero loadout cleanly at `Z = 0.0000 m`
+(1:1 m real-world scale, NO ARCH_SCALE), and stows all 12 alternate detachable attachments at
+exact 0.000 mm socket alignment inside `CMP9_Modular_Attachments`.
+
+Run via: `vforge run examples/cmp9_smg/build_cmp9_smg.py`
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import bmesh
+import bpy
+from mathutils import Vector
+
+ASSET_DIR = Path(__file__).resolve().parent
+REPO_ROOT = ASSET_DIR.parents[1]
+sys.path.insert(0, str(REPO_ROOT / "engine" / "blender"))
+sys.path.insert(0, str(REPO_ROOT / "engine" / "cad"))
+sys.path.insert(0, str(ASSET_DIR))
+
+from vflib import bake as vf_bake
+from vflib import core as vf_core
+from vflib import refs as vf_refs
+from vflib import weapons as vf_weapons
+import cmp9_dims as D
+import cmp9_materials as M
+import cmp9_quad_attach as QA
+import cmp9_quad_core as QC
+
+CAD_DIR = ASSET_DIR / "cad_parts"
+TEX_DIR = ASSET_DIR / "textures"
+BLEND_OUT = ASSET_DIR / "cmp9_smg.blend"
+
+# (part_name, material_key, asset_set, is_hero, is_movable, is_glass)
+PART_MANIFEST: list[tuple[str, str, str, bool, bool, bool]] = [
+    # --- HERO DEFAULT LOADOUT: Tactical Suppressed Caracal CMP 9 (Ref #2) ---
+    ("CMP9_UpperReceiver",       "anodized_upper",      "receiver_core",     True,  False, False),
+    ("CMP9_LowerReceiver",       "anodized_lower",      "receiver_core",     True,  False, False),
+    ("CMP9_Controls",            "steel_nitride",       "receiver_core",     True,  True,  False),
+    ("CMP9_ChargingHandle",      "steel_nitride",       "receiver_core",     True,  True,  False),
+    ("CMP9_Internal_BCG",        "bcg_steel",           "receiver_core",     True,  True,  False),
+    ("CMP9_Internal_Hammer",     "steel_nitride",       "receiver_core",     True,  True,  False),
+    ("CMP9_Barrel_Std_9in",      "steel_nitride",       "handguards_muzzle", True,  True,  False),
+    ("CMP9_Handguard_Std",       "anodized_handguard",  "handguards_muzzle", True,  False, False),
+    ("CMP9_Muzzle_Suppressor",   "suppressor_cerakote", "handguards_muzzle", True,  False, False),
+    ("CMP9_UnderRail_7Slot",     "anodized_handguard",  "handguards_muzzle", True,  False, False),
+    ("CMP9_Optic_RedDot_Body",   "optic_anodized",      "optics_sights",     True,  False, False),
+    ("CMP9_Optic_RedDot_Glass",  "glass_ruby",          "optics_glass",      True,  True,  True),
+    ("CMP9_BUIS_Front_Folded",   "optic_anodized",      "optics_sights",     True,  False, False),
+    ("CMP9_BUIS_Rear_Folded",    "optic_anodized",      "optics_sights",     True,  False, False),
+    ("CMP9_Foregrip_Vertical",   "polymer_stippled",    "furniture_mags",    True,  False, False),
+    ("CMP9_PistolGrip",          "polymer_stippled",    "furniture_mags",    True,  True,  False),
+    ("CMP9_Mag_30rd",            "mag_blued_steel",     "furniture_mags",    True,  True,  False),
+    ("CMP9_Mag_30rd_Ammo",       "brass_ammo",          "furniture_mags",    True,  True,  False),
+    ("CMP9_Stock_PDW_TwinRail",  "polymer_stock",       "stocks_kit",        True,  False, False),
+
+    # --- DETACHABLE MODULAR ATTACHMENT KIT (Exact 0.000 mm Socket Alignment!) ---
+    ("CMP9K_Barrel_6in",           "steel_nitride",      "handguards_muzzle", False, True,  False),
+    ("CMP9K_Handguard_MLOK",       "anodized_handguard", "handguards_muzzle", False, False, False),
+    ("CMP9_Muzzle_FlashHider",     "steel_nitride",      "handguards_muzzle", False, False, False),
+    ("CMP9_Optic_EOTech_Body",     "optic_eotech",       "optics_sights",     False, False, False),
+    ("CMP9_Optic_EOTech_Glass",    "glass_holo",         "optics_glass",      False, True,  True),
+    ("CMP9_BUIS_Front_Deployed",   "optic_anodized",     "optics_sights",     False, False, False),
+    ("CMP9_BUIS_Rear_Deployed",    "optic_anodized",     "optics_sights",     False, False, False),
+    ("CMP9_Foregrip_AFG2",         "polymer_stippled",   "furniture_mags",    False, False, False),
+    ("CMP9_Mag_20rd",              "mag_blued_steel",    "furniture_mags",    False, True,  False),
+    ("CMP9_Stock_FoldingTruss",    "polymer_stock",      "stocks_kit",        False, False, False),
+    ("CMP9_Stock_M4Collapsible",   "polymer_stock",      "stocks_kit",        False, False, False),
+    ("CMP9_Stock_MinimalistBrace", "anodized_upper",     "stocks_kit",        False, False, False),
+]
+
+
+def _build_all_quad_bmeshes() -> dict[str, bmesh.types.BMesh]:
+    """Construct all 31 modular CMP 9 / CMP 9K parts as pure structured quad-flow BMeshes."""
+    reddot_body, reddot_glass = QA.build_quad_optic_reddot()
+    eotech_body, eotech_glass = QA.build_quad_optic_eotech()
+
+    return {
+        # 10 Core Assemblies
+        "CMP9_UpperReceiver":         QC.build_quad_upper_receiver(),
+        "CMP9_LowerReceiver":         QC.build_quad_lower_receiver(),
+        "CMP9_Controls":              QC.build_quad_controls(),
+        "CMP9_ChargingHandle":        QC.build_quad_charging_handle(),
+        "CMP9_Internal_BCG":          QC.build_quad_internal_bcg(),
+        "CMP9_Internal_Hammer":       QC.build_quad_internal_hammer(),
+        "CMP9_Barrel_Std_9in":        QC.build_quad_barrel(D.Y_MUZZLE_STD),
+        "CMP9K_Barrel_6in":           QC.build_quad_barrel(D.Y_MUZZLE_K),
+        "CMP9_Handguard_Std":         QC.build_quad_handguard(D.L_HG_STD, mlok_count=4, lower_vent_count=5, has_qd=True),
+        "CMP9K_Handguard_MLOK":       QC.build_quad_handguard(D.L_HG_K, mlok_count=2, lower_vent_count=3, has_qd=False),
+        # 21 Detachable Modular Attachments
+        "CMP9_Muzzle_Suppressor":     QA.build_quad_suppressor(),
+        "CMP9_Muzzle_FlashHider":     QA.build_quad_flash_hider(D.Y_MUZZLE_STD),
+        "CMP9_Optic_RedDot_Body":     reddot_body,
+        "CMP9_Optic_RedDot_Glass":    reddot_glass,
+        "CMP9_Optic_EOTech_Body":     eotech_body,
+        "CMP9_Optic_EOTech_Glass":    eotech_glass,
+        "CMP9_BUIS_Front_Folded":     QA.build_quad_buis(D.Y_BUIS_FRONT_STD, is_front=True, deployed=False),
+        "CMP9_BUIS_Rear_Folded":      QA.build_quad_buis(D.Y_BUIS_REAR, is_front=False, deployed=False),
+        "CMP9_BUIS_Front_Deployed":   QA.build_quad_buis(D.Y_BUIS_FRONT_STD, is_front=True, deployed=True),
+        "CMP9_BUIS_Rear_Deployed":    QA.build_quad_buis(D.Y_BUIS_REAR, is_front=False, deployed=True),
+        "CMP9_UnderRail_7Slot":       QA.build_quad_under_rail_7slot(),
+        "CMP9_Foregrip_Vertical":     QA.build_quad_vertical_foregrip(),
+        "CMP9_Foregrip_AFG2":         QA.build_quad_angled_foregrip_afg2(),
+        "CMP9_PistolGrip":            QA.build_quad_pistol_grip(),
+        "CMP9_Mag_30rd":              QA.build_quad_curved_magazine(0.1545),
+        "CMP9_Mag_30rd_Ammo":         QA.build_quad_top_9mm_cartridge(),
+        "CMP9_Mag_20rd":              QA.build_quad_curved_magazine(0.112),
+        "CMP9_Stock_PDW_TwinRail":    QA.build_quad_stock_pdw_twinrail(),
+        "CMP9_Stock_FoldingTruss":    QA.build_quad_stock_folding_truss(),
+        "CMP9_Stock_M4Collapsible":   QA.build_quad_stock_m4_collapsible(),
+        "CMP9_Stock_MinimalistBrace": QA.build_quad_stock_minimalist_brace(),
+    }
+
+
+def _apply_uniform_z_shift(obs: list[bpy.types.Object], z_shift: float) -> None:
+    """Bake uniform +Z grounding offset directly into mesh vertices so scale=(1,1,1) & origin=(0,0,0)."""
+    seen: set[int] = set()
+    for ob in obs:
+        if ob.type == "MESH" and ob.data is not None:
+            ptr = ob.data.as_pointer()
+            if ptr not in seen:
+                seen.add(ptr)
+                for v in ob.data.vertices:
+                    v.co.z += z_shift
+                ob.data.update()
+            ob["vf_z_shift"] = float(z_shift)
+        else:
+            ob.location.z += z_shift
+
+
+def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict:
+    # Stage 2: Initialize scene with 11 Project Americas workspaces + Metric/0.1/cm units (authoring 1:1 m!)
+    vf_core.reset_scene_with_project_layout()
+    sc = bpy.context.scene
+    sc["vf_asset_slug"] = "cmp9_smg"
+    sc["vf_detail_tier"] = "high"
+    sc["vf_scene_scale"] = 1.0  # Strict 1:1 m for mechanical CAD / Roblox FPS weapon!
+
+    root_col = vf_core.fresh_collection("CMP9_SMG")
+    hero_col = vf_core.fresh_collection("CMP9_Hero_Suppressed", parent=root_col)
+    alt_col = vf_core.fresh_collection("CMP9_Modular_Attachments", parent=root_col)
+    sock_col = vf_core.fresh_collection("CMP9_Sockets", parent=root_col)
+
+    mats = M.build_cmp9_materials(TEX_DIR, vf_bake.mix_rgba)
+    bmeshes = _build_all_quad_bmeshes()
+
+    hero_obs: list[bpy.types.Object] = []
+    alt_obs: list[bpy.types.Object] = []
+    all_mesh_obs: list[bpy.types.Object] = []
+
+    PART_MATERIAL_CLASS: dict[str, str] = {
+        "CMP9_UpperReceiver":         "cnc_billet",
+        "CMP9_LowerReceiver":         "forged_cast",
+        "CMP9_Controls":              "cnc_billet",
+        "CMP9_ChargingHandle":        "forged_cast",
+        "CMP9_Internal_BCG":          "cnc_billet",
+        "CMP9_Internal_Hammer":       "forged_cast",
+        "CMP9_Barrel_Std_9in":        "turned_cylinder",
+        "CMP9K_Barrel_6in":           "turned_cylinder",
+        "CMP9_Handguard_Std":         "cnc_billet",
+        "CMP9K_Handguard_MLOK":       "cnc_billet",
+        "CMP9_Muzzle_Suppressor":     "turned_cylinder",
+        "CMP9_Muzzle_FlashHider":     "turned_cylinder",
+        "CMP9_Optic_RedDot_Body":     "turned_cylinder",
+        "CMP9_Optic_RedDot_Glass":    "turned_cylinder",
+        "CMP9_Optic_EOTech_Body":     "forged_cast",
+        "CMP9_Optic_EOTech_Glass":    "turned_cylinder",
+        "CMP9_BUIS_Front_Folded":     "forged_cast",
+        "CMP9_BUIS_Rear_Folded":      "forged_cast",
+        "CMP9_BUIS_Front_Deployed":   "forged_cast",
+        "CMP9_BUIS_Rear_Deployed":    "forged_cast",
+        "CMP9_UnderRail_7Slot":       "cnc_billet",
+        "CMP9_Foregrip_Vertical":     "polymer_molded",
+        "CMP9_Foregrip_AFG2":         "polymer_molded",
+        "CMP9_PistolGrip":            "polymer_molded",
+        "CMP9_Mag_30rd":              "forged_cast",
+        "CMP9_Mag_30rd_Ammo":         "turned_cylinder",
+        "CMP9_Mag_20rd":              "forged_cast",
+        "CMP9_Stock_PDW_TwinRail":    "forged_cast",
+        "CMP9_Stock_FoldingTruss":    "forged_cast",
+        "CMP9_Stock_M4Collapsible":   "forged_cast",
+        "CMP9_Stock_MinimalistBrace": "forged_cast",
+    }
+
+    for name, mat_key, asset_set, is_hero, is_movable, is_glass in PART_MANIFEST:
+        target_col = hero_col if is_hero else alt_col
+        bm = bmeshes[name]
+        mat_cls = PART_MATERIAL_CLASS.get(name, "cnc_billet")
+        sharp_deg = vf_weapons.resolve_sharp_deg(material_class=mat_cls)
+        ob = QC.finalize_quad_object(
+            bm,
+            target_col,
+            name=name,
+            mat=mats[mat_key],
+            sharp_angle_deg=sharp_deg,
+            quad_flow_required=True,
+        )
+        # Bake clean WeightedNormal (`FACE_AREA_WITH_ANGLE`, `keep_sharp=True`) preserving 100% pure quads!
+        mod = ob.modifiers.new("VF_Quad_WeightedNormal", "WEIGHTED_NORMAL")
+        mod.mode = "FACE_AREA_WITH_ANGLE"
+        mod.weight = 50
+        mod.keep_sharp = True
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        ev = ob.evaluated_get(dg)
+        new_me = bpy.data.meshes.new_from_object(ev, preserve_all_data_layers=True, depsgraph=dg)
+        ob.modifiers.remove(mod)
+        old_me = ob.data
+        ob.data = new_me
+        if old_me.users == 0:
+            bpy.data.meshes.remove(old_me)
+        new_me.name = name
+        new_me.update()
+
+        ob["sc_part"] = name
+        ob["vf_asset_set"] = asset_set
+        ob["vf_detail_class"] = "glazing" if is_glass else "hero_prop"
+        ob["vf_cad_source"] = True
+        ob["vf_cad_sharp_angle_deg"] = float(sharp_deg)
+        ob["vf_material_class"] = mat_cls
+        ob["vf_cad_weighted_normals"] = True
+        ob["vf_quad_flow_required"] = True
+        ob["vf_modular_slot"] = "hero" if is_hero else "detachable_kit"
+        if is_movable:
+            ob["vf_movable"] = True
+        if is_glass:
+            ob["sc_role"] = "glass"
+        all_mesh_obs.append(ob)
+        if is_hero:
+            hero_obs.append(ob)
+        else:
+            alt_obs.append(ob)
+
+    # Create all 18 canonical modular SOCKET_* Empties at exact CAD datums (tagged for Roblox export manifest!)
+    sock_obs: list[bpy.types.Object] = []
+    for sname, (sx, sy, sz) in D.SOCKETS_CAD.items():
+        emp = bpy.data.objects.new(sname, None)
+        emp.empty_display_type = "PLAIN_AXES"
+        emp.empty_display_size = 0.018
+        emp.location = (sx, sy, sz)
+        emp["sc_socket"] = sname
+        emp["sc_parent_part"] = (
+            "CMP9_LowerReceiver"
+            if any(k in sname for k in ("Stock", "Magazine", "PistolGrip", "LowerReceiver"))
+            else ("CMP9_Handguard_Std" if any(k in sname for k in ("UnderRail", "Foregrip", "Muzzle", "BUIS_Front")) else "CMP9_UpperReceiver")
+        )
+        sock_col.objects.link(emp)
+        sock_obs.append(emp)
+
+    # Compute exact Z grounding shift from hero loadout so lowest point rests flush at Z = 0.0000 m!
+    bpy.context.view_layer.update()
+    min_z = min(
+        (ob.matrix_world @ Vector(corner)).z
+        for ob in hero_obs
+        for corner in ob.bound_box
+    )
+    z_shift = -float(min_z)
+    _apply_uniform_z_shift(all_mesh_obs + sock_obs, z_shift)
+    bpy.context.view_layer.update()
+
+    # Assign crisp upright planar GraphicUV for UAE rollmarks, ejection-port BCG & EOTech laser decal
+    lower_ob = bpy.data.objects.get("CMP9_LowerReceiver")
+    if lower_ob is not None:
+        M.assign_planar_graphic_uv_lower(lower_ob)
+    bcg_ob = bpy.data.objects.get("CMP9_Internal_BCG")
+    if bcg_ob is not None:
+        M.assign_planar_graphic_uv_bcg(bcg_ob)
+    eo_ob = bpy.data.objects.get("CMP9_Optic_EOTech_Body")
+    if eo_ob is not None:
+        M.assign_planar_graphic_uv_eotech(eo_ob)
+
+    # Keep alternate modular kit included in View Layer (for depsgraph & verify-export!) while hidden on hero default
+    vf_core.set_collection_visible(alt_col, visible=True)
+    for ob in alt_obs:
+        ob.hide_viewport = not bool(show_all_modular)
+        ob.hide_render = not bool(show_all_modular)
+
+    # Mount perspective reference cameras from asset_spec.json (non-blocking)
+    spec_path = ASSET_DIR / "asset_spec.json"
+    if spec_path.is_file():
+        try:
+            vf_refs.load_references(spec_path)
+        except Exception as exc:
+            print(f"[CMP9] Note: ref loader skipped ({exc})", flush=True)
+
+    # Summary readout (tris + exact quad %)
+    hero_polys = sum(len(o.data.polygons) for o in hero_obs)
+    hero_quads = sum(sum(1 for p in o.data.polygons if len(p.vertices) == 4) for o in hero_obs)
+    hero_tris = sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in hero_obs)
+    alt_tris = sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in alt_obs)
+    quad_pct = 100.0 * hero_quads / max(1, hero_polys)
+    xs = [(o.matrix_world @ Vector(c)).x for o in hero_obs for c in o.bound_box]
+    ys = [(o.matrix_world @ Vector(c)).y for o in hero_obs for c in o.bound_box]
+    zs = [(o.matrix_world @ Vector(c)).z for o in hero_obs for c in o.bound_box]
+    size_m = [round(max(xs) - min(xs), 4), round(max(ys) - min(ys), 4), round(max(zs) - min(zs), 4)]
+    wh_ratio = round(size_m[1] / max(1e-6, size_m[2]), 3)
+
+    print(
+        f"[CMP9] Pure-Quad Assembly: {len(hero_obs)} hero parts ({hero_tris:,} tris, {quad_pct:.1f}% QUADS!) + "
+        f"{len(alt_obs)} alternate parts ({alt_tris:,} tris) + {len(sock_obs)} sockets | "
+        f"Hero bbox={size_m} m | L/H={wh_ratio} (Ref #2 = 2.521) | min_z={min(zs):.5f} m",
+        flush=True,
+    )
+
+    if save_blend:
+        vf_core.save_blend_framed(str(BLEND_OUT), sc, objs=hero_obs)
+        print(f"[CMP9] Saved framed {BLEND_OUT}", flush=True)
+    else:
+        vf_core.frame_all_viewports(sc, objs=hero_obs)
+
+    return {
+        "hero_count": len(hero_obs),
+        "alt_count": len(alt_obs),
+        "socket_count": len(sock_obs),
+        "hero_tris": hero_tris,
+        "hero_quad_pct": round(quad_pct, 2),
+        "alt_tris": alt_tris,
+        "hero_size_m": size_m,
+        "hero_aspect_wh": wh_ratio,
+        "z_shift": z_shift,
+    }
+
+
+def main() -> int:
+    build_scene(save_blend=True, show_all_modular=False)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -56,11 +56,13 @@ Stage 6: Clean LOD0 Export + Animations/Manifest (0 `_src`; opt-in --lods for LO
 | **`boat` / `vehicle` / `prop`** | `velum-cad-brep` + `velum-pbr-bake-lods` — Refs: `examples/sunrunner_24/`, `examples/cruiser_boat_7c/` | `--profile roblox` (or `--profile game` for high-poly) |
 | **`fish` / `creature` / `organic`** | `velum-organic-species` + `velum-pbr-bake-lods` — Ref: `examples/mahi_mahi/` | `--profile roblox` (or `--profile game` for high-poly) |
 | **`cad`** (precision mechanical assembly) | `velum-cad-brep` + `velum-pbr-bake-lods` | `--profile roblox` / `--profile print` |
+| **`weapon`** (modular firearms, SMGs, rifles, pistols, shotguns, optics, melee blades) | `velum-weapons-firearms` + `velum-cad-brep` (archival STEP/STL) + `velum-pbr-bake-lods` — Ref: `examples/cmp9_smg/` | `--profile roblox` (`1:1 m` scale, `<= 20k` tris/part, `SOCKET_*` attachments, separate optic `*_Glass`) |
 | **`retexture`** (UV unwrap, texture, engrave & bake existing `.blend` objects in-place) | `velum-in-place-retexture` + `velum-pbr-bake-lods` (`vforge retexture <source.blend>`) | In-place source `.blend` preservation (scenes, workspaces, render & unit settings untouched) |
 
-5. **Reference Mode & Opt-In Web Research (`--web-research` / `--ref-url`, OFF by default):**
-   - **Perspective photos (`projection: "perspective"`):** Mount matched Blender perspective cameras (`refs.load_references` / `refs.add_perspective_ref_camera`) — never force ortho planes or `--ortho-grid` onto perspective photos!
-   - **Orthographic blueprints (`projection: "ortho_blueprint"`):** Mount `1:1 m` orthographic planes and use `--ortho-grid` strictly on ortho elevations.
+5. **Stage 0 Per-Part Normal-First Nano Banana 3 Forensics, Cross-Ref Reconciliation & Opt-In Web Research:**
+   - Run `vforge analyze-ref "<asset_dir>" [--kind weapon|...] [--nanobanana]` before modeling (**Normal-Map-First Default**: generates OpenGL Tangent-Space Normal Maps via `gemini-3-pro-image` / `gemini-nano-banana-2.1` on GA `/v1/interactions` + `gemini-4-hydrogen`, OR Antigravity's built-in `image-generator` invoked **sequentially** 1 ref at a time and imported via `--import-normal STEM=PATH`; Depth Maps are opt-in `--include-depth` only per A/B benchmark showing NB3 Normal achieves `7/7` curvature/bevel accuracy vs `1/7` for NB3 Depth). Decodes quantitative 3D `surface_form` per part (`analyze_part_normal_geometry`), upgrades cluttered outdoor masks (`nanobanana_normal_mask`), builds 2-panel `RGB ZOOM (VERIFY COUNTS) | NB3 NORMAL (3D FORM/BEVELS)` per-part cards (`references/parts/`), and runs `cross_ref_reconciliation` (excluding `oblique_detail` closeups and detecting stock/optic/attachment variants & rail `part_offsets`).
+   - **Perspective photos (`projection: "perspective"`):** Real objects photographed by cameras are ALWAYS perspective — mount matched Blender perspective cameras (`refs.load_references` / `refs.add_perspective_ref_camera`) and never force ortho planes or `--ortho-grid` onto real photos!
+   - **Orthographic blueprints (`projection: "ortho_blueprint"`):** Mount `1:1 m` orthographic planes and use `--ortho-grid` strictly on explicit ortho blueprints/elevations.
    - **Opt-In Web Research:** When `--ref-url` or `--web-research` is enabled, verify real dimensions, awnings, signage, rooftop details, and interiors online and stage discovered angles via `vforge add-ref`.
 6. **Starting from CLI:**
    ```powershell
@@ -99,17 +101,20 @@ Stage 6: Clean LOD0 Export + Animations/Manifest (0 `_src`; opt-in --lods for LO
 - **Always inspect visually** (`read_file`): **`contact_sheet_arch_audit.png`**, `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, `renders/ref_comparison.png`, and `renders/refcam_*.png` before approving any building or advancing to Stage 5.
 - **Custom Close-Up / Inspection Scripts (`vforge run`):** If rendering extra close-ups from an existing `.blend`, **NEVER invoke raw `blender.exe -b` directly** — always run `vforge run <script.py> --blend <scene.blend> [-- <out_dir>]` so `safe_bake_runner.py` enforces GPU-only Cycles, GPU denoising, `-t 8`, and thermal cooldowns.
 
-### Stage 4B (OPTIONAL) — Iterative Visual Critic & Strict Always-10/10 Loop (`vforge review`)
+### Stage 4B (OPTIONAL) — Iterative Visual Critic, Quota Guard & Plateau Hard-Pass (`vforge review`)
 Check `asset_spec.json["review_loop"]["enabled"]` (or whether iterative review was requested).
 - **If `enabled == false`:** skip straight to Stage 5 once Stage 4 passes (`0` errors, `0` warnings).
-- **If `enabled == true` (always Strict `10.0 / 10`):**
-  1. Visually inspect ALL rendered & macro views — explicitly including **`contact_sheet_arch_audit.png`** (`BACK -Y [MANDATORY]`, `[REAR]` doors, 3-frame bay door animation strip, Rear Vents/HVAC/Parapet/Plinth macros) — against ALL reference photos + `qa_report.json`.
-  2. Rate honestly from `0` to `10` (no grade inflation, never rush or fake scores, never add botanics/roads/LODs/variants when their opt-in toggle is OFF!). **NEVER approve or proceed to Stage 5 below `10.0 / 10`** (even `9.5` or `9.6` must keep iterating!).
-  3. Record each iteration via `vforge review log` (automatic QA/defect caps, archives snapshots, updates `reviews/REVIEW_LOG.md` & `reviews/iteration_progression.png`):
+- **If `enabled == true`:**
+  1. Visually inspect ALL rendered & macro views — explicitly including `contact_sheet_topology.png` (Light-Gray Clay + Wireframe close-ups), `contact_sheet_arch_audit.png` (for buildings), `ref_comparison.png` (live `ITER N` badge), and core-locked `part_diffs_mm` in `qa_report.json` — against ALL reference photos.
+  2. Rate honestly from `0` to `10` (no grade inflation, never add botanics/roads/LODs/variants when OFF). Heterogeneous reference sets (studio profiles + outdoor perspective + alternate variants) use role-aware evaluation (`canonical_studio` vs `hero_perspective`/`alternate_variant`).
+  3. Record each iteration via `vforge review log` (`--snapshot-iteration` archives ONLY fresh current-iteration renders into sequential `reviews/iter_XX/` folders):
      ```powershell
-     vforge review log path\to\asset_dir --score 7.8 --summary "Progress check" --strength "Welded walls & working bay rig" --defect "Detail|major|Workshop lift too blocky|Upgrade to standard tier bevels and rams"
+     vforge review log path\to\asset_dir --score 8.6 --summary "Progress check" --strength "Pure-quad grip & rail phase lock" --defect "Silhouette|minor|Stock +6mm rear|Trim buttpad 6mm"
      ```
-  4. Keep iterating until **`honest_rating == 10.0 / 10`**, `0` unresolved defects, AND `QA PASS (0E/0W)`.
+  4. **Quota & Plateau Circuit Breakers:**
+     - **3-Iteration Plateau Hard-Pass:** If `3` consecutive iterations in the active session show zero measurable improvement (`delta_rating <= 0`, `delta_iou < 0.005`, `0` QA errors), `review.py` emits `HARD_PASS_PLATEAU` so the pipeline moves immediately to Stage 5 instead of burning quota.
+     - **Per-Session Limit (`10` Iterations/Session):** Default `max_iterations_per_session = 10` (`HARD_PASS_SESSION_CAP` at `10` with `0` QA errors). When the user requests follow-up modifications later, run `vforge review new-session "<asset_dir>" --budget 10` to unlock `10` fresh iterations (e.g., passing at Iter `9` -> new session allows up to Iter `19`).
+     - Still **NEVER** stop early below `10.0/10` while improvements continue or while any hard QA error (`errors_count > 0`) remains!
 
 ### Stage 5 — Dedicated `2048x2048` Per-Set Cycles GPU PBR Bake (`velum-pbr-bake-lods`)
 - Partition large scenes by `ob["vf_asset_set"]` (`vflib.bake.group_objects_by_asset_set(..., exclude_neon=True)`) and bake **each set onto its own `2048x2048` (2K)** 6-map atlas (`Color` `sRGB` via `lin_arr_to_srgb` + OpenGL `Normal`, `Roughness`, `Metalness`, `AO`, `ORM` `Non-Color`) via GPU-only Cycles (`vforge bake` / `enable_cycles_gpu`), with `isolate_for_ao=True`, `GraphicUV` preservation, clamp-before-nudge UVs, `preserve_uvs=True` on RMF cylindrical tubes, and **preserving `ARMATURE` modifiers & vertex groups on skinned bay doors (`_Frame` & `_Glass`)**.
@@ -132,6 +137,6 @@ Check `asset_spec.json["review_loop"]["enabled"]` (or whether iterative review w
 
 ### Velum Forge v2.0 — 4-Step First-Try Execution Protocol & Roblox UGC (`velum-ugc-accessories`)
 1. **Stage 0 (`vforge analyze-ref` + `vforge brief` + `velum_forge/genres/registry.py`):** Run foreground segmentation, generate `20 px` + `10%` reference measurement grids, and lock `asset_brief.json` + subcategory methodology from `velum_forge/genres/registry.py` before writing geometry code. For Roblox rigid accessories, route to `velum-ugc-accessories` (`--kind ugc --profile roblox-ugc`).
-2. **Stage 2.5 (`vforge verify-ref` Blockout Gate):** Solve camera `(az, el, roll, lens)` and pass the 4-panel Ghost Overlay + Red/Cyan Diff (`silhouette_iou >= 0.93`, `slice_10_width_err_pct <= 6%`, `brief_ratio_err_pct <= 5%`) on the blockout before detailing or baking.
+2. **Stage 2.5 (`vforge verify-ref` Blockout + 3D Asset Normal Gate):** Solve camera `(az, el, roll, lens)` and pass BOTH the 4-panel Ghost Overlay + Red/Cyan Silhouette Diff (`silhouette_iou >= 0.93`, `slice_10_width_err_pct <= 6%`, `brief_ratio_err_pct <= 5%`) **AND** the 4-panel **3D Asset Camera-Space Normal Audit** (`normal_verification.png` / `qa_contact_normal_audit.png`: Blender `Raw` camera-space normal of the actual 3D mesh compared pixel-by-pixel against the reference Nano Banana 3 Normal Map — catching flat-box slabs, missing chamfers, and wrong cylinder roundness that 2D silhouettes miss!) before detailing or baking.
 3. **Stage 3–4A (`material_vs_ref.png` + `vforge qa --fast`):** Check 1:1 material scale and run headless QA (`--fast --siblings`) enforcing `uv-budget-audit` (`audit_uv_atlas_budget_and_orientation`), `glass-separation-audit` (`audit_glass_material_separation`), and `0E/0W` before Cycles rendering.
 4. **Stage 4B–6 (Single Clean Bake + `vforge verify-export`):** Inspect all-sides + Top/Bottom/Rear + Section 5/UGC/Crop macros once, run a single clean Cycles `OPTIX` bake, and pass `vforge verify-export` (`audit_post_export_roundtrip` across `.blend`/`.fbx`/`.glb`). `velum_forge/review.py` enforces quantitative `reference_fidelity` caps whenever `references` exist (`<= 8.0` if `reference_audit` or 4-panel `ref_comparison.png` missing; `<= 7.0` if `IoU < 0.88`; `<= 9.5` if `IoU < 0.93` or `brief_ratio_err_pct > 5%`).

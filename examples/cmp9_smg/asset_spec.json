@@ -1,0 +1,702 @@
+{
+  "schema": "velum-forge/asset-spec/v2",
+  "slug": "cmp9_smg",
+  "title": "Caracal CMP 9 Modular 9mm Submachine Gun",
+  "kind": "weapon",
+  "subcategory": "smg_pdw",
+  "ugc_type": null,
+  "prompt": "Production-grade modular Caracal CMP 9 9x19mm submachine gun built with build123d OpenCascade B-Rep CAD. Hero default loadout: Standard 9-inch barrel + octagonal M-LOK handguard, 5-ring ribbed tactical 9mm suppressor, Micro Red Dot optic on high riser with flipped-up front lens cap (separate glass lenses), folded front & rear BUIS, Caracal vertical foregrip on bottom Picatinny rail, telescoping twin-rail PDW stock on rear 1913 rail, 30-rd curved 9mm magazine, detachable ergonomic stippled Caracal pistol grip, ambidextrous T-charging handle, and field-strip internal blowback BCG + hammer. Full modular detachable kit stowed in organized sub-collections & individual GLB/STEP files: CMP 9K 6-inch barrel + K M-LOK handguard, birdcage flash hider, EOTech EXPS holographic sight, deployed front/rear BUIS, AFG-2 angled foregrip, side-folding skeleton truss stock, M4 collapsible carbine stock w/ 1913 buffer adapter, minimalist folding single-strut brace, and 20-rd compact magazine.",
+  "target_length_m": 0.835,
+  "qa_profile": "roblox",
+  "high_poly_uncapped": false,
+  "qa_max_tris": 300000,
+  "include_botanics": false,
+  "include_roads": false,
+  "generate_lods": false,
+  "generate_variants": false,
+  "detail_tier": "high",
+  "detail_overrides": {},
+  "detail_tier_preset": {
+    "label": "High \u00b7 24 segs \u00b7 3 bevels",
+    "hero_segs": 24,
+    "tube_segs": 12,
+    "arch_fillet_segs": 18,
+    "bevel_segs": 3,
+    "substeps": 3,
+    "cad_linear_deflection": 0.002,
+    "cad_angular_deflection": 0.32,
+    "cad_max_tris_per_prop": 12000,
+    "hero_rho_min": 700.0,
+    "hero_rho_max": 6500.0,
+    "cad_rho_max": 10500.0,
+    "min_n_eff": 16,
+    "max_razor_ratio": 0.3,
+    "max_spread_ratio": 10.5,
+    "max_intra_mesh_spread": 15.0,
+    "max_boxiness_ortho": 0.85
+  },
+  "allow_web_research": true,
+  "reference_urls": [],
+  "bake_res": 2048,
+  "variants_count": 1,
+  "ortho_blueprint_grid": false,
+  "rate_to_ten": true,
+  "review_loop": {
+    "enabled": true,
+    "target_score": 10.0,
+    "max_iterations": 0,
+    "require_zero_qa_errors": true,
+    "require_zero_qa_warnings": true,
+    "strict_ten": true,
+    "focus_notes": "Verify exact Caracal CMP9 silhouette, Picatinny & M-LOK fidelity, crisp UAE rollmarks & stippling, zero gaps/clipping across all detachable attachments, separate optic glass, and <=20k tris per Roblox MeshPart.",
+    "rubric_weights": {
+      "silhouette_proportions": 0.15,
+      "reference_fidelity": 0.15,
+      "prop_craft": 0.2,
+      "texture_fidelity": 0.2,
+      "detail_craft": 0.1,
+      "geometric_qa": 0.1,
+      "scene_continuity": 0.1
+    }
+  },
+  "extracted_palette": [
+    "#A77455",
+    "#DEAE8A",
+    "#9A684B",
+    "#251A16",
+    "#4E3427",
+    "#09090D"
+  ],
+  "references": [
+    {
+      "filename": "02_hero_left_suppressed_sand.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\02_hero_left_suppressed_sand.jpg",
+      "view": "hero",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 100.0,
+        "azimuth_deg": -91.5,
+        "elevation_deg": 6.5,
+        "roll_deg": -0.2,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 1024,
+      "height_px": 554,
+      "segmentation_mode": "outdoor_perspective",
+      "foreground_bbox": [
+        82,
+        44,
+        942,
+        510
+      ],
+      "subject_aspect_w_over_h": null,
+      "raw_bbox_aspect_w_over_h": 1.845,
+      "palette_swatches": {
+        "mean": "#6C5547",
+        "p25": "#29211D",
+        "p75": "#AB7A69"
+      },
+      "dominant_palette": [
+        "#A77455",
+        "#DEAE8A",
+        "#9A684B",
+        "#251A16",
+        "#4E3427"
+      ],
+      "file": "references/02_hero_left_suppressed_sand.jpg",
+      "loadout_parts": [
+        "CMP9_UpperReceiver",
+        "CMP9_LowerReceiver",
+        "CMP9_Controls",
+        "CMP9_ChargingHandle",
+        "CMP9_Internal_BCG",
+        "CMP9_Internal_Hammer",
+        "CMP9_PistolGrip",
+        "CMP9_Barrel_Std_9in",
+        "CMP9_Handguard_Std",
+        "CMP9_Muzzle_Suppressor",
+        "CMP9_UnderRail_7Slot",
+        "CMP9_Foregrip_Vertical",
+        "CMP9_Optic_RedDot_Body",
+        "CMP9_Optic_RedDot_Glass",
+        "CMP9_BUIS_Front_Folded",
+        "CMP9_BUIS_Rear_Folded",
+        "CMP9_Mag_30rd",
+        "CMP9_Mag_30rd_Ammo",
+        "CMP9_Stock_PDW_TwinRail"
+      ],
+      "part_offsets": {},
+      "suggested_role": "alternate_variant",
+      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\02_hero_left_suppressed_sand_depth.png",
+      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\02_hero_left_suppressed_sand_normal.png",
+      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\02_hero_left_suppressed_sand_relief_sheet.png",
+      "role": "hero_perspective"
+    },
+    {
+      "filename": "04_ortho_side_left_m4_stock_reddot.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\04_ortho_side_left_m4_stock_reddot.jpg",
+      "view": "left_m4_reddot",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 85.0,
+        "azimuth_deg": -91.5,
+        "elevation_deg": -3.5,
+        "roll_deg": 1.0,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 746,
+      "height_px": 411,
+      "segmentation_mode": "studio_backdrop",
+      "foreground_bbox": [
+        12,
+        6,
+        740,
+        405
+      ],
+      "subject_aspect_w_over_h": 1.825,
+      "raw_bbox_aspect_w_over_h": 1.825,
+      "palette_swatches": {
+        "mean": "#57565B",
+        "p25": "#343438",
+        "p75": "#747379"
+      },
+      "dominant_palette": [
+        "#09090D",
+        "#3F3E43",
+        "#26252A",
+        "#616065",
+        "#4F4E53"
+      ],
+      "file": "references/04_ortho_side_left_m4_stock_reddot.jpg",
+      "loadout_parts": [
+        "CMP9_UpperReceiver",
+        "CMP9_LowerReceiver",
+        "CMP9_Controls",
+        "CMP9_ChargingHandle",
+        "CMP9_Internal_BCG",
+        "CMP9_Internal_Hammer",
+        "CMP9_PistolGrip",
+        "CMP9_Barrel_Std_9in",
+        "CMP9_Handguard_Std",
+        "CMP9_Muzzle_FlashHider",
+        "CMP9_Optic_RedDot_Body",
+        "CMP9_Optic_RedDot_Glass",
+        "CMP9_BUIS_Front_Folded",
+        "CMP9_BUIS_Rear_Folded",
+        "CMP9_Mag_30rd",
+        "CMP9_Mag_30rd_Ammo",
+        "CMP9_Stock_M4Collapsible"
+      ],
+      "part_offsets": {
+        "CMP9_Optic_RedDot_Body": [
+          0,
+          -0.016,
+          0
+        ],
+        "CMP9_Optic_RedDot_Glass": [
+          0,
+          -0.016,
+          0
+        ],
+        "CMP9_Muzzle_FlashHider": [
+          0,
+          -0.004,
+          0
+        ]
+      },
+      "suggested_role": "canonical_studio",
+      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\04_ortho_side_left_m4_stock_reddot_depth.png",
+      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\04_ortho_side_left_m4_stock_reddot_normal.png",
+      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\04_ortho_side_left_m4_stock_reddot_relief_sheet.png",
+      "role": "canonical_studio"
+    },
+    {
+      "filename": "05_ortho_side_right_brace_buis.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\05_ortho_side_right_brace_buis.jpg",
+      "view": "right_brace_buis",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 115.0,
+        "azimuth_deg": 90.0,
+        "elevation_deg": 3.5,
+        "roll_deg": 0.0,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 847,
+      "height_px": 362,
+      "segmentation_mode": "studio_backdrop",
+      "foreground_bbox": [
+        10,
+        2,
+        844,
+        355
+      ],
+      "subject_aspect_w_over_h": 2.363,
+      "raw_bbox_aspect_w_over_h": 2.363,
+      "palette_swatches": {
+        "mean": "#474F57",
+        "p25": "#222D38",
+        "p75": "#646C71"
+      },
+      "dominant_palette": [
+        "#02050F",
+        "#131D2A",
+        "#25313D",
+        "#515B62",
+        "#5F686D"
+      ],
+      "file": "references/05_ortho_side_right_brace_buis.jpg",
+      "loadout_parts": [
+        "CMP9_UpperReceiver",
+        "CMP9_LowerReceiver",
+        "CMP9_Controls",
+        "CMP9_ChargingHandle",
+        "CMP9_Internal_BCG",
+        "CMP9_Internal_Hammer",
+        "CMP9_PistolGrip",
+        "CMP9_Barrel_Std_9in",
+        "CMP9_Handguard_Std",
+        "CMP9_Muzzle_FlashHider",
+        "CMP9_BUIS_Front_Deployed",
+        "CMP9_BUIS_Rear_Deployed",
+        "CMP9_Mag_30rd",
+        "CMP9_Mag_30rd_Ammo",
+        "CMP9_Stock_MinimalistBrace"
+      ],
+      "part_offsets": {},
+      "suggested_role": "canonical_studio",
+      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\05_ortho_side_right_brace_buis_depth.png",
+      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\05_ortho_side_right_brace_buis_normal.png",
+      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\05_ortho_side_right_brace_buis_relief_sheet.png",
+      "role": "alternate_variant"
+    },
+    {
+      "filename": "03_ortho_side_right_cmp9k.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\03_ortho_side_right_cmp9k.jpg",
+      "view": "right_cmp9k",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 85.0,
+        "azimuth_deg": 91.5,
+        "elevation_deg": -3.5,
+        "roll_deg": -1.0,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 987,
+      "height_px": 551,
+      "segmentation_mode": "studio_backdrop",
+      "foreground_bbox": [
+        146,
+        56,
+        873,
+        522
+      ],
+      "subject_aspect_w_over_h": 1.56,
+      "raw_bbox_aspect_w_over_h": 1.56,
+      "palette_swatches": {
+        "mean": "#6B6A6A",
+        "p25": "#4A4949",
+        "p75": "#888787"
+      },
+      "dominant_palette": [
+        "#767576",
+        "#8D8B8C",
+        "#696969",
+        "#989698",
+        "#353535"
+      ],
+      "file": "references/03_ortho_side_right_cmp9k.jpg",
+      "loadout_parts": [
+        "CMP9_UpperReceiver",
+        "CMP9_LowerReceiver",
+        "CMP9_Controls",
+        "CMP9_ChargingHandle",
+        "CMP9_Internal_BCG",
+        "CMP9_Internal_Hammer",
+        "CMP9_PistolGrip",
+        "CMP9K_Barrel_6in",
+        "CMP9K_Handguard_MLOK",
+        "CMP9_Muzzle_FlashHider",
+        "CMP9_Mag_30rd",
+        "CMP9_Mag_30rd_Ammo"
+      ],
+      "part_offsets": {
+        "CMP9_Muzzle_FlashHider": [
+          0,
+          -0.072,
+          0
+        ]
+      },
+      "suggested_role": "canonical_studio",
+      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\03_ortho_side_right_cmp9k_depth.png",
+      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\03_ortho_side_right_cmp9k_normal.png",
+      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\03_ortho_side_right_cmp9k_relief_sheet.png",
+      "role": "canonical_studio"
+    },
+    {
+      "filename": "06_photo_left_eotech_afg_pdw.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\06_photo_left_eotech_afg_pdw.jpg",
+      "view": "left_eotech_afg_pdw",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 50.0,
+        "azimuth_deg": -91.5,
+        "elevation_deg": -9.5,
+        "roll_deg": 2.0,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 925,
+      "height_px": 617,
+      "segmentation_mode": "outdoor_perspective",
+      "foreground_bbox": [
+        92,
+        49,
+        829,
+        568
+      ],
+      "subject_aspect_w_over_h": null,
+      "raw_bbox_aspect_w_over_h": 1.42,
+      "palette_swatches": {
+        "mean": "#676A6B",
+        "p25": "#1E2023",
+        "p75": "#94A0A7"
+      },
+      "dominant_palette": [
+        "#8CA2AD",
+        "#84959E",
+        "#1A1B1E",
+        "#1E2226",
+        "#0F1011"
+      ],
+      "file": "references/06_photo_left_eotech_afg_pdw.jpg",
+      "loadout_parts": [
+        "CMP9_UpperReceiver",
+        "CMP9_LowerReceiver",
+        "CMP9_Controls",
+        "CMP9_ChargingHandle",
+        "CMP9_Internal_BCG",
+        "CMP9_Internal_Hammer",
+        "CMP9_PistolGrip",
+        "CMP9_Barrel_Std_9in",
+        "CMP9_Handguard_Std",
+        "CMP9_Muzzle_FlashHider",
+        "CMP9_UnderRail_7Slot",
+        "CMP9_Foregrip_AFG2",
+        "CMP9_Optic_EOTech_Body",
+        "CMP9_Optic_EOTech_Glass",
+        "CMP9_BUIS_Front_Folded",
+        "CMP9_BUIS_Rear_Folded",
+        "CMP9_Mag_30rd",
+        "CMP9_Mag_30rd_Ammo",
+        "CMP9_Stock_PDW_TwinRail"
+      ],
+      "part_offsets": {
+        "CMP9_UnderRail_7Slot": [
+          0,
+          -0.035,
+          0
+        ],
+        "CMP9_Foregrip_AFG2": [
+          0,
+          -0.035,
+          0
+        ],
+        "CMP9_Stock_PDW_TwinRail": [
+          0,
+          0.04,
+          0
+        ]
+      },
+      "suggested_role": "hero_perspective",
+      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\06_photo_left_eotech_afg_pdw_depth.png",
+      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\06_photo_left_eotech_afg_pdw_normal.png",
+      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\06_photo_left_eotech_afg_pdw_relief_sheet.png",
+      "role": "hero_perspective"
+    },
+    {
+      "filename": "01_hero_left_folding_stock.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\01_hero_left_folding_stock.jpg",
+      "view": "quarter_left_folding",
+      "projection": "perspective",
+      "camera": {
+        "type": "PERSP",
+        "lens_mm": 35.0,
+        "azimuth_deg": -77.5,
+        "elevation_deg": 0.5,
+        "roll_deg": 10.7,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 1024,
+      "height_px": 554,
+      "segmentation_mode": "studio_backdrop",
+      "foreground_bbox": [
+        60,
+        44,
+        1024,
+        530
+      ],
+      "subject_aspect_w_over_h": 1.984,
+      "raw_bbox_aspect_w_over_h": 1.984,
+      "palette_swatches": {
+        "mean": "#35363A",
+        "p25": "#0D0F12",
+        "p75": "#46494E"
+      },
+      "dominant_palette": [
+        "#010203",
+        "#0A0C0E",
+        "#212226",
+        "#0E1013",
+        "#18191C"
+      ],
+      "file": "references/01_hero_left_folding_stock.jpg",
+      "loadout_parts": [
+        "CMP9_UpperReceiver",
+        "CMP9_LowerReceiver",
+        "CMP9_Controls",
+        "CMP9_ChargingHandle",
+        "CMP9_Internal_BCG",
+        "CMP9_Internal_Hammer",
+        "CMP9_PistolGrip",
+        "CMP9K_Barrel_6in",
+        "CMP9K_Handguard_MLOK",
+        "CMP9_Muzzle_FlashHider",
+        "CMP9_BUIS_Front_Deployed",
+        "CMP9_BUIS_Rear_Deployed",
+        "CMP9_Mag_30rd",
+        "CMP9_Mag_30rd_Ammo",
+        "CMP9_Stock_FoldingTruss"
+      ],
+      "part_offsets": {
+        "CMP9_Muzzle_FlashHider": [
+          0,
+          -0.072,
+          0
+        ],
+        "CMP9_BUIS_Front_Deployed": [
+          0,
+          -0.066,
+          0
+        ],
+        "CMP9_BUIS_Rear_Deployed": [
+          0,
+          0.01,
+          0
+        ]
+      },
+      "suggested_role": "hero_perspective",
+      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\01_hero_left_folding_stock_depth.png",
+      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\01_hero_left_folding_stock_normal.png",
+      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\01_hero_left_folding_stock_relief_sheet.png",
+      "role": "hero_perspective"
+    }
+  ],
+  "alternate_loadout_references": [
+    {
+      "filename": "07_quarter_left_high_no_mag.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\07_quarter_left_high_no_mag.jpg",
+      "view": "quarter_left",
+      "projection": "perspective",
+      "camera": {
+        "lens_mm": 45.0,
+        "azimuth_deg": -58.0,
+        "elevation_deg": 28.0,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 640,
+      "height_px": 364,
+      "segmentation_mode": "studio_backdrop",
+      "foreground_bbox": [
+        0,
+        20,
+        640,
+        342
+      ],
+      "subject_aspect_w_over_h": 1.988,
+      "raw_bbox_aspect_w_over_h": 1.988,
+      "palette_swatches": {
+        "mean": "#383839",
+        "p25": "#151516",
+        "p75": "#3F3F41"
+      },
+      "dominant_palette": [
+        "#030304",
+        "#0B0C0D",
+        "#2F3031",
+        "#38393A",
+        "#1A1A1B"
+      ],
+      "file": "references/07_quarter_left_high_no_mag.jpg"
+    },
+    {
+      "filename": "08_detail_field_strip_bcg.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\08_detail_field_strip_bcg.jpg",
+      "view": "closeup",
+      "projection": "perspective",
+      "camera": {
+        "lens_mm": 50.0,
+        "azimuth_deg": -90.0,
+        "elevation_deg": 0.0,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 563,
+      "height_px": 545,
+      "segmentation_mode": "outdoor_perspective",
+      "foreground_bbox": [
+        45,
+        44,
+        518,
+        501
+      ],
+      "subject_aspect_w_over_h": null,
+      "raw_bbox_aspect_w_over_h": 1.035,
+      "palette_swatches": {
+        "mean": "#615F5D",
+        "p25": "#292724",
+        "p75": "#9F9B98"
+      },
+      "dominant_palette": [
+        "#1F1C1A",
+        "#302E2C",
+        "#0A0909",
+        "#565554",
+        "#4C4A4A"
+      ],
+      "file": "references/08_detail_field_strip_bcg.jpg"
+    },
+    {
+      "filename": "09_closeup_lower_receiver_uae.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\09_closeup_lower_receiver_uae.jpg",
+      "view": "closeup",
+      "projection": "perspective",
+      "camera": {
+        "lens_mm": 55.0,
+        "azimuth_deg": -55.0,
+        "elevation_deg": 22.0,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 1024,
+      "height_px": 1024,
+      "segmentation_mode": "studio_backdrop",
+      "foreground_bbox": [
+        23,
+        259,
+        989,
+        903
+      ],
+      "subject_aspect_w_over_h": 1.5,
+      "raw_bbox_aspect_w_over_h": 1.5,
+      "palette_swatches": {
+        "mean": "#595959",
+        "p25": "#434343",
+        "p75": "#717171"
+      },
+      "dominant_palette": [
+        "#6D6D6D",
+        "#656565",
+        "#121212",
+        "#858585",
+        "#565656"
+      ],
+      "file": "references/09_closeup_lower_receiver_uae.jpg"
+    },
+    {
+      "filename": "10_quarter_left_front_handguard_mro.png",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\10_quarter_left_front_handguard_mro.png",
+      "view": "quarter_left",
+      "projection": "perspective",
+      "camera": {
+        "lens_mm": 50.0,
+        "azimuth_deg": -35.0,
+        "elevation_deg": 10.0,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 373,
+      "height_px": 199,
+      "segmentation_mode": "outdoor_perspective",
+      "foreground_bbox": [
+        30,
+        16,
+        343,
+        183
+      ],
+      "subject_aspect_w_over_h": null,
+      "raw_bbox_aspect_w_over_h": 1.874,
+      "palette_swatches": {
+        "mean": "#393E3E",
+        "p25": "#10181C",
+        "p75": "#505452"
+      },
+      "dominant_palette": [
+        "#010407",
+        "#081015",
+        "#131D20",
+        "#272E30",
+        "#1F2324"
+      ],
+      "file": "references/10_quarter_left_front_handguard_mro.png"
+    },
+    {
+      "filename": "11_closeup_right_controls_grip.jpg",
+      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\11_closeup_right_controls_grip.jpg",
+      "view": "closeup",
+      "projection": "perspective",
+      "camera": {
+        "lens_mm": 60.0,
+        "azimuth_deg": 90.0,
+        "elevation_deg": 5.0,
+        "distance_scale": 1.15,
+        "custom_azimuth": true
+      },
+      "width_px": 600,
+      "height_px": 600,
+      "segmentation_mode": "outdoor_perspective",
+      "foreground_bbox": [
+        48,
+        48,
+        552,
+        552
+      ],
+      "subject_aspect_w_over_h": null,
+      "raw_bbox_aspect_w_over_h": 1.0,
+      "palette_swatches": {
+        "mean": "#7B7B7B",
+        "p25": "#3E3E3E",
+        "p75": "#8D8D8D"
+      },
+      "dominant_palette": [
+        "#FFFFFF",
+        "#141414",
+        "#888888",
+        "#4D4D4D",
+        "#363636"
+      ],
+      "file": "references/11_closeup_right_controls_grip.jpg"
+    }
+  ],
+  "workflow_commands": {
+    "analyze_ref": "vforge analyze-ref \"d:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\"",
+    "asset_brief": "vforge brief \"d:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\" --write-brief",
+    "qa_fast": "vforge qa \"d:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\build_cmp9_smg.py\" --profile roblox --forward-axis +Y --detail-tier high --snapshot-iteration --fast",
+    "qa": "vforge qa \"d:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\build_cmp9_smg.py\" --profile roblox --forward-axis +Y --detail-tier high --snapshot-iteration",
+    "bake": "vforge bake \"d:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\bake_lod_variants.py\"",
+    "verify_export": "vforge verify-export \"d:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\"",
+    "review_status": "vforge review status \"d:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\"",
+    "review_prompt": "vforge review prompt \"d:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\""
+  }
+}

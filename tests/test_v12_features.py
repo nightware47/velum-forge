@@ -524,12 +524,13 @@ class TestVelumForgeMergedFeatures(unittest.TestCase):
                 "velum-organic-species",
                 "velum-pbr-bake-lods",
                 "velum-ugc-accessories",
+                "velum-weapons-firearms",
             ],
         )
         rep = doctor.run_doctor()
         agy_chk = next((c for c in rep.get("checks") or [] if c.get("id") == "antigravity"), None)
         self.assertIsNotNone(agy_chk)
-        self.assertIn("7/7 skills", str(agy_chk.get("detail") or ""))
+        self.assertIn("8/8 skills", str(agy_chk.get("detail") or ""))
 
     def test_opt_in_web_research_reference_urls_and_arch_craft_guardrails(self) -> None:
         with tempfile.TemporaryDirectory() as td:

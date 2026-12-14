@@ -530,6 +530,7 @@ def _extract_brief_and_actual_ratios(brief: dict, size_m: list[float]) -> tuple[
 
 
 def _composite_rgba_over_bg(rgba_png: str, out_rgb_png: str, bg_rgb: tuple[int, int, int]) -> None:
+    import numpy as np
     from vflib import ref_audit as _vf_ref
 
     arr = _vf_ref._load_image_rgba(rgba_png)
@@ -2203,7 +2204,20 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         brief_ratios, actual_ratios = _extract_brief_and_actual_ratios(brief_data, metrics["size_m"])
         ref_audit_per_ref: list[dict] = []
 
-        def _render_ref_alpha_and_metrics(cam_obj: bpy.types.Object, ref_img_p: str, out_rgb_p: str, out_alpha_p: str, view_tag: str) -> dict:
+        target_len_mm = float(spec.get("target_length_m") or 0.0) * 1000.0
+        ref_len_mm = target_len_mm if target_len_mm > 1.0 else None
+
+        def _render_ref_alpha_and_metrics(
+            cam_obj: bpy.types.Object,
+            ref_img_p: str,
+            out_rgb_p: str,
+            out_alpha_p: str,
+            view_tag: str,
+            *,
+            ref_role: str = "",
+            facing_right: bool | None = None,
+            loadout_len_mm: float | None = None,
+        ) -> dict:
             prev_eng = sc.render.engine
             prev_transp = sc.render.film_transparent
             prev_cm = sc.render.image_settings.color_mode
@@ -2220,11 +2234,42 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     out_alpha_p,
                     brief_ratios=brief_ratios,
                     actual_ratios=actual_ratios,
+                    ref_length_mm=loadout_len_mm or ref_len_mm,
+                    facing_right=facing_right,
+                    ref_role=ref_role,
                 )
                 m_res["view"] = view_tag
                 m_res["ref_path"] = os.path.abspath(ref_img_p)
                 bg_c = (255, 255, 255) if m_res.get("segmentation_mode") == "studio_backdrop" else (210, 217, 227)
                 _composite_rgba_over_bg(out_alpha_p, out_rgb_p, bg_c)
+
+                # 3D Asset Camera-Space Normal Map Verification (actual 3D mesh normal vs Reference NB3 Normal!)
+                ref_nrm_p = _vf_ref_audit.find_reference_normal_map(ref_img_p)
+                if ref_nrm_p is not None and ref_nrm_p.is_file():
+                    out_nrm_p = out_alpha_p.replace("_alpha.png", "_normal.png")
+                    _vf_ref_audit.render_model_camera_normal_map(sc, cam_obj, out_nrm_p, samples=4)
+                    c_shift = tuple(m_res.get("core_shift_px") or (0, 0))
+                    n_aud = _vf_ref_audit.compute_normal_verification_metrics(
+                        str(ref_nrm_p),
+                        out_nrm_p,
+                        core_shift_px=(int(c_shift[0]), int(c_shift[1])),
+                        kind=str(spec.get("kind") or "prop"),
+                        facing_right=facing_right,
+                    )
+                    m_res["normal_audit"] = n_aud
+                    m_res["ref_normal_path"] = str(ref_nrm_p.resolve())
+                    m_res["model_normal_path"] = os.path.abspath(out_nrm_p)
+                    if n_aud.get("available"):
+                        diff_nrm_p = out_alpha_p.replace("_alpha.png", "_normal_diff.png")
+                        _vf_ref_audit._compose_normal_4panel_via_venv_or_local(
+                            str(ref_nrm_p),
+                            out_nrm_p,
+                            n_aud,
+                            diff_nrm_p,
+                            core_shift_px=(int(c_shift[0]), int(c_shift[1])),
+                            title=f"3D ASSET NORMAL AUDIT — {os.path.basename(ref_img_p)} [{view_tag.upper()}]",
+                        )
+                        m_res["normal_diff_path"] = os.path.abspath(diff_nrm_p)
                 return m_res
             finally:
                 sc.camera = prev_cam
@@ -2314,10 +2359,52 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     })
             else:
                 cam_cfg = dict(s_ref.get("camera") or {})
-                _frame_perspective_spec(cam, lo, hi, cam_cfg, res_x, res_y)
-                out_png = os.path.join(args.out_dir, f"tile_refcam_{persp_fallback_idx:02d}.png")
-                alpha_png = os.path.join(args.out_dir, f"tile_refcam_{persp_fallback_idx:02d}_alpha.png")
-                m_ref = _render_ref_alpha_and_metrics(cam, rp, out_png, alpha_png, vw)
+                ref_role = str(s_ref.get("role") or "")
+                loadout_names = s_ref.get("loadout_parts") or []
+                part_offsets = s_ref.get("part_offsets") or {}
+                saved_hr_ref: dict[Any, bool] = {}
+                saved_loc_ref: dict[Any, Any] = {}
+                try:
+                    ref_targets = targets
+                    if loadout_names:
+                        lset = set(str(n) for n in loadout_names)
+                        all_scene_meshes = [o for o in bpy.data.objects if o.type == "MESH" and o.name in bpy.context.scene.objects]
+                        for o in all_scene_meshes:
+                            saved_hr_ref[o] = o.hide_render
+                            o.hide_render = (o.name not in lset)
+                        for oname, delta in part_offsets.items():
+                            ob_o = bpy.data.objects.get(str(oname))
+                            if ob_o is not None and isinstance(delta, (list, tuple)) and len(delta) == 3:
+                                saved_loc_ref[ob_o] = ob_o.location.copy()
+                                ob_o.location = ob_o.location + Vector((float(delta[0]), float(delta[1]), float(delta[2])))
+                        bpy.context.view_layer.update()
+                        ref_targets = [o for o in all_scene_meshes if o.name in lset]
+                    r_lo, r_hi = _world_bbox(ref_targets) if ref_targets else (lo, hi)
+                    r_span_mm = max(float(r_hi.x - r_lo.x), float(r_hi.y - r_lo.y)) * 1000.0
+                    _frame_perspective_spec(cam, r_lo, r_hi, cam_cfg, res_x, res_y)
+                    out_png = os.path.join(args.out_dir, f"tile_refcam_{persp_fallback_idx:02d}.png")
+                    alpha_png = os.path.join(args.out_dir, f"tile_refcam_{persp_fallback_idx:02d}_alpha.png")
+                    az_deg = float(cam_cfg.get("azimuth_deg", 0.0))
+                    facing_r = True if (45.0 <= (az_deg % 360.0) <= 135.0) else (False if (225.0 <= (az_deg % 360.0) <= 315.0) else None)
+                    m_ref = _render_ref_alpha_and_metrics(
+                        cam,
+                        rp,
+                        out_png,
+                        alpha_png,
+                        vw,
+                        ref_role=ref_role,
+                        facing_right=facing_r,
+                        loadout_len_mm=r_span_mm if r_span_mm > 1.0 else ref_len_mm,
+                    )
+                    if loadout_names:
+                        m_ref["has_custom_loadout"] = True
+                finally:
+                    for ob_o, old_loc in saved_loc_ref.items():
+                        ob_o.location = old_loc
+                    for ob_o, old_hr in saved_hr_ref.items():
+                        ob_o.hide_render = old_hr
+                    if saved_hr_ref or saved_loc_ref:
+                        bpy.context.view_layer.update()
                 ref_audit_per_ref.append(m_ref)
                 lens_mm = round(float(cam.data.lens), 1)
                 lbl = f"MATCHED CAM: {vw.upper()} (PERSP {lens_mm:g}mm)"
@@ -2336,15 +2423,78 @@ def run_pipeline(args: argparse.Namespace) -> dict:
 
         if ref_audit_per_ref:
             b_errs = [r["brief_ratio_err_pct"] for r in ref_audit_per_ref if r.get("brief_ratio_err_pct") is not None]
+            ious = [float(r["silhouette_iou"]) for r in ref_audit_per_ref]
+            core_ious = [float(r.get("core_locked_iou", r["silhouette_iou"])) for r in ref_audit_per_ref]
+            sec_roles = {"hero_perspective", "alternate_variant", "oblique_detail"}
+            canon_refs = [
+                r for r in ref_audit_per_ref
+                if str(r.get("role") or "") == "canonical_studio"
+                or (
+                    str(r.get("role") or "") not in sec_roles
+                    and str(r.get("segmentation_mode") or "") in ("alpha", "studio_backdrop", "explicit_mask")
+                )
+            ]
             qa["reference_audit"] = {
                 "count": len(ref_audit_per_ref),
-                "min_iou": round(min(float(r["silhouette_iou"]) for r in ref_audit_per_ref), 4),
+                "canonical_count": len(canon_refs),
+                "variant_ref_count": len(ref_audit_per_ref) - len(canon_refs),
+                "min_iou": round(min(ious), 4),
+                "mean_iou": round(float(np.mean(ious)), 4),
+                "median_iou": round(float(np.median(ious)), 4),
+                "max_iou": round(max(ious), 4),
+                "min_core_locked_iou": round(min(core_ious), 4),
+                "best_core_locked_iou": round(max(core_ious), 4),
+                "canonical_min_iou": round(min(float(r["silhouette_iou"]) for r in canon_refs), 4) if canon_refs else None,
+                "canonical_median_core_iou": round(float(np.median([float(r.get("core_locked_iou", r["silhouette_iou"])) for r in canon_refs])), 4) if canon_refs else None,
+                "canonical_max_slice_10_err_pct": round(max(float(r["slice_10_width_err_pct"]) for r in canon_refs), 3) if canon_refs else None,
                 "max_aspect_err_pct": round(max(float(r["aspect_ratio_err_pct"]) for r in ref_audit_per_ref), 3),
                 "max_slice_10_err_pct": round(max(float(r["slice_10_width_err_pct"]) for r in ref_audit_per_ref), 3),
                 "max_plumb_err_pct": round(max(float(r["plumb_line_overhang_err_pct"]) for r in ref_audit_per_ref), 3),
                 "brief_ratio_err_pct": round(max(float(v) for v in b_errs), 3) if b_errs else None,
                 "per_ref": ref_audit_per_ref,
             }
+
+            # Aggregate 3D Asset Normal Surface Audit & compose stacked `contact_sheet_normal_audit.png`
+            nrm_entries = [
+                r for r in ref_audit_per_ref
+                if isinstance(r.get("normal_audit"), dict) and r["normal_audit"].get("available")
+            ]
+            if nrm_entries:
+                nrm_sheet_p = os.path.join(args.out_dir, "contact_sheet_normal_audit.png")
+                diff_imgs = [r["normal_diff_path"] for r in nrm_entries if r.get("normal_diff_path") and os.path.isfile(r["normal_diff_path"])]
+                if len(diff_imgs) == 1:
+                    import shutil as _sh_n
+                    _sh_n.copy2(diff_imgs[0], nrm_sheet_p)
+                elif len(diff_imgs) > 1:
+                    arrs_s = [_vf_ref_audit._load_image_rgba(p)[..., :3] for p in diff_imgs]
+                    max_w_s = max(a.shape[1] for a in arrs_s)
+                    tot_h_s = sum(a.shape[0] for a in arrs_s) + 10 * (len(arrs_s) - 1)
+                    stacked = np.full((tot_h_s, max_w_s, 3), (14, 19, 30), dtype=np.uint8)
+                    cy_s = 0
+                    for a in arrs_s:
+                        stacked[cy_s : cy_s + a.shape[0], : a.shape[1]] = a
+                        cy_s += a.shape[0] + 10
+                    _vf_ref_audit._save_png_rgba(stacked, nrm_sheet_p)
+
+                n_errs = [float(r["normal_audit"]["normal_mean_angular_err_deg"]) for r in nrm_entries]
+                n_meds = [float(r["normal_audit"].get("normal_median_angular_err_deg", r["normal_audit"]["normal_mean_angular_err_deg"])) for r in nrm_entries]
+                n_coss = [float(r["normal_audit"]["normal_cosine_sim"]) for r in nrm_entries]
+                n_crats = [float(r["normal_audit"]["curved_coverage_ratio"]) for r in nrm_entries]
+                all_hints: list[str] = []
+                for r in nrm_entries:
+                    all_hints.extend(list(r["normal_audit"].get("mismatch_hints") or []))
+                qa["reference_audit"]["normal_surface_audit"] = {
+                    "count": len(nrm_entries),
+                    "mean_angular_err_deg": round(float(np.mean(n_errs)), 2),
+                    "median_angular_err_deg": round(float(np.mean(n_meds)), 2),
+                    "max_angular_err_deg": round(max(n_errs), 2),
+                    "mean_cosine_sim": round(float(np.mean(n_coss)), 4),
+                    "min_curved_coverage_ratio": round(min(n_crats), 3),
+                    "any_flat_box_defect": any(bool(r["normal_audit"].get("flat_box_defect")) for r in nrm_entries),
+                    "pass_all_3d_form": all(bool(r["normal_audit"].get("pass_3d_form")) for r in nrm_entries),
+                    "normal_audit_sheet": os.path.abspath(nrm_sheet_p) if os.path.isfile(nrm_sheet_p) else None,
+                    "mismatch_hints": all_hints[:12],
+                }
 
         # Underbody / Bottom in same material look
         bottom_dir = _oriented_dir((0.35, -0.35, -0.92), args.forward_axis)
@@ -2438,6 +2588,70 @@ def run_pipeline(args: argparse.Namespace) -> dict:
             bpy.data.objects.remove(w, do_unlink=True)
         temp_obs.clear()
 
+        # 2b) Mandatory Light-Gray Clay + Wireframe Close-Up Topology Macro Sheet (`contact_sheet_topology.png`)
+        # Dark anodized/black materials hide warped normals & Delaunay spiderwebs — clay + wireframe exposes every flaw!
+        topology_audit_tiles: list[dict] = []
+        topology_audit_sheet_path = ""
+        try:
+            _set_workbench(sc, "OBJECT", cavity=True)
+            for ob in targets:
+                ob.color = (0.80, 0.82, 0.86, 1.0)
+            clay_hero_png = os.path.join(args.out_dir, "tile_topo_clay_hero.png")
+            _frame_camera(cam, lo, hi, hero_dir, "PERSP", res_x, res_y)
+            _render_still(sc, clay_hero_png)
+            topology_audit_tiles.append({"label": "HERO 3/4 — LIGHT-GRAY CLAY (SHADING CHECK)", "path": clay_hero_png, "projection": "PERSP"})
+            topology_audit_tiles.append({"label": "HERO 3/4 — WIREFRAME ON CLAY", "path": wire_png, "projection": "PERSP"})
+
+            # Select up to 4 most geometrically critical sub-parts (prioritizing organic/curved grips, stocks, shrouds, optics)
+            def _topo_priority(o):
+                nm = o.name.lower()
+                is_curved = any(k in nm for k in ("grip", "foregrip", "stock", "charging", "optic", "butt", "mag", "suppressor"))
+                return (1 if is_curved else 0, len(o.data.polygons) if o.data else 0)
+
+            topo_picks = sorted(
+                [o for o in targets if o.type == "MESH" and o.data and len(o.data.polygons) >= 60 and str(o.get("sc_role") or "").lower() != "glass"],
+                key=_topo_priority,
+                reverse=True,
+            )[:4]
+            macro_dir = _oriented_dir((0.68, -0.78, 0.36), args.forward_axis)
+            for ti_idx, pob in enumerate(topo_picks):
+                plo, phi = _world_bbox([pob])
+                psize = phi - plo
+                prad = max(psize.length * 0.5, 0.01)
+                _frame_camera(cam, plo, phi, macro_dir, "PERSP", res_x, res_y)
+                # Close-up Clay tile (isolated part visible so nothing occludes it!)
+                prev_hr = {o: o.hide_render for o in targets}
+                for o in targets:
+                    o.hide_render = (o != pob)
+                c_png = os.path.join(args.out_dir, f"tile_topo_clay_{ti_idx:02d}.png")
+                _render_still(sc, c_png)
+                # Close-up Wireframe-on-Clay tile
+                pw = pob.copy()
+                pw.data = pob.data
+                pw.color = (0.05, 0.06, 0.08, 1.0)
+                pwf = pw.modifiers.new("QA_TopoWire", "WIREFRAME")
+                pwf.thickness = max(prad * 0.0042, 0.00018)
+                pwf.use_even_offset = False
+                pwf.use_relative_offset = False
+                pwf.use_replace = True
+                studio_col.objects.link(pw)
+                pw.hide_render = False
+                w_png = os.path.join(args.out_dir, f"tile_topo_wire_{ti_idx:02d}.png")
+                _render_still(sc, w_png)
+                bpy.data.objects.remove(pw, do_unlink=True)
+                for o, hval in prev_hr.items():
+                    o.hide_render = hval
+                nq = sum(1 for p in pob.data.polygons if len(p.vertices) == 4)
+                nf = max(1, len(pob.data.polygons))
+                q_str = f"{100.0 * nq / nf:.0f}%Q"
+                topology_audit_tiles.append({"label": f"CLAY MACRO: {pob.name} ({nf}f, {q_str})", "path": c_png, "projection": "PERSP"})
+                topology_audit_tiles.append({"label": f"WIRE MACRO: {pob.name} ({nf}f, {q_str})", "path": w_png, "projection": "PERSP"})
+            if topology_audit_tiles:
+                topology_audit_sheet_path = os.path.abspath(os.path.join(args.out_dir, "contact_sheet_topology.png"))
+                qa["topology_sheet"] = topology_audit_sheet_path
+        except Exception as _topo_exc:
+            print(f"[vforge-qa] topology macro sheet warning: {_topo_exc}", flush=True)
+
         # 3) Diagnostic 2: Part Colors (Hero 3/4)
         _set_workbench(sc, "RANDOM", cavity=True)
         parts_png = os.path.join(args.out_dir, "tile_diag_parts.png")
@@ -2476,6 +2690,8 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     "ugc_audit_sheet": ugc_audit_sheet_path,
                     "surface_audit_tiles": surface_audit_tiles,
                     "surface_audit_sheet": surface_audit_sheet_path,
+                    "topology_audit_tiles": topology_audit_tiles,
+                    "topology_audit_sheet": topology_audit_sheet_path,
                 },
                 fh,
                 indent=2,

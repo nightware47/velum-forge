@@ -17,9 +17,9 @@ Choose the right geometry generator up front so downstream editing, Subdivision 
 | :--- | :--- |
 | Fire hydrants, bollard posts, street lamp heads, parking meters, cast-iron drain grates, slotted trash bins, alloy wheels, brake rotors | Monolithic building walls, stepped parapets, curved slabs, mitered moldings, usable hinged & sectional bay doors (`vflib.arch`, `vflib.doors`) |
 | Marine cleats, propellers, throttle levers, steering wheels, flanged deck vents, winches, machined brackets, hose reels | Bistro chairs, lounge armchairs, dining tables, barstools, tufted banquettes, workshop lifts/chests, tableware, architectural frames |
-| Multi-cut industrial enclosures, precision gear teeth, countersunk fastener plates (`STEP` export needed) | Any hero prop where clean `Alt+J` (`>= 80%` quad recovery), `Subdivision Surface`, and `Decimate -> Un-Subdivide` are required |
+| Multi-cut industrial enclosures, precision gear teeth, countersunk fastener plates, archival firearm `.step`/`.stl` CAD deliverables | Curved/ergonomic firearm grips, stocks, handguards, optics & magazines (`vflib.weapons`) and any hero prop requiring pure quads (`>= 80%` `Alt+J`, `0` Steiner starburst poles, `0` sliver fans) |
 
-**Why:** OpenCascade B-Rep exports Delaunay triangle fans across planar/filleted surfaces (`import_cad_to_bmesh`). That is ideal and watertight for machined metal hardware, but breaks manual loop selection, SubD smoothing, and `Un-Subdivide` on curved hospitality furniture and tableware.
+**Why:** OpenCascade B-Rep exports Delaunay triangle fans across planar/filleted/lofted surfaces (`import_cad_to_bmesh`). That is ideal for archival STEP/STL and flat-flanged machined hardware, but creates Steiner starburst poles (`valence >= 9`), needle slivers (`< 4.5°`), and warped smooth-shading diagonal kinks on curved ergonomic grips, stocks, and shrouds — all hard-failed by `topology-hygiene-audit`! Always render and inspect **`cad_bridge.render_cad_preview_sheet(...)`** BEFORE importing any CAD part into Blender!
 
 ---
 
@@ -59,6 +59,7 @@ Always pass **`detail_tier`** (`"low"`, `"standard"`, `"high"`, `"ultra"`, match
 
 ## 4. Quality Guardrails
 
+- **Wrap Edge Finishing & Inspect CAD Previews Before Assembly:** Wrap `fillet(part.edges(), radius=...)` / `chamfer()` in `try/except` on every major sub-assembly so edges aren't left razor-sharp, use lofting/sweeping between smooth cross-sections instead of stacking primitive boxes, keep fine tessellation (`tolerance` / `angular_tolerance`) calibrated to tier, and render `cad_bridge.render_cad_preview_sheet` + inspect `contact_sheet_topology.png` (Light-Gray Clay + Wireframe) so `topology-hygiene-audit` passes with `0` Steiner starburst poles and `0` needle slivers!
 - **Never merge dense CAD props into sparse BMesh meshes:** Keep CAD hardware as separate linked instances (`vf_detail_class = "cad_hardware"`) — merging a CAD hose reel or bin into a low-poly workbench or streetlamp triggers `qa_check.py`'s **intra-mesh island density mixing (`> 15×`) HARD ERROR**!
 - **Pass `audit_cad_sharp_creases` & `_run_fast_zfighting_check`:** `qa_check.py` hard-errors on smooth-shaded planar CAD faces bordering `>= 45°` unsharpened edges or corner-normal bleed `> 20°`, and on coplanar/cylindrical overlaps (`<= 2.5 mm`). Always run `import_cad_glb` / `apply_cad_shading_hygiene` and keep `>= 2 mm` stacked clearances.
 - **Respect `include_roads=False`:** Do NOT generate or spawn street hydrants, parking meters, street trash bins, or streetlamp heads when `include_roads=False`.

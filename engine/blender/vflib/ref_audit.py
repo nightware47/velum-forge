@@ -296,15 +296,100 @@ def _drop_tiny_noise_components(mask: np.ndarray, min_frac: float = 0.008) -> np
 # Core Public Quantitative Functions (Pure-Python / NumPy / Optional PIL)
 # ---------------------------------------------------------------------------
 
+def _largest_central_component(mask: np.ndarray, *, min_area_frac: float = 0.005) -> np.ndarray:
+    """Keep the primary central connected subject component, dropping scattered background clutter/casings/watermarks."""
+    h, w = mask.shape
+    total = int(mask.sum())
+    if total < 24:
+        return mask
+    try:
+        from scipy import ndimage as _ndi  # type: ignore
+
+        labeled, n_comp = _ndi.label(mask)
+    except Exception:
+        # Pure-NumPy iterative BFS fallback for inside Blender Python without scipy
+        labeled = np.zeros((h, w), dtype=np.int32)
+        n_comp = 0
+        ys, xs = np.where(mask)
+        visited = np.zeros((h, w), dtype=bool)
+        for sy, sx in zip(ys.tolist(), xs.tolist()):
+            if visited[sy, sx]:
+                continue
+            n_comp += 1
+            stack = [(sy, sx)]
+            visited[sy, sx] = True
+            while stack:
+                cy, cx = stack.pop()
+                labeled[cy, cx] = n_comp
+                for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                    if 0 <= ny < h and 0 <= nx < w and mask[ny, nx] and not visited[ny, nx]:
+                        visited[ny, nx] = True
+                        stack.append((ny, nx))
+
+    if n_comp <= 1:
+        return mask
+    counts = np.bincount(labeled.ravel())
+    counts[0] = 0
+    # Score each component by area weighted by proximity to image center (ignores corner watermarks/brackets)
+    cy_mid, cx_mid = h * 0.5, w * 0.5
+    best_id = 0
+    best_score = -1.0
+    for cid in range(1, n_comp + 1):
+        area = int(counts[cid])
+        if area < max(24, int(h * w * min_area_frac)):
+            continue
+        ys_c, xs_c = np.where(labeled == cid)
+        dy = (float(ys_c.mean()) - cy_mid) / max(h * 0.5, 1.0)
+        dx = (float(xs_c.mean()) - cx_mid) / max(w * 0.5, 1.0)
+        center_w = math.exp(-0.65 * (dx * dx + dy * dy))
+        sc_val = float(area) * (0.25 + 0.75 * center_w)
+        if sc_val > best_score:
+            best_score = sc_val
+            best_id = cid
+    if best_id <= 0:
+        best_id = int(np.argmax(counts))
+    return labeled == best_id
+
+
+def _load_explicit_ref_mask(ref_img_or_path: Any, h: int, w: int) -> np.ndarray | None:
+    """Check for a verified pre-computed mask at `<ref_dir>/../ref_masks/<stem>_mask.png` or `<ref_dir>/<stem>_mask.png`."""
+    if not isinstance(ref_img_or_path, (str, os.PathLike)):
+        return None
+    rp = Path(str(ref_img_or_path))
+    cands = [
+        rp.parent.parent / "ref_masks" / f"{rp.stem}_mask.png",
+        rp.parent / f"{rp.stem}_mask.png",
+    ]
+    for mp in cands:
+        if mp.is_file():
+            m_rgba = _load_image_rgba(str(mp))
+            if m_rgba.shape[0] != h or m_rgba.shape[1] != w:
+                m_rgba = _resize_rgba(m_rgba, w, h)
+            # Support grayscale mask OR RGBA alpha mask
+            if np.any(m_rgba[..., 3] < 250) and np.any(m_rgba[..., 3] > 128):
+                mask = m_rgba[..., 3] > 128
+            else:
+                mask = m_rgba[..., 0] > 128
+            if float(mask.mean()) >= 0.002:
+                return mask
+    return None
+
+
 def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int, int, int, int], str]:
-    """Segment reference foreground via (1) alpha, (2) studio border flood-fill, or (3) saliency.
+    """Segment reference foreground via (0) explicit mask, (1) alpha, (2) studio border flood-fill,
+    or (3) shadow-invariant chromaticity + luminance border model + largest central subject extraction.
 
     Returns:
-        `(mask_bool, bbox_xyxy, mode)` where `bbox_xyxy = (x0, y0, x1, y1)` and
-        `mode` is `"alpha"`, `"studio_backdrop"`, or `"outdoor_perspective"`.
+        `(mask_bool, bbox_xyxy, mode)` where `bbox_xyxy = (x0, y0, x1, y1)`.
     """
     rgba = _load_image_rgba(img_rgba_or_rgb)
     h, w = rgba.shape[:2]
+
+    # 0. Explicit verified mask override (when staged in `ref_masks/<stem>_mask.png`)
+    exp_mask = _load_explicit_ref_mask(img_rgba_or_rgb, h, w)
+    if exp_mask is not None:
+        return exp_mask, _mask_bbox(exp_mask), "explicit_mask"
+
     alpha = rgba[..., 3]
 
     # 1. Alpha channel segmentation
@@ -317,10 +402,10 @@ def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int,
     rgb_f = rgba[..., :3].astype(np.float32)
     border_pts = np.concatenate(
         [
-            rgb_f[:2, :, :].reshape(-1, 3),
-            rgb_f[-2:, :, :].reshape(-1, 3),
-            rgb_f[:, :2, :].reshape(-1, 3),
-            rgb_f[:, -2:, :].reshape(-1, 3),
+            rgb_f[:3, :, :].reshape(-1, 3),
+            rgb_f[-3:, :, :].reshape(-1, 3),
+            rgb_f[:, :3, :].reshape(-1, 3),
+            rgb_f[:, -3:, :].reshape(-1, 3),
         ],
         axis=0,
     )
@@ -329,24 +414,78 @@ def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int,
     uniform_frac = float((border_dist <= 28.0).mean())
     bg_lum = float(0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2])
 
-    # 2. Studio backdrop flood-fill from image corners/borders (preserves interior white highlights!)
+    # 2. Studio backdrop flood-fill from image corners/borders (preserves interior highlights, drops stray noise!)
     is_studio = uniform_frac >= 0.72 or (bg_lum >= 225.0 and float((border_pts.min(axis=1) >= 205.0).mean()) >= 0.65)
     if is_studio:
         dist_all = np.linalg.norm(rgb_f - bg_rgb[None, None, :], axis=2)
         eligible = dist_all <= 28.0
         if float(bg_rgb.min()) >= 228.0:
-            # Suppress faint neutral studio floor shadows connected to the white backdrop
             min_ch = rgb_f.min(axis=2)
             chroma = rgb_f.max(axis=2) - min_ch
             eligible |= (min_ch >= 216.0) & (chroma <= 16.0)
         visited = _flood_fill_from_borders(eligible)
-        fg_mask = _drop_tiny_noise_components(~visited)
+        fg_raw = ~visited
+        # Punch out enclosed pure-white studio backdrop holes (e.g. open stock A-frame windows, trigger guards, handle loops)
+        if float(bg_rgb.min()) >= 228.0:
+            min_ch = rgb_f.min(axis=2)
+            chroma = rgb_f.max(axis=2) - min_ch
+            interior_white_hole = (min_ch >= 242.0) & (chroma <= 10.0)
+            fg_raw = fg_raw & ~interior_white_hole
+        fg_mask = _largest_central_component(_drop_tiny_noise_components(fg_raw))
         frac = float(fg_mask.mean())
         if 0.004 <= frac <= 0.97:
             return fg_mask, _mask_bbox(fg_mask), "studio_backdrop"
 
-    # 3. Outdoor perspective fallback: edge density + border color contrast + gentle center prior
+    # 3. Shadow-invariant chromaticity + luminance separation for textured backdrops (e.g., matte-black object on sand/wall)
+    rgb_sum = rgb_f.sum(axis=2) + 12.0
+    r_ch = rgb_f[..., 0] / rgb_sum
+    g_ch = rgb_f[..., 1] / rgb_sum
+    b_ch = rgb_f[..., 2] / rgb_sum
+    b_sum = border_pts.sum(axis=1) + 12.0
+    bg_rc = float(np.median(border_pts[:, 0] / b_sum))
+    bg_gc = float(np.median(border_pts[:, 1] / b_sum))
+    bg_bc = float(np.median(border_pts[:, 2] / b_sum))
+    bg_chrom_spread = max(
+        0.025,
+        float(
+            np.percentile(
+                np.sqrt(
+                    (border_pts[:, 0] / b_sum - bg_rc) ** 2
+                    + (border_pts[:, 1] / b_sum - bg_gc) ** 2
+                    + (border_pts[:, 2] / b_sum - bg_bc) ** 2
+                ),
+                90,
+            )
+        ),
+    )
+    chrom_dist = np.sqrt((r_ch - bg_rc) ** 2 + (g_ch - bg_gc) ** 2 + (b_ch - bg_bc) ** 2)
     gray = 0.299 * rgb_f[..., 0] + 0.587 * rgb_f[..., 1] + 0.114 * rgb_f[..., 2]
+    b_gray = 0.299 * border_pts[:, 0] + 0.587 * border_pts[:, 1] + 0.114 * border_pts[:, 2]
+    bg_gray_med = float(np.median(b_gray))
+    bg_gray_std = max(12.0, float(np.std(b_gray)))
+    # Background warmth / saturation check: shadows on warm sand keep warm chroma (R > B), dark metal/polymer is neutral!
+    bg_sat = float(np.max(bg_rgb) - np.min(bg_rgb))
+    pix_sat = rgb_f.max(axis=2) - rgb_f.min(axis=2)
+
+    if bg_sat >= 24.0:
+        # Colored textured backdrop (sand, wood, desk, foliage): require chromaticity divergence OR neutral dark subject!
+        is_neutral_dark = (gray < min(bg_gray_med - 2.0 * bg_gray_std, 96.0)) & (pix_sat <= 26.0)
+        is_chrom_fg = chrom_dist > max(0.055, bg_chrom_spread * 1.95)
+        raw_fg = is_neutral_dark | (is_chrom_fg & (np.abs(gray - bg_gray_med) > 16.0))
+    else:
+        # Neutral/gray wall or studio gradient backdrop: flood-fill background by local luminance+chroma similarity!
+        bg_elig = (np.abs(gray - bg_gray_med) <= max(36.0, bg_gray_std * 2.4)) & (chrom_dist <= max(0.045, bg_chrom_spread * 2.2))
+        visited_bg = _flood_fill_from_borders(bg_elig)
+        raw_fg = ~visited_bg
+
+    # Clean noise & isolate the single primary central subject (removes scattered shell casings & watermarks!)
+    fg_clean = _drop_tiny_noise_components(raw_fg)
+    fg_mask = _largest_central_component(fg_clean, min_area_frac=0.008)
+    frac = float(fg_mask.mean())
+    if 0.015 <= frac <= 0.88:
+        return fg_mask, _mask_bbox(fg_mask), "subject_segmented"
+
+    # Final fallback: edge + border contrast + largest central component
     grad = _sobel_magnitude(gray)
     dist_all = np.linalg.norm(rgb_f - bg_rgb[None, None, :], axis=2)
     g95 = float(np.percentile(grad, 95)) + 1e-5
@@ -356,8 +495,7 @@ def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int,
     center_prior = 0.35 + 0.65 * np.exp(-0.5 * ((xx / 0.65) ** 2 + (yy / 0.65) ** 2))
     sal = (0.55 * np.clip(grad / g95, 0.0, 1.5) + 0.45 * np.clip(dist_all / d95, 0.0, 1.5)) * center_prior
     sal_smooth = _box_blur_2d(sal, k=max(5, min(h, w) // 48 | 1))
-    thresh = float(np.percentile(sal_smooth, 55))
-    fg_mask = sal_smooth >= thresh
+    fg_mask = _largest_central_component(sal_smooth >= float(np.percentile(sal_smooth, 65)))
     frac = float(fg_mask.mean())
     if frac < 0.02 or frac > 0.96:
         fg_mask = np.zeros((h, w), dtype=bool)
@@ -468,17 +606,166 @@ def _edge_chamfer_distance(
     return float(0.5 * (np.mean(d_r2m) + np.mean(d_m2r)))
 
 
+def compute_core_locked_part_diffs(
+    ref_mask: np.ndarray,
+    mod_mask: np.ndarray,
+    *,
+    ref_length_mm: float | None = None,
+    facing_right: bool | None = None,
+    max_shift_frac: float = 0.12,
+) -> dict[str, Any]:
+    """Compute core-locked silhouette IoU and signed per-extremity pixel/millimeter diffs.
+
+    Searches integer `(dx, dy)` shifts around the tight-bbox alignment so peripheral
+    attachment variations (e.g. longer stock, suppressor, moved optic) do not drag the
+    core body off-center, then reports exact signed outer boundary deltas (`left`, `right`,
+    `top`, `bottom` in px, plus `rear`, `front`, `top`, `bottom` in mm when `ref_length_mm`
+    is supplied).
+    """
+    h, w = ref_mask.shape[:2]
+    rx0, ry0, rx1, ry1 = _mask_bbox(ref_mask)
+    rw = max(1, rx1 - rx0)
+    rh = max(1, ry1 - ry0)
+
+    # Downsample slightly for fast coarse search on large images, then refine 1px around peak
+    scale = 1
+    if max(h, w) > 360:
+        scale = max(1, int(round(max(h, w) / 280.0)))
+    r_sub = ref_mask[::scale, ::scale]
+    m_sub = mod_mask[::scale, ::scale]
+    sh, sw = r_sub.shape[:2]
+    max_dx = max(2, int(round((rw / float(scale)) * max_shift_frac)))
+    max_dy = max(2, int(round((rh / float(scale)) * max_shift_frac)))
+    step_c = max(1, max(max_dx, max_dy) // 10)
+
+    def _shifted_iou(rm: np.ndarray, mm: np.ndarray, dx: int, dy: int) -> float:
+        mh, mw = rm.shape[:2]
+        y_r0 = max(0, dy)
+        y_r1 = min(mh, mh + dy)
+        x_r0 = max(0, dx)
+        x_r1 = min(mw, mw + dx)
+        if y_r1 <= y_r0 or x_r1 <= x_r0:
+            return 0.0
+        y_m0 = max(0, -dy)
+        y_m1 = y_m0 + (y_r1 - y_r0)
+        x_m0 = max(0, -dx)
+        x_m1 = x_m0 + (x_r1 - x_r0)
+        r_crop = rm[y_r0:y_r1, x_r0:x_r1]
+        m_crop = mm[y_m0:y_m1, x_m0:x_m1]
+        inter = int(np.logical_and(r_crop, m_crop).sum())
+        if inter == 0:
+            return 0.0
+        # Exact union across full canvas: |R| + |M| - |R n M|
+        union = int(rm.sum()) + int(mm.sum()) - inter
+        return float(inter) / float(max(union, 1))
+
+    def _better(v: float, dx: int, dy: int, bv: float, bdx: int, bdy: int) -> bool:
+        if v > bv + 1e-6:
+            return True
+        if abs(v - bv) <= 1e-6 and (dx * dx + dy * dy) < (bdx * bdx + bdy * bdy):
+            return True
+        return False
+
+    best_dx_s, best_dy_s = 0, 0
+    best_iou_s = _shifted_iou(r_sub, m_sub, 0, 0)
+    for dy in range(-max_dy, max_dy + 1, step_c):
+        for dx in range(-max_dx, max_dx + 1, step_c):
+            v = _shifted_iou(r_sub, m_sub, dx, dy)
+            if _better(v, dx, dy, best_iou_s, best_dx_s, best_dy_s):
+                best_iou_s = v
+                best_dx_s, best_dy_s = dx, dy
+
+    # Fine 1-pixel refinement in downsampled space
+    if step_c > 1:
+        r_dx0, r_dy0 = best_dx_s, best_dy_s
+        for dy in range(r_dy0 - step_c, r_dy0 + step_c + 1):
+            for dx in range(r_dx0 - step_c, r_dx0 + step_c + 1):
+                v = _shifted_iou(r_sub, m_sub, dx, dy)
+                if _better(v, dx, dy, best_iou_s, best_dx_s, best_dy_s):
+                    best_iou_s = v
+                    best_dx_s, best_dy_s = dx, dy
+
+    # Full-resolution fine search around scaled peak
+    best_dx = best_dx_s * scale
+    best_dy = best_dy_s * scale
+    best_iou = _shifted_iou(ref_mask, mod_mask, best_dx, best_dy)
+    fine_rad = max(1, scale)
+    c_dx, c_dy = best_dx, best_dy
+    for dy in range(c_dy - fine_rad, c_dy + fine_rad + 1):
+        for dx in range(c_dx - fine_rad, c_dx + fine_rad + 1):
+            v = _shifted_iou(ref_mask, mod_mask, dx, dy)
+            if _better(v, dx, dy, best_iou, best_dx, best_dy):
+                best_iou = v
+                best_dx, best_dy = dx, dy
+
+    # Signed outer extremity deltas after core lock: positive = model protrudes farther than ref
+    mx0, my0, mx1, my1 = _mask_bbox(mod_mask)
+    m_x0_s = mx0 + best_dx
+    m_x1_s = mx1 + best_dx
+    m_y0_s = my0 + best_dy
+    m_y1_s = my1 + best_dy
+    diff_left_px = float(rx0 - m_x0_s)
+    diff_right_px = float(m_x1_s - rx1)
+    diff_top_px = float(ry0 - m_y0_s)
+    diff_bot_px = float(m_y1_s - ry1)
+
+    out: dict[str, Any] = {
+        "core_locked_iou": round(float(best_iou), 4),
+        "core_shift_px": [int(best_dx), int(best_dy)],
+        "part_diffs_px": {
+            "left": round(diff_left_px, 2),
+            "right": round(diff_right_px, 2),
+            "top": round(diff_top_px, 2),
+            "bottom": round(diff_bot_px, 2),
+        },
+        "px_per_mm": None,
+        "part_diffs_mm": None,
+    }
+    if ref_length_mm is not None and float(ref_length_mm) > 1.0:
+        px_per_mm = float(rw) / float(ref_length_mm)
+        out["px_per_mm"] = round(px_per_mm, 4)
+        if facing_right is True:
+            rear_mm = diff_left_px / px_per_mm
+            front_mm = diff_right_px / px_per_mm
+            out["part_diffs_mm"] = {
+                "rear": round(rear_mm, 2),
+                "front": round(front_mm, 2),
+                "top": round(diff_top_px / px_per_mm, 2),
+                "bottom": round(diff_bot_px / px_per_mm, 2),
+            }
+        elif facing_right is False:
+            rear_mm = diff_right_px / px_per_mm
+            front_mm = diff_left_px / px_per_mm
+            out["part_diffs_mm"] = {
+                "rear": round(rear_mm, 2),
+                "front": round(front_mm, 2),
+                "top": round(diff_top_px / px_per_mm, 2),
+                "bottom": round(diff_bot_px / px_per_mm, 2),
+            }
+        else:
+            out["part_diffs_mm"] = {
+                "left": round(diff_left_px / px_per_mm, 2),
+                "right": round(diff_right_px / px_per_mm, 2),
+                "top": round(diff_top_px / px_per_mm, 2),
+                "bottom": round(diff_bot_px / px_per_mm, 2),
+            }
+    return out
+
+
 def compute_pixel_verification_metrics(
     ref_img: Any,
     model_rgba: Any,
     *,
     brief_ratios: dict[str, float] | None = None,
     actual_ratios: dict[str, float] | None = None,
+    ref_length_mm: float | None = None,
+    facing_right: bool | None = None,
+    ref_role: str = "",
 ) -> dict[str, Any]:
     """Compute hard quantitative alignment & shape metrics between reference and model render."""
     ref_rgba = _load_image_rgba(ref_img)
     ref_h_img, ref_w_img = ref_rgba.shape[:2]
-    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_rgba)
+    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_img)
     rx0, ry0, rx1, ry1 = ref_bbox
     rw = max(1, rx1 - rx0)
     rh = max(1, ry1 - ry0)
@@ -510,6 +797,9 @@ def compute_pixel_verification_metrics(
     aspect_err_pct = abs(mod_aspect - ref_aspect) / max(ref_aspect, 1e-6) * 100.0
 
     # 3. 10-Slice horizontal width error % across 5%..95% height of ref_bbox
+    # For single-hull slices (fill/span >= 0.72, e.g. caps/bottles/buildings), use outer bounding span `xs.max - xs.min + 1`.
+    # For multi-branch slices separated by empty air (e.g. firearm mag + air + grip, tripod/chair legs), use mean filled
+    # cross-sectional foreground pixel width so a 1 px branch-tip height delta never jumps across 200 px of empty air!
     slice_errs: list[float] = []
     min_denom = max(1.0, 0.08 * float(rw))
     for k in range(10):
@@ -517,11 +807,22 @@ def compute_pixel_verification_metrics(
         y_c = ry0 + frac * rh
         y_a = max(ry0, int(round(y_c - 0.025 * rh)))
         y_b = min(ry1, max(y_a + 1, int(round(y_c + 0.025 * rh))))
+        band_h = float(max(1, y_b - y_a))
 
-        xs_r = np.where(ref_mask[y_a:y_b])[1]
-        xs_m = np.where(placed_mask[y_a:y_b])[1]
-        w_r = float(int(xs_r.max()) - int(xs_r.min()) + 1) if xs_r.size else 0.0
-        w_m = float(int(xs_m.max()) - int(xs_m.min()) + 1) if xs_m.size else 0.0
+        band_r = ref_mask[y_a:y_b]
+        band_m = placed_mask[y_a:y_b]
+        xs_r = np.where(band_r)[1]
+        xs_m = np.where(band_m)[1]
+        span_r = float(int(xs_r.max()) - int(xs_r.min()) + 1) if xs_r.size else 0.0
+        span_m = float(int(xs_m.max()) - int(xs_m.min()) + 1) if xs_m.size else 0.0
+        fill_r = float(band_r.sum()) / band_h
+        fill_m = float(band_m.sum()) / band_h
+        is_multi_branch = (
+            (span_r > 0.0 and (fill_r / span_r) < 0.72)
+            or (span_m > 0.0 and (fill_m / span_m) < 0.72)
+        )
+        w_r = fill_r if is_multi_branch else span_r
+        w_m = fill_m if is_multi_branch else span_m
         err_k = abs(w_m - w_r) / max(w_r, min_denom) * 100.0
         slice_errs.append(round(float(err_k), 3))
     slice_mean = float(np.mean(slice_errs)) if slice_errs else 0.0
@@ -592,13 +893,27 @@ def compute_pixel_verification_metrics(
         if errs_b:
             brief_ratio_err_pct = round(max(errs_b), 3)
 
+    # 8. Core-locked alignment IoU + per-extremity pixel/mm diffs
+    core_diff = compute_core_locked_part_diffs(
+        ref_mask,
+        placed_mask,
+        ref_length_mm=ref_length_mm,
+        facing_right=facing_right,
+    )
+
     return {
         "segmentation_mode": seg_mode,
+        "role": str(ref_role or "").strip().lower(),
         "ref_size": [int(ref_w_img), int(ref_h_img)],
         "ref_bbox": [int(rx0), int(ry0), int(rx1), int(ry1)],
         "ref_aspect": round(ref_aspect, 4),
         "model_aspect": round(mod_aspect, 4),
         "silhouette_iou": round(iou, 4),
+        "core_locked_iou": core_diff["core_locked_iou"],
+        "core_shift_px": core_diff["core_shift_px"],
+        "part_diffs_px": core_diff["part_diffs_px"],
+        "part_diffs_mm": core_diff["part_diffs_mm"],
+        "px_per_mm": core_diff["px_per_mm"],
         "aspect_ratio_err_pct": round(aspect_err_pct, 3),
         "slice_10_width_err_pct": round(slice_mean, 3),
         "slice_10_max_err_pct": round(slice_max, 3),
@@ -639,9 +954,9 @@ def build_4panel_arrays(
     """
     ref_rgba = _load_image_rgba(ref_img)
     ref_h, ref_w = ref_rgba.shape[:2]
-    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_rgba)
+    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_img)
     if not metrics:
-        metrics = compute_pixel_verification_metrics(ref_rgba, model_rgba)
+        metrics = compute_pixel_verification_metrics(ref_img, model_rgba)
 
     bg_rgb = _sample_border_bg_rgb(ref_rgba) if seg_mode == "studio_backdrop" else (255, 255, 255)
     placed_canvas, placed_mask = place_tight_bbox_on_canvas(
@@ -1066,12 +1381,22 @@ def solve_reference_camera_pose(
             score = (float(m["silhouette_iou"]), -float(m["slice_10_width_err_pct"]))
             return score, m, tmp_png
 
-        # Stage 1: Coarse search over azimuth, elevation, lens (+ free 2D roll check in NumPy!)
+        # Stage 1: Perspective focal-length + full/seeded azimuth/elevation search (+ free 2D roll check!)
         coarse_cands: list[tuple[tuple[float, float], dict[str, float]]] = []
-        coarse_az = [az0 + d for d in (-20.0, -10.0, 0.0, 10.0, 20.0)]
-        coarse_el = [max(-30.0, min(75.0, el0 + d)) for d in (-8.0, 0.0, 8.0)]
-        coarse_lens = [lens0] if "lens_mm" in pose0 else [40.0, 55.0]
+        if "azimuth_deg" in pose0:
+            coarse_az = [az0 + d for d in (-20.0, -10.0, 0.0, 10.0, 20.0)]
+        else:
+            # Full-hemisphere sweep when azimuth is unknown (never traps solver at 30 deg when photo is -90 or +90!)
+            coarse_az = [-150.0, -120.0, -90.0, -60.0, -30.0, 0.0, 30.0, 60.0, 90.0, 120.0, 150.0]
+        coarse_el = [max(-30.0, min(75.0, el0 + d)) for d in (-10.0, 0.0, 10.0)]
+        coarse_lens = [lens0] if "lens_mm" in pose0 else [35.0, 50.0, 85.0]
         ref_coarse_rgba = _resize_rgba(ref_rgba, c_res_x, c_res_y)
+        # Preserve exact explicit/subject mask when evaluating coarse candidates!
+        ref_full_mask, _, _ = segment_ref_foreground(str(ref_img_path))
+        ref_coarse_rgba = ref_coarse_rgba.copy()
+        m_rgba_tmp = np.zeros((rh, rw, 4), dtype=np.uint8)
+        m_rgba_tmp[..., 3] = np.where(ref_full_mask, 255, 0).astype(np.uint8)
+        ref_coarse_rgba[..., 3] = _resize_rgba(m_rgba_tmp, c_res_x, c_res_y)[..., 3]
 
         idx = 0
         for lv in coarse_lens:
@@ -1419,6 +1744,661 @@ def render_material_vs_ref_swatch(
 
 
 # ---------------------------------------------------------------------------
+# 3D Asset Camera-Space Normal Map Verification (3D Model vs Ref NB3 Normal)
+# ---------------------------------------------------------------------------
+
+_WEAPON_NORMAL_ZONES: list[tuple[str, str, float, float, float, float]] = [
+    ("stock_rear", "Stock / Rear", 0.00, 0.14, 0.32, 0.78),
+    ("rear_receiver", "Rear Receiver", 0.25, 0.18, 0.48, 0.58),
+    ("upper_receiver", "Upper Receiver", 0.38, 0.16, 0.66, 0.54),
+    ("optic_top_rail", "Optic / Top Rail", 0.28, 0.00, 0.72, 0.34),
+    ("pistol_grip", "Pistol Grip", 0.28, 0.46, 0.54, 0.96),
+    ("magazine", "Magazine", 0.44, 0.42, 0.72, 1.00),
+    ("handguard_forend", "Handguard / Forend", 0.58, 0.16, 0.88, 0.56),
+    ("foregrip", "Foregrip", 0.60, 0.44, 0.86, 0.88),
+    ("muzzle_barrel", "Muzzle / Suppressor", 0.78, 0.16, 1.00, 0.60),
+]
+
+_GENERIC_NORMAL_ZONES: list[tuple[str, str, float, float, float, float]] = [
+    ("upper_left", "Upper-Left", 0.00, 0.00, 0.50, 0.50),
+    ("upper_right", "Upper-Right", 0.50, 0.00, 1.00, 0.50),
+    ("lower_left", "Lower-Left", 0.00, 0.50, 0.50, 1.00),
+    ("lower_right", "Lower-Right", 0.50, 0.50, 1.00, 1.00),
+    ("center_core", "Center Core", 0.20, 0.20, 0.80, 0.80),
+]
+
+
+def find_reference_normal_map(
+    ref_img_path: str | Path,
+    *,
+    allow_fallback: bool = False,
+) -> Path | None:
+    """Locate a verified Nano Banana 3 OpenGL Normal Map for `ref_img_path` (`references/depth_normal/`)."""
+    if not ref_img_path:
+        return None
+    rp = Path(str(ref_img_path))
+    if not rp.name:
+        return None
+    dn_dir = rp.parent / "depth_normal"
+    if not dn_dir.is_dir():
+        return None
+
+    # 1. Check `ref_analysis.json` for a 1:1 registered Nano Banana 3 normal map (`normal_source == "nanobanana"`)
+    an_json = rp.parent / "ref_analysis.json"
+    if an_json.is_file():
+        try:
+            an = json.loads(an_json.read_text(encoding="utf-8-sig"))
+            for item in an.get("references") or []:
+                src_p = Path(str(item.get("source") or ""))
+                if src_p.name.lower() == rp.name.lower():
+                    ns = str(item.get("normal_source") or "")
+                    np_str = str(item.get("normal_path") or "")
+                    if (ns == "nanobanana" or allow_fallback) and np_str and Path(np_str).is_file():
+                        return Path(np_str)
+        except Exception:
+            pass
+
+    # 2. Direct `<stem>_normal_nb.*` / `<stem>_normal_nanobanana.*` auto-discovery
+    for suffix in ("_normal_nb", "_normal_nanobanana"):
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            cand = dn_dir / f"{rp.stem}{suffix}{ext}"
+            if cand.is_file():
+                return cand
+
+    if allow_fallback:
+        cand = dn_dir / f"{rp.stem}_normal.png"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _decode_opengl_normal_rgb(rgb_u8: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    f = rgb_u8[..., :3].astype(np.float32) / 127.5 - 1.0
+    nx, ny, nz = f[..., 0], f[..., 1], f[..., 2]
+    n_len = np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    return nx / n_len, ny / n_len, nz / n_len
+
+
+def _classify_normal_surface_form(
+    nx: np.ndarray,
+    ny: np.ndarray,
+    nz: np.ndarray,
+    mask: np.ndarray,
+) -> dict[str, Any]:
+    m = mask.astype(bool)
+    px = int(m.sum())
+    if px < 20:
+        return {"surface_form": "unknown", "px": px, "flatness_frac": 0.0, "curved_frac": 0.0}
+    nx_v, ny_v, nz_v = nx[m], ny[m], nz[m]
+    flat_frac = float(np.mean((nz_v >= 0.90) & (np.abs(nx_v) < 0.25) & (np.abs(ny_v) < 0.25)))
+    curved_frac = float(np.mean(nz_v < 0.90))
+    up_frac = float(np.mean(ny_v >= 0.28))
+    dn_frac = float(np.mean(ny_v <= -0.28))
+    left_frac = float(np.mean(nx_v <= -0.28))
+    right_frac = float(np.mean(nx_v >= 0.28))
+
+    h, w = m.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    yf = yy[m].astype(np.float32)
+    xf = xx[m].astype(np.float32)
+
+    def _corr(a: np.ndarray, b: np.ndarray) -> float:
+        if float(np.std(a)) < 1e-5 or float(np.std(b)) < 1e-5:
+            return 0.0
+        return float(np.corrcoef(a, b)[0, 1])
+
+    cyl_h = _corr(yf, -ny_v)
+    cyl_v = _corr(xf, nx_v)
+    th = max(1, h // 3)
+    tw = max(1, w // 3)
+    ny_top = float(np.mean(ny[:th, :][m[:th, :]])) if np.any(m[:th, :]) else 0.0
+    ny_bot = float(np.mean(ny[max(0, h - th) :, :][m[max(0, h - th) :, :]])) if np.any(m[max(0, h - th) :, :]) else 0.0
+    nx_l = float(np.mean(nx[:, :tw][m[:, :tw]])) if np.any(m[:, :tw]) else 0.0
+    nx_r = float(np.mean(nx[:, max(0, w - tw) :][m[:, max(0, w - tw) :]])) if np.any(m[:, max(0, w - tw) :]) else 0.0
+
+    if cyl_h >= 0.50 and (ny_top - ny_bot) >= 0.35 and flat_frac < 0.38:
+        form = "horizontal_cylinder"
+    elif cyl_v >= 0.45 and (nx_r - nx_l) >= 0.35 and flat_frac < 0.45:
+        form = "vertical_curved_ergonomic"
+    elif flat_frac >= 0.62 and up_frac < 0.14 and dn_frac < 0.14:
+        form = "flat_planar"
+    elif (up_frac >= 0.08 and dn_frac >= 0.08) or (left_frac >= 0.10 and right_frac >= 0.10 and flat_frac >= 0.30):
+        form = "beveled_faceted"
+    else:
+        form = "slotted_recessed_complex"
+
+    return {
+        "surface_form": form,
+        "px": px,
+        "flatness_frac": round(flat_frac, 3),
+        "curved_frac": round(curved_frac, 3),
+        "cyl_horiz_corr": round(cyl_h, 3),
+        "cyl_vert_corr": round(cyl_v, 3),
+    }
+
+
+def _erode_mask_1px(mask: np.ndarray) -> np.ndarray:
+    p = np.pad(mask.astype(bool), ((1, 1), (1, 1)), mode="constant", constant_values=False)
+    return p[1:-1, 1:-1] & p[:-2, 1:-1] & p[2:, 1:-1] & p[1:-1, :-2] & p[1:-1, 2:]
+
+
+def _shift_canvas_and_mask(
+    rgb: np.ndarray,
+    mask: np.ndarray,
+    dx: int,
+    dy: int,
+    fill_rgb: tuple[int, int, int] = (128, 128, 255),
+) -> tuple[np.ndarray, np.ndarray]:
+    if dx == 0 and dy == 0:
+        return rgb, mask
+    h, w = mask.shape[:2]
+    out_rgb = np.empty((h, w, 3), dtype=np.uint8)
+    out_rgb[..., 0], out_rgb[..., 1], out_rgb[..., 2] = fill_rgb
+    out_mask = np.zeros((h, w), dtype=bool)
+    y_d0 = max(0, dy)
+    y_d1 = min(h, h + dy)
+    x_d0 = max(0, dx)
+    x_d1 = min(w, w + dx)
+    if y_d1 > y_d0 and x_d1 > x_d0:
+        y_s0 = y_d0 - dy
+        y_s1 = y_s0 + (y_d1 - y_d0)
+        x_s0 = x_d0 - dx
+        x_s1 = x_s0 + (x_d1 - x_d0)
+        out_rgb[y_d0:y_d1, x_d0:x_d1] = rgb[y_s0:y_s1, x_s0:x_s1]
+        out_mask[y_d0:y_d1, x_d0:x_d1] = mask[y_s0:y_s1, x_s0:x_s1]
+    return out_rgb, out_mask
+
+
+def _extract_normal_map_mask(nrm_rgb: np.ndarray) -> np.ndarray:
+    border = np.concatenate(
+        [
+            nrm_rgb[:3, :, :].reshape(-1, 3),
+            nrm_rgb[-3:, :, :].reshape(-1, 3),
+            nrm_rgb[:, :3, :].reshape(-1, 3),
+            nrm_rgb[:, -3:, :].reshape(-1, 3),
+        ],
+        axis=0,
+    ).astype(np.float32)
+    bg_med = np.median(border, axis=0)
+    dist = np.linalg.norm(nrm_rgb[..., :3].astype(np.float32) - bg_med[None, None, :], axis=2)
+    return _drop_tiny_noise_components(dist > 15.0)
+
+
+def compute_normal_verification_metrics(
+    ref_normal_img: Any,
+    model_normal_rgba: Any,
+    *,
+    ref_mask: np.ndarray | None = None,
+    ref_bbox: tuple[int, int, int, int] | None = None,
+    core_shift_px: tuple[int, int] = (0, 0),
+    kind: str = "prop",
+    facing_right: bool | None = None,
+    return_arrays: bool = False,
+) -> dict[str, Any]:
+    """Compare a 3D asset's rendered Blender Camera-Space Normal Map against a Reference Nano Banana 3 Normal Map.
+
+    Catches flat-box approximations, missing 45-deg chamfers, wrong cylinder roundness, and bad shading
+    even when a 2D binary silhouette matches at 0.95+ IoU!
+    """
+    ref_n_rgba = _load_image_rgba(ref_normal_img)
+    ref_n_rgb = ref_n_rgba[..., :3]
+    rh, rw = ref_n_rgb.shape[:2]
+
+    if ref_mask is not None:
+        r_mask = ref_mask.astype(bool)
+        if r_mask.shape != (rh, rw):
+            m_tmp = np.zeros((r_mask.shape[0], r_mask.shape[1], 4), dtype=np.uint8)
+            m_tmp[..., 3] = np.where(r_mask, 255, 0).astype(np.uint8)
+            r_mask = _resize_rgba(m_tmp, rw, rh)[..., 3] > 128
+    else:
+        r_mask = _extract_normal_map_mask(ref_n_rgb)
+
+    eff_bbox = tuple(int(v) for v in ref_bbox) if ref_bbox is not None else _mask_bbox(r_mask)
+    rx0, ry0, rx1, ry1 = eff_bbox
+    bw = max(1, rx1 - rx0)
+    bh = max(1, ry1 - ry0)
+
+    # Align 3D model camera-space normal map tightly into `eff_bbox` on neutral #8080FF background + apply core lock shift
+    mod_n_rgba = _load_image_rgba(model_normal_rgba)
+    placed_canvas, placed_mask = place_tight_bbox_on_canvas(
+        mod_n_rgba, (rw, rh), eff_bbox, bg_rgb=(128, 128, 255)
+    )
+    placed_rgb = _load_image_rgba(placed_canvas)[..., :3]
+    dx_s, dy_s = int(core_shift_px[0]), int(core_shift_px[1])
+    placed_rgb, placed_mask = _shift_canvas_and_mask(placed_rgb, placed_mask, dx_s, dy_s, fill_rgb=(128, 128, 255))
+
+    overlap_raw = r_mask & placed_mask
+    overlap = _erode_mask_1px(overlap_raw)
+    if int(overlap.sum()) < 40:
+        overlap = overlap_raw
+
+    ov_px = int(overlap.sum())
+    if ov_px < 16:
+        return {
+            "available": False,
+            "overlap_px": ov_px,
+            "reason": "Insufficient overlapping foreground pixels between 3D model normal and reference normal.",
+        }
+
+    rnx, rny, rnz = _decode_opengl_normal_rgb(ref_n_rgb)
+    mnx, mny, mnz = _decode_opengl_normal_rgb(placed_rgb)
+
+    dot = np.clip(rnx * mnx + rny * mny + rnz * mnz, -1.0, 1.0)
+    ang_deg = np.degrees(np.arccos(dot))
+
+    dot_ov = dot[overlap]
+    ang_ov = ang_deg[overlap]
+    mean_cos = float(np.mean(dot_ov))
+    mean_ang = float(np.mean(ang_ov))
+    med_ang = float(np.median(ang_ov))
+    p90_ang = float(np.percentile(ang_ov, 90))
+    within_20 = float(np.mean(ang_ov <= 20.0)) * 100.0
+    within_30 = float(np.mean(ang_ov <= 30.0)) * 100.0
+
+    # Curvature / Bevel Fidelity (anti-flat-box detector! Use nz < 0.86 = tilted >30deg to exclude NB3 flat-wall noise)
+    ref_curved = overlap & (rnz < 0.86)
+    mod_curved = overlap & (mnz < 0.88)
+    ref_curved_frac = float(ref_curved.sum()) / float(ov_px)
+    mod_curved_frac = float(mod_curved.sum()) / float(ov_px)
+    curved_ratio = mod_curved_frac / max(ref_curved_frac, 0.01) if ref_curved_frac >= 0.04 else 1.0
+
+    if int(ref_curved.sum()) >= 16:
+        curved_ang_err = float(np.mean(ang_deg[ref_curved]))
+        xy_dot = rnx[ref_curved] * mnx[ref_curved] + rny[ref_curved] * mny[ref_curved]
+        bevel_dir_agree = float(np.mean(xy_dot > 0.0)) * 100.0
+        curved_recall = float(np.mean((mnz[ref_curved] < 0.92) & (ang_deg[ref_curved] <= 30.0)))
+    else:
+        curved_ang_err = mean_ang
+        bevel_dir_agree = 100.0
+        curved_recall = 1.0
+
+    # Per-part 3D surface-form agreement across feature zones
+    c_kind = str(kind or "prop").strip().lower()
+    zones = _WEAPON_NORMAL_ZONES if c_kind in ("weapon", "firearm", "smg", "rifle", "pistol", "shotgun") else _GENERIC_NORMAL_ZONES
+    part_audits: list[dict[str, Any]] = []
+    mismatch_hints: list[str] = []
+    for pid, plbl, fx0, fy0, fx1, fy1 in zones:
+        if c_kind in ("weapon", "firearm", "smg", "rifle", "pistol", "shotgun") and facing_right is False:
+            ux0, ux1 = 1.0 - fx1, 1.0 - fx0
+        else:
+            ux0, ux1 = fx0, fx1
+        zx0 = max(0, rx0 + int(round(ux0 * bw)))
+        zy0 = max(0, ry0 + int(round(fy0 * bh)))
+        zx1 = min(rw, rx0 + int(round(ux1 * bw)))
+        zy1 = min(rh, ry0 + int(round(fy1 * bh)))
+        if zx1 - zx0 < 8 or zy1 - zy0 < 8:
+            continue
+        zm = overlap[zy0:zy1, zx0:zx1]
+        zpx = int(zm.sum())
+        if zpx < 30:
+            continue
+        r_form = _classify_normal_surface_form(rnx[zy0:zy1, zx0:zx1], rny[zy0:zy1, zx0:zx1], rnz[zy0:zy1, zx0:zx1], zm)
+        m_form = _classify_normal_surface_form(mnx[zy0:zy1, zx0:zx1], mny[zy0:zy1, zx0:zx1], mnz[zy0:zy1, zx0:zx1], zm)
+        z_ang = float(np.mean(ang_deg[zy0:zy1, zx0:zx1][zm]))
+        z_cos = float(np.mean(dot[zy0:zy1, zx0:zx1][zm]))
+        z_match = (r_form["surface_form"] == m_form["surface_form"]) or (z_ang <= 22.0)
+        hint = ""
+        if r_form["surface_form"] in ("horizontal_cylinder", "vertical_curved_ergonomic", "beveled_faceted") and m_form["surface_form"] == "flat_planar":
+            hint = f"{pid}: 3D asset is flat_planar (err={z_ang:.1f}deg) vs ref {r_form['surface_form']} — add true curvature/chamfers!"
+            mismatch_hints.append(hint)
+        elif z_ang > 28.0:
+            hint = f"{pid}: high 3D normal error {z_ang:.1f}deg (model={m_form['surface_form']} vs ref={r_form['surface_form']})"
+            mismatch_hints.append(hint)
+        part_audits.append({
+            "part_id": pid,
+            "label": plbl,
+            "overlap_px": zpx,
+            "ref_form": r_form["surface_form"],
+            "model_form": m_form["surface_form"],
+            "form_match": bool(z_match),
+            "angular_err_deg": round(z_ang, 2),
+            "cosine_sim": round(z_cos, 4),
+            "ref_curved_frac": r_form["curved_frac"],
+            "model_curved_frac": m_form["curved_frac"],
+            "hint": hint,
+        })
+
+    flat_box_defect = bool(
+        ref_curved_frac >= 0.18
+        and (
+            curved_ratio < 0.30
+            or (curved_ratio < 0.45 and bevel_dir_agree < 60.0)
+            or (curved_recall < 0.20 and curved_ang_err > 38.0)
+        )
+    )
+    # Use median angular error (robust to 1px Picatinny/slot edge spikes & small solver pitch delta) + curved coverage
+    pass_3d_form = bool(
+        med_ang <= 22.0
+        and mean_ang <= 28.5
+        and mean_cos >= 0.82
+        and curved_ratio >= 0.45
+        and bevel_dir_agree >= 70.0
+        and not flat_box_defect
+    )
+
+    result: dict[str, Any] = {
+        "available": True,
+        "overlap_px": ov_px,
+        "normal_cosine_sim": round(mean_cos, 4),
+        "normal_mean_angular_err_deg": round(mean_ang, 2),
+        "normal_median_angular_err_deg": round(med_ang, 2),
+        "normal_p90_angular_err_deg": round(p90_ang, 2),
+        "normal_within_20deg_pct": round(within_20, 1),
+        "normal_within_30deg_pct": round(within_30, 1),
+        "ref_curved_frac": round(ref_curved_frac, 3),
+        "model_curved_frac": round(mod_curved_frac, 3),
+        "curved_coverage_ratio": round(curved_ratio, 3),
+        "curved_region_angular_err_deg": round(curved_ang_err, 2),
+        "curved_recall": round(curved_recall, 3),
+        "bevel_direction_agreement_pct": round(bevel_dir_agree, 1),
+        "flat_box_defect": flat_box_defect,
+        "pass_3d_form": pass_3d_form,
+        "per_part_normal_audit": part_audits,
+        "mismatch_hints": mismatch_hints,
+    }
+    if return_arrays:
+        result["_arrays"] = {
+            "ref_normal_rgb": ref_n_rgb,
+            "model_normal_rgb": placed_rgb,
+            "overlap": overlap,
+            "ref_mask": r_mask,
+            "model_mask": placed_mask,
+            "ang_deg": ang_deg,
+            "ref_curved": ref_curved,
+            "mod_curved": mod_curved,
+        }
+    return result
+
+
+def compose_4panel_normal_diff(
+    ref_normal_img: Any,
+    model_normal_rgba: Any,
+    normal_metrics: dict[str, Any],
+    *,
+    ref_mask: np.ndarray | None = None,
+    ref_bbox: tuple[int, int, int, int] | None = None,
+    core_shift_px: tuple[int, int] = (0, 0),
+    title: str = "3D ASSET NORMAL AUDIT (MODEL CAMERA-SPACE NORMAL vs REF NB3 NORMAL)",
+) -> Any:
+    """Compose a 4-panel 3D Asset Normal Comparison strip:
+    1. Reference NB3 Normal | 2. 3D Asset Camera Normal | 3. Angular Error Heatmap | 4. Bevel/Curve Agreement.
+    """
+    calc = compute_normal_verification_metrics(
+        ref_normal_img,
+        model_normal_rgba,
+        ref_mask=ref_mask,
+        ref_bbox=ref_bbox,
+        core_shift_px=core_shift_px,
+        return_arrays=True,
+    )
+    arrs = calc.get("_arrays")
+    if not arrs:
+        ref_rgb = _load_image_rgba(ref_normal_img)[..., :3]
+        return Image.fromarray(ref_rgb, mode="RGB") if Image is not None else ref_rgb
+
+    ref_rgb = arrs["ref_normal_rgb"]
+    mod_rgb = arrs["model_normal_rgb"]
+    ov = arrs["overlap"]
+    ang = arrs["ang_deg"]
+    ref_c = arrs["ref_curved"]
+    mod_c = arrs["mod_curved"]
+    h, w = ref_rgb.shape[:2]
+
+    # Panel 3: 3D Angular Error Heatmap (0 deg=navy, 15 deg=cyan, 30 deg=yellow, 60+ deg=bright red)
+    t = np.clip(ang / 60.0, 0.0, 1.0)
+    heat = np.full((h, w, 3), (18, 22, 32), dtype=np.uint8)
+    r_ch = np.clip(np.where(t < 0.5, 18.0 + 474.0 * t, 255.0), 0, 255)
+    g_ch = np.clip(np.where(t < 0.25, 40.0 + 760.0 * t, np.where(t < 0.6, 230.0, 230.0 - 500.0 * (t - 0.6))), 0, 255)
+    b_ch = np.clip(np.where(t < 0.35, 140.0 + 260.0 * t, np.where(t < 0.6, 231.0 - 900.0 * (t - 0.35), 24.0)), 0, 255)
+    heat[ov, 0] = r_ch[ov].astype(np.uint8)
+    heat[ov, 1] = g_ch[ov].astype(np.uint8)
+    heat[ov, 2] = b_ch[ov].astype(np.uint8)
+    # Show non-overlapping silhouette edges in muted gray
+    sil_only = (arrs["ref_mask"] ^ arrs["model_mask"]) & ~ov
+    heat[sil_only] = (55, 62, 78)
+
+    # Panel 4: Bevel/Curve Agreement (Green=curved match, Blue=flat match, Yellow=moderate err, RED=flat-box/wrong bevel!)
+    agree = np.full((h, w, 3), (18, 22, 32), dtype=np.uint8)
+    agree[ov & ~ref_c & (ang <= 25.0)] = (72, 130, 215)       # Flat aligned (steel blue)
+    agree[ov & ref_c & mod_c & (ang <= 25.0)] = (34, 197, 94) # Curved/bevel aligned (emerald green)
+    agree[ov & (ang > 25.0) & (ang <= 40.0)] = (245, 190, 35) # Moderate normal error (amber)
+    agree[ov & ((ang > 40.0) | (ref_c & ~mod_c & (ang > 22.0)))] = (239, 58, 68)  # Severe curve/flat-box mismatch (RED)
+    agree[sil_only] = (55, 62, 78)
+
+    panels = [
+        ("1. REF NB3 NORMAL (TARGET 3D FORM)", ref_rgb),
+        ("2. 3D ASSET CAMERA NORMAL (ACTUAL MESH)", mod_rgb),
+        ("3. 3D NORMAL ERROR (BLUE=0 / YEL=30 / RED=60+)", heat),
+        ("4. CURVE AGREEMENT (GRN=CURVE OK / RED=FLAT/WRONG)", agree),
+    ]
+    tw = 420
+    th = max(180, min(380, int(round(tw * (h / max(w, 1))))))
+    gap = 10
+    hdr_h = 54
+    lbl_h = 24
+    pad = 12
+    cw = pad * 2 + tw * 4 + gap * 3
+    ch = hdr_h + pad * 2 + lbl_h + th
+
+    if Image is None:
+        canvas = np.full((ch, cw, 3), (14, 19, 30), dtype=np.uint8)
+        for idx, (_lbl, parr) in enumerate(panels):
+            px0 = pad + idx * (tw + gap)
+            py0 = hdr_h + pad + lbl_h
+            rs = _resize_rgba(_load_image_rgba(parr), tw, th)[..., :3]
+            canvas[py0 : py0 + th, px0 : px0 + tw] = rs
+        return canvas
+
+    im_out = Image.new("RGB", (cw, ch), (14, 19, 30))
+    draw = ImageDraw.Draw(im_out)
+    f_h = _load_pil_font(15, bold=True)
+    f_s = _load_pil_font(11, bold=False)
+    draw.rectangle([0, 0, cw, hdr_h], fill=(24, 33, 49))
+    m_use = normal_metrics if normal_metrics.get("available") else calc
+    status_tag = "PASS 3D FORM" if m_use.get("pass_3d_form") else ("FAIL: FLAT-BOX DEFECT" if m_use.get("flat_box_defect") else "FAIL 3D FORM")
+    status_col = (74, 222, 128) if m_use.get("pass_3d_form") else (248, 113, 113)
+    draw.text((pad, 7), f"{title}  [{status_tag}]", fill=status_col, font=f_h)
+    sub_line = (
+        f"mean_err={m_use.get('normal_mean_angular_err_deg', 0):.1f}deg | cos_sim={m_use.get('normal_cosine_sim', 0):.3f} | "
+        f"within20={m_use.get('normal_within_20deg_pct', 0):.0f}% | curved_ref={m_use.get('ref_curved_frac', 0)*100:.0f}% vs "
+        f"model={m_use.get('model_curved_frac', 0)*100:.0f}% (ratio={m_use.get('curved_coverage_ratio', 0):.2f}) | "
+        f"bevel_dir_agree={m_use.get('bevel_direction_agreement_pct', 0):.0f}%"
+    )
+    draw.text((pad, 30), sub_line, fill=(203, 213, 225), font=f_s)
+    for idx, (plbl, parr) in enumerate(panels):
+        px0 = pad + idx * (tw + gap)
+        py0 = hdr_h + pad
+        draw.rectangle([px0 - 1, py0 - 1, px0 + tw + 1, py0 + lbl_h + th + 1], outline=(56, 70, 94), width=1)
+        draw.rectangle([px0, py0, px0 + tw, py0 + lbl_h], fill=(30, 41, 59))
+        draw.text((px0 + 6, py0 + 5), plbl, fill=(34, 211, 238), font=f_s)
+        pim = Image.fromarray(parr, mode="RGB")
+        sc_p = min(tw / max(pim.width, 1), th / max(pim.height, 1))
+        nw = max(1, int(round(pim.width * sc_p)))
+        nh = max(1, int(round(pim.height * sc_p)))
+        rs = pim.resize((nw, nh), Image.Resampling.LANCZOS)
+        tile_bg = Image.new("RGB", (tw, th), (10, 14, 22))
+        tile_bg.paste(rs, ((tw - nw) // 2, (th - nh) // 2))
+        im_out.paste(tile_bg, (px0, py0 + lbl_h))
+    return im_out
+
+
+def render_model_camera_normal_map(
+    sc: Any,
+    cam_obj: Any,
+    out_normal_rgba_png: str | Path,
+    *,
+    samples: int = 4,
+) -> str:
+    """Render the 3D asset's TRUE OpenGL Camera-Space Normal Map (`R=nx, G=ny, B=nz` in [0,1] on transparent BG).
+
+    Uses a zero-bounce Emission material override (`Geometry.Normal -> VectorTransform(WORLD->CAMERA, NORMAL) ->
+    Normalize -> *0.5 + 0.5`) with `view_transform='Raw'` so linear normal components map 1:1 to exact RGB bytes
+    (`(0,0,+1) -> (128,128,255) = #8080FF`), restoring 100% of scene/material/color-management state in `finally`.
+    """
+    bpy = _require_bpy()
+    bake, _core = _load_vflib_mods()
+
+    vl = bpy.context.view_layer
+    prev_cam = sc.camera
+    prev_override = vl.material_override
+    prev_eng = sc.render.engine
+    prev_samples = int(sc.cycles.samples)
+    prev_denoise = bool(sc.cycles.use_denoising)
+    prev_transp = bool(sc.render.film_transparent)
+    prev_cm = sc.render.image_settings.color_mode
+    prev_fmt = sc.render.image_settings.file_format
+    prev_vt = sc.view_settings.view_transform
+    prev_dd = sc.display_settings.display_device
+    prev_look = sc.view_settings.look
+    prev_exp = float(sc.view_settings.exposure)
+    prev_gam = float(sc.view_settings.gamma)
+    prev_bounces = int(sc.cycles.max_bounces)
+    img_set = sc.render.image_settings
+    prev_img_cm = getattr(img_set, "color_management", "FOLLOW_SCENE")
+    prev_img_dd = getattr(getattr(img_set, "display_settings", None), "display_device", "sRGB")
+    prev_img_vt = getattr(getattr(img_set, "view_settings", None), "view_transform", "Raw")
+    prev_img_look = getattr(getattr(img_set, "view_settings", None), "look", "None")
+    prev_img_exp = float(getattr(getattr(img_set, "view_settings", None), "exposure", 0.0))
+    prev_img_gam = float(getattr(getattr(img_set, "view_settings", None), "gamma", 1.0))
+
+    mat = bpy.data.materials.new(name="VF_CameraNormalAuditMat_TMP")
+    if getattr(mat, "node_tree", None) is None:
+        mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    n_geo = nt.nodes.new("ShaderNodeNewGeometry")
+    n_vt = nt.nodes.new("ShaderNodeVectorTransform")
+    n_vt.vector_type = "NORMAL"
+    n_vt.convert_from = "WORLD"
+    n_vt.convert_to = "CAMERA"
+    n_norm = nt.nodes.new("ShaderNodeVectorMath")
+    n_norm.operation = "NORMALIZE"
+    n_madd = nt.nodes.new("ShaderNodeVectorMath")
+    n_madd.operation = "MULTIPLY_ADD"
+    # Cycles CAMERA space has +X right, +Y up, -Z toward camera -> flip Z sign to match OpenGL (+Z toward viewer)!
+    n_madd.inputs[1].default_value = (0.5, 0.5, -0.5)
+    n_madd.inputs[2].default_value = (0.5, 0.5, 0.5)
+    n_emit = nt.nodes.new("ShaderNodeEmission")
+    n_emit.inputs["Strength"].default_value = 1.0
+    n_out = nt.nodes.new("ShaderNodeOutputMaterial")
+
+    nt.links.new(n_geo.outputs["Normal"], n_vt.inputs["Vector"])
+    nt.links.new(n_vt.outputs["Vector"], n_norm.inputs[0])
+    nt.links.new(n_norm.outputs["Vector"], n_madd.inputs[0])
+    nt.links.new(n_madd.outputs["Vector"], n_emit.inputs["Color"])
+    nt.links.new(n_emit.outputs["Emission"], n_out.inputs["Surface"])
+
+    out_p = os.path.abspath(str(out_normal_rgba_png))
+    os.makedirs(os.path.dirname(out_p), exist_ok=True)
+    try:
+        bake.enable_cycles_gpu(sc, use_denoising=False)
+        sc.camera = cam_obj
+        sc.cycles.samples = max(1, int(samples))
+        sc.cycles.use_denoising = False
+        sc.cycles.max_bounces = 0
+        sc.render.film_transparent = True
+        img_set.file_format = "PNG"
+        img_set.color_mode = "RGBA"
+        # Override BOTH scene and image_settings color management to `Raw` so AgX/Filmic NEVER desaturate normals!
+        sc.display_settings.display_device = "sRGB"
+        sc.view_settings.view_transform = "Raw"
+        sc.view_settings.look = "None"
+        sc.view_settings.exposure = 0.0
+        sc.view_settings.gamma = 1.0
+        if hasattr(img_set, "color_management"):
+            img_set.color_management = "OVERRIDE"
+            img_set.display_settings.display_device = "sRGB"
+            img_set.view_settings.view_transform = "Raw"
+            img_set.view_settings.look = "None"
+            img_set.view_settings.exposure = 0.0
+            img_set.view_settings.gamma = 1.0
+        vl.material_override = mat
+        bake.render_still_safe(sc, out_p, cooldown=0.0)
+        return out_p
+    finally:
+        vl.material_override = prev_override
+        sc.camera = prev_cam
+        sc.render.engine = prev_eng
+        sc.cycles.samples = prev_samples
+        sc.cycles.use_denoising = prev_denoise
+        sc.cycles.max_bounces = prev_bounces
+        sc.render.film_transparent = prev_transp
+        img_set.color_mode = prev_cm
+        img_set.file_format = prev_fmt
+        try:
+            sc.display_settings.display_device = prev_dd
+            sc.view_settings.view_transform = prev_vt
+            sc.view_settings.look = prev_look
+            if hasattr(img_set, "color_management"):
+                img_set.color_management = prev_img_cm
+                img_set.display_settings.display_device = prev_img_dd
+                img_set.view_settings.view_transform = prev_img_vt
+                img_set.view_settings.look = prev_img_look
+                img_set.view_settings.exposure = prev_img_exp
+                img_set.view_settings.gamma = prev_img_gam
+        except Exception:
+            pass
+        sc.view_settings.exposure = prev_exp
+        sc.view_settings.gamma = prev_gam
+        try:
+            if mat.name in bpy.data.materials:
+                bpy.data.materials.remove(mat)
+        except Exception:
+            pass
+
+
+def _compose_normal_4panel_via_venv_or_local(
+    ref_normal_path: str,
+    model_normal_rgba_path: str,
+    normal_metrics: dict[str, Any],
+    out_png: str,
+    *,
+    core_shift_px: tuple[int, int] = (0, 0),
+    title: str = "",
+) -> str:
+    """Compose the crisp PIL 4-panel 3D Asset Normal Audit strip (delegating to `.venv` when inside Blender)."""
+    if Image is not None:
+        im = compose_4panel_normal_diff(
+            ref_normal_path, model_normal_rgba_path, normal_metrics, core_shift_px=core_shift_px, title=title
+        )
+        os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+        im.save(out_png, format="PNG")
+        return os.path.abspath(out_png)
+
+    venv_py = os.path.join(REPO_ROOT, ".venv", "Scripts", "python.exe")
+    if not os.path.isfile(venv_py):
+        venv_py = os.path.join(REPO_ROOT, ".venv", "bin", "python")
+    if os.path.isfile(venv_py):
+        metrics_tmp = out_png + ".nrm_metrics.tmp.json"
+        try:
+            with open(metrics_tmp, "w", encoding="utf-8") as fh:
+                json.dump({"metrics": normal_metrics, "shift": [int(core_shift_px[0]), int(core_shift_px[1])]}, fh)
+            ref_audit_py = os.path.join(THIS_DIR, "ref_audit.py")
+            script = (
+                "import importlib.util, json, sys; "
+                "sp = importlib.util.spec_from_file_location('ref_audit', sys.argv[6]); "
+                "ra = importlib.util.module_from_spec(sp); sp.loader.exec_module(ra); "
+                "d = json.load(open(sys.argv[3], encoding='utf-8')); "
+                "im = ra.compose_4panel_normal_diff(sys.argv[1], sys.argv[2], d['metrics'], core_shift_px=tuple(d['shift']), title=sys.argv[5]); "
+                "im.save(sys.argv[4], format='PNG')"
+            )
+            rc = subprocess.call([venv_py, "-c", script, ref_normal_path, model_normal_rgba_path, metrics_tmp, out_png, title, ref_audit_py])
+            if rc == 0 and os.path.isfile(out_png):
+                return os.path.abspath(out_png)
+        finally:
+            if os.path.isfile(metrics_tmp):
+                try:
+                    os.remove(metrics_tmp)
+                except OSError:
+                    pass
+
+    arr = compose_4panel_normal_diff(
+        ref_normal_path, model_normal_rgba_path, normal_metrics, core_shift_px=core_shift_px, title=title
+    )
+    return _save_png_rgba(arr, out_png)
+
+
+# ---------------------------------------------------------------------------
 # CLI Entrypoint (`vforge verify-ref`)
 # ---------------------------------------------------------------------------
 
@@ -1524,14 +2504,33 @@ def main(argv: list[str] | None = None) -> int:
 
     spec_path = args.spec or os.path.join(base_dir, "asset_spec.json")
     init_pose: dict[str, Any] = {}
+    ref_loadout_parts: list[str] = []
+    ref_part_offsets: dict[str, Any] = {}
     if os.path.isfile(spec_path):
         try:
             spec = json.loads(Path(spec_path).read_text(encoding="utf-8-sig"))
             refs = spec.get("references") or []
             if 0 <= args.ref_index < len(refs):
                 init_pose = dict(refs[args.ref_index].get("camera") or {})
+                ref_loadout_parts = [str(n) for n in (refs[args.ref_index].get("loadout_parts") or [])]
+                ref_part_offsets = dict(refs[args.ref_index].get("part_offsets") or {})
         except Exception:
             pass
+
+    if ref_loadout_parts:
+        from mathutils import Vector as _V3  # type: ignore
+
+        lset = set(ref_loadout_parts)
+        for o in bpy.data.objects:
+            if o.type == "MESH" and o.name in bpy.context.scene.objects:
+                o.hide_render = (o.name not in lset)
+                o.hide_viewport = (o.name not in lset)
+        for oname, delta in ref_part_offsets.items():
+            ob_o = bpy.data.objects.get(str(oname))
+            if ob_o is not None and isinstance(delta, (list, tuple)) and len(delta) == 3:
+                ob_o.location = ob_o.location + _V3((float(delta[0]), float(delta[1]), float(delta[2])))
+        bpy.context.view_layer.update()
+        targets = [o for o in bpy.data.objects if o.type == "MESH" and o.name in lset and o.name in bpy.context.scene.objects] or targets
 
     sc = bpy.context.scene
     model_rgba_png = os.path.join(out_dir, "verify_ref_model_rgba.png")
@@ -1587,6 +2586,58 @@ def main(argv: list[str] | None = None) -> int:
             bpy.data.collections.remove(studio_col)
             bpy.data.worlds.remove(studio_world)
 
+    # 3D Asset Normal Verification: render actual Blender camera-space normal map & compare against Reference NB3 Normal!
+    ref_nrm_path = find_reference_normal_map(args.ref)
+    normal_audit: dict[str, Any] | None = None
+    normal_verify_png: str | None = None
+    model_normal_png: str | None = None
+    if ref_nrm_path is not None and ref_nrm_path.is_file():
+        lo, hi = _targets_world_bbox(targets)
+        nrm_col = core.fresh_collection("VF_NormalVerifyCam_ref")
+        try:
+            cam_d = bpy.data.cameras.new("VF_NormalVerifyCam")
+            cam_n = bpy.data.objects.new("VF_NormalVerifyCam", cam_d)
+            nrm_col.objects.link(cam_n)
+            ref_rgba_n = _load_image_rgba(args.ref)
+            rh_n, rw_n = ref_rgba_n.shape[:2]
+            asp_n = rw_n / max(rh_n, 1)
+            rx_n = args.res if rw_n >= rh_n else max(128, int(round(args.res * asp_n)))
+            ry_n = args.res if rh_n > rw_n else max(128, int(round(args.res / max(asp_n, 0.25))))
+            _frame_pose_camera(cam_n, lo, hi, res_x=rx_n, res_y=ry_n, **pose)
+            sc.render.resolution_x = rx_n
+            sc.render.resolution_y = ry_n
+            model_normal_png = os.path.join(out_dir, "verify_ref_model_normal.png")
+            render_model_camera_normal_map(sc, cam_n, model_normal_png, samples=4)
+            spec_kind = "prop"
+            if os.path.isfile(spec_path):
+                try:
+                    spec_kind = str(json.loads(Path(spec_path).read_text(encoding="utf-8-sig")).get("kind") or "prop")
+                except Exception:
+                    spec_kind = "prop"
+            c_shift = tuple(metrics.get("core_shift_px") or (0, 0))
+            az_v = float(pose.get("azimuth_deg", 0.0)) % 360.0
+            f_right = True if (45.0 <= az_v <= 135.0) else (False if (225.0 <= az_v <= 315.0) else None)
+            normal_audit = compute_normal_verification_metrics(
+                str(ref_nrm_path),
+                model_normal_png,
+                core_shift_px=(int(c_shift[0]), int(c_shift[1])),
+                kind=spec_kind,
+                facing_right=f_right,
+            )
+            normal_verify_png = os.path.join(out_dir, "normal_verification.png")
+            _compose_normal_4panel_via_venv_or_local(
+                str(ref_nrm_path),
+                model_normal_png,
+                normal_audit,
+                normal_verify_png,
+                core_shift_px=(int(c_shift[0]), int(c_shift[1])),
+                title=f"3D ASSET NORMAL VERIFICATION — {os.path.basename(args.ref)}",
+            )
+            metrics["normal_audit"] = normal_audit
+        finally:
+            core.clear_collection(nrm_col)
+            bpy.data.collections.remove(nrm_col)
+
     verify_png = os.path.join(out_dir, "pixel_verification.png")
     _compose_4panel_via_venv_or_local(
         os.path.abspath(args.ref),
@@ -1599,9 +2650,12 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         "ref_path": os.path.abspath(args.ref),
         "model_rgba_path": os.path.abspath(model_rgba_png),
+        "model_normal_path": os.path.abspath(model_normal_png) if model_normal_png else None,
         "pixel_verification_sheet": os.path.abspath(verify_png),
+        "normal_verification_sheet": os.path.abspath(normal_verify_png) if normal_verify_png else None,
         "pose": pose,
         "metrics": metrics,
+        "normal_audit": normal_audit,
     }
     rep_path = os.path.join(out_dir, "ref_verify_report.json")
     Path(rep_path).write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -1615,11 +2669,15 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "build_4panel_arrays",
+    "compose_4panel_normal_diff",
     "compose_4panel_ref_diff",
+    "compute_normal_verification_metrics",
     "compute_pixel_verification_metrics",
+    "find_reference_normal_map",
     "main",
     "place_tight_bbox_on_canvas",
     "render_material_vs_ref_swatch",
+    "render_model_camera_normal_map",
     "render_paired_crop_audit",
     "segment_ref_foreground",
     "setup_product_verification_studio",

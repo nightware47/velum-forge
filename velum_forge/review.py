@@ -15,7 +15,9 @@ import copy
 import datetime as dt
 import json
 import os
+import re
 import shutil
+import statistics
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +66,8 @@ DEFAULT_REVIEW_CONFIG: dict[str, Any] = {
     "enabled": False,
     "target_score": 10.0,
     "max_iterations": 0,
+    "max_iterations_per_session": 10,
+    "plateau_patience": 3,
     "require_zero_qa_errors": True,
     "require_zero_qa_warnings": True,
     "strict_ten": True,
@@ -110,7 +114,11 @@ def normalize_review_config(raw: dict[str, Any] | None = None) -> dict[str, Any]
         if "enabled" in raw:
             cfg["enabled"] = bool(raw["enabled"])
         if "max_iterations" in raw and raw["max_iterations"] is not None:
-            cfg["max_iterations"] = max(0, min(50, int(raw["max_iterations"])))
+            cfg["max_iterations"] = max(0, min(500, int(raw["max_iterations"])))
+        if "max_iterations_per_session" in raw and raw["max_iterations_per_session"] is not None:
+            cfg["max_iterations_per_session"] = max(0, min(100, int(raw["max_iterations_per_session"])))
+        if "plateau_patience" in raw and raw["plateau_patience"] is not None:
+            cfg["plateau_patience"] = max(0, min(20, int(raw["plateau_patience"])))
         if "require_zero_qa_errors" in raw:
             cfg["require_zero_qa_errors"] = bool(raw["require_zero_qa_errors"])
         if "require_zero_qa_warnings" in raw:
@@ -146,6 +154,8 @@ def set_review_config(
     enabled: bool | None = None,
     target_score: float | None = None,
     max_iterations: int | None = None,
+    max_iterations_per_session: int | None = None,
+    plateau_patience: int | None = None,
     require_zero_qa_errors: bool | None = None,
     require_zero_qa_warnings: bool | None = None,
     strict_ten: bool | None = None,
@@ -199,7 +209,11 @@ def set_review_config(
     elif strict_ten is True:
         cfg["enabled"] = True
     if max_iterations is not None:
-        cfg["max_iterations"] = max(0, min(50, int(max_iterations)))
+        cfg["max_iterations"] = max(0, min(500, int(max_iterations)))
+    if max_iterations_per_session is not None:
+        cfg["max_iterations_per_session"] = max(0, min(100, int(max_iterations_per_session)))
+    if plateau_patience is not None:
+        cfg["plateau_patience"] = max(0, min(20, int(plateau_patience)))
     if require_zero_qa_errors is not None:
         cfg["require_zero_qa_errors"] = bool(require_zero_qa_errors)
     if require_zero_qa_warnings is not None:
@@ -339,6 +353,48 @@ def find_latest_qa_report(asset_dir: str | Path) -> Path | None:
     return candidates[0]
 
 
+def _apply_normal_surface_cap(
+    cap_val: float,
+    reason_txt: str,
+    sub_val: float | None,
+    ref_audit: dict[str, Any] | None,
+) -> tuple[float, str, float | None]:
+    """Enforce 3D Asset Normal Surface Audit caps (catches flat-box/wrong-curvature meshes even when 2D IoU passes!)."""
+    if not isinstance(ref_audit, dict):
+        return cap_val, reason_txt, sub_val
+    nsa = ref_audit.get("normal_surface_audit")
+    if not isinstance(nsa, dict) or not int(nsa.get("count") or 0):
+        return cap_val, reason_txt, sub_val
+
+    mean_ang = float(nsa.get("mean_angular_err_deg", 0.0))
+    med_ang = float(nsa.get("median_angular_err_deg", mean_ang))
+    mean_cos = float(nsa.get("mean_cosine_sim", 1.0))
+    flat_box = bool(nsa.get("any_flat_box_defect", False))
+    min_cr = float(nsa.get("min_curved_coverage_ratio", 1.0))
+    extra_reason = ""
+
+    if flat_box or med_ang > 28.0 or mean_ang > 34.0 or mean_cos < 0.78:
+        cap_val = min(cap_val, 7.0)
+        sub_val = min(sub_val if sub_val is not None else 10.0, 6.5)
+        extra_reason = (
+            f"3D asset normal/curvature mismatch (med_ang_err={med_ang:.1f}deg, mean={mean_ang:.1f}deg, "
+            f"cos_sim={mean_cos:.3f}, curved_ratio={min_cr:.2f}, flat_box_defect={flat_box})"
+        )
+    elif med_ang > 22.0 or mean_ang > 28.5 or mean_cos < 0.82 or min_cr < 0.45:
+        cap_val = min(cap_val, 9.5)
+        sub_val = min(sub_val if sub_val is not None else 10.0, 9.2)
+        extra_reason = (
+            f"3D asset normal/bevel refinement needed (med_ang_err={med_ang:.1f}deg, mean={mean_ang:.1f}deg, cos_sim={mean_cos:.3f})"
+        )
+
+    if extra_reason:
+        if reason_txt:
+            reason_txt = f"{reason_txt} Also: {extra_reason}."
+        else:
+            reason_txt = f"Capped at {cap_val:.1f}/10 due to {extra_reason}."
+    return cap_val, reason_txt, sub_val
+
+
 def _evaluate_reference_fidelity_cap(
     qa: dict[str, Any] | None,
     spec_doc: dict[str, Any] | None,
@@ -431,17 +487,110 @@ def _evaluate_reference_fidelity_cap(
                 )
         return 10.0, "", 10.0
 
-    # Isolated / product / UGC / monument / ortho reference thresholds
+    # Heterogeneous multi-reference role-aware scoring (e.g. modular weapons/vehicles with
+    # canonical studio profiles alongside outdoor cluttered or alternate-variant loadout photos).
+    per_ref_raw = ref_audit.get("per_ref")
+    if isinstance(per_ref_raw, list) and len(per_ref_raw) >= 1:
+        spec_role_by_name: dict[str, str] = {}
+        for sr in refs_list:
+            if isinstance(sr, dict):
+                sp = str(sr.get("path") or sr.get("filename") or "")
+                srole = str(sr.get("role") or "").strip().lower()
+                if sp and srole:
+                    spec_role_by_name[Path(sp).name.lower()] = srole
+
+        sec_roles = {"hero_perspective", "alternate_variant", "oblique_detail"}
+        canon_entries: list[dict[str, Any]] = []
+        sec_entries: list[dict[str, Any]] = []
+        for entry in per_ref_raw:
+            if not isinstance(entry, dict):
+                continue
+            r_path = str(entry.get("ref_path") or "")
+            r_role = str(entry.get("role") or spec_role_by_name.get(Path(r_path).name.lower(), "")).strip().lower()
+            r_seg = str(entry.get("segmentation_mode") or "").strip().lower()
+            if r_role == "canonical_studio" or (
+                r_role not in sec_roles and r_seg in ("alpha", "studio_backdrop", "explicit_mask")
+            ):
+                canon_entries.append(entry)
+            else:
+                sec_entries.append(entry)
+
+        # If we have mixed canonical + secondary/outdoor/variant refs (or multiple refs with core-locked data),
+        # evaluate canonical views strictly without letting an outdoor/different-attachment ref permanently cap at 7.0!
+        if sec_entries:
+            cap_val = 10.0
+            cap_reasons: list[str] = []
+            sub_val = 10.0
+
+            if brief_err is not None:
+                if brief_err > 8.0:
+                    cap_val = min(cap_val, 7.5)
+                    sub_val = min(sub_val, 7.0)
+                    cap_reasons.append(f"brief_ratio_err_pct={brief_err:.1f}% > 8.0%")
+                elif brief_err > 5.0:
+                    cap_val = min(cap_val, 9.5)
+                    sub_val = min(sub_val, 9.0)
+                    cap_reasons.append(f"brief_ratio_err_pct={brief_err:.1f}% > 5.0%")
+
+            if canon_entries:
+                c_ious = [
+                    max(float(e.get("silhouette_iou", 0.0)), float(e.get("core_locked_iou", e.get("silhouette_iou", 0.0))))
+                    for e in canon_entries
+                ]
+                c_slices = [float(e.get("slice_10_width_err_pct", 0.0)) for e in canon_entries]
+                c_plumbs = [float(e.get("plumb_line_overhang_err_pct", 0.0)) for e in canon_entries]
+                agg_iou = float(statistics.median(c_ious))
+                min_c_iou = min(c_ious)
+                agg_slice = float(statistics.median(c_slices))
+                agg_plumb = float(statistics.median(c_plumbs))
+
+                if min_c_iou < 0.78 or agg_iou < 0.88 or agg_slice > 10.0:
+                    cap_val = min(cap_val, 7.0)
+                    sub_val = min(sub_val, 6.5)
+                    cap_reasons.append(
+                        f"canonical refs below floor (median_core_iou={agg_iou:.3f}, min={min_c_iou:.3f}, median_slice10={agg_slice:.1f}%)"
+                    )
+                elif agg_iou < 0.93 or agg_slice > 6.0 or agg_plumb > 3.0:
+                    cap_val = min(cap_val, 9.5)
+                    sub_val = min(sub_val, 9.2)
+                    cap_reasons.append(
+                        f"canonical refs near target (median_core_iou={agg_iou:.3f}, median_slice10={agg_slice:.1f}%, plumb={agg_plumb:.1f}%)"
+                    )
+
+            # Secondary (outdoor perspective / alternate loadout / oblique) refs are checked via core_locked_iou
+            s_core_ious = [
+                max(float(e.get("silhouette_iou", 0.0)), float(e.get("core_locked_iou", e.get("silhouette_iou", 0.0))))
+                for e in sec_entries
+            ]
+            mean_s_iou = sum(s_core_ious) / max(len(s_core_ious), 1)
+            if not canon_entries and max(s_core_ious) < 0.72:
+                cap_val = min(cap_val, 7.5)
+                sub_val = min(sub_val, 7.0)
+                cap_reasons.append(f"perspective/variant refs max core_locked_iou={max(s_core_ious):.3f} < 0.72")
+            elif mean_s_iou < 0.75:
+                cap_val = min(cap_val, 8.5)
+                sub_val = min(sub_val, 8.2)
+                cap_reasons.append(f"perspective/variant refs mean core_locked_iou={mean_s_iou:.3f} < 0.75")
+
+            reason_txt = (
+                f"Capped at {cap_val:.1f}/10 due to multi-reference audit ({'; '.join(cap_reasons)})."
+                if cap_val < 10.0 and cap_reasons
+                else ""
+            )
+            return _apply_normal_surface_cap(cap_val, reason_txt, sub_val, ref_audit)
+
+    # Isolated / product / UGC / monument / ortho reference thresholds (legacy single-summary or all-canonical)
     if (iou is not None and iou < 0.88) or (slice10 is not None and slice10 > 10.0):
         reasons = []
         if iou is not None and iou < 0.88:
             reasons.append(f"silhouette_iou={iou:.3f} < 0.88")
         if slice10 is not None and slice10 > 10.0:
             reasons.append(f"slice_10_width_err_pct={slice10:.1f}% > 10.0%")
-        return (
+        return _apply_normal_surface_cap(
             7.0,
             f"Capped at 7.0/10 due to reference silhouette mismatch ({', '.join(reasons)}).",
             6.5,
+            ref_audit,
         )
     if (
         (iou is not None and iou < 0.93)
@@ -455,12 +604,13 @@ def _evaluate_reference_fidelity_cap(
             reasons.append(f"slice_10_width_err_pct={slice10:.1f}% > 6.0%")
         if plumb is not None and plumb > 3.0:
             reasons.append(f"plumb_line_overhang_err_pct={plumb:.1f}% > 3.0%")
-        return (
+        return _apply_normal_surface_cap(
             9.5,
             f"Capped at 9.5/10 because reference fidelity is below 10/10 gate ({', '.join(reasons)}).",
             9.2,
+            ref_audit,
         )
-    return 10.0, "", 10.0
+    return _apply_normal_surface_cap(10.0, "", 10.0, ref_audit)
 
 
 def score_qa_report(
@@ -540,6 +690,17 @@ def score_qa_report(
     elif ref_cap < 10.0 and ref_reason and ref_cap == rating_cap:
         cap_reason = f"{cap_reason} {ref_reason}".strip() if cap_reason else ref_reason
 
+    ref_audit_blk = qa.get("reference_audit") if isinstance(qa, dict) else None
+    ref_iou_val: float | None = None
+    if isinstance(ref_audit_blk, dict):
+        for k in ("canonical_median_core_iou", "best_core_locked_iou", "median_iou", "silhouette_iou", "min_iou"):
+            if ref_audit_blk.get(k) is not None:
+                try:
+                    ref_iou_val = round(float(ref_audit_blk[k]), 4)
+                    break
+                except (TypeError, ValueError):
+                    pass
+
     return {
         "available": True,
         "pass": passed,
@@ -550,11 +711,206 @@ def score_qa_report(
         "size_m": qa.get("size_m"),
         "qa_score": score,
         "ref_score": ref_score,
+        "ref_iou": ref_iou_val,
         "rating_cap": rating_cap,
         "cap_reason": cap_reason,
         "errors": errors[:12],
         "warnings": warnings[:12],
     }
+
+
+_ITER_DIR_RE = re.compile(r"^iter_(\d+)$")
+_SKIP_SNAPSHOT_EXACT = {"iteration_progression.png"}
+_STALE_POST_BAKE_PREFIXES = ("baked_", "showcase_", "variants_lineup", "lod_comparison")
+_QA_SHEET_COPIES: tuple[tuple[str, str], ...] = (
+    ("contact_sheet_material.png", "qa_contact_material.png"),
+    ("contact_sheet_diagnostic.png", "qa_contact_diagnostic.png"),
+    ("contact_sheet_topology.png", "qa_contact_topology.png"),
+    ("contact_sheet_arch_audit.png", "contact_sheet_arch_audit.png"),
+    ("contact_sheet_ugc_audit.png", "contact_sheet_ugc_audit.png"),
+    ("contact_sheet_surface_audit.png", "contact_sheet_surface_audit.png"),
+    ("contact_sheet_normal_audit.png", "qa_contact_normal_audit.png"),
+    ("crop_audit.png", "crop_audit.png"),
+    ("ref_comparison.png", "ref_comparison.png"),
+)
+
+
+def list_existing_snapshot_iterations(asset_dir: str | Path) -> list[int]:
+    """Return sorted iteration numbers already present as `reviews/iter_XX/` folders."""
+    rev_dir = Path(asset_dir).resolve() / "reviews"
+    if not rev_dir.is_dir():
+        return []
+    nums: list[int] = []
+    for child in rev_dir.iterdir():
+        if child.is_dir():
+            m = _ITER_DIR_RE.fullmatch(child.name)
+            if m:
+                nums.append(int(m.group(1)))
+    return sorted(nums)
+
+
+def compute_next_iteration_number(asset_dir: str | Path) -> int:
+    """Return next sequential iteration number strictly greater than both logged history and `iter_XX/` folders."""
+    ad = Path(asset_dir).resolve()
+    hist = load_review_history(ad)
+    logged = [int(it.get("iteration", 0)) for it in hist.get("iterations", [])]
+    on_disk = list_existing_snapshot_iterations(ad)
+    highest = max([0] + logged + on_disk)
+    return highest + 1
+
+
+def compute_active_display_iteration(asset_dir: str | Path, *, for_new_snapshot: bool = False) -> int:
+    """Compute the iteration number to stamp onto `ref_comparison.png` / contact sheet badges."""
+    ad = Path(asset_dir).resolve()
+    if for_new_snapshot:
+        return compute_next_iteration_number(ad)
+    hist = load_review_history(ad)
+    logged = [int(it.get("iteration", 0)) for it in hist.get("iterations", [])]
+    on_disk = list_existing_snapshot_iterations(ad)
+    highest = max([0] + logged + on_disk)
+    return highest if highest > 0 else 1
+
+
+def _ensure_sessions(hist: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """Ensure `sessions` and `active_session_id` exist on `review_history.json`."""
+    budget = int(cfg.get("max_iterations_per_session", 10))
+    sessions = hist.get("sessions")
+    if not isinstance(sessions, list) or not sessions:
+        sessions = [
+            {
+                "session_id": 1,
+                "start_iteration": 1,
+                "budget": budget,
+                "started_at": _utc_now_iso(),
+                "reason": "initial",
+            }
+        ]
+        hist["sessions"] = sessions
+        hist["active_session_id"] = 1
+    else:
+        if not hist.get("active_session_id"):
+            hist["active_session_id"] = int(sessions[-1].get("session_id", len(sessions)))
+    return hist
+
+
+def get_active_session_status(hist: dict[str, Any], cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Compute active review session quota metrics (e.g. 10 iterations per session)."""
+    c = normalize_review_config(cfg or hist.get("config"))
+    _ensure_sessions(hist, c)
+    sessions = hist["sessions"]
+    active_id = int(hist.get("active_session_id") or sessions[-1]["session_id"])
+    sess = next((s for s in sessions if int(s.get("session_id", 0)) == active_id), sessions[-1])
+    start_it = max(1, int(sess.get("start_iteration", 1)))
+    budget = int(sess.get("budget", c.get("max_iterations_per_session", 10)))
+    iters = list(hist.get("iterations") or [])
+    sess_iters = [
+        it for it in iters
+        if int(it.get("session_id") or 0) == active_id or int(it.get("iteration", 0)) >= start_it
+    ]
+    used = len(sess_iters)
+    remaining = max(0, budget - used) if budget > 0 else -1
+    max_allowed = (start_it + budget - 1) if budget > 0 else 0
+    return {
+        "session_id": active_id,
+        "start_iteration": start_it,
+        "budget": budget,
+        "iterations_used": used,
+        "iterations_remaining": remaining,
+        "max_allowed_iteration": max_allowed,
+        "session_iterations": sess_iters,
+    }
+
+
+def start_new_review_session(
+    asset_dir: str | Path,
+    *,
+    budget: int | None = None,
+    reason: str = "user_modification",
+) -> dict[str, Any]:
+    """Start a fresh review session granting `budget` (default 10) new iterations from the next index.
+
+    Example: if an asset passed on Iteration 9 and the user requests modifications, calling
+    `start_new_review_session(ad, budget=10)` grants Iterations 10..19 (10 more iterations).
+    """
+    ad = Path(asset_dir).resolve()
+    cfg = get_review_config(ad)
+    hist = load_review_history(ad)
+    _ensure_sessions(hist, cfg)
+    eff_budget = max(1, int(budget if budget is not None else cfg.get("max_iterations_per_session", 10)))
+    next_start = compute_next_iteration_number(ad)
+    new_sid = max(int(s.get("session_id", 0)) for s in hist["sessions"]) + 1
+    new_sess = {
+        "session_id": new_sid,
+        "start_iteration": next_start,
+        "budget": eff_budget,
+        "started_at": _utc_now_iso(),
+        "reason": str(reason or "user_modification").strip(),
+    }
+    hist["sessions"].append(new_sess)
+    hist["active_session_id"] = new_sid
+    hist["status"] = "IN_PROGRESS"
+    hist["config"] = cfg
+    reviews_dir = ad / "reviews"
+    reviews_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(reviews_dir / "review_history.json", hist)
+    status = get_active_session_status(hist, cfg)
+    status["started_session"] = new_sess
+    return status
+
+
+def _extract_entry_ref_iou(entry: dict[str, Any]) -> float | None:
+    qa_s = entry.get("qa_snapshot") or {}
+    val = qa_s.get("ref_iou")
+    if val is not None:
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def detect_iteration_plateau(
+    session_iters: list[dict[str, Any]],
+    *,
+    patience: int = 3,
+    iou_eps: float = 0.005,
+) -> tuple[bool, str]:
+    """Return `(True, detail)` if the last `patience` (default 3) consecutive session iterations show ZERO improvement.
+
+    Evaluates rating delta (`<= 0`), QA error delta (`>= 0`), QA warning delta (`>= 0`), and
+    reference IoU delta (`< 0.005` when tracked).
+    """
+    p = int(patience)
+    if p < 2 or len(session_iters) < p:
+        return False, ""
+    window = session_iters[-p:]
+    # Must be consecutive/monotonic inside the session with no improvement across any step in the window
+    for prev, cur in zip(window[:-1], window[1:]):
+        r_prev = float(prev.get("honest_rating", 0.0))
+        r_cur = float(cur.get("honest_rating", 0.0))
+        if r_cur > r_prev + 1e-6:
+            return False, ""
+        qa_p = prev.get("qa_snapshot") or {}
+        qa_c = cur.get("qa_snapshot") or {}
+        e_prev = int(qa_p.get("errors_count", 0))
+        e_cur = int(qa_c.get("errors_count", 0))
+        if e_cur < e_prev:
+            return False, ""
+        w_prev = int(qa_p.get("warnings_count", 0))
+        w_cur = int(qa_c.get("warnings_count", 0))
+        if w_cur < w_prev:
+            return False, ""
+        iou_p = _extract_entry_ref_iou(prev)
+        iou_c = _extract_entry_ref_iou(cur)
+        if iou_p is not None and iou_c is not None and (iou_c - iou_p) >= iou_eps:
+            return False, ""
+
+    it_nums = [int(x.get("iteration", 0)) for x in window]
+    ratings = [f"{float(x.get('honest_rating', 0.0)):.1f}" for x in window]
+    return (
+        True,
+        f"Plateau detected across {p} consecutive iterations ({it_nums[0]}..{it_nums[-1]}: ratings {' -> '.join(ratings)}) with zero measurable improvement.",
+    )
 
 
 def load_review_history(asset_dir: str | Path) -> dict[str, Any]:
@@ -565,80 +921,134 @@ def load_review_history(asset_dir: str | Path) -> dict[str, Any]:
     data = _load_json(hist_path)
     if not data:
         spec = _load_json(ad / "asset_spec.json")
-        return {
-            "schema": "velum-forge/review-history/v1",
+        data = {
+            "schema": "velum-forge/review-history/v2",
             "asset_slug": spec.get("slug") or ad.name,
             "asset_title": spec.get("title") or ad.name.replace("_", " ").title(),
             "config": cfg,
+            "active_session_id": 1,
+            "sessions": [
+                {
+                    "session_id": 1,
+                    "start_iteration": 1,
+                    "budget": int(cfg.get("max_iterations_per_session", 10)),
+                    "started_at": _utc_now_iso(),
+                    "reason": "initial",
+                }
+            ],
             "iterations": [],
             "latest_rating": None,
             "best_rating": None,
             "status": "NOT_STARTED",
             "progression_sheet": None,
         }
+        return data
     data["config"] = cfg
+    _ensure_sessions(data, cfg)
     return data
 
 
-def snapshot_iteration_renders(asset_dir: str | Path, iteration: int | None = None) -> dict[str, Any]:
-    """Archive current `renders/*.png` and `qa_report.json` into `<asset_dir>/reviews/iter_XX/`."""
+def snapshot_iteration_renders(
+    asset_dir: str | Path,
+    iteration: int | None = None,
+    *,
+    fresh_since_ts: float | None = None,
+    qa_out_dir: str | Path | None = None,
+    qa_report_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Archive ONLY fresh renders & `qa_report.json` from the current iteration into `reviews/iter_XX/`.
+
+    Fixes all three historical snapshot bugs:
+    1. Auto-increments strictly past both `review_history.json` AND existing `reviews/iter_XX/` folders.
+    2. NEVER copies stale images from earlier sessions (`baked_*.png`, `showcase_*.png`, `iteration_progression.png`).
+    3. ALWAYS copies fresh `.qa-out` sheets (including `contact_sheet_topology.png` -> `qa_contact_topology.png`),
+       overwriting any old file if re-running an explicit iteration number.
+    """
     ad = Path(asset_dir).resolve()
-    hist = load_review_history(ad)
     if iteration is None:
-        existing_iters = [int(it.get("iteration", 0)) for it in hist.get("iterations", [])]
-        next_iter = (max(existing_iters) + 1) if existing_iters else 1
-        # If iter_XX already exists without being logged yet, reuse that folder cleanly
-        iter_num = next_iter
+        iter_num = compute_next_iteration_number(ad)
     else:
         iter_num = max(1, int(iteration))
 
     snap_dir = ad / "reviews" / f"iter_{iter_num:02d}"
     snap_dir.mkdir(parents=True, exist_ok=True)
 
-    copied_images: list[str] = []
-    renders_dir = ad / "renders"
-    if renders_dir.is_dir():
-        for png in sorted(renders_dir.glob("*.png")):
-            dst = snap_dir / png.name
-            shutil.copy2(png, dst)
-            copied_images.append(str(dst.resolve()))
+    qa_src: Path | None = None
+    if qa_report_path and Path(qa_report_path).is_file():
+        qa_src = Path(qa_report_path).resolve()
+    elif qa_out_dir and (Path(qa_out_dir) / "qa_report.json").is_file():
+        qa_src = (Path(qa_out_dir) / "qa_report.json").resolve()
+    else:
+        qa_src = find_latest_qa_report(ad)
 
-    # Also capture previews if renders/ was empty
-    if not copied_images and (ad / "previews").is_dir():
-        for png in sorted((ad / "previews").glob("*.png")):
-            dst = snap_dir / png.name
-            shutil.copy2(png, dst)
-            copied_images.append(str(dst.resolve()))
+    qa_src_dir = Path(qa_out_dir).resolve() if qa_out_dir else (qa_src.parent if qa_src else None)
+    qa_mtime = qa_src.stat().st_mtime if (qa_src and qa_src.is_file()) else None
 
-    qa_src = find_latest_qa_report(ad)
+    copied_by_name: dict[str, str] = {}
+
+    def _copy_fresh(src: Path, dst_name: str) -> None:
+        dst = snap_dir / dst_name
+        shutil.copy2(src, dst)
+        copied_by_name[dst_name] = str(dst.resolve())
+
+    # 1. Copy QA report first
     qa_dst_str = None
     if qa_src and qa_src.is_file():
         qa_dst = snap_dir / "qa_report.json"
         shutil.copy2(qa_src, qa_dst)
         qa_dst_str = str(qa_dst.resolve())
 
-        # Also copy contact sheets from `.qa-out` if they weren't in `renders/`
-        for name_src, name_dst in (
-            ("contact_sheet_material.png", "qa_contact_material.png"),
-            ("contact_sheet_diagnostic.png", "qa_contact_diagnostic.png"),
-            ("contact_sheet_arch_audit.png", "contact_sheet_arch_audit.png"),
-            ("contact_sheet_ugc_audit.png", "contact_sheet_ugc_audit.png"),
-            ("crop_audit.png", "crop_audit.png"),
-            ("ref_comparison.png", "ref_comparison.png"),
-        ):
-            src_img = qa_src.parent / name_src
-            dst_img = snap_dir / name_dst
-            if src_img.is_file() and not dst_img.is_file():
-                shutil.copy2(src_img, dst_img)
-                copied_images.append(str(dst_img.resolve()))
+    # 2. Copy ALL freshly produced `.qa-out` sheets unconditionally (including topology & refcam tiles!)
+    if qa_src_dir and qa_src_dir.is_dir():
+        for name_src, name_dst in _QA_SHEET_COPIES:
+            src_img = qa_src_dir / name_src
+            if src_img.is_file():
+                if fresh_since_ts is None or src_img.stat().st_mtime >= (float(fresh_since_ts) - 2.0):
+                    _copy_fresh(src_img, name_dst)
+        for rc_tile in sorted(qa_src_dir.glob("tile_refcam_*.png")):
+            if fresh_since_ts is None or rc_tile.stat().st_mtime >= (float(fresh_since_ts) - 2.0):
+                _copy_fresh(rc_tile, rc_tile.name.replace("tile_", "", 1))
+
+    # 3. Copy ONLY fresh per-iteration PNGs from `renders/` (skip stale bakes & progression sheets!)
+    renders_dir = ad / "renders"
+    if renders_dir.is_dir():
+        for png in sorted(renders_dir.glob("*.png")):
+            low_name = png.name.lower()
+            if low_name in _SKIP_SNAPSHOT_EXACT:
+                continue
+            if png.name in copied_by_name:
+                # Fresh `.qa-out` sheet already archived for this iteration
+                continue
+            mtime = png.stat().st_mtime
+            if fresh_since_ts is not None:
+                if mtime < (float(fresh_since_ts) - 2.0):
+                    continue
+            else:
+                # Manual snapshot without explicit start timestamp: block stale pre-existing bake/showcase PNGs
+                if low_name.startswith(_STALE_POST_BAKE_PREFIXES) and qa_mtime is not None:
+                    if mtime < (qa_mtime - 120.0):
+                        continue
+            _copy_fresh(png, png.name)
+
+    # 4. Fallback to `previews/` ONLY if zero images were captured from `.qa-out` or `renders/`
+    if not copied_by_name and (ad / "previews").is_dir():
+        for png in sorted((ad / "previews").glob("*.png")):
+            if png.name.lower() in _SKIP_SNAPSHOT_EXACT:
+                continue
+            if fresh_since_ts is not None and png.stat().st_mtime < (float(fresh_since_ts) - 2.0):
+                continue
+            _copy_fresh(png, png.name)
+
+    copied_images = sorted(copied_by_name.values())
 
     # Pick the best representative thumbnail for this iteration
     primary_thumb = None
     for preferred in (
         "ref_comparison.png",
+        "qa_contact_topology.png",
         "interior_and_hero_sheet.png",
-        "baked_closeup.png",
         "qa_contact_material.png",
+        "baked_closeup.png",
         "variants_lineup.png",
     ):
         cand = snap_dir / preferred
@@ -648,10 +1058,20 @@ def snapshot_iteration_renders(asset_dir: str | Path, iteration: int | None = No
     if not primary_thumb and copied_images:
         primary_thumb = copied_images[0]
 
+    meta = {
+        "iteration": iter_num,
+        "timestamp": _utc_now_iso(),
+        "fresh_since_ts": fresh_since_ts,
+        "qa_report": qa_dst_str,
+        "primary_image": primary_thumb,
+        "image_names": sorted(copied_by_name.keys()),
+    }
+    _write_json(snap_dir / "snapshot_meta.json", meta)
+
     return {
         "iteration": iter_num,
         "snapshot_dir": str(snap_dir.resolve()),
-        "images": sorted(set(copied_images)),
+        "images": copied_images,
         "primary_image": primary_thumb,
         "qa_report": qa_dst_str,
     }
@@ -738,7 +1158,14 @@ def format_iteration_markdown(entry: dict[str, Any], target_score: float = 10.0)
         lines.append("**Rubric Breakdown:** " + " | ".join(rubric_parts))
         lines.append("")
 
-    lines.append(f"**Verdict:** `{entry.get('verdict', 'ITERATE')}` (Target: `{target_score:.1f} / 10`)")
+    if entry.get("hard_pass_reason"):
+        lines.append(f"**Hard-Pass Trigger:** {entry['hard_pass_reason']}")
+        lines.append("")
+
+    sess_idx = entry.get("session_iteration_index")
+    sess_bgt = entry.get("session_budget")
+    sess_tag = f" | Session #{entry.get('session_id', 1)}: `{sess_idx}/{sess_bgt}`" if sess_idx and sess_bgt else ""
+    lines.append(f"**Verdict:** `{entry.get('verdict', 'ITERATE')}` (Target: `{target_score:.1f} / 10`{sess_tag})")
     return "\n".join(lines).strip() + "\n"
 
 
@@ -933,14 +1360,23 @@ def record_iteration_review(
     existing = list(hist.get("iterations") or [])
 
     if iteration is None:
-        it_num = (max(int(x.get("iteration", 0)) for x in existing) + 1) if existing else 1
+        max_logged = max((int(x.get("iteration", 0)) for x in existing), default=0)
+        on_disk = list_existing_snapshot_iterations(ad)
+        max_disk = max(on_disk) if on_disk else 0
+        # If `vforge qa --snapshot-iteration` already created a fresh unlogged `iter_XX` folder, pair cleanly with it!
+        if max_disk > max_logged:
+            it_num = max_disk
+        else:
+            it_num = max_logged + 1
     else:
         it_num = max(1, int(iteration))
 
-    if snapshot_renders:
+    # Avoid re-copying stale renders over an already-fresh snapshot created by `vforge qa --snapshot-iteration`
+    existing_snap_meta = ad / "reviews" / f"iter_{it_num:02d}" / "snapshot_meta.json"
+    if snapshot_renders and not (iteration is None and existing_snap_meta.is_file()):
         snap = snapshot_iteration_renders(ad, iteration=it_num)
     else:
-        # Still discover already-archived renders & qa_report.json in reviews/iter_XX/ (from `vforge qa --snapshot-iteration`)
+        # Discover already-archived renders & qa_report.json in reviews/iter_XX/ (from `vforge qa --snapshot-iteration`)
         snap_dir = ad / "reviews" / f"iter_{it_num:02d}"
         arch_imgs = (
             [str(p.resolve()) for p in sorted(snap_dir.glob("*.png")) if p.name != "iteration_progression.png"]
@@ -948,7 +1384,7 @@ def record_iteration_review(
             else []
         )
         prim = None
-        for pref in ("ref_comparison.png", "interior_and_hero_sheet.png", "baked_closeup.png", "qa_contact_material.png", "variants_lineup.png"):
+        for pref in ("ref_comparison.png", "qa_contact_topology.png", "interior_and_hero_sheet.png", "qa_contact_material.png", "baked_closeup.png", "variants_lineup.png"):
             cand = snap_dir / pref
             if cand.is_file():
                 prim = str(cand.resolve())
@@ -1056,28 +1492,31 @@ def record_iteration_review(
 
     target = 10.0
     max_iters = int(cfg.get("max_iterations", 0))
+    plateau_patience = int(cfg.get("plateau_patience", 3))
+    qa_errors_zero = (not qa_snap["available"]) or (qa_snap["errors_count"] == 0) or (not cfg["require_zero_qa_errors"])
     qa_ok = (
-        (not qa_snap["available"])
-        or (
-            (qa_snap["errors_count"] == 0 or not cfg["require_zero_qa_errors"])
-            and (qa_snap["warnings_count"] == 0 or not cfg["require_zero_qa_warnings"])
-        )
+        qa_errors_zero
+        and ((not qa_snap["available"]) or (qa_snap["warnings_count"] == 0) or (not cfg["require_zero_qa_warnings"]))
     )
 
-    if final_rating >= 10.0 and qa_ok and len(parsed_defects) == 0:
-        verdict = "APPROVED"
-    else:
-        verdict = "ITERATE"
+    _ensure_sessions(hist, cfg)
+    sess_pre = get_active_session_status(hist, cfg)
+    active_sid = int(sess_pre["session_id"])
+    sess_start_it = int(sess_pre["start_iteration"])
+    sess_budget = int(sess_pre["budget"])
 
-    entry: dict[str, Any] = {
+    prelim_entry: dict[str, Any] = {
         "iteration": it_num,
+        "session_id": active_sid,
         "timestamp": _utc_now_iso(),
         "honest_rating": final_rating,
         "raw_rating": raw_rating,
         "cap_reason": cap_reason,
         "delta_from_previous": delta,
         "target_score": target,
-        "verdict": verdict,
+        "verdict": "ITERATE",
+        "hard_pass_reason": "",
+        "plateau_detected": False,
         "summary": str(summary or "").strip(),
         "strengths": clean_strengths,
         "defects": parsed_defects,
@@ -1088,6 +1527,48 @@ def record_iteration_review(
         "renders_inspected": renders_inspected or snap["images"],
         "notes": str(notes or "").strip(),
     }
+
+    # Assemble candidate sorted session list including this iteration to evaluate plateau & per-session quota
+    cand_updated = [x for x in existing if int(x.get("iteration", 0)) != it_num]
+    cand_updated.append(prelim_entry)
+    cand_updated.sort(key=lambda x: int(x.get("iteration", 0)))
+    sess_iters_now = [
+        x for x in cand_updated
+        if int(x.get("session_id") or 0) == active_sid or int(x.get("iteration", 0)) >= sess_start_it
+    ]
+    sess_used_now = len(sess_iters_now)
+    sess_rem_now = max(0, sess_budget - sess_used_now) if sess_budget > 0 else -1
+
+    is_plateau, plateau_msg = detect_iteration_plateau(sess_iters_now, patience=plateau_patience)
+    hard_pass_reason = ""
+    if final_rating >= 10.0 and qa_ok and len(parsed_defects) == 0:
+        verdict = "APPROVED"
+    elif is_plateau and qa_errors_zero:
+        verdict = "HARD_PASS_PLATEAU"
+        hard_pass_reason = f"{plateau_msg} Zero QA errors remain — triggering hard pass to proceed to the next pipeline stage."
+    elif sess_budget > 0 and sess_used_now >= sess_budget and qa_errors_zero:
+        verdict = "HARD_PASS_SESSION_CAP"
+        hard_pass_reason = (
+            f"Per-session iteration budget reached ({sess_used_now}/{sess_budget} in Session #{active_sid}, "
+            f"iterations {sess_start_it}..{it_num}) with 0 QA errors — triggering hard pass to save quota. "
+            "Start a new session (`vforge review new-session`) if further user modifications are requested."
+        )
+    elif sess_budget > 0 and sess_used_now >= sess_budget and not qa_errors_zero:
+        verdict = "BLOCKED_SESSION_CAP"
+        hard_pass_reason = (
+            f"Per-session iteration budget reached ({sess_used_now}/{sess_budget}) with "
+            f"{qa_snap.get('errors_count', 0)} unresolved QA error(s) — fix hard errors or start a new session."
+        )
+    else:
+        verdict = "ITERATE"
+
+    entry = prelim_entry
+    entry["verdict"] = verdict
+    entry["plateau_detected"] = bool(is_plateau)
+    entry["hard_pass_reason"] = hard_pass_reason
+    entry["session_iteration_index"] = sess_used_now
+    entry["session_budget"] = sess_budget
+    entry["session_remaining"] = sess_rem_now
     entry["markdown"] = format_iteration_markdown(entry, target_score=target)
 
     # Replace if re-logging same iteration number, otherwise append sorted
@@ -1104,15 +1585,24 @@ def record_iteration_review(
     hist["best_rating"] = max(float(x["honest_rating"]) for x in updated)
     hist["status"] = updated[-1]["verdict"]
     hist["config"] = cfg
+    hist["session_status"] = {
+        "session_id": active_sid,
+        "start_iteration": sess_start_it,
+        "budget": sess_budget,
+        "iterations_used": sess_used_now,
+        "iterations_remaining": sess_rem_now,
+        "max_allowed_iteration": (sess_start_it + sess_budget - 1) if sess_budget > 0 else 0,
+    }
     _write_json(reviews_dir / "review_history.json", hist)
 
     # Write combined human-readable REVIEW_LOG.md
-    max_iter_label = "Unlimited until 10.0 / 10" if max_iters <= 0 else str(max_iters)
+    sess_cap_label = f"{sess_budget}/session (Session #{active_sid}: {sess_used_now}/{sess_budget})" if sess_budget > 0 else "Unlimited"
+    max_iter_label = f"{sess_cap_label} | Global: {'Unlimited' if max_iters <= 0 else max_iters}"
     md_header = [
         f"# Velum Forge Iterative Review Log — {hist.get('asset_title', ad.name)}",
         "",
         f"- **Iterative Mode Enabled:** `{cfg['enabled']}`",
-        f"- **Target Honest Rating:** `{target:.1f} / 10` (Strict — Never Proceed Below 10.0 | Cap: `{max_iter_label}`)",
+        f"- **Target Honest Rating:** `{target:.1f} / 10` (Plateau Hard-Pass: `{plateau_patience}` flat iters | Quota: `{max_iter_label}`)",
         f"- **Current Status:** `{hist['status']}` | **Latest Rating:** `{hist['latest_rating']:.1f} / 10` | **Best:** `{hist['best_rating']:.1f} / 10`",
         "",
         "---",
@@ -1128,6 +1618,45 @@ def record_iteration_review(
         _write_json(reviews_dir / "review_history.json", hist)
 
     return entry
+
+
+def verify_review_approved(asset_dir: str | Path) -> tuple[bool, str]:
+    """Pre-ship gate: approves `10.0/10 APPROVED`, `HARD_PASS_PLATEAU` (3 flat iters, 0 errors), or `HARD_PASS_SESSION_CAP` (10/session, 0 errors).
+
+    Never approves premature stops below 10.0/10 while improvements are still occurring and session quota remains,
+    and NEVER approves while hard geometric QA errors (`errors_count > 0`) persist!
+    """
+    ad = Path(asset_dir).resolve()
+    cfg = get_review_config(ad)
+    if not cfg.get("enabled"):
+        return True, "Iterative review disabled (skipped)."
+    hist = load_review_history(ad)
+    iters = hist.get("iterations") or []
+    if not iters:
+        return False, "review_loop.enabled=True but ZERO iterations logged — run vforge review log until APPROVED or hard-pass."
+    latest = iters[-1]
+    rating = float(latest.get("honest_rating", 0.0))
+    verdict = str(latest.get("verdict") or "ITERATE").upper()
+    qa_snap = latest.get("qa_snapshot") or {}
+    qa_errs = int(qa_snap.get("errors_count", 0)) if qa_snap.get("available") else 0
+
+    if verdict == "APPROVED" and rating >= 10.0 and qa_errs == 0:
+        return True, f"APPROVED at 10.0/10 on iteration #{latest.get('iteration')}."
+    if verdict == "HARD_PASS_PLATEAU" and qa_errs == 0:
+        return (
+            True,
+            f"HARD PASS (3-iter plateau) on iteration #{latest.get('iteration')} at {rating:.1f}/10 (0 QA errors) — moving to next stage.",
+        )
+    if verdict == "HARD_PASS_SESSION_CAP" and qa_errs == 0:
+        return (
+            True,
+            f"HARD PASS (per-session quota cap reached) on iteration #{latest.get('iteration')} at {rating:.1f}/10 (0 QA errors) — moving to next stage.",
+        )
+    return (
+        False,
+        f"BLOCKED below 10.0/10: latest iteration #{latest.get('iteration')} is {rating:.1f}/10 ({verdict}, {qa_errs} QA error(s)). "
+        "Continue iterating until 10.0/10 APPROVED (or clean 0-error plateau/session-cap hard-pass)!",
+    )
 
 
 def build_next_iteration_prompt(asset_dir: str | Path) -> str:
