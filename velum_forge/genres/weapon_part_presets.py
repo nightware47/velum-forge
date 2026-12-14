@@ -82,26 +82,26 @@ WEAPON_PART_PRESETS: dict[str, WeaponPartPreset] = {
             "Measure overall receiver height/length from the invariant core datum (bore centerline to top rail deck) before adding stocks or handguards.",
         ),
         topology_strategy=(
-            "Build each left and right receiver flank as ONE monolithic `add_quad_milled_wall_yz` spanning the full receiver Y range — pass all blind pockets, stepped-bezel through ejection ports, and native `chevron_band` serrations into that single wall.",
-            "Join the roof spine, top rail, rear 1913/buffer interface, and inner floor cleanly around the real hollow interior so the Bolt Carrier Group (BCG) is genuinely visible through the ejection port.",
-            "Keep `bevel_segs >= 2` on machined corners and split any non-planar corner ramp quads (`dot < 0.88`) automatically via `vflib.weapons`.",
+            "Author the entire sculpted upper billet hull as ONE continuous shared-vertex shell via `add_quad_sculpted_milled_shell_y` (integrating double-chamfer upper crown, recessed CNC grooves/chevrons, stepped-bezel through-wall ejection port, and lower waist bevel skirt in ONE watertight manifold — NEVER stack disconnected roof + wall + skirt slabs!).",
+            "Phase-lock the top MIL-STD-1913 Picatinny rail across the Upper->Handguard split seam using `compute_split_rail_phase_origin(split_y)` + `add_quad_picatinny_rail_y(..., phase_origin_y=..., end_parting_chamfer=...)` with flush `0.6 mm` CNC parting clearance and a recessed internal trunnion spigot.",
+            "Tag Upper and mating Handguard with a shared `vf_continuous_seam_group` (`vf_monolithic_shell=True` on sculpted upper) so `audit_mating_profile_continuity` enforces `<= 0.6 mm` outer step and `<= 1.5 mm` continuous spine continuity!",
         ),
         recommended_primitives=(
-            "vflib.weapons.add_quad_milled_wall_yz",
+            "vflib.weapons.add_quad_sculpted_milled_shell_y",
+            "vflib.weapons.compute_split_rail_phase_origin",
             "vflib.weapons.add_quad_picatinny_rail_y",
             "vflib.weapons.add_quad_rear_1913_rail_z",
-            "vflib.weapons.add_quad_loft_rings",
             "vflib.weapons.finalize_quad_weapon_part(..., material_class='cnc_billet')",
         ),
         clearance_rules=(
-            "Step outer roof/skirt shoulders inward `>= 1.2 mm` (`same_facing_min_mm`) relative to monolithic flank walls so outer skins never coplanar Z-fight.",
-            "Maintain `>= 0.7 mm` (`anti_parallel_min_mm`) vertical/lateral separation between upper skirt undersides and flank bottom edges.",
-            "Keep internal receiver cavity clear of BCG outer walls by `>= 1.2 mm` across the entire ejection-port stroke.",
+            "Match outer cross-section half-width and top rail base height flush (`<= 0.6 mm` step) with ALL mating Handguard options at the split plane, using a `0.6 mm` machined parting chamfer (`compute_flush_split_seam_bounds`) + recessed internal spigot (`>= 2.0 mm` inward of outer walls).",
+            "Maintain `>= 1.2 mm` internal receiver cavity clearance around the Bolt Carrier Group (BCG) across the entire ejection-port stroke.",
+            "Keep `>= 0.7 mm` (`anti_parallel_min_mm`) clearance on internal non-shared seams so zero B2B warnings occur.",
         ),
         anti_pitfalls=(
-            "NEVER assemble a receiver flank from 2+ touching wall blocks (creates non-manifold seams and Z-fighting).",
-            "NEVER glue raised vertical bars onto a flat wall instead of cutting true recessed `chevron_band` / slide serrations.",
-            "NEVER close the ejection port with a painted black sticker or drop CNC milled pockets during pure-quad conversion.",
+            "NEVER stack separate disconnected roof, side wall, and lower skirt prisms on top of each other (creates harsh specular seams and boxy shading — always weld into ONE continuous shared-vertex shell!).",
+            "NEVER offset Handguard wider than Upper or gap the top Picatinny rail spine by `> 1.5 mm` at the split seam to dodge Z-fighting.",
+            "NEVER glue raised vertical bars onto a flat wall instead of cutting true recessed `chevron_band` / slide serrations, and NEVER close the ejection port with a fake black sticker.",
         ),
     ),
     "lower_receiver": WeaponPartPreset(
@@ -164,12 +164,12 @@ WEAPON_PART_PRESETS: dict[str, WeaponPartPreset] = {
         ),
         clearance_rules=(
             "Maintain `>= 2.0 mm` radial clearance between inner handguard walls and the free-floating barrel / gas block.",
-            "Seat the rear handguard collar flush (`0.000 mm` gap) or stepped cleanly against the upper receiver front face without coplanar skin overlap (`>= 1.2 mm` step if sleeved).",
+            "Flush-mate rear handguard cross-section & top rail spine cleanly to Upper Receiver (`<= 0.6 mm` outer step, `0.6 mm` chamfered parting seam, global `phase_origin_y` lug pitch continuity) with a recessed internal trunnion/barrel-nut collar — ZERO `1–2 mm` outer overhang steps or `5 mm` rail notches!",
         ),
         anti_pitfalls=(
             "NEVER boolean-cut M-LOK or cooling slots out of a cylinder/box (creates Steiner starburst poles and shredded sliver fans).",
-            "NEVER drop asymmetric lower chamfers or front 45 deg chin bevels that define the firearm's unmistakable silhouette.",
-            "NEVER mismatch top-rail lug pitch between upper receiver and handguard.",
+            "NEVER widen a handguard `1–2 mm` wider than the mating upper receiver or gap the continuous top Picatinny rail spine across the seam.",
+            "NEVER drop asymmetric lower chamfers, countersunk slot lips, or front 45 deg chin bevels, and keep distinct handguard options (e.g. KeyMod vs M-LOK vs K-compact) as selectable modular parts when references show multiple variants.",
         ),
     ),
     "barrel_and_muzzle": WeaponPartPreset(
@@ -370,6 +370,7 @@ WEAPON_PART_PRESETS: dict[str, WeaponPartPreset] = {
         ),
         anti_pitfalls=(
             "NEVER glue rectangular `segments=1` tread cubes onto a curved buttpad (always loft flutes directly via `add_quad_buttpad_fluted`).",
+            "NEVER horizontally squish an M4/carbine stock (e.g. `0.80x`) or bolt an oversized rectangular clamp brick onto the rear receiver — build a sleek tapered billet adapter + hex bolts + true-proportion cylindrical buffer tube + full-proportion buttstock!",
             "NEVER model curved carbine/M4 cheek rests as boxy 5-point flat trapezoids.",
             "NEVER apply `polymer_molded` (`37 deg`) globally to a hybrid metal-rail PDW stock with flat machined end-clamps (causes diagonal planar star-shading bleed -> use `forged_cast` `33 deg`).",
         ),

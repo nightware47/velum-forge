@@ -575,10 +575,16 @@ def add_quad_picatinny_rail_y(
     z_base: float,
     *,
     up: bool = True,
-    phase_y0: float = PIC_GLOBAL_Y0,
+    phase_y0: float | None = None,
+    phase_origin_y: float | None = None,
     root_embed: float = 0.0020,
+    end_bevel: float = 0.0003,
 ) -> None:
-    """100% pure-quad monolithic MIL-STD-1913 Picatinny rail along +Y (ZERO Booleans, ZERO Steiner poles!)."""
+    """100% pure-quad monolithic MIL-STD-1913 Picatinny rail along +Y (ZERO Booleans, ZERO Steiner poles!).
+
+    By default locks lug/valley phase globally to `D.Y_RAIL_PHASE_ORIGIN` so split Upper <-> Handguard rails
+    flow seamlessly across `D.Y_UPPER_FRONT` with exact 10.008 mm pitch and zero half-lugs or notches!
+    """
     sgn = 1.0 if up else -1.0
     hn = D.PIC_NECK_W * 0.5
     hw = D.PIC_TOP_W * 0.5
@@ -589,51 +595,73 @@ def add_quad_picatinny_rail_y(
     z3 = z_base + sgn * D.PIC_H
     z_slot = z3 - sgn * D.PIC_SLOT_D
 
-    # Continuous base bar running full [y0, y1] from z0 up to z_slot (monolithic pure-quad body, ZERO coplanar lug overlap!)
+    # Continuous visible base bar running full [y0, y1] strictly ABOVE z_base (z_base+0.0006 .. z_slot -> ZERO shell end-cap ZF!)
+    z_vis0 = z_base + sgn * 0.0006
     base_xz = [
-        (-hn, z0), (-hn, z1), (-hw + 0.0006, z_slot),
-        (hw - 0.0006, z_slot), (hn, z1), (hn, z0),
+        (-hn, z_vis0), (-hn, z1), (-hw + 0.0006, z_slot),
+        (hw - 0.0006, z_slot), (hn, z1), (hn, z_vis0),
     ]
     if not up:
         base_xz = list(reversed(base_xz))
-    add_quad_prism_extrude(bm, base_xz, y1 - y0, plane="XZ", offset=y0, both=False, bevel_end=0.0003)
+    add_quad_prism_extrude(bm, base_xz, y1 - y0, plane="XZ", offset=y0, both=False, bevel_end=end_bevel)
+    # Submerged mounting root inset 1.4 mm from y0/y1 (anchors rail cleanly into deck with ZERO coplanar end-cap ZF!)
+    if root_embed > 1e-5 and (y1 - y0) > 0.0040:
+        root_xz = [
+            (-hn + 0.0014, z0), (-hn + 0.0014, z1),
+            (hn - 0.0014, z1), (hn - 0.0014, z0),
+        ]
+        if not up:
+            root_xz = list(reversed(root_xz))
+        add_quad_prism_extrude(bm, root_xz, (y1 - y0) - 0.0028, plane="XZ", offset=y0 + 0.0014, both=False, bevel_end=0.0002)
 
-    # Individual MIL-STD-1913 dovetail recoil lugs cleanly seated +1.4 mm into base bar (exact 10.008 mm pitch, 0 ZF!)
+    # Individual MIL-STD-1913 dovetail recoil lugs cleanly seated +1.8 mm into base bar (inner shoulder +/-6.2 mm clears base slope -> 0 ZF!)
     lug_xz = [
-        (-hn - 0.0002, z_slot - sgn * 0.0014),
+        (-hn + 0.0016, z_slot - sgn * 0.0018),
         (-hw, z2),
         (-ht, z3),
         (ht, z3),
         (hw, z2),
-        (hn + 0.0002, z_slot - sgn * 0.0014),
+        (hn - 0.0016, z_slot - sgn * 0.0018),
     ]
     if not up:
         lug_xz = list(reversed(lug_xz))
 
-    # Build lug intervals between consecutive recoil slots
-    slots: list[tuple[float, float]] = []
-    k0 = int(math.floor((y0 - phase_y0) / D.PIC_PITCH)) - 1
-    k1 = int(math.ceil((y1 - phase_y0) / D.PIC_PITCH)) + 1
-    for k in range(k0, k1 + 1):
-        sc = phase_y0 + k * D.PIC_PITCH
-        sa = sc - D.PIC_SLOT_W * 0.5
-        sb = sc + D.PIC_SLOT_W * 0.5
-        if sb > y0 + 0.0015 and sa < y1 - 0.0015:
-            slots.append((max(y0, sa), min(y1, sb)))
+    if phase_y0 is not None and phase_origin_y is None:
+        # Legacy valley-center convention (used by detachable underbarrel rail strip)
+        slots: list[tuple[float, float]] = []
+        k0 = int(math.floor((y0 - phase_y0) / D.PIC_PITCH)) - 1
+        k1 = int(math.ceil((y1 - phase_y0) / D.PIC_PITCH)) + 1
+        for k in range(k0, k1 + 1):
+            sc = phase_y0 + k * D.PIC_PITCH
+            sa = sc - D.PIC_SLOT_W * 0.5
+            sb = sc + D.PIC_SLOT_W * 0.5
+            if sb > y0 + 0.0015 and sa < y1 - 0.0015:
+                slots.append((max(y0, sa), min(y1, sb)))
 
-    cur = y0
-    lug_spans: list[tuple[float, float]] = []
-    for sa, sb in sorted(slots):
-        if sa - cur >= 0.0018:
-            lug_spans.append((cur, sa))
-        cur = max(cur, sb)
-    if y1 - cur >= 0.0018:
-        lug_spans.append((cur, y1))
+        cur = y0
+        lug_spans: list[tuple[float, float]] = []
+        for sa, sb in sorted(slots):
+            if sa - cur >= 0.0018:
+                lug_spans.append((cur, sa))
+            cur = max(cur, sb)
+        if y1 - cur >= 0.0018:
+            lug_spans.append((cur, y1))
+    else:
+        # Global phase-locked continuous rail convention (shared across ALL Uppers x Handguards!)
+        ph = D.Y_RAIL_PHASE_ORIGIN if phase_origin_y is None else float(phase_origin_y)
+        lug_spans = W.picatinny_lug_spans(
+            y0,
+            y1,
+            pitch=D.PIC_PITCH,
+            lug_len=D.PIC_TOOTH_W,
+            phase_origin_y=ph,
+            end_margin=0.0010,
+        )
 
     for la, lb in lug_spans:
-        # Keep first/last lug end-caps >= 1.2 mm clear of base bar end-caps y0/y1 -> ZERO coplanar rail-end ZF!
-        la_c = max(la, y0 + 0.0012) if abs(la - y0) < 0.0012 else la
-        lb_c = min(lb, y1 - 0.0012) if abs(lb - y1) < 0.0012 else lb
+        # Keep first/last lug end-caps >= 1.0 mm clear of base bar end-caps y0/y1 -> ZERO coplanar rail-end ZF!
+        la_c = max(la, y0 + 0.0010) if abs(la - y0) < 0.0010 else la
+        lb_c = min(lb, y1 - 0.0010) if abs(lb - y1) < 0.0010 else lb
         if lb_c - la_c >= 0.0012:
             add_quad_prism_extrude(bm, lug_xz, lb_c - la_c, plane="XZ", offset=la_c, both=False, bevel_end=0.00025)
 
@@ -868,175 +896,276 @@ def _add_perforated_extruded_shell_y(
 
 
 def build_quad_upper_receiver() -> bmesh.types.BMesh:
+    """Primary Hybrid Sculpted Upper Receiver: ONE single-piece monolithic billet shell (`add_quad_sculpted_milled_shell_y`).
+
+    Combines ON's praised double-chamfer sculpted silhouette (+37 deg wide upper chamfer, recessed longitudinal
+    step groove, +30 deg flare bevel, -26 deg lower waist bevel skirt) WITH Original Core's real recessed 3-bar
+    angled CNC chevrons, stepped-bezel through-wall ejection port exposing CMP9_Internal_BCG, brass deflector,
+    and continuous phase-locked top MIL-STD-1913 Picatinny rail flush-mating ALL 3 handguards at `hw = 19.5 mm`!
+    """
     bm = bmesh.new()
-    # Sculpted NB3/cmp9_on-matched billet cross-section:
-    # - Full-width 39.2 mm main wall (hw=19.6 mm, flows seamlessly into 39.6 mm Handguard!)
-    # - Double-stepped upper crown (+33 deg shoulder flare -> 3.8 mm recessed groove -> WIDE +42 deg top chamfer!)
-    # - Dramatic 8.5 mm tall -23 deg lower bevel skirt meeting LowerReceiver top -> authentic Caracal waist crease!
-    # - Preserves 100% of Panels 6-7 monolithic CNC milled chevrons, stepped-bezel ejection port & bolt-catch notch!
-    hw = 0.0186                   # 18.6 mm billet flank (1.2 mm inside Handguard 19.8 mm anti-rotation collar -> 0 ZF!)
-    y0, y1 = D.Y_UPPER_START, D.Y_UPPER_FRONT
-    z_split = D.Z_SPLIT           # -19.5 mm
-    z_wall_lo = -0.0114           # -11.4 mm (clears skirt top -0.0102 by 1.2 mm -> 0 self-ZF!)
-    z_wall_hi = 0.0172            # +17.2 mm (exact flare bevel base, >= 2.0 mm clear above ejection port -> 0 ZF, 0 N_eff!)
+    hw = D.UPPER_HG_HW            # 19.5 mm — IDENTICAL to ALL 3 handguards (0.000 mm step!)
+    y0, y1 = D.Y_UPPER_START, D.Y_SPLIT_UPPER_END  # 0.0040 .. 0.1957 (0.60 mm CNC parting seam!)
+    z_split_up = D.Z_SPLIT + 0.0006  # -18.9 mm (clears Lower cheek top -19.5 mm by 0.6 mm -> 0 B2B!)
+    z_wall_lo = -0.0110           # -11.0 mm (28.4 mm flat milled billet wall)
+    z_wall_hi = 0.0174            # +17.4 mm (matches KeyMod Handguard flare shoulder to 0.000 mm!)
     z_rb = D.Z_RAIL_BASE          # +33.5 mm
-    t_wall = 0.0050               # 5.0 mm thick billet side walls
-    hi = hw - t_wall              # 13.6 mm inner bore half-width
+    hi = 0.0145                   # 5.0 mm billet side wall (clears BCG & extractor cleanly!)
 
-    # (a) Hollow Monolithic Double-Chamfer Sculpted Upper Crown (`+16.2 mm .. +33.5 mm`, exact cmp9_on normal profile!)
-    #     All consecutive segment ratios >= 2.0x (crown 21.6 / chamfer 10.5 / lip 1.6 / groove 2.2 / flare 4.8 / flank 12.2) -> 0 N_eff!
-    roof_outer_xz = [
-        (-hw + 0.0016, 0.0162),   # 45-deg inner tuck (1.0 mm below wall top 17.2, 1.6 mm inside hw -> 0 ZF!)
-        (-hw,          0.0172),   # crisp main wall upper shoulder (18.6 mm)
-        (-0.0160,      0.0212),   # +33 deg second shoulder flare bevel (4.8 mm diagonal -> bright cyan/green ridge!)
-        (-0.0160,      0.0234),   # 2.2 mm recessed longitudinal upper step groove (4.8 / 2.2 = 2.18x >= 1.85!)
-        (-0.0170,      0.0246),   # crisp outward upper lip ridge (1.6 mm, > 55 deg corner break!)
-        (-0.0108,      z_rb),     # WIDE +35 deg upper chamfer (10.8 mm diagonal bevel, crown 21.6 / 10.8 = 2.00x >= 1.85!)
-        ( 0.0108,      z_rb),
-        ( 0.0170,      0.0246),
-        ( 0.0160,      0.0234),
-        ( 0.0160,      0.0212),
-        ( hw,          0.0172),
-        ( hw - 0.0016, 0.0162),
+    # (a) ONE MONOLITHIC CONTINUOUS PURE-QUAD BILLET SHELL (Upper Crown + Vaulted Ceiling + Milled Walls + Lower Skirt!)
+    upper_crown_xz = [
+        (0.0108, z_rb),           # Top rail seat (21.6 mm wide -> exact rail & handguard crown!)
+        (0.0176, 0.0244),         # WIDE gleaming +37 deg upper chamfer
+        (0.0166, 0.0218),         # Crisp 2.8 mm recessed longitudinal groove
+        (hw,     z_wall_hi),      # Second +30 deg flare bevel -> ±19.5 mm main wall!
     ]
-    roof_inner_xz = [
-        (-hi - 0.0014, 0.0162),
-        (-hi - 0.0014, 0.0172),
-        (-0.0124,      0.0212),
-        (-0.0124,      0.0234),
-        (-0.0128,      0.0246),
-        (-0.0094,      z_rb - 0.0052),
-        ( 0.0094,      z_rb - 0.0052),
-        ( 0.0128,      0.0246),
-        ( 0.0124,      0.0234),
-        ( 0.0124,      0.0212),
-        ( hi + 0.0014, 0.0172),
-        ( hi + 0.0014, 0.0162),
+    inner_crown_xz = [
+        (0.0094, z_rb - 0.0052),  # Vaulted inner ceiling (+28.3 mm -> clears ChargingHandle +27.3 mm & BCG +20.2 mm!)
+        (0.0134, 0.0240),
+        (0.0130, 0.0214),
+        (hi,     z_wall_hi),
     ]
-    _add_perforated_extruded_shell_y(
-        bm,
-        [y0 + 0.0022, 0.0440, 0.0880, y1 - 0.0014],
-        roof_outer_xz,
-        roof_inner_xz,
-        closed_ring=False,
-        keep_seg_fn=lambda ym, is_: True,
-    )
+    lower_skirt_xz = [
+        (hw,     z_wall_lo),
+        (0.0156, z_split_up),     # 7.9 mm tall gleaming -26 deg Caracal waist bevel!
+        (hi,     z_split_up),
+    ]
 
-    # (b) Tall Sculpted -22 deg Lower Bevel Skirt (`-18.9 mm .. -10.5 mm`, 8.4 mm tall gleaming Caracal waist bevel!):
-    #     Lifted +0.6 mm above z_split (-0.0189) -> clears Lower cheek top (-0.0195) by > 0.5 mm (0 B2B!).
-    #     hw-0.0034 (15.2 mm) > hi+0.0011 (14.7 mm) -> strictly non-crossing, 1.1 mm clear of hi (0 ZF, 0 bowties!).
-    for sgn in (-1.0, 1.0):
-        skirt_xz = [
-            (sgn * (hw - 0.0034), z_split + 0.0006),
-            (sgn * hw,            z_wall_lo + 0.0012),
-            (sgn * (hi + 0.0011), z_wall_lo + 0.0012),
-            (sgn * (hi + 0.0011), z_split + 0.0006),
-        ]
-        if sgn < 0.0:
-            skirt_xz = list(reversed(skirt_xz))
-        # Starts at y0+0.0022 (0.0062 -> 1.6 mm behind rear bulkhead 0.0078 -> 0 ZF!) and ends cleanly at 0.1926!
-        add_quad_prism_extrude(bm, skirt_xz, (y1 - y0) - 0.0056, plane="XZ", offset=y0 + 0.0022, both=False, bevel_end=0.0)
+    right_pockets = [
+        {
+            "kind": "chevron_band",
+            "y_centers": [0.0560, 0.0645, 0.0730],
+            "z_bot": -0.0078, "z_kink": 0.0025, "z_top": 0.0126,
+            "groove_w": 0.0034, "depth": 0.0020, "kink_dy": -0.0052, "lip_chamfer": 0.0004,
+            "bay": (0.0440, 0.0860, -0.0094, 0.0148),
+        },
+        {
+            "kind": "rect_rounded",
+            "u0": D.EJECT_Y0, "u1": D.EJECT_Y1, "v0": -0.0028, "v1": 0.0120,
+            "radius": 0.0040,
+            "through": True,
+            "bezel_step": (0.0020, 0.0020),
+            "bay": (0.1260, 0.1890, -0.0068, 0.0150),
+        },
+    ]
+    left_pockets = [
+        {
+            "kind": "chevron_band",
+            "y_centers": [0.0560, 0.0645, 0.0730],
+            "z_bot": -0.0078, "z_kink": 0.0025, "z_top": 0.0126,
+            "groove_w": 0.0034, "depth": 0.0020, "kink_dy": -0.0052, "lip_chamfer": 0.0004,
+            "bay": (0.0440, 0.0860, -0.0094, 0.0148),
+        },
+        {
+            "kind": "rect_rounded",
+            "u0": 0.1260, "u1": 0.1410, "v0": -0.0086, "v1": -0.0042,
+            "radius": 0.0016,
+            "depth": 0.0026,
+            "bay": (0.1242, 0.1428, -0.0094, -0.0026),
+        },
+    ]
 
-    # (c) ONE MONOLITHIC Pure-Quad CNC Milled Right Wall (+X, [y0..y1], [-11.0 .. +17.2 mm]):
-    #     3 Deep Angled CNC Chevrons + Stepped-Bezel Through-Wall Rounded Ejection Port!
-    W.add_quad_milled_wall_yz(
+    W.add_quad_sculpted_milled_shell_y(
         bm,
         (y0, y1),
-        (z_wall_lo, z_wall_hi),
-        x_out=hw,
-        x_in=hi,
+        upper_crown_xz=upper_crown_xz,
+        inner_crown_xz=inner_crown_xz,
+        side_z_bounds=(z_wall_lo, z_wall_hi),
+        lower_skirt_xz=lower_skirt_xz,
+        x_inner=hi,
+        left_pockets=left_pockets,
+        right_pockets=right_pockets,
         u_extra=[0.0240, 0.0360, 0.0960, 0.1140],
-        pockets=[
-            {
-                "kind": "chevron_band",
-                "y_centers": [0.0560, 0.0645, 0.0730],
-                "z_bot": -0.0078, "z_kink": 0.0025, "z_top": 0.0128,
-                "groove_w": 0.0034, "depth": 0.0020, "kink_dy": -0.0052, "lip_chamfer": 0.0004,
-                "bay": (0.0440, 0.0860, -0.0094, 0.0150),
-            },
-            {
-                "kind": "rect_rounded",
-                "u0": D.EJECT_Y0, "u1": D.EJECT_Y1, "v0": -0.0028, "v1": 0.0122,
-                "radius": 0.0040,
-                "through": True,
-                "bezel_step": (0.0020, 0.0020),
-                "bay": (0.1260, 0.1890, -0.0068, 0.0154),
-            },
-        ],
+        close_rear=True,
+        close_front=True,
     )
 
-    # (d) ONE MONOLITHIC Pure-Quad CNC Milled Left Wall (-X, [y0..y1], [-11.0 .. +17.2 mm]):
-    #     3 Deep Angled CNC Chevrons + Left Bolt-Catch Upper Notch!
-    W.add_quad_milled_wall_yz(
-        bm,
-        (y0, y1),
-        (z_wall_lo, z_wall_hi),
-        x_out=-hw,
-        x_in=-hi,
-        u_extra=[0.0240, 0.0360, 0.0960, 0.1140],
-        pockets=[
-            {
-                "kind": "chevron_band",
-                "y_centers": [0.0560, 0.0645, 0.0730],
-                "z_bot": -0.0078, "z_kink": 0.0025, "z_top": 0.0128,
-                "groove_w": 0.0034, "depth": 0.0020, "kink_dy": -0.0052, "lip_chamfer": 0.0004,
-                "bay": (0.0440, 0.0860, -0.0094, 0.0150),
-            },
-            {
-                "kind": "rect_rounded",
-                "u0": 0.1260, "u1": 0.1410, "v0": -0.0086, "v1": -0.0042,
-                "radius": 0.0016,
-                "depth": 0.0026,
-                "bay": (0.1242, 0.1428, -0.0094, -0.0026),
-            },
-        ],
-    )
-
-    # Sculpted exterior brass deflector boss behind right ejection port & left dust-guard rib above bolt catch (cmp9_on!)
+    # (b) Sculpted exterior brass deflector boss behind right ejection port & left dust-guard rib above bolt catch
     add_beveled_quad_box(bm, (hw + 0.0008, D.EJECT_Y0 - 0.0105, 0.0046), (0.0048, 0.0072, 0.0132), bevel=0.0012, segments=2)
     add_beveled_quad_box(bm, (-hw - 0.0006, 0.1335, -0.0004), (0.0042, 0.0220, 0.0044), bevel=0.0009, segments=2)
 
-    # (e) Front barrel-nut bulkhead ring + 24-seg CNC barrel trunnion collar (bore +/-11.2 mm clears 9.8 mm by 1.4 mm; outer +/-15.8 mm clears skirt 14.7 mm by 1.1 mm!)
+    # (c) Front barrel-nut bulkhead ring + 24-seg CNC barrel trunnion spigot (clears ejection bay 0.1890 -> 0 ZF, 0 floating!)
     add_quad_cell_plate(
         bm,
-        [-hi - 0.0022, -0.0112, 0.0112, hi + 0.0022],
-        [z_split + 0.0034, -0.0112, 0.0112, 0.0146],
-        0.0046,
-        plane="XZ", offset=y1 - 0.0068, both=True,
+        [-hi - 0.0014, -0.0112, 0.0112, hi + 0.0014],
+        [z_split_up + 0.0028, -0.0112, 0.0112, 0.0146],
+        0.0044,
+        plane="XZ", offset=y1 - 0.0038, both=True,
         keep_cell_fn=lambda u, v: not (-0.0112 < u < 0.0112 and -0.0112 < v < 0.0112),
         bevel_outer=0.0004,
     )
     add_quad_revolve_y(
         bm,
-        [(y1 - 0.0105, 0.0124), (y1 - 0.0015, 0.0124), (y1 + 0.0025, 0.0118)],
+        [(y1 - 0.0095, 0.0124), (y1 - 0.0010, 0.0124), (y1 + 0.0038, 0.0116)],
         segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0098,
     )
-    # Internal 24-seg chamfered upper recoil buffer guide sleeve (0.0155..0.0215 -> 3.0 mm clear of rear bulkhead & 1.2 mm clear of BCG!)
+    # Internal 24-seg chamfered upper recoil buffer guide sleeve (attached cleanly into rear bulkhead!)
     add_quad_revolve_y(
         bm,
-        [(y0 + 0.0115, 0.0080), (y0 + 0.0175, 0.0080)],
+        [(y0 + 0.0065, 0.0080), (y0 + 0.0165, 0.0080)],
         segs=24, axis_x=0.0, axis_z=0.0090, hollow_bore_r=0.0058,
     )
-    # 24-seg chamfered front upper takedown lug bore collar
-    add_quad_revolve_y(
-        bm,
-        [(y1 - 0.0205, 0.0124), (y1 - 0.0135, 0.0124)],
-        segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0102,
-    )
 
-    # (f) Rear bulkhead cap closing upper receiver (Y=0.0078..0.0126 -> 2.6 mm clear of Lower tower 0.0052, outer +/-15.8 clears skirt 14.7!)
+    # (d) Rear bulkhead cap closing upper receiver (Y=0.0078..0.0126 -> clears Lower tower 0.0052 by 2.6 mm -> 0 B2B!)
     add_quad_cell_plate(
         bm,
-        [-hi - 0.0022, hi + 0.0022],
-        [z_split + 0.0038, 0.0146],
+        [-hi - 0.0014, hi + 0.0014],
+        [z_split_up + 0.0032, 0.0146],
         0.0048,
         plane="XZ", offset=y0 + 0.0062, both=True,
         keep_cell_fn=lambda u, v: True,
         bevel_outer=0.0005,
     )
 
-    # (g) Continuous monolithic pure-quad MIL-STD-1913 top Picatinny rail (ends 0.1926 -> 1.0 mm clear of HG y0_shell 0.1936 -> 0 B2B!)
-    add_quad_picatinny_rail_y(bm, y0 + 0.0100, 0.1926, z_rb, up=True, phase_y0=PIC_GLOBAL_Y0, root_embed=0.0018)
+    # (e) Continuous phase-locked MIL-STD-1913 top Picatinny rail ending flush at D.Y_SPLIT_UPPER_END (0.1957)!
+    add_quad_picatinny_rail_y(
+        bm,
+        y0 + 0.0100,
+        y1,
+        z_rb,
+        up=True,
+        phase_origin_y=D.Y_RAIL_PHASE_ORIGIN,
+        root_embed=0.0018,
+        end_bevel=0.00035,
+    )
+    return bm
+
+
+def build_quad_upper_receiver_original() -> bmesh.types.BMesh:
+    """Selectable Alternate: Original Core (`4ca8d8a`) Upper Receiver with FIXED flush mating & continuous top rail!
+
+    Preserves the classic tall flat-slab single-slope 42-deg Caracal upper profile, taller stepped-bezel ejection
+    port, lower nose shelf pockets, and 3 CNC chevrons — upgraded to a monolithic shell matching `hw = 19.5 mm`
+    and `Y_RAIL_PHASE_ORIGIN` so it mates seamlessly with ALL 3 handguards (ZERO misalignment, ZERO broken rail!).
+    """
+    bm = bmesh.new()
+    hw = D.UPPER_HG_HW            # 19.5 mm — IDENTICAL to ALL 3 handguards!
+    y0, y1 = D.Y_UPPER_START, D.Y_SPLIT_UPPER_END  # 0.0040 .. 0.1957
+    z_split_up = D.Z_SPLIT + 0.0006  # -18.9 mm
+    z_wall_lo = -0.0168           # Classic tall flat billet flank
+    z_wall_hi = 0.0245            # Classic 42-deg shoulder crease (matches CMP9_Handguard_Std!)
+    z_rb = D.Z_RAIL_BASE          # +33.5 mm
+    hi = 0.0145                   # 5.0 mm billet wall
+
+    upper_crown_xz = [
+        (0.0108, z_rb),           # Exact shared 21.6 mm top rail deck
+        (hw,     z_wall_hi),      # Clean classic 42-deg single-slope upper shoulder!
+    ]
+    inner_crown_xz = [
+        (0.0094, z_rb - 0.0052),
+        (hi,     z_wall_hi),
+    ]
+    lower_skirt_xz = [
+        (hw,     z_wall_lo),
+        (0.0176, z_split_up),
+        (hi,     z_split_up),
+    ]
+
+    right_pockets = [
+        {
+            "kind": "chevron_band",
+            "y_centers": [0.0560, 0.0645, 0.0730],
+            "z_bot": -0.0095, "z_kink": 0.0045, "z_top": 0.0145,
+            "groove_w": 0.0032, "depth": 0.0018, "kink_dy": -0.0052, "lip_chamfer": 0.00035,
+            "bay": (0.0440, 0.0860, -0.0135, 0.0185),
+        },
+        {
+            "kind": "rect_rounded",
+            "u0": D.EJECT_Y0, "u1": D.EJECT_Y1, "v0": D.EJECT_Z0, "v1": D.EJECT_Z1,
+            "radius": 0.0048,
+            "through": True,
+            "bezel_step": (0.0024, 0.0020),
+            "bay": (0.1260, 0.1890, -0.0080, 0.0220),
+        },
+        {
+            "kind": "rect_rounded",
+            "u0": 0.1360, "u1": 0.1800, "v0": -0.0148, "v1": -0.0098,
+            "radius": 0.0018,
+            "depth": 0.0018,
+            "bay": (0.1320, 0.1840, -0.0160, -0.0084),
+        },
+    ]
+    left_pockets = [
+        {
+            "kind": "chevron_band",
+            "y_centers": [0.0560, 0.0645, 0.0730],
+            "z_bot": -0.0095, "z_kink": 0.0045, "z_top": 0.0145,
+            "groove_w": 0.0032, "depth": 0.0018, "kink_dy": -0.0052, "lip_chamfer": 0.00035,
+            "bay": (0.0440, 0.0860, -0.0135, 0.0185),
+        },
+        {
+            "kind": "rect_rounded",
+            "u0": 0.1260, "u1": 0.1410, "v0": -0.0156, "v1": -0.0075,
+            "radius": 0.0022,
+            "depth": 0.0026,
+            "bay": (0.1242, 0.1428, -0.0162, -0.0058),
+        },
+        {
+            "kind": "rect_rounded",
+            "u0": 0.1470, "u1": 0.1860, "v0": -0.0148, "v1": -0.0098,
+            "radius": 0.0018,
+            "depth": 0.0018,
+            "bay": (0.1445, 0.1890, -0.0160, -0.0084),
+        },
+    ]
+
+    W.add_quad_sculpted_milled_shell_y(
+        bm,
+        (y0, y1),
+        upper_crown_xz=upper_crown_xz,
+        inner_crown_xz=inner_crown_xz,
+        side_z_bounds=(z_wall_lo, z_wall_hi),
+        lower_skirt_xz=lower_skirt_xz,
+        x_inner=hi,
+        left_pockets=left_pockets,
+        right_pockets=right_pockets,
+        u_extra=[0.0240, 0.0360, 0.0960, 0.1140],
+        close_rear=True,
+        close_front=True,
+    )
+
+    add_beveled_quad_box(bm, (hw + 0.0006, D.EJECT_Y0 - 0.0105, 0.0068), (0.0044, 0.0068, 0.0144), bevel=0.0011, segments=2)
+
+    add_quad_cell_plate(
+        bm,
+        [-hi - 0.0014, -0.0112, 0.0112, hi + 0.0014],
+        [z_split_up + 0.0028, -0.0112, 0.0112, 0.0215],
+        0.0044,
+        plane="XZ", offset=y1 - 0.0038, both=True,
+        keep_cell_fn=lambda u, v: not (-0.0112 < u < 0.0112 and -0.0112 < v < 0.0112),
+        bevel_outer=0.0004,
+    )
+    add_quad_revolve_y(
+        bm,
+        [(y1 - 0.0095, 0.0124), (y1 - 0.0010, 0.0124), (y1 + 0.0038, 0.0116)],
+        segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0098,
+    )
+    add_quad_revolve_y(
+        bm,
+        [(y0 + 0.0065, 0.0080), (y0 + 0.0165, 0.0080)],
+        segs=24, axis_x=0.0, axis_z=0.0090, hollow_bore_r=0.0058,
+    )
+    add_quad_cell_plate(
+        bm,
+        [-hi - 0.0014, hi + 0.0014],
+        [z_split_up + 0.0032, 0.0215],
+        0.0048,
+        plane="XZ", offset=y0 + 0.0062, both=True,
+        keep_cell_fn=lambda u, v: True,
+        bevel_outer=0.0005,
+    )
+
+    # Identical phase-locked continuous top Picatinny rail ending flush at D.Y_SPLIT_UPPER_END (0.1957)!
+    add_quad_picatinny_rail_y(
+        bm,
+        y0 + 0.0100,
+        y1,
+        z_rb,
+        up=True,
+        phase_origin_y=D.Y_RAIL_PHASE_ORIGIN,
+        root_embed=0.0018,
+        end_bevel=0.00035,
+    )
     return bm
 
 
@@ -1486,7 +1615,8 @@ def build_quad_barrel(muzzle_shoulder_y: float) -> bmesh.types.BMesh:
 
 
 # ---------------------------------------------------------------------------
-# 9 & 10. CMP9_Handguard_Std & CMP9K_Handguard_MLOK — Monolithic Shared-Vertex Pure-Quad Octagon!
+# 9, 10 & 11. Handguards (ON Countersunk KeyMod + Fixed Original Std M-LOK + CMP9K M-LOK)
+# ALL 3 share exact hw=19.5 mm, y0=D.Y_SPLIT_HG_START=0.1963, Z_RAIL_BASE=0.0335 & Y_RAIL_PHASE_ORIGIN!
 # ---------------------------------------------------------------------------
 def build_quad_handguard(
     length_m: float,
@@ -1495,83 +1625,71 @@ def build_quad_handguard(
     *,
     has_qd: bool = True,
 ) -> bmesh.types.BMesh:
-    """100% monolithic shared-vertex pure-quad octagonal billet handguard with real through-wall M-LOK slots,
-    angled 45-deg lower cooling vents, continuous pure-quad top Picatinny rail, and beveled rear clamping collar!
-    ZERO Booleans, ZERO overlapping plates, ZERO Steiner poles, ZERO wavy shading creases!
+    """Original Core (`4ca8d8a`) pure-quad octagonal M-LOK handguard with FIXED flush mating & continuous rail!
+
+    Matches BOTH `CMP9_UpperReceiver` and `CMP9_UpperReceiver_Original` at exact `hw = 19.5 mm`,
+    `y0 = D.Y_SPLIT_HG_START = 0.1963 m`, and `Y_RAIL_PHASE_ORIGIN` (ZERO misalignment, ZERO broken rail!).
     """
     bm = bmesh.new()
-    y0_shell = D.Y_UPPER_FRONT - 0.0024   # Clears Upper roof front (0.1946) by 1.0 mm & overlaps Upper front (0.1960) by 2.4 mm -> 0 B2B, 0 gap!
+    y0_shell = D.Y_SPLIT_HG_START     # 0.1963 m (exact 0.60 mm CNC parting seam with BOTH Uppers!)
     y0 = D.Y_UPPER_FRONT
     y1 = y0 + length_m
-    hw = 0.0198                   # +1.2 mm outside Upper 18.6 mm across EVERY upper/side facet -> 0 ZF anti-rotation slip collar!
-    z_top_crown = D.Z_RAIL_BASE   # +0.0335
-    z_sh = 0.0172                 # Matches UpperReceiver double-chamfer shoulder seamlessly (all ratios >= 2.0x -> 0 N_eff!)
-    z_chin = -0.0112              # Tall 13.0 mm sculpted lower octagon chamfer (exact cmp9_on normal!)
-    z_bot = D.Z_HG_BOT            # -0.0242
-    t_w = 0.0038                  # 3.8 mm machined wall thickness
+    hw = D.UPPER_HG_HW                # 19.5 mm — exact flush match to BOTH Uppers!
+    z_top_crown = D.Z_RAIL_BASE       # +0.0335 m
+    z_sh = 0.0245                     # Classic clean 42-deg octagonal shoulder (matches Original Upper!)
+    z_chin = -0.0110                  # Sculpted lower octagon chamfer start
+    z_bot = D.Z_HG_BOT                # -0.0242 m
+    t_w = 0.0038                      # 3.8 mm machined wall thickness
 
     z_mlok_lo = 0.0015 - D.MLOK_SLOT_H * 0.5
     z_mlok_hi = 0.0015 + D.MLOK_SLOT_H * 0.5
-    # Deep 38-deg sculpted lower chin facet (cx1=0.0098 seats flush over 7-slot underbarrel rail & VFG clamp -> 0 gap, 0 B2B!)
     cx0, cz0 = hw, z_chin
     cx1, cz1 = 0.0098, z_bot
     ca_x, ca_z = cx0 + 0.20 * (cx1 - cx0), cz0 + 0.20 * (cz1 - cz0)
     cb_x, cb_z = cx0 + 0.80 * (cx1 - cx0), cz0 + 0.80 * (cz1 - cz0)
     hbm = D.MLOK_SLOT_H * 0.5
 
-    # Closed 24-vertex double-chamfer sculpted octagon (CCW in XZ; crown 21.6/chamfer 11.4/lip 1.6/groove 2.2/flare 4.8/flank 12.2 -> 0 N_eff!)
+    # Closed 18-vertex classic octagonal billet cross-section (CCW in XZ; shared top crown +/-10.8 mm & hw=19.5 mm!)
     outer_xz = [
-        ( 0.0108, z_top_crown),  # 0: top-R crown
-        (-0.0108, z_top_crown),  # 1: top-L crown (21.6 mm wide)
-        (-0.0182, 0.0246),       # 2: WIDE +39 deg upper chamfer end L (11.5 mm diagonal bevel!)
-        (-0.0172, 0.0234),       # 3: upper step lip return L (1.6 mm, > 55 deg break!)
-        (-0.0172, 0.0212),       # 4: 2.2 mm recessed longitudinal groove L (4.8/2.2 = 2.18x >= 1.85!)
-        (-hw,     z_sh),         # 5: SECOND +33 deg flare bevel end L (4.8 mm diagonal)
-        (-hw,     z_mlok_hi),    # 6: upper side flank L (12.2 mm -> 12.2/4.8 = 2.54x >= 1.85!)
-        (-hw,     z_mlok_lo),    # 7: M-LOK / QD slot L (seg 6)
-        (-hw,     z_chin),       # 8: lower side flank L (9.2 mm)
-        (-ca_x,   ca_z),         # 9: -38 deg lower chamfer upper shoulder L
-        (-cb_x,   cb_z),         # 10: lower cooling vent L (seg 9)
-        (-cx1,    z_bot),        # 11: -38 deg lower chamfer foot L
-        (-hbm,    z_bot),        # 12: bottom left strip
-        ( hbm,    z_bot),        # 13: bottom 6-o'clock M-LOK (seg 12)
-        ( cx1,    z_bot),        # 14: bottom right strip
-        ( cb_x,   cb_z),         # 15: -38 deg lower chamfer foot R
-        ( ca_x,   ca_z),         # 16: lower cooling vent R (seg 15)
-        ( hw,     z_chin),       # 17: -38 deg lower chamfer upper shoulder R
-        ( hw,     z_mlok_lo),    # 18: lower side flank R
-        ( hw,     z_mlok_hi),    # 19: M-LOK / QD slot R (seg 18)
-        ( hw,     z_sh),         # 20: upper side flank R
-        ( 0.0172, 0.0212),       # 21: SECOND +33 deg flare bevel start R
-        ( 0.0172, 0.0234),       # 22: 2.2 mm recessed longitudinal groove R
-        ( 0.0182, 0.0246),       # 23: upper step lip return R
+        ( 0.0108, z_top_crown),  # 0: top-R crown (matches BOTH Uppers!)
+        (-0.0108, z_top_crown),  # 1: top-L crown
+        (-hw,     z_sh),         # 2: classic 42-deg upper chamfer L
+        (-hw,     z_mlok_hi),    # 3: upper side flank L
+        (-hw,     z_mlok_lo),    # 4: M-LOK / QD slot L (seg 3)
+        (-hw,     z_chin),       # 5: lower side flank L
+        (-ca_x,   ca_z),         # 6: lower chin upper L
+        (-cb_x,   cb_z),         # 7: lower cooling vent L (seg 6)
+        (-cx1,    z_bot),        # 8: lower chin foot L
+        (-hbm,    z_bot),        # 9: bottom left strip
+        ( hbm,    z_bot),        # 10: bottom 6-o'clock M-LOK (seg 9)
+        ( cx1,    z_bot),        # 11: bottom right strip
+        ( cb_x,   cb_z),         # 12: lower chin foot R
+        ( ca_x,   ca_z),         # 13: lower cooling vent R (seg 12)
+        ( hw,     z_chin),       # 14: lower chin upper R
+        ( hw,     z_mlok_lo),    # 15: lower side flank R
+        ( hw,     z_mlok_hi),    # 16: M-LOK / QD slot R (seg 15)
+        ( hw,     z_sh),         # 17: upper side flank R
     ]
     hi = hw - t_w
     inner_xz = [
-        ( 0.0092, z_top_crown - t_w),       # 0 (clears Picatinny rail neck +/-7.8 mm by 1.4 mm -> 0 ZF!)
-        (-0.0092, z_top_crown - t_w),       # 1
-        (-0.0144, 0.0238),                  # 2
-        (-0.0138, 0.0226),                  # 3
-        (-0.0138, 0.0206),                  # 4
-        (-hi,     z_sh - 0.0012),           # 5
-        (-hi,     z_mlok_hi),               # 6
-        (-hi,     z_mlok_lo),               # 7
-        (-hi,     z_chin + 0.0012),         # 8
-        (-ca_x + 0.0028, ca_z + 0.0026),    # 9
-        (-cb_x + 0.0028, cb_z + 0.0026),    # 10
-        (-cx1 + 0.0014,  z_bot + t_w),      # 11
-        (-hbm,           z_bot + t_w),      # 12
-        ( hbm,           z_bot + t_w),      # 13
-        ( cx1 - 0.0014,  z_bot + t_w),      # 14
-        ( cb_x - 0.0028, cb_z + 0.0026),    # 15
-        ( ca_x - 0.0028, ca_z + 0.0026),    # 16
-        ( hi,     z_chin + 0.0012),         # 17
-        ( hi,     z_mlok_lo),               # 18
-        ( hi,     z_mlok_hi),               # 19
-        ( hi,     z_sh - 0.0012),           # 20
-        ( 0.0138, 0.0206),                  # 21
-        ( 0.0138, 0.0226),                  # 22
-        ( 0.0144, 0.0238),                  # 23
+        ( 0.0092, z_top_crown - t_w),
+        (-0.0092, z_top_crown - t_w),
+        (-hi,     z_sh - 0.0014),
+        (-hi,     z_mlok_hi),
+        (-hi,     z_mlok_lo),
+        (-hi,     z_chin + 0.0012),
+        (-ca_x + 0.0028, ca_z + 0.0026),
+        (-cb_x + 0.0028, cb_z + 0.0026),
+        (-cx1 + 0.0014,  z_bot + t_w),
+        (-hbm,           z_bot + t_w),
+        ( hbm,           z_bot + t_w),
+        ( cx1 - 0.0014,  z_bot + t_w),
+        ( cb_x - 0.0028, cb_z + 0.0026),
+        ( ca_x - 0.0028, ca_z + 0.0026),
+        ( hi,     z_chin + 0.0012),
+        ( hi,     z_mlok_lo),
+        ( hi,     z_mlok_hi),
+        ( hi,     z_sh - 0.0014),
     ]
 
     mlok_start = y0 + (0.0480 if has_qd else 0.0360)
@@ -1596,7 +1714,6 @@ def build_quad_handguard(
         for i in range(bot_count)
     ]
 
-    # Add clean pre-bevel break at y1 - 0.015 so 45-deg muzzle nose cutback never distorts last cooling vent!
     y_breaks = [y0_shell, y1 - 0.0155, y1]
     for spans in (mlok_spans, vent_spans, bot_spans):
         for a, b in spans:
@@ -1606,17 +1723,17 @@ def build_quad_handguard(
         y_breaks.extend([qd_span[0], qd_span[1]])
 
     def _keep_hg(ym: float, is_: int) -> bool:
-        if is_ in (6, 18):  # Left & Right 3/9-o'clock M-LOK + QD cup
+        if is_ in (3, 15):
             for a, b in mlok_spans:
                 if a < ym < b:
                     return False
             if qd_span and qd_span[0] < ym < qd_span[1]:
                 return False
-        elif is_ in (9, 15):  # Left & Right -43.5 deg lower cooling vents
+        elif is_ in (6, 12):
             for a, b in vent_spans:
                 if a < ym < b:
                     return False
-        elif is_ == 12:  # Bottom 6-o'clock M-LOK
+        elif is_ == 9:
             for a, b in bot_spans:
                 if a < ym < b:
                     return False
@@ -1628,16 +1745,216 @@ def build_quad_handguard(
         front_chin_cutback=(0.0125, z_chin + 0.0020, z_bot),
     )
 
-    # (b) Sculpted beveled underside rear clamping saddle & twin Torx cross-bolts (starts at 0.1958 -> 0.8 mm clear of Lower front lug 0.1950 -> 0 B2B!)
+    # Internal recessed barrel-nut collar engaging Upper trunnion cleanly (R_in=12.0, R_out=14.4 -> 0.000 mm seam gap, 0 B2B!)
+    add_quad_revolve_y(
+        bm,
+        [(y0_shell + 0.0010, 0.0144), (y0_shell + 0.0085, 0.0144)],
+        segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0120,
+    )
+
+    # (b) Sculpted beveled underside rear clamping saddle & twin Torx cross-bolts (starts at 0.1972 -> clears Lower front lug!)
     saddle_xz = [
         (-0.0100, z_bot - 0.0052), (0.0100, z_bot - 0.0052),
         (0.0114, z_bot - 0.0020), (0.0114, z_bot + 0.0018),
         (-0.0114, z_bot + 0.0018), (-0.0114, z_bot - 0.0020),
     ]
-    add_quad_prism_extrude(bm, saddle_xz, 0.0352, plane="XZ", offset=y0 - 0.0002, both=False, bevel_end=0.0007)
-    for by in (y0 + 0.0120, y0 + 0.0260):
+    add_quad_prism_extrude(bm, saddle_xz, 0.0340, plane="XZ", offset=y0_shell + 0.0009, both=False, bevel_end=0.0007)
+    for by in (y0 + 0.0125, y0 + 0.0265):
         add_quad_cylinder(bm, (0.0, by, z_bot - 0.0026), 0.0022, 0.0280, axis="X", segs=12, bevel=0.0004)
 
-    # (c) Continuous monolithic pure-quad top MIL-STD-1913 Picatinny rail starting at 0.1985 (+2.5 mm clear of Upper 0.1960 -> 0 B2B!)
-    add_quad_picatinny_rail_y(bm, 0.1985, y1 - 0.0015, z_top_crown, up=True, phase_y0=PIC_GLOBAL_Y0, root_embed=0.0018)
+    # (c) Continuous phase-locked MIL-STD-1913 top Picatinny rail starting flush at D.Y_SPLIT_HG_START (0.1963)!
+    add_quad_picatinny_rail_y(
+        bm,
+        y0_shell,
+        y1 - 0.0015,
+        z_top_crown,
+        up=True,
+        phase_origin_y=D.Y_RAIL_PHASE_ORIGIN,
+        root_embed=0.0018,
+        end_bevel=0.00035,
+    )
+    return bm
+
+
+def build_quad_handguard_keymod() -> bmesh.types.BMesh:
+    """Primary Hybrid Sculpted KeyMod Handguard (`ON_CMP9_Handguard` architecture in Core datums!).
+
+    Features:
+    - Exact 0.000 mm matching upper double-chamfer & recessed groove cross-section with `CMP9_UpperReceiver`!
+    - 8 real through-wall KeyMod keyhole slots with 45-deg countersunk bevel lips on Left & Right flanks!
+    - 7 slanted parallelogram cooling vents along the -47 deg lower chamfer!
+    - 45-deg muzzle nose chin cutback & upper nose bevel + continuous phase-locked top Picatinny rail!
+    """
+    bm = bmesh.new()
+    y0_shell = D.Y_SPLIT_HG_START     # 0.1963 m (exact 0.60 mm CNC parting seam with BOTH Uppers!)
+    y1_mid = D.Y_HG_STD_FRONT         # 0.3880 m
+    y1_top = y1_mid - 0.0032          # Crisp 45-deg upper nose bevel
+    y1_bot = y1_mid - 0.0135          # 45-deg lower chin cutback matching Ref #2/#4/#6!
+    hw = D.UPPER_HG_HW                # 19.5 mm — exact flush match to CMP9_UpperReceiver!
+    wall_t = 0.0034
+
+    def _hg_ring_pts(
+        y_top: float,
+        y_mid: float,
+        y_bot: float,
+        inset: float = 0.0,
+        vent_slant_y: float = 0.0,
+        slot_z_hi: float = 0.0043,
+        slot_z_lo: float = -0.0033,
+        slot_bevel_active: bool = False,
+    ) -> list[tuple[float, float, float]]:
+        wt = max(0.0060, 0.0108 - inset * 0.40)
+        wm = max(0.0090, 0.0176 - inset)
+        ws = max(0.0090, 0.0166 - inset)
+        ww = max(0.0110, hw - inset)
+        wb = max(0.0045, 0.0086 - inset * 0.55)
+
+        cs = 0.0009 if (slot_bevel_active and inset == 0.0) else 0.0
+        w_slot = ww - cs
+
+        z_t = D.Z_RAIL_BASE - inset * 0.90
+        z_c1 = 0.0244 - inset * 0.12
+        z_c2 = 0.0218 - inset * 0.10
+        z_w0 = 0.0174
+        z_b_hi = slot_z_hi + 0.0009
+        z_b_lo = slot_z_lo - 0.0009
+        z_w3 = -0.0110
+        z_b = D.Z_HG_BOT + inset * 0.90
+
+        ym_lo = y_mid + vent_slant_y * 0.5
+        yb_lo = y_bot - vent_slant_y * 0.5
+        # 18% / 82% framing strips along -47 deg lower chamfer (crisp vent frames + eliminates 42.7 deg N_eff chain!)
+        va_x, va_y, va_z = ww + 0.18 * (wb - ww), ym_lo + 0.18 * (yb_lo - ym_lo), z_w3 + 0.18 * (z_b - z_w3)
+        vb_x, vb_y, vb_z = ww + 0.82 * (wb - ww), ym_lo + 0.82 * (yb_lo - ym_lo), z_w3 + 0.82 * (z_b - z_w3)
+
+        right = [
+            (+wt, y_top, z_t),            # 0: top-R crown (exact match to CMP9_UpperReceiver!)
+            (+wm, y_top, z_c1),           # 1: WIDE +37 deg upper chamfer end
+            (+ws, y_mid, z_c2),           # 2: recessed longitudinal step groove
+            (+ww, y_mid, z_w0),           # 3: +30 deg flare shoulder -> ±19.5 mm flat wall top
+            (+ww, y_mid, z_b_hi),         # 4: outer upper KeyMod countersink lip
+            (+w_slot, y_mid, slot_z_hi),  # 5: inner KeyMod upper edge (crisp 45 deg countersink!)
+            (+w_slot, y_mid, slot_z_lo),  # 6: inner KeyMod lower edge (edge 5->6 is RIGHT KeyMod slot!)
+            (+ww, y_mid, z_b_lo),         # 7: outer lower KeyMod countersink lip
+            (+ww, ym_lo, z_w3),           # 8: flat wall bot -> -47 deg lower chamfer start
+            (+va_x, va_y, va_z),          # 9: upper vent frame lip R (edge 9->10 is RIGHT vent!)
+            (+vb_x, vb_y, vb_z),          # 10: lower vent frame lip R
+            (+wb, yb_lo, z_b),            # 11: -47 deg lower chamfer foot -> bottom flat R
+            (+0.0035, yb_lo, z_b),        # 12: bottom strip break R
+        ]
+        left = [
+            (-0.0035, yb_lo, z_b),        # 13: bottom strip break L
+            (-wb, yb_lo, z_b),            # 14: bottom flat L
+            (-vb_x, vb_y, vb_z),          # 15: lower vent frame lip L (edge 15->16 is LEFT vent!)
+            (-va_x, va_y, va_z),          # 16: upper vent frame lip L
+            (-ww, ym_lo, z_w3),           # 17: -47 deg lower chamfer top L
+            (-ww, y_mid, z_b_lo),         # 18: outer lower KeyMod countersink lip L
+            (-w_slot, y_mid, slot_z_lo),  # 19: inner KeyMod lower edge L (edge 19->20 is LEFT KeyMod slot!)
+            (-w_slot, y_mid, slot_z_hi),  # 20: inner KeyMod upper edge L
+            (-ww, y_mid, z_b_hi),         # 21: outer upper KeyMod countersink lip L
+            (-ww, y_mid, z_w0),           # 22: flat wall top L
+            (-ws, y_mid, z_c2),           # 23: recessed step groove L
+            (-wm, y_top, z_c1),           # 24: +37 deg upper chamfer L
+            (-wt, y_top, z_t),            # 25: top-L crown
+        ]
+        return right + left
+
+    pitch = 0.0192
+    y_bay0 = y0_shell + 0.0205
+    n_bays = 8
+    # Constant parallel slant across ALL bay stations -> ZERO station crossing, ZERO bowtie quads, authentic slanted vents!
+    v_slant = 0.0036
+
+    # (y_top, y_mid, y_bot, open_side_next, open_vent_next, slot_hi, slot_lo, vent_slant, cs_active)
+    st_list: list[tuple[float, float, float, bool, bool, float, float, float, bool]] = [
+        (y0_shell, y0_shell, y0_shell, False, False, 0.0043, -0.0033, 0.0, False),
+        (y0_shell + 0.0125, y0_shell + 0.0125, y0_shell + 0.0125, False, False, 0.0043, -0.0033, v_slant, False),
+    ]
+    for i in range(n_bays):
+        yb = y_bay0 + i * pitch
+        has_vent = (i >= 1)  # 7 angled parallelogram vents along -47 deg lower chamfer!
+        y_s0 = yb
+        y_s1 = yb + 0.0068
+        y_s2 = yb + 0.0128
+        y_v0 = yb + 0.0020
+        y_v1 = yb + 0.0106
+        st_list.append((y_s0 - 0.0014, y_s0 - 0.0014, y_s0 - 0.0014, False, False, 0.0022, -0.0012, v_slant, False))
+        st_list.append((y_s0, y_s0, y_s0, True, False, 0.0022, -0.0012, v_slant, True))
+        st_list.append((y_v0, y_v0, y_v0, True, has_vent, 0.0022, -0.0012, v_slant, True))
+        st_list.append((y_s1 - 0.0005, y_s1 - 0.0005, y_s1 - 0.0005, True, has_vent, 0.0022, -0.0012, v_slant, True))
+        st_list.append((y_s1 + 0.0005, y_s1 + 0.0005, y_s1 + 0.0005, True, has_vent, 0.0048, -0.0038, v_slant, True))
+        st_list.append((y_v1, y_v1, y_v1, True, False, 0.0048, -0.0038, v_slant, True))
+        st_list.append((y_s2, y_s2, y_s2, False, False, 0.0048, -0.0038, v_slant, True))
+        st_list.append((y_s2 + 0.0014, y_s2 + 0.0014, y_s2 + 0.0014, False, False, 0.0048, -0.0038, v_slant, False))
+
+    st_list.append((y1_mid - 0.0120, y1_mid - 0.0075, y1_mid - 0.0155, False, False, 0.0043, -0.0033, 0.0, False))
+    st_list.append((y1_top, y1_mid, y1_bot, False, False, 0.0043, -0.0033, 0.0, False))
+
+    n_ring = 26
+    outer_rings = [
+        [bm.verts.new(p) for p in _hg_ring_pts(yt, ym, yb, inset=0.0, vent_slant_y=vs, slot_z_hi=shi, slot_z_lo=slo, slot_bevel_active=csa)]
+        for (yt, ym, yb, _, _, shi, slo, vs, csa) in st_list
+    ]
+    inner_rings = [
+        [bm.verts.new(p) for p in _hg_ring_pts(yt, ym, yb, inset=wall_t, vent_slant_y=vs, slot_z_hi=shi, slot_z_lo=slo, slot_bevel_active=False)]
+        for (yt, ym, yb, _, _, shi, slo, vs, _) in st_list
+    ]
+
+    side_edges = {5, 19}
+    vent_edges = {9, 15}
+
+    def _is_open(seg_idx: int, edge_k: int) -> bool:
+        if seg_idx < 0 or seg_idx >= len(st_list) - 1:
+            return False
+        _, _, _, op_s, op_v, _, _, _, _ = st_list[seg_idx]
+        return (op_s and edge_k in side_edges) or (op_v and edge_k in vent_edges)
+
+    for idx in range(len(st_list) - 1):
+        oa, ob = outer_rings[idx], outer_rings[idx + 1]
+        ia, ib = inner_rings[idx], inner_rings[idx + 1]
+        for k in range(n_ring):
+            kn = (k + 1) % n_ring
+            if _is_open(idx, k):
+                bm.faces.new((oa[k], ob[k], ib[k], ia[k]))
+                bm.faces.new((ob[kn], oa[kn], ia[kn], ib[kn]))
+                if not _is_open(idx - 1, k):
+                    bm.faces.new((oa[k], ia[k], ia[kn], oa[kn]))
+                if not _is_open(idx + 1, k):
+                    bm.faces.new((ob[kn], ib[kn], ib[k], ob[k]))
+            else:
+                bm.faces.new((oa[k], oa[kn], ob[kn], ob[k]))
+                bm.faces.new((ia[kn], ia[k], ib[k], ib[kn]))
+
+    for k in range(n_ring):
+        kn = (k + 1) % n_ring
+        bm.faces.new((outer_rings[0][kn], outer_rings[0][k], inner_rings[0][k], inner_rings[0][kn]))
+        bm.faces.new((outer_rings[-1][k], outer_rings[-1][kn], inner_rings[-1][kn], inner_rings[-1][k]))
+
+    # Internal recessed barrel-nut collar engaging Upper trunnion cleanly (R_in=12.0, R_out=14.4 -> 0.000 mm seam gap, 0 B2B!)
+    add_quad_revolve_y(
+        bm,
+        [(y0_shell + 0.0010, 0.0144), (y0_shell + 0.0085, 0.0144)],
+        segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0120,
+    )
+    # Sculpted rear underside clamping saddle (bottom -0.0306 & bolts -0.0272 R=1.6mm -> >= 1.4 mm clear everywhere -> 0 ZF, 0 B2B!)
+    saddle_km_xz = [
+        (-0.0102, D.Z_HG_BOT - 0.0064), (0.0102, D.Z_HG_BOT - 0.0064),
+        (0.0148, D.Z_HG_BOT - 0.0018), (0.0148, D.Z_HG_BOT + 0.0074),
+        (-0.0148, D.Z_HG_BOT + 0.0074), (-0.0148, D.Z_HG_BOT - 0.0018),
+    ]
+    add_quad_prism_extrude(bm, saddle_km_xz, 0.0280, plane="XZ", offset=y0_shell - 0.0020, both=False, bevel_end=0.0007)
+    for by in (y0_shell + 0.0085, y0_shell + 0.0195):
+        add_quad_cylinder(bm, (0.0, by, D.Z_HG_BOT - 0.0030), 0.0016, 0.0326, axis="X", segs=24, bevel=0.0004)
+
+    # Continuous phase-locked MIL-STD-1913 top Picatinny rail starting flush at D.Y_SPLIT_HG_START (0.1963)!
+    add_quad_picatinny_rail_y(
+        bm,
+        y0_shell,
+        y1_top - 0.0010,
+        D.Z_RAIL_BASE,
+        up=True,
+        phase_origin_y=D.Y_RAIL_PHASE_ORIGIN,
+        root_embed=0.0018,
+        end_bevel=0.00035,
+    )
     return bm

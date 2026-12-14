@@ -2342,3 +2342,30 @@ def ground_objects_safe(objs, target_z=0.0):
                 o.data.update()
     bpy.context.view_layer.update()
     return dz
+
+
+def compute_flush_split_seam_bounds(
+    split_coord: float,
+    *,
+    parting_gap_m: float = 0.0006,
+    parting_chamfer_m: float = 0.0004,
+) -> dict[str, float]:
+    """Return exact zero-ZF / zero-B2B flush split-seam bounds for two adjacent modular shells.
+
+    Across ALL categories (firearm Upper->Handguard, vehicle door->fender, CAD split housings,
+    architectural cladding panels), setting a `0.6 mm` total machined parting gap (`> anti_eps = 0.5 mm`)
+    with mirrored `0.4 mm` 45-deg parting chamfers eliminates BOTH coplanar Z-fighting AND anti-parallel
+    back-to-back warnings while keeping outer silhouettes visually continuous (`<= 0.05 mm` lateral step).
+    Pair with a recessed internal mating spigot (`>= 2.0 mm` inward of outer walls) so static parts keep
+    physical BVH contact (`0` seam-gap errors, `0` floating-part errors).
+    """
+    half_gap = max(0.00028, 0.5 * float(parting_gap_m))
+    ch = max(0.0, float(parting_chamfer_m))
+    sc = float(split_coord)
+    return {
+        "split_coord": round(sc, 6),
+        "neg_end": round(sc - half_gap, 6),
+        "pos_start": round(sc + half_gap, 6),
+        "parting_gap_m": round(2.0 * half_gap, 6),
+        "parting_chamfer_m": round(ch, 6),
+    }

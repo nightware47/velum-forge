@@ -40,84 +40,105 @@ CAD_DIR = ASSET_DIR / "cad_parts"
 TEX_DIR = ASSET_DIR / "textures"
 BLEND_OUT = ASSET_DIR / "cmp9_smg.blend"
 
-# (part_name, material_key, asset_set, is_hero, is_movable, is_glass)
-PART_MANIFEST: list[tuple[str, str, str, bool, bool, bool]] = [
-    # --- HERO DEFAULT LOADOUT: Tactical Suppressed Caracal CMP 9 (Ref #2) ---
-    ("CMP9_UpperReceiver",       "anodized_upper",      "receiver_core",     True,  False, False),
-    ("CMP9_LowerReceiver",       "anodized_lower",      "receiver_core",     True,  False, False),
-    ("CMP9_Controls",            "steel_nitride",       "receiver_core",     True,  True,  False),
-    ("CMP9_ChargingHandle",      "steel_nitride",       "receiver_core",     True,  True,  False),
-    ("CMP9_Internal_BCG",        "bcg_steel",           "receiver_core",     True,  True,  False),
-    ("CMP9_Internal_Hammer",     "steel_nitride",       "receiver_core",     True,  True,  False),
-    ("CMP9_Barrel_Std_9in",      "steel_nitride",       "handguards_muzzle", True,  True,  False),
-    ("CMP9_Handguard_Std",       "anodized_handguard",  "handguards_muzzle", True,  False, False),
-    ("CMP9_Muzzle_Suppressor",   "suppressor_cerakote", "handguards_muzzle", True,  False, False),
-    ("CMP9_UnderRail_7Slot",     "anodized_handguard",  "handguards_muzzle", True,  False, False),
-    ("CMP9_Optic_RedDot_Body",   "optic_anodized",      "optics_sights",     True,  False, False),
-    ("CMP9_Optic_RedDot_Glass",  "glass_ruby",          "optics_glass",      True,  True,  True),
-    ("CMP9_BUIS_Front_Folded",   "optic_anodized",      "optics_sights",     True,  False, False),
-    ("CMP9_BUIS_Rear_Folded",    "optic_anodized",      "optics_sights",     True,  False, False),
-    ("CMP9_Foregrip_Vertical",   "polymer_stippled",    "furniture_mags",    True,  False, False),
-    ("CMP9_PistolGrip",          "polymer_stippled",    "furniture_mags",    True,  True,  False),
-    ("CMP9_Mag_30rd",            "mag_blued_steel",     "furniture_mags",    True,  True,  False),
-    ("CMP9_Mag_30rd_Ammo",       "brass_ammo",          "furniture_mags",    True,  True,  False),
-    ("CMP9_Stock_PDW_TwinRail",  "polymer_stock",       "stocks_kit",        True,  False, False),
+# (part_name, material_key, asset_set, is_hero, is_movable, is_glass, sub_collection)
+PART_MANIFEST: list[tuple[str, str, str, bool, bool, bool, str]] = [
+    # --- HERO DEFAULT LOADOUT: Hybrid Best-of-All-3 Caracal CMP 9 M4 Carbine (Ref #4 Showcase!) ---
+    ("CMP9_UpperReceiver",       "anodized_upper",      "receiver_core",     True,  False, False, "hero"),
+    ("CMP9_LowerReceiver",       "anodized_lower",      "receiver_core",     True,  False, False, "hero"),
+    ("CMP9_Controls",            "steel_nitride",       "receiver_core",     True,  True,  False, "hero"),
+    ("CMP9_ChargingHandle",      "steel_nitride",       "receiver_core",     True,  True,  False, "hero"),
+    ("CMP9_Internal_BCG",        "bcg_steel",           "receiver_core",     True,  True,  False, "hero"),
+    ("CMP9_Internal_Hammer",     "steel_nitride",       "receiver_core",     True,  True,  False, "hero"),
+    ("CMP9_Barrel_Std_9in",      "steel_nitride",       "handguards_muzzle", True,  True,  False, "hero"),
+    ("CMP9_Handguard_KeyMod",    "anodized_handguard",  "handguards_muzzle", True,  False, False, "hero"),
+    ("CMP9_Muzzle_FlashHider",   "steel_nitride",       "handguards_muzzle", True,  True,  False, "hero"),
+    ("CMP9_Optic_Holosun_Body",  "optic_anodized",      "optics_sights",     True,  True,  False, "hero"),
+    ("CMP9_Optic_Holosun_Glass", "glass_ruby",          "optics_glass",      True,  True,  True,  "hero"),
+    ("CMP9_BUIS_Front_Folded",   "optic_anodized",      "optics_sights",     True,  False, False, "hero"),
+    ("CMP9_BUIS_Rear_Folded",    "optic_anodized",      "optics_sights",     True,  False, False, "hero"),
+    ("CMP9_PistolGrip",          "polymer_stippled",    "furniture_mags",    True,  True,  False, "hero"),
+    ("CMP9_Mag_30rd",            "mag_blued_steel",     "furniture_mags",    True,  True,  False, "hero"),
+    ("CMP9_Mag_30rd_Ammo",       "brass_ammo",          "furniture_mags",    True,  True,  False, "hero"),
+    ("CMP9_M4_StockAdapter",     "anodized_upper",      "stocks_kit",        True,  True,  False, "hero"),
+    ("CMP9_M4_AdapterBolts",     "steel_bright",        "stocks_kit",        True,  True,  False, "hero"),
+    ("CMP9_M4_BufferTube",       "steel_nitride",       "stocks_kit",        True,  True,  False, "hero"),
+    ("CMP9_Stock_M4Collapsible", "polymer_stock",       "stocks_kit",        True,  False, False, "hero"),
+    ("CMP9_M4_Buttpad",          "rubber_pad",          "stocks_kit",        True,  False, False, "hero"),
 
-    # --- DETACHABLE MODULAR ATTACHMENT KIT (Exact 0.000 mm Socket Alignment!) ---
-    ("CMP9K_Barrel_6in",           "steel_nitride",      "handguards_muzzle", False, True,  False),
-    ("CMP9K_Handguard_MLOK",       "anodized_handguard", "handguards_muzzle", False, False, False),
-    ("CMP9_Muzzle_FlashHider",     "steel_nitride",      "handguards_muzzle", False, False, False),
-    ("CMP9_Optic_EOTech_Body",     "optic_eotech",       "optics_sights",     False, False, False),
-    ("CMP9_Optic_EOTech_Glass",    "glass_holo",         "optics_glass",      False, True,  True),
-    ("CMP9_BUIS_Front_Deployed",   "optic_anodized",     "optics_sights",     False, False, False),
-    ("CMP9_BUIS_Rear_Deployed",    "optic_anodized",     "optics_sights",     False, False, False),
-    ("CMP9_Foregrip_AFG2",         "polymer_stippled",   "furniture_mags",    False, False, False),
-    ("CMP9_Mag_20rd",              "mag_blued_steel",    "furniture_mags",    False, True,  False),
-    ("CMP9_Stock_FoldingTruss",    "polymer_stock",      "stocks_kit",        False, False, False),
-    ("CMP9_Stock_M4Collapsible",   "polymer_stock",      "stocks_kit",        False, False, False),
-    ("CMP9_Stock_MinimalistBrace", "anodized_upper",     "stocks_kit",        False, False, False),
+    # --- DETACHABLE MODULAR ATTACHMENT KIT (Exact 0.000 mm Socket Alignment in Organized Sub-Collections!) ---
+    ("CMP9_UpperReceiver_Original", "anodized_upper",      "receiver_core",     False, False, False, "CMP9_Opt_Uppers"),
+    ("CMP9_Handguard_Std",          "anodized_handguard",  "handguards_muzzle", False, False, False, "CMP9_Opt_Handguards"),
+    ("CMP9K_Handguard_MLOK",        "anodized_handguard",  "handguards_muzzle", False, False, False, "CMP9_Opt_Handguards"),
+    ("CMP9K_Barrel_6in",            "steel_nitride",       "handguards_muzzle", False, True,  False, "CMP9_Opt_Barrels_Muzzles"),
+    ("CMP9_Muzzle_Suppressor",      "suppressor_cerakote", "handguards_muzzle", False, False, False, "CMP9_Opt_Barrels_Muzzles"),
+    ("CMP9_Optic_RedDot_Body",      "optic_anodized",      "optics_sights",     False, False, False, "CMP9_Opt_Optics_Sights"),
+    ("CMP9_Optic_RedDot_Glass",     "glass_ruby",          "optics_glass",      False, True,  True,  "CMP9_Opt_Optics_Sights"),
+    ("CMP9_Optic_EOTech_Body",      "optic_eotech",        "optics_sights",     False, False, False, "CMP9_Opt_Optics_Sights"),
+    ("CMP9_Optic_EOTech_Glass",     "glass_holo",          "optics_glass",      False, True,  True,  "CMP9_Opt_Optics_Sights"),
+    ("CMP9_BUIS_Front_Deployed",    "optic_anodized",      "optics_sights",     False, False, False, "CMP9_Opt_Optics_Sights"),
+    ("CMP9_BUIS_Rear_Deployed",     "optic_anodized",      "optics_sights",     False, False, False, "CMP9_Opt_Optics_Sights"),
+    ("CMP9_UnderRail_7Slot",        "anodized_handguard",  "handguards_muzzle", False, False, False, "CMP9_Opt_Foregrips_Rails"),
+    ("CMP9_Foregrip_Vertical",      "polymer_stippled",    "furniture_mags",    False, False, False, "CMP9_Opt_Foregrips_Rails"),
+    ("CMP9_Foregrip_AFG2",          "polymer_stippled",    "furniture_mags",    False, False, False, "CMP9_Opt_Foregrips_Rails"),
+    ("CMP9_Mag_30rd_Ribbed",        "mag_blued_steel",     "furniture_mags",    False, True,  False, "CMP9_Opt_Magazines"),
+    ("CMP9_Mag_20rd",               "mag_blued_steel",     "furniture_mags",    False, True,  False, "CMP9_Opt_Magazines"),
+    ("CMP9_Stock_PDW_TwinRail",     "polymer_stock",       "stocks_kit",        False, False, False, "CMP9_Opt_Stocks"),
+    ("CMP9_Stock_FoldingTruss",     "polymer_stock",       "stocks_kit",        False, False, False, "CMP9_Opt_Stocks"),
+    ("CMP9_Stock_MinimalistBrace",  "anodized_upper",      "stocks_kit",        False, False, False, "CMP9_Opt_Stocks"),
 ]
 
 
 def _build_all_quad_bmeshes() -> dict[str, bmesh.types.BMesh]:
-    """Construct all 31 modular CMP 9 / CMP 9K parts as pure structured quad-flow BMeshes."""
+    """Construct all 40 modular CMP 9 / CMP 9K parts as pure structured quad-flow BMeshes."""
+    holosun_body, holosun_glass = QA.build_quad_optic_holosun()
     reddot_body, reddot_glass = QA.build_quad_optic_reddot()
     eotech_body, eotech_glass = QA.build_quad_optic_eotech()
 
     return {
-        # 10 Core Assemblies
-        "CMP9_UpperReceiver":         QC.build_quad_upper_receiver(),
-        "CMP9_LowerReceiver":         QC.build_quad_lower_receiver(),
-        "CMP9_Controls":              QC.build_quad_controls(),
-        "CMP9_ChargingHandle":        QC.build_quad_charging_handle(),
-        "CMP9_Internal_BCG":          QC.build_quad_internal_bcg(),
-        "CMP9_Internal_Hammer":       QC.build_quad_internal_hammer(),
-        "CMP9_Barrel_Std_9in":        QC.build_quad_barrel(D.Y_MUZZLE_STD),
-        "CMP9K_Barrel_6in":           QC.build_quad_barrel(D.Y_MUZZLE_K),
-        "CMP9_Handguard_Std":         QC.build_quad_handguard(D.L_HG_STD, mlok_count=4, lower_vent_count=5, has_qd=True),
-        "CMP9K_Handguard_MLOK":       QC.build_quad_handguard(D.L_HG_K, mlok_count=2, lower_vent_count=3, has_qd=False),
-        # 21 Detachable Modular Attachments
-        "CMP9_Muzzle_Suppressor":     QA.build_quad_suppressor(),
-        "CMP9_Muzzle_FlashHider":     QA.build_quad_flash_hider(D.Y_MUZZLE_STD),
-        "CMP9_Optic_RedDot_Body":     reddot_body,
-        "CMP9_Optic_RedDot_Glass":    reddot_glass,
-        "CMP9_Optic_EOTech_Body":     eotech_body,
-        "CMP9_Optic_EOTech_Glass":    eotech_glass,
-        "CMP9_BUIS_Front_Folded":     QA.build_quad_buis(D.Y_BUIS_FRONT_STD, is_front=True, deployed=False),
-        "CMP9_BUIS_Rear_Folded":      QA.build_quad_buis(D.Y_BUIS_REAR, is_front=False, deployed=False),
-        "CMP9_BUIS_Front_Deployed":   QA.build_quad_buis(D.Y_BUIS_FRONT_STD, is_front=True, deployed=True),
-        "CMP9_BUIS_Rear_Deployed":    QA.build_quad_buis(D.Y_BUIS_REAR, is_front=False, deployed=True),
-        "CMP9_UnderRail_7Slot":       QA.build_quad_under_rail_7slot(),
-        "CMP9_Foregrip_Vertical":     QA.build_quad_vertical_foregrip(),
-        "CMP9_Foregrip_AFG2":         QA.build_quad_angled_foregrip_afg2(),
-        "CMP9_PistolGrip":            QA.build_quad_pistol_grip(),
-        "CMP9_Mag_30rd":              QA.build_quad_curved_magazine(0.1545),
-        "CMP9_Mag_30rd_Ammo":         QA.build_quad_top_9mm_cartridge(),
-        "CMP9_Mag_20rd":              QA.build_quad_curved_magazine(0.112),
-        "CMP9_Stock_PDW_TwinRail":    QA.build_quad_stock_pdw_twinrail(),
-        "CMP9_Stock_FoldingTruss":    QA.build_quad_stock_folding_truss(),
-        "CMP9_Stock_M4Collapsible":   QA.build_quad_stock_m4_collapsible(),
-        "CMP9_Stock_MinimalistBrace": QA.build_quad_stock_minimalist_brace(),
+        # Core Assemblies & Uppers / Handguards / Barrels
+        "CMP9_UpperReceiver":          QC.build_quad_upper_receiver(),
+        "CMP9_UpperReceiver_Original": QC.build_quad_upper_receiver_original(),
+        "CMP9_LowerReceiver":          QC.build_quad_lower_receiver(),
+        "CMP9_Controls":               QC.build_quad_controls(),
+        "CMP9_ChargingHandle":         QC.build_quad_charging_handle(),
+        "CMP9_Internal_BCG":           QC.build_quad_internal_bcg(),
+        "CMP9_Internal_Hammer":        QC.build_quad_internal_hammer(),
+        "CMP9_Barrel_Std_9in":         QC.build_quad_barrel(D.Y_MUZZLE_STD),
+        "CMP9K_Barrel_6in":            QC.build_quad_barrel(D.Y_MUZZLE_K),
+        "CMP9_Handguard_KeyMod":       QC.build_quad_handguard_keymod(),
+        "CMP9_Handguard_Std":          QC.build_quad_handguard(D.L_HG_STD, mlok_count=4, lower_vent_count=5, has_qd=True),
+        "CMP9K_Handguard_MLOK":        QC.build_quad_handguard(D.L_HG_K, mlok_count=2, lower_vent_count=3, has_qd=False),
+        # Muzzles, Optics & BUIS
+        "CMP9_Muzzle_Suppressor":      QA.build_quad_suppressor(),
+        "CMP9_Muzzle_FlashHider":      QA.build_quad_flash_hider(D.Y_MUZZLE_STD - 0.0060),
+        "CMP9_Optic_Holosun_Body":     holosun_body,
+        "CMP9_Optic_Holosun_Glass":    holosun_glass,
+        "CMP9_Optic_RedDot_Body":      reddot_body,
+        "CMP9_Optic_RedDot_Glass":     reddot_glass,
+        "CMP9_Optic_EOTech_Body":      eotech_body,
+        "CMP9_Optic_EOTech_Glass":     eotech_glass,
+        "CMP9_BUIS_Front_Folded":      QA.build_quad_buis(D.Y_BUIS_FRONT_STD, is_front=True, deployed=False),
+        "CMP9_BUIS_Rear_Folded":       QA.build_quad_buis(D.Y_BUIS_REAR, is_front=False, deployed=False),
+        "CMP9_BUIS_Front_Deployed":    QA.build_quad_buis(D.Y_BUIS_FRONT_STD, is_front=True, deployed=True),
+        "CMP9_BUIS_Rear_Deployed":     QA.build_quad_buis(D.Y_BUIS_REAR, is_front=False, deployed=True),
+        # Rails, Foregrips, Pistol Grip & Magazines
+        "CMP9_UnderRail_7Slot":        QA.build_quad_under_rail_7slot(),
+        "CMP9_Foregrip_Vertical":      QA.build_quad_vertical_foregrip(),
+        "CMP9_Foregrip_AFG2":          QA.build_quad_angled_foregrip_afg2(),
+        "CMP9_PistolGrip":             QA.build_quad_pistol_grip(),
+        "CMP9_Mag_30rd":               QA.build_quad_curved_magazine(0.1545),
+        "CMP9_Mag_30rd_Ammo":          QA.build_quad_top_9mm_cartridge(),
+        "CMP9_Mag_30rd_Ribbed":        QA.build_quad_mag_30rd_ribbed(0.1650),
+        "CMP9_Mag_20rd":               QA.build_quad_curved_magazine(0.1120),
+        # Modular Stocks (Hybrid OFF Adapter/Bolts/Buffer + Unsquished ON M4 Stock/Buttpad + PDW/Truss/Brace!)
+        "CMP9_M4_StockAdapter":        QA.build_quad_m4_stock_adapter(),
+        "CMP9_M4_AdapterBolts":        QA.build_quad_m4_adapter_bolts(),
+        "CMP9_M4_BufferTube":          QA.build_quad_m4_buffer_tube(),
+        "CMP9_Stock_M4Collapsible":    QA.build_quad_stock_m4_collapsible(),
+        "CMP9_M4_Buttpad":             QA.build_quad_m4_buttpad(),
+        "CMP9_Stock_PDW_TwinRail":     QA.build_quad_stock_pdw_twinrail(),
+        "CMP9_Stock_FoldingTruss":     QA.build_quad_stock_folding_truss(),
+        "CMP9_Stock_MinimalistBrace":  QA.build_quad_stock_minimalist_brace(),
     }
 
 
@@ -146,9 +167,20 @@ def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict
     sc["vf_scene_scale"] = 1.0  # Strict 1:1 m for mechanical CAD / Roblox FPS weapon!
 
     root_col = vf_core.fresh_collection("CMP9_SMG")
-    hero_col = vf_core.fresh_collection("CMP9_Hero_Suppressed", parent=root_col)
+    hero_col = vf_core.fresh_collection("CMP9_Hero_M4Carbine", parent=root_col)
     alt_col = vf_core.fresh_collection("CMP9_Modular_Attachments", parent=root_col)
     sock_col = vf_core.fresh_collection("CMP9_Sockets", parent=root_col)
+    opt_sub_cols: dict[str, bpy.types.Collection] = {}
+    for sub_name in (
+        "CMP9_Opt_Uppers",
+        "CMP9_Opt_Handguards",
+        "CMP9_Opt_Barrels_Muzzles",
+        "CMP9_Opt_Optics_Sights",
+        "CMP9_Opt_Foregrips_Rails",
+        "CMP9_Opt_Magazines",
+        "CMP9_Opt_Stocks",
+    ):
+        opt_sub_cols[sub_name] = vf_core.fresh_collection(sub_name, parent=alt_col)
 
     mats = M.build_cmp9_materials(TEX_DIR, vf_bake.mix_rgba)
     bmeshes = _build_all_quad_bmeshes()
@@ -158,44 +190,65 @@ def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict
     all_mesh_obs: list[bpy.types.Object] = []
 
     PART_MATERIAL_CLASS: dict[str, str] = {
-        "CMP9_UpperReceiver":         "cnc_billet",
-        "CMP9_LowerReceiver":         "forged_cast",
-        "CMP9_Controls":              "cnc_billet",
-        "CMP9_ChargingHandle":        "forged_cast",
-        "CMP9_Internal_BCG":          "cnc_billet",
-        "CMP9_Internal_Hammer":       "forged_cast",
-        "CMP9_Barrel_Std_9in":        "turned_cylinder",
-        "CMP9K_Barrel_6in":           "turned_cylinder",
-        "CMP9_Handguard_Std":         "cnc_billet",
-        "CMP9K_Handguard_MLOK":       "cnc_billet",
-        "CMP9_Muzzle_Suppressor":     "turned_cylinder",
-        "CMP9_Muzzle_FlashHider":     "turned_cylinder",
-        "CMP9_Optic_RedDot_Body":     "turned_cylinder",
-        "CMP9_Optic_RedDot_Glass":    "turned_cylinder",
-        "CMP9_Optic_EOTech_Body":     "forged_cast",
-        "CMP9_Optic_EOTech_Glass":    "turned_cylinder",
-        "CMP9_BUIS_Front_Folded":     "forged_cast",
-        "CMP9_BUIS_Rear_Folded":      "forged_cast",
-        "CMP9_BUIS_Front_Deployed":   "forged_cast",
-        "CMP9_BUIS_Rear_Deployed":    "forged_cast",
-        "CMP9_UnderRail_7Slot":       "cnc_billet",
-        "CMP9_Foregrip_Vertical":     "polymer_molded",
-        "CMP9_Foregrip_AFG2":         "polymer_molded",
-        "CMP9_PistolGrip":            "polymer_molded",
-        "CMP9_Mag_30rd":              "forged_cast",
-        "CMP9_Mag_30rd_Ammo":         "turned_cylinder",
-        "CMP9_Mag_20rd":              "forged_cast",
-        "CMP9_Stock_PDW_TwinRail":    "forged_cast",
-        "CMP9_Stock_FoldingTruss":    "forged_cast",
-        "CMP9_Stock_M4Collapsible":   "forged_cast",
-        "CMP9_Stock_MinimalistBrace": "forged_cast",
+        "CMP9_UpperReceiver":          "cnc_billet",
+        "CMP9_UpperReceiver_Original": "cnc_billet",
+        "CMP9_LowerReceiver":          "forged_cast",
+        "CMP9_Controls":               "cnc_billet",
+        "CMP9_ChargingHandle":         "forged_cast",
+        "CMP9_Internal_BCG":           "cnc_billet",
+        "CMP9_Internal_Hammer":        "forged_cast",
+        "CMP9_Barrel_Std_9in":         "turned_cylinder",
+        "CMP9K_Barrel_6in":            "turned_cylinder",
+        "CMP9_Handguard_KeyMod":       "cnc_billet",
+        "CMP9_Handguard_Std":          "cnc_billet",
+        "CMP9K_Handguard_MLOK":        "cnc_billet",
+        "CMP9_Muzzle_Suppressor":      "turned_cylinder",
+        "CMP9_Muzzle_FlashHider":      "turned_cylinder",
+        "CMP9_Optic_Holosun_Body":     "turned_cylinder",
+        "CMP9_Optic_Holosun_Glass":    "turned_cylinder",
+        "CMP9_Optic_RedDot_Body":      "turned_cylinder",
+        "CMP9_Optic_RedDot_Glass":     "turned_cylinder",
+        "CMP9_Optic_EOTech_Body":      "forged_cast",
+        "CMP9_Optic_EOTech_Glass":     "turned_cylinder",
+        "CMP9_BUIS_Front_Folded":      "forged_cast",
+        "CMP9_BUIS_Rear_Folded":       "forged_cast",
+        "CMP9_BUIS_Front_Deployed":    "forged_cast",
+        "CMP9_BUIS_Rear_Deployed":     "forged_cast",
+        "CMP9_UnderRail_7Slot":        "cnc_billet",
+        "CMP9_Foregrip_Vertical":      "polymer_molded",
+        "CMP9_Foregrip_AFG2":          "polymer_molded",
+        "CMP9_PistolGrip":             "polymer_molded",
+        "CMP9_Mag_30rd":               "forged_cast",
+        "CMP9_Mag_30rd_Ammo":          "turned_cylinder",
+        "CMP9_Mag_30rd_Ribbed":        "forged_cast",
+        "CMP9_Mag_20rd":               "forged_cast",
+        "CMP9_M4_StockAdapter":        "cnc_billet",
+        "CMP9_M4_AdapterBolts":        "turned_cylinder",
+        "CMP9_M4_BufferTube":          "turned_cylinder",
+        "CMP9_Stock_M4Collapsible":    "forged_cast",
+        "CMP9_M4_Buttpad":             "polymer_molded",
+        "CMP9_Stock_PDW_TwinRail":     "forged_cast",
+        "CMP9_Stock_FoldingTruss":     "forged_cast",
+        "CMP9_Stock_MinimalistBrace":  "forged_cast",
     }
 
-    for name, mat_key, asset_set, is_hero, is_movable, is_glass in PART_MANIFEST:
-        target_col = hero_col if is_hero else alt_col
+    CONTINUOUS_RAIL_PARTS = {
+        "CMP9_UpperReceiver",
+        "CMP9_UpperReceiver_Original",
+        "CMP9_Handguard_KeyMod",
+        "CMP9_Handguard_Std",
+        "CMP9K_Handguard_MLOK",
+    }
+    MONOLITHIC_SHELL_PARTS = {
+        "CMP9_UpperReceiver",
+        "CMP9_UpperReceiver_Original",
+    }
+
+    for name, mat_key, asset_set, is_hero, is_movable, is_glass, sub_col_key in PART_MANIFEST:
+        target_col = hero_col if is_hero else opt_sub_cols.get(sub_col_key, alt_col)
         bm = bmeshes[name]
         mat_cls = PART_MATERIAL_CLASS.get(name, "cnc_billet")
-        sharp_deg = vf_weapons.resolve_sharp_deg(material_class=mat_cls)
+        sharp_deg = 22.0 if name == "CMP9_Handguard_KeyMod" else vf_weapons.resolve_sharp_deg(material_class=mat_cls)
         ob = QC.finalize_quad_object(
             bm,
             target_col,
@@ -229,7 +282,11 @@ def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict
         ob["vf_material_class"] = mat_cls
         ob["vf_cad_weighted_normals"] = True
         ob["vf_quad_flow_required"] = True
-        ob["vf_modular_slot"] = "hero" if is_hero else "detachable_kit"
+        ob["vf_modular_slot"] = "hero" if is_hero else sub_col_key
+        if name in CONTINUOUS_RAIL_PARTS:
+            ob["vf_continuous_seam_group"] = "cmp9_upper_handguard_rail"
+        if name in MONOLITHIC_SHELL_PARTS:
+            ob["vf_monolithic_shell"] = True
         if is_movable:
             ob["vf_movable"] = True
         if is_glass:
@@ -278,8 +335,10 @@ def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict
     if eo_ob is not None:
         M.assign_planar_graphic_uv_eotech(eo_ob)
 
-    # Keep alternate modular kit included in View Layer (for depsgraph & verify-export!) while hidden on hero default
+    # Keep alternate modular kit & sub-collections included in View Layer (for depsgraph & verify-export!) while hidden on hero default
     vf_core.set_collection_visible(alt_col, visible=True)
+    for sc_sub in opt_sub_cols.values():
+        vf_core.set_collection_visible(sc_sub, visible=True)
     for ob in alt_obs:
         ob.hide_viewport = not bool(show_all_modular)
         ob.hide_render = not bool(show_all_modular)

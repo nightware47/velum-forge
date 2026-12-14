@@ -9365,6 +9365,190 @@ def audit_mesh_topology_hygiene(
     return {"errors": errors, "warnings": warnings, "per_object": per_object}
 
 
+def audit_mating_profile_continuity(
+    objs,
+    *,
+    max_outer_step_m: float = 0.0006,
+    max_spine_gap_m: float = 0.0015,
+    seam_band_m: float = 0.012,
+    spine_band_m: tuple[float, float] = (0.0062, 0.0018),
+) -> list[str]:
+    """UNIVERSAL HARD QA ERROR gate verifying flush cross-section continuity & unbroken linear spines
+    across split modular assemblies (e.g. Upper Receiver -> Handguard continuous rail, vehicle body
+    panels/beltlines, architectural parapet/cornice runs, split CAD housings).
+
+    Checks objects tagged with a shared `vf_continuous_seam_group`:
+      1. Outer lateral width & top-deck height step across the mating seam MUST be `<= max_outer_step_m`
+         (default `0.6 mm` — rejects unintended `1.2 mm+` width jumps or jagged overhangs!).
+      2. Continuous top-spine/rail/cornice base across the mating seam MUST NOT have a missing notch/gap
+         `> max_spine_gap_m` (default `1.5 mm` — allows clean `0.6 mm` CNC parting hairlines while
+         rejecting `5–6 mm` broken rail gaps!).
+      3. Objects tagged `vf_monolithic_shell=True` MUST NOT split their primary hull into `>= 2`
+         large disconnected stacked slab islands occupying >35% of the same longitudinal span.
+    """
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.vertices) > 0
+    ]
+    if not meshes:
+        return []
+
+    bpy.context.view_layer.update()
+    violations: list[str] = []
+
+    # 1. Check explicit `vf_monolithic_shell` single-shell continuity (anti-stacked-slab check)
+    for ob in meshes:
+        if not bool(ob.get("vf_monolithic_shell")):
+            continue
+        bm = _world_bmesh(ob)
+        try:
+            _vi, isl_list = _connected_islands_data(bm)
+            if len(isl_list) > 1:
+                total_f = max(1, sum(len(it["faces"]) for it in isl_list))
+                all_mn = Vector((min(it["lo"].x for it in isl_list), min(it["lo"].y for it in isl_list), min(it["lo"].z for it in isl_list)))
+                all_mx = Vector((max(it["hi"].x for it in isl_list), max(it["hi"].y for it in isl_list), max(it["hi"].z for it in isl_list)))
+                main_span = max(all_mx.x - all_mn.x, all_mx.y - all_mn.y, all_mx.z - all_mn.z, 1e-4)
+                major_slabs = 0
+                for it in isl_list:
+                    span = max(it["hi"].x - it["lo"].x, it["hi"].y - it["lo"].y, it["hi"].z - it["lo"].z)
+                    if span >= 0.45 * main_span and len(it["faces"]) >= 0.10 * total_f:
+                        major_slabs += 1
+            else:
+                major_slabs = len(isl_list)
+        finally:
+            bm.free()
+        if major_slabs >= 2:
+            violations.append(
+                f"STACKED SLAB VIOLATION: '{ob.name}' has vf_monolithic_shell=True but contains {major_slabs} "
+                f"large disconnected stacked hull islands — author as ONE shared-vertex continuous lofted shell "
+                f"(e.g. vflib.weapons.add_quad_sculpted_milled_shell_y) so specular shading & bevels flow unbroken!"
+            )
+
+    # 2. Check cross-seam profile & continuous spine continuity across `vf_continuous_seam_group` pairs
+    groups: dict[str, list[Any]] = {}
+    for ob in meshes:
+        grp = str(ob.get("vf_continuous_seam_group") or "").strip()
+        if grp:
+            groups.setdefault(grp, []).append(ob)
+
+    for grp_name, members in sorted(groups.items()):
+        if len(members) < 2:
+            continue
+        wverts_map: dict[str, list[Vector]] = {}
+        bounds_map: dict[str, tuple[Vector, Vector]] = {}
+        for ob in members:
+            mw = ob.matrix_world
+            vs = [mw @ v.co for v in ob.data.vertices]
+            wverts_map[ob.name] = vs
+            bounds_map[ob.name] = (
+                Vector((min(v.x for v in vs), min(v.y for v in vs), min(v.z for v in vs))),
+                Vector((max(v.x for v in vs), max(v.y for v in vs), max(v.z for v in vs))),
+            )
+
+        for i in range(len(members)):
+            for j in range(i + 1, len(members)):
+                oa, ob_ = members[i], members[j]
+                mn_a, mx_a = bounds_map[oa.name]
+                mn_b, mx_b = bounds_map[ob_.name]
+
+                # Determine mating axis: the axis where one object sits immediately adjacent to the other
+                # (signed gap or minor internal spigot overlap <= 18 mm, while other 2 axes strongly overlap)
+                best_ax = None
+                best_order = None
+                best_sep = float("inf")
+                for ax in (1, 0):  # Prioritize +Y longitudinal split, then +X lateral split
+                    sep_ab = mn_b[ax] - mx_a[ax]  # A on -ax side, B on +ax side
+                    sep_ba = mn_a[ax] - mx_b[ax]  # B on -ax side, A on +ax side
+                    other_ax = 0 if ax == 1 else 1
+                    ov_lat = min(mx_a[other_ax], mx_b[other_ax]) - max(mn_a[other_ax], mn_b[other_ax])
+                    ov_z = min(mx_a.z, mx_b.z) - max(mn_a.z, mn_b.z)
+                    if ov_lat < 0.010 or ov_z < 0.010:
+                        continue
+                    if -0.018 <= sep_ab <= 0.018 and abs(sep_ab) < best_sep:
+                        best_sep = abs(sep_ab)
+                        best_ax = ax
+                        best_order = (oa, ob_)
+                    if -0.018 <= sep_ba <= 0.018 and abs(sep_ba) < best_sep:
+                        best_sep = abs(sep_ba)
+                        best_ax = ax
+                        best_order = (ob_, oa)
+
+                if best_ax is None or best_order is None:
+                    continue
+
+                o_neg, o_pos = best_order
+                vs_neg = wverts_map[o_neg.name]
+                vs_pos = wverts_map[o_pos.name]
+                mn_n, mx_n = bounds_map[o_neg.name]
+                mn_p, mx_p = bounds_map[o_pos.name]
+                lat_ax = 0 if best_ax == 1 else 1
+
+                # Find true outer-hull split coordinate using top-half outer vertices (ignoring recessed internal spigots!)
+                z_mid_n = 0.5 * (mn_n.z + mx_n.z)
+                z_mid_p = 0.5 * (mn_p.z + mx_p.z)
+                lat_span_n = mx_n[lat_ax] - mn_n[lat_ax]
+                lat_span_p = mx_p[lat_ax] - mn_p[lat_ax]
+                lat_ctr_n = 0.5 * (mn_n[lat_ax] + mx_n[lat_ax])
+                lat_ctr_p = 0.5 * (mn_p[lat_ax] + mx_p[lat_ax])
+
+                outer_neg_ax = [v[best_ax] for v in vs_neg if abs(v[lat_ax] - lat_ctr_n) >= 0.35 * lat_span_n or v.z >= z_mid_n]
+                outer_pos_ax = [v[best_ax] for v in vs_pos if abs(v[lat_ax] - lat_ctr_p) >= 0.35 * lat_span_p or v.z >= z_mid_p]
+                if not outer_neg_ax or not outer_pos_ax:
+                    continue
+                seam_neg_end = max(outer_neg_ax)
+                seam_pos_start = min(outer_pos_ax)
+                c_seam = 0.5 * (seam_neg_end + seam_pos_start)
+
+                band_n = [v for v in vs_neg if (c_seam - seam_band_m) <= v[best_ax] <= (c_seam + 0.003)]
+                band_p = [v for v in vs_pos if (c_seam - 0.003) <= v[best_ax] <= (c_seam + seam_band_m)]
+                if len(band_n) < 6 or len(band_p) < 6:
+                    continue
+
+                # 2a. Check outer lateral flank flushness & top-deck height flushness right AT the seam band
+                #     (Uses seam-local [lo, hi] extents rather than whole-part global bbox center so an asymmetric
+                #      boss far from the seam — e.g. brass deflector, door handle, side mirror — never causes a false step!)
+                band_lo_n = min(v[lat_ax] for v in band_n)
+                band_hi_n = max(v[lat_ax] for v in band_n)
+                band_lo_p = min(v[lat_ax] for v in band_p)
+                band_hi_p = max(v[lat_ax] for v in band_p)
+                hw_n = 0.5 * (band_hi_n - band_lo_n)
+                hw_p = 0.5 * (band_hi_p - band_lo_p)
+                lat_step = max(abs(band_lo_n - band_lo_p), abs(band_hi_n - band_hi_p))
+
+                top_z_n = max(v.z for v in band_n)
+                top_z_p = max(v.z for v in band_p)
+                top_step = abs(top_z_n - top_z_p)
+
+                if lat_step > float(max_outer_step_m):
+                    violations.append(
+                        f"MATING PROFILE STEP [{grp_name}]: '{o_neg.name}' <-> '{o_pos.name}' outer cross-section "
+                        f"flank jumps by {lat_step * 1000.0:.2f} mm (half-widths {hw_n * 1000.0:.2f} mm vs {hw_p * 1000.0:.2f} mm, "
+                        f"limit {max_outer_step_m * 1000.0:.2f} mm) across seam — match outer flush profile at split plane!"
+                    )
+                if top_step > float(max_outer_step_m):
+                    violations.append(
+                        f"MATING TOP-DECK STEP [{grp_name}]: '{o_neg.name}' <-> '{o_pos.name}' top deck/rail height "
+                        f"jumps by {top_step * 1000.0:.2f} mm (limit {max_outer_step_m * 1000.0:.2f} mm) across seam!"
+                    )
+
+                # 2b. Check continuous top-spine/rail base continuity right across seam (catches 5.9 mm broken rail notches!)
+                ref_top_z = min(top_z_n, top_z_p)
+                sp_lo = ref_top_z - float(spine_band_m[0])
+                sp_hi = ref_top_z - float(spine_band_m[1])
+                spine_n = [v[best_ax] for v in band_n if sp_lo <= v.z <= sp_hi]
+                spine_p = [v[best_ax] for v in band_p if sp_lo <= v.z <= sp_hi]
+                if spine_n and spine_p:
+                    spine_gap = min(spine_p) - max(spine_n)
+                    if spine_gap > float(max_spine_gap_m):
+                        violations.append(
+                            f"BROKEN CONTINUOUS SPINE/RAIL [{grp_name}]: '{o_neg.name}' <-> '{o_pos.name}' top rail/spine "
+                            f"has a {spine_gap * 1000.0:.2f} mm discontinuity gap across seam (limit {max_spine_gap_m * 1000.0:.2f} mm) — "
+                            f"extend both spines to a flush 0.6 mm machined parting seam & phase-lock lugs via compute_split_rail_phase_origin!"
+                        )
+
+    return violations
+
+
 def _cli_main() -> int:
     import argparse
 

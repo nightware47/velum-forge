@@ -708,6 +708,33 @@ def analyze_part_normal_geometry(normal_rgb: np.ndarray, mask: np.ndarray) -> di
     else:
         form = "slotted_recessed_complex"
 
+    # Quantitative 3D bevel & curvature slope angles decoded directly from OpenGL (nx, ny, nz)
+    nz_pos = np.maximum(nz_v, 0.05)
+    pitch_deg = np.degrees(np.arctan2(ny_v, nz_pos))
+    yaw_deg = np.degrees(np.arctan2(nx_v, nz_pos))
+    up_mask = ny_v >= 0.22
+    dn_mask = ny_v <= -0.22
+    lf_mask = nx_v <= -0.22
+    rt_mask = nx_v >= 0.22
+    upper_bevel_deg = round(float(np.median(pitch_deg[up_mask])), 1) if int(up_mask.sum()) >= 8 else None
+    lower_bevel_deg = round(float(np.median(pitch_deg[dn_mask])), 1) if int(dn_mask.sum()) >= 8 else None
+    left_slope_deg = round(float(np.median(yaw_deg[lf_mask])), 1) if int(lf_mask.sum()) >= 8 else None
+    right_slope_deg = round(float(np.median(yaw_deg[rt_mask])), 1) if int(rt_mask.sum()) >= 8 else None
+    curved_area_pct = round(float(np.mean(nz_v < 0.906)) * 100.0, 1)
+
+    if form == "horizontal_cylinder":
+        section_hint = "continuous horizontal cylinder — revolve/loft smooth circular cross-section (tier_segs, never flat box)"
+    elif form == "vertical_curved_ergonomic":
+        section_hint = "curved ergonomic wrap — smooth elliptical loft (p=2.0, tier_segs, never squircle or faceted slab)"
+    elif form == "beveled_faceted":
+        u_s = f"+{upper_bevel_deg:.0f}deg" if upper_bevel_deg is not None else "n/a"
+        l_s = f"{lower_bevel_deg:.0f}deg" if lower_bevel_deg is not None else "n/a"
+        section_hint = f"single-shell chamfered/beveled loft (upper {u_s} / lower {l_s}) — NEVER stack disconnected flat slabs"
+    elif form == "flat_planar":
+        section_hint = "flat machined/structural plane with crisp perimeter edge fillets (bevel_segs>=2)"
+    else:
+        section_hint = "recessed/slotted multi-depth profile — integrate real recessed pockets/slots into continuous outer shell"
+
     return {
         "surface_form": form,
         "px": px,
@@ -723,6 +750,143 @@ def analyze_part_normal_geometry(normal_rgb: np.ndarray, mask: np.ndarray) -> di
             round(float(np.mean(ny_v)), 3),
             round(float(np.mean(nz_v)), 3),
         ],
+        "upper_bevel_deg": upper_bevel_deg,
+        "lower_bevel_deg": lower_bevel_deg,
+        "left_slope_deg": left_slope_deg,
+        "right_slope_deg": right_slope_deg,
+        "curved_area_pct": curved_area_pct,
+        "section_hint": section_hint,
+    }
+
+
+def extract_calibrated_profile_table(
+    mask: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    *,
+    target_span_m: float | None = None,
+    n_cols: int = 20,
+    n_rows: int = 10,
+    facing_right: bool = True,
+) -> dict[str, Any]:
+    """Scan a segmented foreground silhouette into calibrated normalized & millimeter coordinate stations.
+
+    Works universally across ALL 3D categories (buildings, vehicles, props, CAD, organics, UGC, weapons):
+    - `columns`: `n_cols` vertical scan stations from `u=0` (left/rear) to `u=1` (right/front), reporting
+      exact bottom/top heights (`v=0` at ground/bottom, `v=1` at top) and vertical fill fraction.
+    - `rows`: `n_rows` horizontal slice stations from `v=0` (bottom) to `v=1` (top), reporting left/right
+      span and filled cross-section width.
+    - When `target_span_m` is supplied (`> 0`), also outputs exact millimeter & meter coordinates so builders
+      construct 1:1 reference-locked proportions on Iteration 1 instead of eyeballing!
+    """
+    x0, y0, x1, y1 = [int(v) for v in bbox]
+    sub = mask[y0:y1, x0:x1].astype(bool)
+    bh, bw = sub.shape
+    if bw < 2 or bh < 2:
+        return {
+            "available": False,
+            "bbox_px": [x0, y0, x1, y1],
+            "columns": [],
+            "rows": [],
+        }
+    if not facing_right:
+        sub = sub[:, ::-1]
+
+    span_m = float(target_span_m) if (target_span_m is not None and float(target_span_m) > 1e-4) else None
+    mm_per_px = (span_m * 1000.0 / float(bw)) if span_m is not None else None
+    width_mm = round(span_m * 1000.0, 2) if span_m is not None else None
+    height_mm = round(float(bh) * mm_per_px, 2) if mm_per_px is not None else None
+
+    nc = max(4, min(40, int(n_cols)))
+    nr = max(4, min(24, int(n_rows)))
+
+    cols_out: list[dict[str, Any]] = []
+    for i in range(nc):
+        c0 = int(round(i * bw / float(nc)))
+        c1 = max(c0 + 1, int(round((i + 1) * bw / float(nc))))
+        u_mid = 0.5 * (c0 + c1) / float(bw)
+        strip = sub[:, c0:c1]
+        ys = np.where(strip)[0]
+        if ys.size == 0:
+            entry: dict[str, Any] = {
+                "u_norm": round(u_mid, 4),
+                "present": False,
+                "v_bot_norm": None,
+                "v_top_norm": None,
+                "height_frac": 0.0,
+                "fill_frac": 0.0,
+            }
+        else:
+            r_top = int(ys.min())
+            r_bot = int(ys.max()) + 1
+            # Convert image-down Y into physical +Z upward normalized coordinate [0=bottom, 1=top]
+            v_bot = (bh - r_bot) / float(bh)
+            v_top = (bh - r_top) / float(bh)
+            entry = {
+                "u_norm": round(u_mid, 4),
+                "present": True,
+                "v_bot_norm": round(v_bot, 4),
+                "v_top_norm": round(v_top, 4),
+                "height_frac": round(max(0.0, v_top - v_bot), 4),
+                "fill_frac": round(float(strip.mean()), 4),
+            }
+            if mm_per_px is not None and height_mm is not None and width_mm is not None:
+                entry["x_mm"] = round(u_mid * width_mm, 1)
+                entry["z_bot_mm"] = round(v_bot * height_mm, 1)
+                entry["z_top_mm"] = round(v_top * height_mm, 1)
+                entry["height_mm"] = round((v_top - v_bot) * height_mm, 1)
+        cols_out.append(entry)
+
+    rows_out: list[dict[str, Any]] = []
+    for j in range(nr):
+        # Iterate from bottom (v=0) to top (v=1) for intuitive physical elevation reading
+        v_lo = j / float(nr)
+        v_hi = (j + 1) / float(nr)
+        r_a = max(0, int(round((1.0 - v_hi) * bh)))
+        r_b = min(bh, max(r_a + 1, int(round((1.0 - v_lo) * bh))))
+        v_mid = 0.5 * (v_lo + v_hi)
+        band = sub[r_a:r_b, :]
+        xs = np.where(band)[1]
+        if xs.size == 0:
+            rentry: dict[str, Any] = {
+                "v_norm": round(v_mid, 4),
+                "present": False,
+                "u_left_norm": None,
+                "u_right_norm": None,
+                "span_frac": 0.0,
+                "filled_width_frac": 0.0,
+            }
+        else:
+            u_l = int(xs.min()) / float(bw)
+            u_r = (int(xs.max()) + 1) / float(bw)
+            filled_w = float(band.sum()) / float(max(1, r_b - r_a)) / float(bw)
+            rentry = {
+                "v_norm": round(v_mid, 4),
+                "present": True,
+                "u_left_norm": round(u_l, 4),
+                "u_right_norm": round(u_r, 4),
+                "span_frac": round(max(0.0, u_r - u_l), 4),
+                "filled_width_frac": round(filled_w, 4),
+            }
+            if mm_per_px is not None and height_mm is not None and width_mm is not None:
+                rentry["z_mm"] = round(v_mid * height_mm, 1)
+                rentry["x_left_mm"] = round(u_l * width_mm, 1)
+                rentry["x_right_mm"] = round(u_r * width_mm, 1)
+                rentry["span_mm"] = round((u_r - u_l) * width_mm, 1)
+                rentry["filled_width_mm"] = round(filled_w * width_mm, 1)
+        rows_out.append(rentry)
+
+    return {
+        "available": True,
+        "facing_right": bool(facing_right),
+        "bbox_px": [x0, y0, x1, y1],
+        "bbox_wh_px": [int(bw), int(bh)],
+        "aspect_w_over_h": round(float(bw) / float(bh), 4),
+        "calibrated_span_m": round(span_m, 4) if span_m is not None else None,
+        "width_mm": width_mm,
+        "height_mm": height_mm,
+        "px_per_mm": round(1.0 / mm_per_px, 4) if (mm_per_px is not None and mm_per_px > 1e-9) else None,
+        "columns": cols_out,
+        "rows": rows_out,
     }
 
 
@@ -1153,10 +1317,17 @@ def extract_per_part_feature_cards(
             f_h = _load_font(14)
             f_s = _load_font(11)
             dc.rectangle([0, 0, cw, hdr_h], fill=(24, 33, 49))
-            dc.text((pad_c, 6), f"FEATURE: {label} ({part_id}) | FORM: {nrm_geo['surface_form']}", fill=(241, 245, 249), font=f_h)
+            ub = nrm_geo.get("upper_bevel_deg")
+            lb = nrm_geo.get("lower_bevel_deg")
+            bevel_tag = (
+                f" | bev={('+' + str(ub) if ub is not None else 'n/a')}/{lb if lb is not None else 'n/a'}deg"
+                if (ub is not None or lb is not None)
+                else ""
+            )
+            dc.text((pad_c, 6), f"FEATURE: {label} ({part_id}) | FORM: {nrm_geo['surface_form']}{bevel_tag}", fill=(241, 245, 249), font=f_h)
             dc.text(
                 (pad_c, 26),
-                f"bbox=({cx0},{cy0},{cx1},{cy1}) [{cx1-cx0}x{cy1-cy0}px] | flat={nrm_geo['flatness_frac']*100:.0f}% | cylH={nrm_geo['cyl_horiz_corr']:+.2f} | cylV={nrm_geo['cyl_vert_corr']:+.2f} | hex={part_hex}",
+                f"bbox=({cx0},{cy0},{cx1},{cy1}) [{cx1-cx0}x{cy1-cy0}px] | flat={nrm_geo['flatness_frac']*100:.0f}% | crv={nrm_geo.get('curved_area_pct', 0):.0f}% | cylH={nrm_geo['cyl_horiz_corr']:+.2f} | cylV={nrm_geo['cyl_vert_corr']:+.2f} | hex={part_hex}",
                 fill=(148, 163, 184),
                 font=f_s,
             )
@@ -1325,12 +1496,84 @@ def reconcile_cross_reference_variants(
                 "indicates different stock/muzzle/suppressor attachments or oblique camera foreshortening."
             )
 
+    # Universal Cross-Reference Variant Option Matrix (ALL 3D categories — buildings, vehicles, props, weapons, UGC!)
+    clean_profile_refs = [
+        item for item in ref_results
+        if not _is_detail_or_oblique_ref_name(Path(str(item.get("source") or "")).name)
+        and str(item.get("segmentation_mode") or "") in ("alpha", "studio_backdrop", "nanobanana_normal_mask")
+        and (item.get("part_breakdown") or [])
+    ]
+    part_obs: dict[str, dict[str, dict[str, Any]]] = {}
+    for item in clean_profile_refs:
+        rname = Path(str(item.get("source") or "ref")).name
+        for pb in item.get("part_breakdown") or []:
+            pid = str(pb.get("part_id") or "")
+            if not pid:
+                continue
+            bn = pb.get("bbox_norm") or [0.0, 0.0, 0.0, 0.0]
+            bw_n = max(1e-4, float(bn[2]) - float(bn[0]))
+            bh_n = max(1e-4, float(bn[3]) - float(bn[1]))
+            ng = pb.get("normal_geometry") or {}
+            part_obs.setdefault(pid, {})[rname] = {
+                "present": bool(pb.get("present")),
+                "bbox_norm": [round(float(v), 3) for v in bn],
+                "zone_aspect": round(bw_n / bh_n, 3) if pb.get("present") else None,
+                "surface_form": str(ng.get("surface_form") or "unknown") if pb.get("present") else None,
+                "upper_bevel_deg": ng.get("upper_bevel_deg") if pb.get("present") else None,
+                "lower_bevel_deg": ng.get("lower_bevel_deg") if pb.get("present") else None,
+            }
+
+    invariant_core_zones: list[str] = []
+    varying_slots: dict[str, dict[str, Any]] = {}
+    for pid, obs_map in part_obs.items():
+        present_in = [rn for rn, o in obs_map.items() if o["present"]]
+        absent_in = [rn for rn, o in obs_map.items() if not o["present"]]
+        aspects_p = [float(o["zone_aspect"]) for o in obs_map.values() if o["present"] and o["zone_aspect"] is not None]
+        forms_p = sorted({str(o["surface_form"]) for o in obs_map.values() if o["present"] and o["surface_form"] and o["surface_form"] != "unknown"})
+        aspect_spread = ((max(aspects_p) - min(aspects_p)) / max(min(aspects_p), 0.05)) if len(aspects_p) >= 2 else 0.0
+
+        is_optional = bool(present_in and absent_in)
+        is_variant_shape = bool(len(aspects_p) >= 2 and aspect_spread > 0.28) or (len(forms_p) >= 2)
+        if is_optional or is_variant_shape:
+            reason_bits = []
+            if is_optional:
+                reason_bits.append(f"present in {present_in} vs absent in {absent_in}")
+            if aspect_spread > 0.28:
+                reason_bits.append(f"proportion spread {aspect_spread * 100:.0f}% across refs ({min(aspects_p):.2f}..{max(aspects_p):.2f})")
+            if len(forms_p) >= 2:
+                reason_bits.append(f"distinct 3D forms {forms_p}")
+            varying_slots[pid] = {
+                "status": "optional_attachment" if is_optional else "variant_option",
+                "present_in": present_in,
+                "absent_in": absent_in,
+                "aspect_spread_frac": round(aspect_spread, 3),
+                "forms_observed": forms_p,
+                "per_ref": obs_map,
+                "recommendation": (
+                    f"Create distinct selectable modular option(s) for `{pid}` ({'; '.join(reason_bits)}) "
+                    "and bind each reference via `loadout_parts` / `part_offsets` in `asset_spec.json` — "
+                    "NEVER average or squish one geometry to fit mismatched variants!"
+                ),
+            }
+            if is_variant_shape and not is_optional:
+                detected_diffs.append(
+                    f"Slot `{pid}` shows distinct variant geometry across references ({'; '.join(reason_bits)}) — "
+                    "keep separate selectable modular options and map per-reference `loadout_parts`!"
+                )
+        elif present_in:
+            invariant_core_zones.append(pid)
+
     return {
         "count": len(ref_results),
         "canonical_refs": canonical_refs,
         "variant_refs": variant_refs,
         "detected_differences": detected_diffs,
         "per_ref_roles": per_ref_roles,
+        "variant_option_matrix": {
+            "clean_profile_refs_analyzed": len(clean_profile_refs),
+            "invariant_core_zones": invariant_core_zones,
+            "varying_slots": varying_slots,
+        },
     }
 
 
@@ -1640,6 +1883,7 @@ def generate_ref_measurement_sheet(
     external_depth_path: str | Path | None = None,
     external_normal_path: str | Path | None = None,
     include_depth_panel: bool | None = None,
+    target_length_m: float | None = None,
 ) -> dict[str, Any]:
     """Generate 2x upscaled annotated measurement sheet (`20 px` + `10%` rulers), NB3 normal/relief maps, `3x` crops & per-part 3D feature cards."""
     src = Path(img_path)
@@ -1805,6 +2049,42 @@ def generate_ref_measurement_sheet(
                     normal_source=str(relief_info.get("normal_source") or ""),
                 )
 
+        facing_r_cal = bool(profile_sig.get("facing_right", True)) if profile_sig else (
+            _infer_horizontal_facing_right(seg["mask"], seg["bbox"], stem=src.stem)
+            if canonical_kind(kind) in ("weapon", "vehicle", "organic")
+            else True
+        )
+        profile_table: dict[str, Any] = {}
+        if seg["segmentation_mode"] in ("alpha", "studio_backdrop", "nanobanana_normal_mask"):
+            profile_table = extract_calibrated_profile_table(
+                seg["mask"],
+                seg["bbox"],
+                target_span_m=target_length_m,
+                n_cols=20,
+                n_rows=10,
+                facing_right=facing_r_cal,
+            )
+            # Enrich each detected part card with exact millimeter bounding box when calibrated span is known
+            if profile_table.get("width_mm") and profile_table.get("height_mm"):
+                w_mm = float(profile_table["width_mm"])
+                h_mm = float(profile_table["height_mm"])
+                for pcard in part_cards:
+                    bn = pcard.get("bbox_norm")
+                    if bn and len(bn) == 4:
+                        u0_c, v_top_img, u1_c, v_bot_img = [float(v) for v in bn]
+                        if not facing_r_cal:
+                            u0_c, u1_c = 1.0 - u1_c, 1.0 - u0_c
+                        z_bot_n = max(0.0, 1.0 - v_bot_img)
+                        z_top_n = max(0.0, 1.0 - v_top_img)
+                        pcard["bounds_mm"] = {
+                            "x0_mm": round(u0_c * w_mm, 1),
+                            "x1_mm": round(u1_c * w_mm, 1),
+                            "len_mm": round(max(0.0, u1_c - u0_c) * w_mm, 1),
+                            "z0_mm": round(z_bot_n * h_mm, 1),
+                            "z1_mm": round(z_top_n * h_mm, 1),
+                            "height_mm": round(max(0.0, z_top_n - z_bot_n) * h_mm, 1),
+                        }
+
     return {
         "source": str(src.resolve()),
         "grid_path": str(out_grid.resolve()),
@@ -1819,6 +2099,7 @@ def generate_ref_measurement_sheet(
         "crops": crop_paths,
         "part_breakdown": part_cards,
         "profile_signature": profile_sig,
+        "profile_table": profile_table,
         "bbox": list(seg["bbox"]),
         "bbox_width_px": seg["bbox_width_px"],
         "bbox_height_px": seg["bbox_height_px"],
@@ -1898,6 +2179,14 @@ def analyze_references_dir(
             generate_depth=bool(include_depth),
         )
 
+    target_len_val: float | None = None
+    try:
+        tl_raw = spec.get("target_length_m")
+        if tl_raw is not None and float(tl_raw) > 1e-4:
+            target_len_val = float(tl_raw)
+    except (TypeError, ValueError):
+        target_len_val = None
+
     results: list[dict[str, Any]] = []
     for rf in ref_files:
         grid_out = ref_dir / f"grid_{rf.stem}.png"
@@ -1910,6 +2199,7 @@ def analyze_references_dir(
                 parts_dir=parts_dir,
                 kind=resolved_kind,
                 include_depth_panel=(True if include_depth else None),
+                target_length_m=target_len_val,
             )
         )
 
@@ -2020,17 +2310,46 @@ def _render_proportion_sheet_md(brief: dict[str, Any]) -> str:
             )
             present_parts = [p for p in (r.get("part_breakdown") or []) if p.get("present") and p.get("card_path")]
             if present_parts:
-                part_str = ", ".join(
-                    f"`{p['part_id']}` ({(p.get('normal_geometry') or {}).get('surface_form', 'unknown')})"
-                    for p in present_parts
+                part_items = []
+                for p in present_parts:
+                    ng = p.get("normal_geometry") or {}
+                    ub, lb = ng.get("upper_bevel_deg"), ng.get("lower_bevel_deg")
+                    b_txt = f" bev {ub:+.0f}/{lb:+.0f}°" if (ub is not None and lb is not None) else ""
+                    bm = p.get("bounds_mm")
+                    m_txt = f" [{bm['len_mm']:.0f}x{bm['height_mm']:.0f}mm]" if isinstance(bm, dict) else ""
+                    part_items.append(f"`{p['part_id']}` ({ng.get('surface_form', 'unknown')}{b_txt}{m_txt})")
+                lines.append(f"  - **Individual Feature Cards & 3D Forms ({len(present_parts)}):** {', '.join(part_items)}")
+            ptab = r.get("profile_table") or {}
+            if ptab.get("available") and ptab.get("columns"):
+                cal_tag = (
+                    f"{ptab['width_mm']:.1f} x {ptab['height_mm']:.1f} mm ({ptab['px_per_mm']:.2f} px/mm)"
+                    if ptab.get("width_mm") and ptab.get("height_mm")
+                    else f"aspect W/H={ptab.get('aspect_w_over_h')}"
                 )
-                lines.append(f"  - **Individual Feature Cards & 3D Forms ({len(present_parts)}):** {part_str}")
+                sample_cols = [c for c in ptab["columns"][::4] if c.get("present")]
+                col_str = ", ".join(
+                    (
+                        f"x={c['x_mm']:.0f}mm:z=[{c['z_bot_mm']:.0f}..{c['z_top_mm']:.0f}]mm"
+                        if "x_mm" in c
+                        else f"u={c['u_norm']:.2f}:v=[{c['v_bot_norm']:.2f}..{c['v_top_norm']:.2f}]"
+                    )
+                    for c in sample_cols
+                )
+                lines.append(f"  - **Calibrated Profile Scan ({cal_tag}):** {col_str}")
         recon = ref_an.get("cross_ref_reconciliation") or {}
         diffs = recon.get("detected_differences") or []
         if diffs:
             lines.extend(["", "### Cross-Reference Variant & Offset Reconciliation"])
             for d_txt in diffs:
                 lines.append(f"- {d_txt}")
+        vmat = recon.get("variant_option_matrix") or {}
+        vslots = vmat.get("varying_slots") or {}
+        if vslots:
+            lines.extend(["", "### Cross-Reference Variant Option Matrix (NEVER Squish — Keep Distinct Options)"])
+            if vmat.get("invariant_core_zones"):
+                lines.append(f"- **Invariant Core Zones:** {', '.join(f'`{z}`' for z in vmat['invariant_core_zones'])}")
+            for pid, vinfo in vslots.items():
+                lines.append(f"- **`{pid}`** (`{vinfo.get('status')}`): {vinfo.get('recommendation')}")
     else:
         lines.append("- *(No reference images found in `references/` — research & lock dimensions before modeling.)*")
 

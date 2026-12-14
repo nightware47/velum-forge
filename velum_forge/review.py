@@ -1678,6 +1678,83 @@ def verify_review_approved(asset_dir: str | Path) -> tuple[bool, str]:
     )
 
 
+def compute_iteration_part_diff(
+    prev_qa: dict[str, Any] | None,
+    curr_qa: dict[str, Any] | None,
+    *,
+    tri_drop_warn_pct: float = 25.0,
+    curvature_drop_warn: float = 0.08,
+) -> dict[str, Any]:
+    """Compare two `qa_report.json` dicts to catch silent per-part detail or 3D curvature regressions!
+
+    Prevents losing CNC milled pockets, ergonomic grip contours, or 3D bevel roundness between iterations
+    when refactoring topology or optimizing meshes across ANY 3D asset category.
+    """
+    if not isinstance(prev_qa, dict) or not isinstance(curr_qa, dict):
+        return {"available": False, "ok": True, "regressions": [], "improvements": [], "part_deltas": {}}
+
+    prev_objs = prev_qa.get("objects") or prev_qa.get("per_object") or {}
+    curr_objs = curr_qa.get("objects") or curr_qa.get("per_object") or {}
+    regressions: list[str] = []
+    improvements: list[str] = []
+    part_deltas: dict[str, dict[str, Any]] = {}
+
+    for name, p_info in sorted(prev_objs.items()):
+        if not isinstance(p_info, dict) or name not in curr_objs or not isinstance(curr_objs[name], dict):
+            continue
+        c_info = curr_objs[name]
+        p_tris = int(p_info.get("tris") or 0)
+        c_tris = int(c_info.get("tris") or 0)
+        if p_tris >= 100:
+            delta_pct = (c_tris - p_tris) / float(p_tris) * 100.0
+            part_deltas[name] = {
+                "prev_tris": p_tris,
+                "curr_tris": c_tris,
+                "delta_tris_pct": round(delta_pct, 1),
+            }
+            if delta_pct <= -abs(float(tri_drop_warn_pct)):
+                regressions.append(
+                    f"DETAIL REGRESSION in `{name}`: triangles dropped {abs(delta_pct):.1f}% "
+                    f"({p_tris} -> {c_tris}) — verify no CNC cut-ins, chamfers, or sculpted contours were lost!"
+                )
+            elif delta_pct >= 15.0:
+                improvements.append(f"`{name}` gained +{delta_pct:.1f}% geometric detail ({p_tris} -> {c_tris} tris).")
+
+    # Compare 3D Asset Normal Surface curvature ratio & angular error across iterations
+    p_nsa = ((prev_qa.get("reference_audit") or {}).get("normal_surface_audit") or {})
+    c_nsa = ((curr_qa.get("reference_audit") or {}).get("normal_surface_audit") or {})
+    if p_nsa.get("count") and c_nsa.get("count"):
+        p_cr = float(p_nsa.get("min_curved_coverage_ratio", 0.0))
+        c_cr = float(c_nsa.get("min_curved_coverage_ratio", 0.0))
+        if (p_cr - c_cr) >= float(curvature_drop_warn):
+            regressions.append(
+                f"3D CURVATURE REGRESSION: curved_coverage_ratio dropped from {p_cr:.3f} -> {c_cr:.3f} "
+                "(model became flatter/boxier compared to prior iteration!)"
+            )
+        elif (c_cr - p_cr) >= 0.05:
+            improvements.append(f"3D curvature coverage improved ({p_cr:.3f} -> {c_cr:.3f}).")
+
+    # Compare canonical silhouette IoU
+    p_iou = (prev_qa.get("reference_audit") or {}).get("canonical_min_iou")
+    c_iou = (curr_qa.get("reference_audit") or {}).get("canonical_min_iou")
+    if p_iou is not None and c_iou is not None:
+        d_iou = float(c_iou) - float(p_iou)
+        if d_iou <= -0.025:
+            regressions.append(
+                f"SILHOUETTE REGRESSION: canonical_min_iou dropped {float(p_iou):.4f} -> {float(c_iou):.4f}!"
+            )
+        elif d_iou >= 0.015:
+            improvements.append(f"Canonical silhouette IoU improved ({float(p_iou):.4f} -> {float(c_iou):.4f}).")
+
+    return {
+        "available": True,
+        "ok": len(regressions) == 0,
+        "regressions": regressions,
+        "improvements": improvements,
+        "part_deltas": part_deltas,
+    }
+
+
 def build_next_iteration_prompt(asset_dir: str | Path) -> str:
     """Build a targeted AI critique & refinement prompt from the latest review + `qa_report.json`."""
     from .references import DETAIL_TIER_PRESETS, normalize_detail_overrides, normalize_detail_tier

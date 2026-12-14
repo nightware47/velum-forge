@@ -37,16 +37,25 @@ MLOK_PITCH = 0.0360         # 36.0 mm slot pitch matching Ref #2/#4/#5
 Y_REAR_BASE = 0.0000        # Rear vertical base plane of upper/lower receiver
 Y_REAR_RAIL_BACK = -0.0088  # Protrusion of rear vertical 5-slot 1913 stock rail
 Y_UPPER_START = 0.0040      # Upper receiver rear face (meets rear bulkhead lip)
-Y_UPPER_FRONT = 0.1960      # Upper receiver / handguard mating plane (exact 240mm mag-to-body scale lock across Refs #1-#6!)
+Y_UPPER_FRONT = 0.1960      # Upper receiver / handguard mating plane (exact valley center!)
+
+# Universal Flush Upper <-> Handguard Split-Seam Contract (ALL 2 Uppers x 3 Handguards share identical mating profile!)
+UPPER_HG_HW = 0.0195        # Shared 39.0 mm billet outer half-width (ZERO visible step across ANY pairing!)
+SPLIT_PARTING_GAP = 0.0006  # Crisp 0.60 mm CNC parting seam (> 0.50 mm B2B epsilon, <= 1.50 mm continuity gate!)
+Y_SPLIT_UPPER_END = Y_UPPER_FRONT - 0.5 * SPLIT_PARTING_GAP   # 0.1957 m
+Y_SPLIT_HG_START = Y_UPPER_FRONT + 0.5 * SPLIT_PARTING_GAP    # 0.1963 m
+# Global MIL-STD-1913 phase origin placing Y_UPPER_FRONT dead-center in a 5.23 mm recoil slot valley!
+Y_RAIL_PHASE_ORIGIN = (Y_UPPER_FRONT - 0.5 * (PIC_PITCH + PIC_TOOTH_W)) % PIC_PITCH
 
 Z_BORE = 0.0000             # Barrel bore centerline in CAD coordinates
+Z_BUFFER = 0.0010           # Mil-spec M4 buffer tube centerline (+1.0 mm above bore, matching OFF build!)
 Z_RAIL_TOP = 0.0415         # Top surface of continuous 1913 Picatinny rail (41.5 mm above bore!)
 Z_RAIL_BASE = Z_RAIL_TOP - PIC_H  # +0.0335 m
 Z_UPPER_SHOULDER = 0.0265   # Top of vertical receiver side wall (45-deg bevel above)
 Z_SPLIT = -0.0195           # Upper / Lower receiver horizontal split plane
 
-W_UPPER = 0.0360            # Upper receiver main slab width (+/- 18.0 mm)
-W_UPPER_TOP = 0.0245        # Crown width directly under top 1913 rail
+W_UPPER = 2.0 * UPPER_HG_HW # Upper receiver main slab width (+/- 19.5 mm — flush with ALL handguards!)
+W_UPPER_TOP = 0.0216        # Crown width directly under top 1913 rail (+/- 10.8 mm — flush with ALL handguards!)
 W_LOWER = 0.0340            # Lower receiver body width (+/- 17.0 mm)
 W_MAGWELL = 0.0312          # Flared magwell exterior width (+/- 15.6 mm)
 
@@ -116,22 +125,23 @@ SUPPRESSOR_OD = 0.0468      # 46.8 mm chunky tactical OD (exact Ref #2!)
 FLASH_HIDER_L = 0.0460      # 46.0 mm birdcage flash hider (exact Ref #3 & Ref #5!)
 FLASH_HIDER_OD = 0.0220     # 22.0 mm OD
 
-# Optics & BUIS on top 1913 rail (Z = Z_RAIL_TOP = +0.0415 m)
-Y_OPTIC_CTR = 0.1571        # Exact Ref #2 midpoint (dead-center on mid-lug k=13.5, wipes out 3300px on hero!)
-Y_EOTECH_CTR = 0.1410       # Exact Ref #6 EOTech EXPS3 center!
-Y_BUIS_REAR = 0.0470        # Rear backup iron sight position (exact mid-lug k=2.5, Ref #5 [38.5..60.6] mm!)
-Y_BUIS_FRONT_STD = 0.3573   # Front BUIS on Standard handguard (exact mid-lug k=33.5, Ref #5 tower position!)
-Y_BUIS_FRONT_K = 0.2873     # Front BUIS on K handguard (exact mid-lug k=26.5, offset = -0.0700 m from Std!)
+# Optics & BUIS on top 1913 rail (Z = Z_RAIL_TOP = +0.0415 m, valley-locked to Y_RAIL_PHASE_ORIGIN!)
+Y_OPTIC_CTR = Y_UPPER_FRONT - 4.0 * PIC_PITCH       # 0.15597 m (exact Ref #2 Micro Red Dot valley k=-4!)
+Y_HOLOSUN_CTR = Y_UPPER_FRONT - 9.0 * PIC_PITCH     # 0.10593 m (exact Ref #4 Holosun Red Dot valley k=-9!)
+Y_EOTECH_CTR = Y_UPPER_FRONT - 5.5 * PIC_PITCH      # 0.14096 m (exact Ref #6 EOTech EXPS3 center!)
+Y_BUIS_REAR = Y_UPPER_FRONT - 15.0 * PIC_PITCH      # 0.04588 m (exact Rear BUIS valley k=-15!)
+Y_BUIS_FRONT_STD = Y_UPPER_FRONT + 16.0 * PIC_PITCH # 0.35613 m (exact Front BUIS Std valley k=+16!)
+Y_BUIS_FRONT_K = Y_UPPER_FRONT + 9.0 * PIC_PITCH    # 0.28607 m (exact Front BUIS K valley k=+9!)
 
-# Underbarrel rail & foregrips on bottom of Standard handguard (Z = Z_HG_BOT = -0.0220 m)
-Y_FOREGRIP_CTR = 0.3370     # Exact Ref #2 vertical foregrip center (wipes out 1602 red px; Ref #6 AFG-2 slides -35 mm!)
+# Underbarrel rail & foregrips on bottom of Standard handguard (Z = Z_HG_BOT = -0.0242 m)
+Y_FOREGRIP_CTR = 0.3370     # Exact Ref #2 vertical foregrip center (Ref #6 AFG-2 slides -35 mm!)
 UNDER_RAIL_L = 0.0720       # 7-slot M-LOK-to-Picatinny rail strip
-Z_UNDER_RAIL_BOT = Z_HG_BOT - 0.0080  # -0.0300 m
+Z_UNDER_RAIL_BOT = Z_HG_BOT - 0.0080  # -0.0322 m
 
 # Stocks (all clamp flush onto rear vertical 1913 stock rail at Y = 0.0000 m)
 PDW_STOCK_L = 0.2250        # Extended twin-rail PDW stock rearward span (exact core-locked Ref #2!)
 FOLD_TRUSS_L = 0.2540       # Side-folding skeleton truss stock (exact core-locked Ref #1!)
-M4_STOCK_L = 0.1845         # M4 collapsible stock + 1913 buffer adapter (exact core-locked Ref #4!)
+M4_STOCK_L = 0.2000         # True-scale 0.91x isotropic OFF Adapter/Buffer + ON M4 collapsible stock + curved buttpad (exact Ref #4!)
 BRACE_STOCK_L = 0.2460      # Minimalist folding single-strut brace/stock (exact core-locked Ref #5!)
 
 # Grounding shift applied uniformly in Blender assembly so lowest point rests on Z = 0.0000 m
