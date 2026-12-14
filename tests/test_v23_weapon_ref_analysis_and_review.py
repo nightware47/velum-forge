@@ -756,12 +756,14 @@ class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase)
     def test_vflib_weapons_rounded_sculpted_primitives_and_material_sharp_presets(self) -> None:
         import inspect
 
-        # 1. Per-material crease angle presets (`MATERIAL_SHARP_DEG` + `resolve_sharp_deg`)
-        self.assertEqual(weapons.resolve_sharp_deg(material_class="cnc_billet"), 30.0)
-        self.assertEqual(weapons.resolve_sharp_deg(material_class="forged_cast"), 38.0)
-        self.assertEqual(weapons.resolve_sharp_deg(material_class="turned_cylinder"), 42.0)
-        self.assertEqual(weapons.resolve_sharp_deg(material_class="polymer_molded"), 48.0)
-        self.assertEqual(weapons.resolve_sharp_deg(material_class="rubber_pad"), 55.0)
+        # 1. Per-material crease angle presets (`MATERIAL_SHARP_DEG` + `resolve_sharp_deg`) — ALL strictly < 38deg smooth-kink limit!
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="cnc_billet"), 28.0)
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="forged_cast"), 33.0)
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="turned_cylinder"), 36.0)
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="polymer_molded"), 37.0)
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="rubber_pad"), 37.5)
+        for cls_k, deg_v in weapons.MATERIAL_SHARP_DEG.items():
+            self.assertLess(deg_v, 38.0, msg=f"MATERIAL_SHARP_DEG[{cls_k!r}]={deg_v} must stay < 38deg topology-hygiene smooth_kink limit")
         # Explicit sharp_deg overrides material_class cleanly; omitted falls back to 34.0
         self.assertEqual(weapons.resolve_sharp_deg(material_class="polymer_molded", sharp_deg=32.0), 32.0)
         self.assertEqual(weapons.resolve_sharp_deg(), 34.0)
@@ -817,12 +819,32 @@ class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase)
             "add_quad_revolve_axis",
             "add_quad_cup_revolve",
             "add_quad_buttpad_fluted",
+            "add_quad_milled_wall_yz",
+            "add_quad_recessed_chevron_grooves_yz",
+            "add_quad_stadium_collar_yz",
+            "add_quad_milled_pad_yz",
         ):
             self.assertTrue(callable(getattr(weapons, sym, None)), msg=f"vflib.weapons missing {sym}")
 
-        # 4. Skill & AGENTS.md sync verify Dual-Quality Mandate (detail + roundness on Iter 1)
+        # Verify pure-Python ray-projection contour mapping for CNC milled pockets
+        sq_poly = weapons.rounded_rect_ring_2d(0.10, 0.0, 0.04, 0.02, 0.004, corner_segs=3)
+        hit = weapons._ray_intersect_closed_poly_2d((0.10, 0.0), (0.20, 0.0), sq_poly)
+        self.assertAlmostEqual(hit[0], 0.12, places=4)
+        self.assertAlmostEqual(hit[1], 0.0, places=4)
+
+        # 4. Skill & AGENTS.md sync verify Dual-Quality Mandate (CNC cut-ins + roundness on Iter 1)
         skill_txt = (REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-weapons-firearms" / "SKILL.md").read_text(encoding="utf-8")
-        for tok in ("MATERIAL_SHARP_DEG", "add_quad_arch_loft_y", "add_quad_cup_revolve", "add_quad_buttpad_fluted", "bevel_segs=2"):
+        for tok in (
+            "MATERIAL_SHARP_DEG",
+            "add_quad_arch_loft_y",
+            "add_quad_cup_revolve",
+            "add_quad_buttpad_fluted",
+            "add_quad_milled_wall_yz",
+            "add_quad_recessed_chevron_grooves_yz",
+            "add_quad_stadium_collar_yz",
+            "add_quad_milled_pad_yz",
+            "bevel_segs=2",
+        ):
             self.assertIn(tok, skill_txt)
         a_root = (REPO_ROOT / "AGENTS.md").read_bytes()
         a_plug = (REPO_ROOT / "plugins" / "velum-forge" / "rules" / "AGENTS.md").read_bytes()

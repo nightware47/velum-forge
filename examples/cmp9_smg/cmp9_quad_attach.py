@@ -15,6 +15,7 @@ import bmesh
 from mathutils import Vector
 
 import cmp9_dims as D
+from vflib import weapons as W
 from cmp9_quad_core import (
     _add_perforated_extruded_shell_y,
     add_beveled_quad_box,
@@ -67,8 +68,8 @@ def add_quad_picatinny_clamp(
         bevel_outer=0.0005,
     )
     if include_bolt:
-        # Symmetric MIL-STD-1913 thru-bolt centered inside clamp bridge (+4.4 mm clears rail top by 2.0 mm -> ZERO B2B!)
-        add_quad_cylinder(bm, (0.0, y_ctr, z_rail_top + sgn * 0.0044), 0.0022, 2.0 * hw + 0.0048, axis="X", segs=16, bevel=0.0005)
+        # Symmetric MIL-STD-1913 thru-bolt (+6.8 mm proud total -> >= 2.2 mm clear of clamp bevels -> ZERO ZF!)
+        add_quad_cylinder(bm, (0.0, y_ctr, z_rail_top + sgn * 0.0044), 0.0022, 2.0 * hw + 0.0068, axis="X", segs=16, bevel=0.0005)
 
 
 def add_quad_rear_1913_clamp(
@@ -215,15 +216,30 @@ def build_quad_optic_reddot() -> tuple[bmesh.types.BMesh, bmesh.types.BMesh]:
         keep_cell_fn=lambda u, v: not (yc - 0.0105 < u < yc + 0.0105 and zr + 0.0110 < v < zr + 0.0180),
         bevel_outer=0.0007,
     )
-    # Contoured central armor shroud saddle wrapping tube base cleanly (bottom at zc-0.0110 -> 2.5 mm clear of riser top!)
-    shroud_xz = [
-        (-0.0216, zc - 0.0088), (-0.0168, zc - 0.0112), ( 0.0168, zc - 0.0112),
-        ( 0.0216, zc - 0.0088), ( 0.0216, zc + 0.0088), ( 0.0168, zc + 0.0112),
-        (-0.0168, zc + 0.0112), (-0.0216, zc + 0.0088),
+    # Contoured smooth arched cradle wrapping lower optic tube cleanly (0 tangent tube ZF!)
+    cradle_half = [
+        (0.0110, zc - 0.0148),
+        (0.0168, zc - 0.0138),
+        (0.0205, zc - 0.0105),
+        (0.0220, zc - 0.0062),
+        (0.0218, zc - 0.0015),
+        (0.0196, zc + 0.0028),
+        (0.0162, zc + 0.0045),
     ]
-    add_quad_prism_extrude(bm, shroud_xz, 0.0300, plane="XZ", offset=yc - 0.0150, both=False, bevel_end=0.0014, bevel_inset=0.0012)
+    W.add_quad_arch_loft_y(
+        bm,
+        [
+            (yc - 0.0152, 0.94, 0.0),
+            (yc - 0.0132, 1.00, 0.0),
+            (yc + 0.0132, 1.00, 0.0),
+            (yc + 0.0152, 0.94, 0.0),
+        ],
+        cradle_half,
+        cap_start=True,
+        cap_end=True,
+    )
 
-    # 3. 24-segment pure-quad hollow revolved tubular optic housing (ZERO poles, real hollow viewing bore R=13.8 mm!)
+    # 3. 24-segment pure-quad hollow revolved tubular optic housing (bound to high Detail Tier hero_segs=24!)
     tube_prof = [
         (yc - 0.0405, 0.0176),
         (yc - 0.0392, 0.0190),
@@ -244,38 +260,37 @@ def build_quad_optic_reddot() -> tuple[bmesh.types.BMesh, bmesh.types.BMesh]:
     ]
     add_quad_revolve_y(bm, tube_prof, segs=24, axis_x=0.0, axis_z=zc, hollow_bore_r=0.0138)
 
-    # 4. Pure-quad Top Elevation Turret, Right Windage Turret & Left Rotary Brightness Drum (inner caps >= 2.2 mm outside R=13.8 mm bore!)
-    add_quad_cylinder(bm, (0.0, yc, zc + 0.0200), 0.0074, 0.0080, axis="Z", segs=16, bevel=0.0009)
-    add_quad_cylinder(bm, (0.0200, yc, zc), 0.0074, 0.0080, axis="X", segs=16, bevel=0.0009)
-    add_quad_cylinder(bm, (-0.0210, yc + 0.0020, zc + 0.0015), 0.0092, 0.0100, axis="X", segs=16, bevel=0.0010)
+    # 4. Pure-quad Top Elevation Turret, Right Windage Turret & Left Rotary Brightness Drum
+    add_quad_cylinder(bm, (0.0, yc, zc + 0.0200), 0.0074, 0.0080, axis="Z", segs=20, bevel=0.0010)
+    add_quad_cylinder(bm, (0.0200, yc, zc), 0.0074, 0.0080, axis="X", segs=20, bevel=0.0010)
+    add_quad_cylinder(bm, (-0.0210, yc + 0.0020, zc + 0.0015), 0.0092, 0.0100, axis="X", segs=20, bevel=0.0011)
 
-    # 5. Signature Flipped-Up Hinged Ocular Lens Cap (Ref #2 & #4: top rim at zr + 86.5 mm -> W/H = 2.522!)
-    add_beveled_quad_box(bm, (0.0, yc - 0.0315, zc + 0.0198), (0.0115, 0.0086, 0.0078), bevel=0.0012)
-    add_quad_cylinder(bm, (0.0, yc - 0.0315, zc + 0.0218), 0.0026, 0.0142, axis="X", segs=12, bevel=0.0005)
-    # Tilted pure-quad circular flip cap (9 deg rake, top Z = zr + 89.5 mm -> exact Ref #2 & Ref #4!)
+    # 5. Signature Flipped-Up Hinged Ocular Lens Cap — TRUE Concave Cupped Dish (clean 1.4 mm hinge clearance -> 0 ZF!)
+    add_beveled_quad_box(bm, (0.0, yc - 0.0315, zc + 0.0190), (0.0115, 0.0086, 0.0060), bevel=0.0012, segments=2)
+    add_quad_cylinder(bm, (0.0, yc - 0.0315, zc + 0.0212), 0.0024, 0.0142, axis="X", segs=16, bevel=0.0005)
     cap_tilt = math.radians(9.0)
     ct, st = math.cos(cap_tilt), math.sin(cap_tilt)
-    cap_cy, cap_cz = yc - 0.0308, zc + 0.0345
-    cap_r = 0.0165
-    cap_t = 0.0044
-    cap_stations = [
-        (-cap_t * 0.5, cap_r - 0.0014),
-        (-cap_t * 0.22, cap_r),
-        ( cap_t * 0.22, cap_r),
-        ( cap_t * 0.5, cap_r - 0.0014),
+    cup_prof = [
+        (0.0022, -0.0052),  # back curved dome center
+        (0.0105, -0.0046),  # back dome curve
+        (0.0152, -0.0024),  # rounded back shoulder
+        (0.0165, +0.0008),  # outer rolled rim
+        (0.0158, +0.0038),  # front lip
+        (0.0136, +0.0040),  # inner beveled lip
+        (0.0126, +0.0006),  # concave bowl wall
+        (0.0082, -0.0020),  # concave dish floor curve
+        (0.0022, -0.0028),  # concave dish center
     ]
-    cap_rings = []
-    for dy_l, rad in cap_stations:
-        ring = []
-        for s in range(24):
-            a = 2.0 * math.pi * s / 24
-            lx = rad * math.cos(a)
-            lz = rad * math.sin(a)
-            wy = cap_cy + dy_l * ct - lz * st
-            wz = cap_cz + dy_l * st + lz * ct
-            ring.append((lx, wy, wz))
-        cap_rings.append(ring)
-    add_quad_loft(bm, cap_rings, cap_start=True, cap_end=True, smooth_sides=True)
+    W.add_quad_cup_revolve(
+        bm,
+        center=(0.0, yc - 0.0308, zc + 0.0360),
+        axis_u=(1.0, 0.0, 0.0),
+        axis_v=(0.0, -st, ct),
+        axis_n=(0.0, ct, st),
+        profile_rd=cup_prof,
+        segs=24,
+        oval_v_scale=1.02,
+    )
 
     # Separate Optical Glass Lenses (`sc_role="glass"`, R=14.4 mm seats +0.6 mm into 13.8 mm bore -> ZERO gap, ZERO B2B!)
     bm_glass = bmesh.new()
@@ -483,7 +498,7 @@ def build_quad_vertical_foregrip() -> bmesh.types.BMesh:
     rings = []
     for zv, grv_f in z_rings:
         wx, wy = _interp_wh(zv)
-        base_2d = superellipse_ring_2d(0.0, yc, wx, wy, n_pts=n_pts, exp_x=0.84, exp_y=0.86, front_pinch=0.95, rear_swell=1.02)
+        base_2d = superellipse_ring_2d(0.0, yc, wx, wy, n_pts=n_pts, exp_x=0.98, exp_y=0.98, front_pinch=0.95, rear_swell=1.02)
         # Subtle recessed ergonomic side finger-panel pocket on mid-lower belly
         side_f = 0.0
         if zr - 0.0720 < zv < zr - 0.0420:
@@ -571,7 +586,7 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
     bm = bmesh.new()
     # (z_level, y_center, width_x, depth_y, front_pinch, rear_swell) -> crisp front trigger-guard undercut + fuller ergonomic rear palm swell!
     key_stations = [
-        (D.Z_GRIP_TANG + 0.001,  0.0380, 0.0300, 0.0475, 0.94, 1.02),
+        (D.Z_GRIP_TANG + 0.001,  0.0380, 0.0282, 0.0475, 0.94, 1.02),
         (-0.0600,                0.0370, 0.0282, 0.0465, 0.90, 1.04),
         (-0.0720,                0.0330, 0.0294, 0.0515, 0.89, 1.06),
         (-0.0840,                0.0280, 0.0316, 0.0565, 0.88, 1.08),
@@ -626,7 +641,7 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
     rings = []
     for zv, grv_f in z_list:
         yc, wx, wy, fp, rs = _interp(zv)
-        pts_2d = superellipse_ring_2d(0.0, yc, wx, wy, n_pts=n_pts, exp_x=0.80, exp_y=0.84, front_pinch=fp, rear_swell=rs)
+        pts_2d = superellipse_ring_2d(0.0, yc, wx, wy, n_pts=n_pts, exp_x=0.98, exp_y=0.98, front_pinch=fp, rear_swell=rs)
         # Subtle Caracal recessed side stippling zone (-0.088 .. -0.145)
         side_f = 0.0
         if -0.1450 < zv < -0.0880:
@@ -801,20 +816,20 @@ def build_quad_stock_pdw_twinrail() -> bmesh.types.BMesh:
         for k in range(2):
             add_beveled_quad_box(bm, (cx, -0.0420 - k * 0.0260, 0.0076), (0.0024, 0.0040, 0.0036), bevel=0.0003)
 
-    # 3. ONE SEAMLESS CONTINUOUS PURE-QUAD CHEEK-REST -> CURVED TOP CORNER -> VERTICAL REAR BUTTPAD SPINE!
-    # Fuller 21 mm tall cheekpiece sleeve (+0.008..+0.029) & wide solid buttpad (bottom -0.0985 -> exact Ref #2 0.0 mm!)
+    # 3. ONE SEAMLESS CONTINUOUS PURE-QUAD CHEEK-REST -> CURVED TOP CORNER -> VERTICAL REAR SPINE!
+    #    Vertical spine sits at y=-0.2115 (rear at -0.2205) so fluted rubber buttpad seats cleanly behind it -> 0 self-ZF!
     pdw_spine = [
         (-0.0840,  0.0185, 0.0432, 0.0200, 0.0038),
         (-0.1180,  0.0190, 0.0448, 0.0210, 0.0040),
         (-0.1620,  0.0192, 0.0454, 0.0215, 0.0040),
-        (-0.1960,  0.0188, 0.0442, 0.0210, 0.0040),
-        (-0.2095,  0.0160, 0.0416, 0.0195, 0.0040),
-        (-0.2155,  0.0080, 0.0390, 0.0185, 0.0038),
-        (-0.2170, -0.0090, 0.0372, 0.0180, 0.0036),
-        (-0.2170, -0.0400, 0.0366, 0.0180, 0.0036),
-        (-0.2170, -0.0720, 0.0362, 0.0180, 0.0036),
-        (-0.2155, -0.0920, 0.0352, 0.0176, 0.0036),
-        (-0.2110, -0.0985, 0.0322, 0.0156, 0.0032),
+        (-0.1940,  0.0188, 0.0442, 0.0210, 0.0040),
+        (-0.2055,  0.0160, 0.0416, 0.0195, 0.0040),
+        (-0.2105,  0.0080, 0.0390, 0.0180, 0.0038),
+        (-0.2115, -0.0090, 0.0372, 0.0170, 0.0036),
+        (-0.2115, -0.0400, 0.0366, 0.0170, 0.0036),
+        (-0.2115, -0.0720, 0.0362, 0.0170, 0.0036),
+        (-0.2105, -0.0920, 0.0352, 0.0166, 0.0036),
+        (-0.2070, -0.0985, 0.0322, 0.0150, 0.0032),
     ]
     spine_rings = []
     for i, (yp, zp, wx, tn, cr) in enumerate(pdw_spine):
@@ -830,24 +845,31 @@ def build_quad_stock_pdw_twinrail() -> bmesh.types.BMesh:
         spine_rings.append([(lx, yp + ny * lt, zp + nz * lt) for lx, lt in sec])
     add_quad_loft(bm, spine_rings, cap_start=True, cap_end=True, smooth_sides=True)
 
-    # 4. Solid chunky forward PDW buttpad gusset + narrow vertical sling slot + bottom QD loop tab (width 28.0 mm -> 0 ZF!)
+    # 4. Solid chunky forward PDW buttpad gusset + narrow vertical sling slot + bottom QD loop tab (0 ZF!)
     add_quad_cell_plate(
         bm,
-        [-0.2150, -0.2050, -0.1970, -0.1800],
+        [-0.2105, -0.2015, -0.1935, -0.1780],
         [-0.0915, -0.0770, -0.0650, -0.0530, -0.0060, 0.0175],
         0.0280,
         plane="YZ", offset=0.0, both=True,
         keep_cell_fn=lambda u, v: not (
-            (-0.2050 < u < -0.1970 and -0.0530 < v < -0.0060)
-            or (-0.2050 < u < -0.1970 and -0.0770 < v < -0.0650)
+            (-0.2015 < u < -0.1935 and -0.0530 < v < -0.0060)
+            or (-0.2015 < u < -0.1935 and -0.0770 < v < -0.0650)
         ),
         bevel_outer=0.0008,
     )
 
-    # 5. 7 crisp aligned pure-quad rear shoulder traction ribs (+1.3 mm proud of -0.2260 rear face -> ZERO self-ZF!)
-    for k in range(7):
-        rz = 0.0068 - k * 0.0142
-        add_beveled_quad_box(bm, (0.0, -0.2256, rz), (0.0285, 0.0038, 0.0034), bevel=0.0006)
+    # 5. Monolithic Curved Fluted Rubber Shoulder Buttpad (corner_segs=5 -> 24 verts/ring, N_eff=24, 0 self-ZF!)
+    W.add_quad_buttpad_fluted(
+        bm,
+        [(-0.2225, 0.0110), (-0.2235, -0.0220), (-0.2235, -0.0580), (-0.2220, -0.0930)],
+        width_x=0.0320,
+        depth_y=0.0096,
+        n_flutes=7,
+        flute_depth=0.0016,
+        corner_r=0.0038,
+        corner_segs=5,
+    )
     return bm
 
 
@@ -898,22 +920,17 @@ def build_quad_stock_folding_truss() -> bmesh.types.BMesh:
     add_beveled_quad_box(bm, (0.0, -0.215, -0.054), (0.0195, 0.0400, 0.0108), bevel=0.0015)
     add_beveled_quad_box(bm, (0.0, -0.211, -0.123), (0.0250, 0.0360, 0.0125), bevel=0.0018)
 
-    # Proportional 138 mm rear buttpad (+11 mm top -> -127 mm toe -> locks Ref #1!)
-    pad_spine = [
-        (-0.252,  0.011, 0.0320, 0.0150),
-        (-0.246, -0.036, 0.0335, 0.0160),
-        (-0.236, -0.082, 0.0335, 0.0160),
-        (-0.222, -0.127, 0.0310, 0.0150),
-    ]
-    p_rings = []
-    for yp, zp, wx, dy_p in pad_spine:
-        sec = rounded_rect_ring_2d(0.0, 0.0, wx, dy_p, 0.0036, corner_segs=4)
-        p_rings.append([(lx, yp + lt, zp) for lx, lt in sec])
-    add_quad_loft(bm, p_rings, cap_start=True, cap_end=True, smooth_sides=True)
-    for k in range(9):
-        rz = 0.002 - k * 0.0150
-        ry = -0.2580 + k * 0.0036
-        add_beveled_quad_box(bm, (0.0, ry, rz), (0.0280, 0.0026, 0.0032), bevel=0.0007)
+    # Proportional 138 mm curved monolithic fluted rubber buttpad (ZERO stuck-on tread boxes!)
+    W.add_quad_buttpad_fluted(
+        bm,
+        [(-0.252, 0.011), (-0.246, -0.036), (-0.236, -0.082), (-0.222, -0.127)],
+        width_x=0.0335,
+        depth_y=0.0155,
+        n_flutes=9,
+        flute_depth=0.0018,
+        corner_r=0.0044,
+        corner_segs=3,
+    )
     return bm
 
 
@@ -921,63 +938,69 @@ def build_quad_stock_m4_collapsible() -> bmesh.types.BMesh:
     """M4 / Carbine Collapsible Tactical Stock calibrated to core-locked Ref #4 (`L=184.5 mm`, comb +25.5 mm, toe -91.5 mm!)."""
     bm = bmesh.new()
     add_quad_rear_1913_clamp(bm, -0.0240, height=0.0535, width=0.0350)
-    add_quad_cylinder(bm, (0.0, -0.0310, 0.0035), 0.0170, 0.0170, axis="Y", segs=24, bevel=0.0012)
-    add_quad_cylinder(bm, (0.0, -0.0415, 0.0035), 0.0178, 0.0085, axis="Y", segs=24, bevel=0.0010)
-    add_quad_cylinder(bm, (0.0, -0.0960, 0.0035), 0.0146, 0.1080, axis="Y", segs=24, bevel=0.0010)
-    add_beveled_quad_box(bm, (0.0, -0.0960, -0.0120), (0.0094, 0.1020, 0.0068), bevel=0.0010)
+    # 28-segment smooth tapered conical buffer adapter + castle nut + buffer tube
+    W.add_quad_revolve_axis(
+        bm,
+        [
+            (-0.0220, 0.0205),
+            (-0.0255, 0.0205),
+            (-0.0395, 0.0176),
+            (-0.0435, 0.0176),
+            (-0.0455, 0.0152),
+            (-0.1500, 0.0146),
+        ],
+        axis="Y",
+        center=(0.0, 0.0, 0.0035),
+        segs=24,
+        cap_start=True,
+        cap_end=True,
+    )
+    add_beveled_quad_box(bm, (0.0, -0.0960, -0.0120), (0.0094, 0.1020, 0.0068), bevel=0.0012, segments=2)
 
-    def _m4_ring(wx_top: float, wx_bot: float, z_top: float, z_bot: float) -> list[tuple[float, float]]:
-        ht, hb = wx_top * 0.5, wx_bot * 0.5
-        return [
-            (-hb + 0.003, z_bot), ( hb - 0.003, z_bot),
-            ( hb, z_bot + 0.004), ( ht, z_top - 0.012),
-            ( ht * 0.88, z_top - 0.004), ( ht * 0.62, z_top),
-            (-ht * 0.62, z_top), (-ht * 0.88, z_top - 0.004),
-            (-ht, z_top - 0.012), (-hb, z_bot + 0.004),
-        ]
-
-    cheek_stations = [
-        (-0.044, 0.0365, 0.0280, 0.0242, -0.0240),
-        (-0.072, 0.0410, 0.0312, 0.0255, -0.0280),
-        (-0.118, 0.0428, 0.0322, 0.0258, -0.0285),
-        (-0.152, 0.0420, 0.0318, 0.0255, -0.0280),
-        (-0.174, 0.0385, 0.0305, 0.0242, -0.0270),
+    # 20-vertex continuous curved M4 arched cheek-rest tube (replaces coarse 5-point trapezoid!)
+    cheek_half = [
+        (0.0022,  0.0258),
+        (0.0082,  0.0246),
+        (0.0132,  0.0216),
+        (0.0170,  0.0170),
+        (0.0198,  0.0110),
+        (0.0214,  0.0038),
+        (0.0216, -0.0045),
+        (0.0202, -0.0135),
+        (0.0176, -0.0220),
+        (0.0138, -0.0278),
     ]
-    c_rings = [[(x, yp, z) for x, z in _m4_ring(wt, wb, zt, zb)] for yp, wt, wb, zt, zb in cheek_stations]
-    add_quad_loft(bm, c_rings, cap_start=True, cap_end=True, smooth_sides=True)
+    cheek_stations = [
+        (-0.044, 0.85, -0.0014),
+        (-0.072, 0.96, -0.0002),
+        (-0.118, 1.00,  0.0000),
+        (-0.152, 0.99, -0.0002),
+        (-0.174, 0.91, -0.0012),
+    ]
+    W.add_quad_arch_loft_y(bm, cheek_stations, cheek_half, cap_start=True, cap_end=True)
 
+    # Smooth `corner_segs=2` beveled A-frame lower strut + adjustment latch body
     a_diag = [
         (-0.048, -0.024),
         (-0.086, -0.047),
         (-0.126, -0.070),
         (-0.163, -0.0915),
     ]
-    ad_rings = []
-    for i, (yp, zp) in enumerate(a_diag):
-        dy = a_diag[min(i + 1, 3)][0] - a_diag[max(i - 1, 0)][0]
-        dz = a_diag[min(i + 1, 3)][1] - a_diag[max(i - 1, 0)][1]
-        dl = max(1e-6, math.hypot(dy, dz))
-        ny, nz = dz / dl, -dy / dl
-        sec = rounded_rect_ring_2d(0.0, 0.0, 0.0290, 0.0125, 0.0028, corner_segs=4)
-        ad_rings.append([(lx, yp + ny * lt, zp + nz * lt) for lx, lt in sec])
-    add_quad_loft(bm, ad_rings, cap_start=True, cap_end=True, smooth_sides=True)
-    add_beveled_quad_box(bm, (0.0, -0.1000, -0.0380), (0.0230, 0.0640, 0.0200), bevel=0.0024)
-    add_beveled_quad_box(bm, (0.0, -0.1430, -0.0500), (0.0220, 0.0360, 0.0340), bevel=0.0024)
+    W.add_quad_beveled_strut_yz(bm, a_diag, half_x=0.0145, half_thick=0.0064, chamfer_x=0.0036, chamfer_t=0.0030, corner_segs=2, closed=False)
+    add_beveled_quad_box(bm, (0.0, -0.1000, -0.0380), (0.0230, 0.0640, 0.0200), bevel=0.0028, segments=2)
+    add_beveled_quad_box(bm, (0.0, -0.1430, -0.0500), (0.0220, 0.0360, 0.0340), bevel=0.0028, segments=2)
 
-    butt_spine = [
-        (-0.174,  0.0235, 0.0360, 0.0160),
-        (-0.177, -0.0120, 0.0370, 0.0166),
-        (-0.173, -0.0520, 0.0360, 0.0162),
-        (-0.166, -0.0915, 0.0335, 0.0150),
-    ]
-    b_rings = []
-    for yp, zp, wx, dy_p in butt_spine:
-        sec = rounded_rect_ring_2d(0.0, 0.0, wx, dy_p, 0.0040, corner_segs=4)
-        b_rings.append([(lx, yp + lt, zp) for lx, lt in sec])
-    add_quad_loft(bm, b_rings, cap_start=True, cap_end=True, smooth_sides=True)
-    for k in range(8):
-        rz = 0.015 - k * 0.0132
-        add_beveled_quad_box(bm, (0.0, -0.1845 + k * 0.0010, rz), (0.0295, 0.0026, 0.0032), bevel=0.0007)
+    # Monolithic curved sculpted fluted rubber buttpad (ZERO stuck-on boxes!)
+    W.add_quad_buttpad_fluted(
+        bm,
+        [(-0.174, 0.0235), (-0.177, -0.0120), (-0.173, -0.0520), (-0.166, -0.0915)],
+        width_x=0.0370,
+        depth_y=0.0164,
+        n_flutes=8,
+        flute_depth=0.0019,
+        corner_r=0.0046,
+        corner_segs=3,
+    )
     return bm
 
 

@@ -16,6 +16,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 import cmp9_dims as D
+from vflib import weapons as W
 
 PIC_GLOBAL_Y0 = 0.0220
 
@@ -283,7 +284,7 @@ def add_beveled_quad_box(
     size: tuple[float, float, float],
     *,
     bevel: float = 0.0007,
-    segments: int = 1,
+    segments: int = 2,
 ) -> None:
     """Create a pure-quad chamfered/beveled machined block (ZERO razor-sharp primitive boxes!)."""
     sx, sy, sz = [max(1e-5, float(v)) for v in size]
@@ -872,72 +873,137 @@ def build_quad_upper_receiver() -> bmesh.types.BMesh:
     ht = D.W_UPPER_TOP * 0.5      # 12.25 mm
     y0, y1 = D.Y_UPPER_START, D.Y_UPPER_FRONT
     z_split = D.Z_SPLIT           # -19.5 mm
-    z_sh = D.Z_UPPER_SHOULDER     # +27.5 mm
-    z_rb = D.Z_RAIL_BASE          # +35.0 mm
+    z_wall_lo = z_split + 0.0020  # -17.5 mm (above lower split bevel molding)
+    z_wall_hi = 0.0245            # +24.5 mm (below upper 42-deg shoulder bevel)
+    z_rb = D.Z_RAIL_BASE          # +33.5 mm
     t_wall = 0.0044               # 4.4 mm billet side walls
     hi = hw - t_wall              # 13.6 mm inner bore half-width
 
-    # (a) ONE monolithic shared-vertex pure-quad U-arch upper receiver shell with smooth 2-step CNC shoulder fillets!
-    # Segment index 9 (between right wall EJECT_Z1 and EJECT_Z0) cleanly pierces the through-wall right ejection port!
-    outer_xz = [
-        (-hw + 0.0012, z_split),          # 0: Left split bevel
-        (-hw,          z_split + 0.0016), # 1: Left bottom wall
-        (-hw,          D.EJECT_Z0),       # 2: Left mid-lo
-        (-hw,          D.EJECT_Z1),       # 3: Left mid-hi
-        (-hw,          z_sh - 0.0015),    # 4: Left shoulder lo
-        (-hw + 0.0018, z_sh + 0.0018),    # 5: Left shoulder mid-fillet
-        (-ht - 0.0018, z_rb - 0.0018),    # 6: Left crown mid-fillet
-        (-ht,          z_rb),             # 7: Left crown
-        ( ht,          z_rb),             # 8: Right crown
-        ( ht + 0.0018, z_rb - 0.0018),    # 9: Right crown mid-fillet
-        ( hw - 0.0018, z_sh + 0.0018),    # 10: Right shoulder mid-fillet
-        ( hw,          z_sh - 0.0015),    # 11: Right shoulder lo
-        ( hw,          D.EJECT_Z1),       # 12: Right ejection top
-        ( hw,          D.EJECT_Z0),       # 13: Right ejection bot
-        ( hw,          z_split + 0.0016), # 14: Right bottom wall
-        ( hw - 0.0012, z_split),          # 15: Right split bevel
+    # (a) Hollow Multi-Slope U-Arch Upper Roof & 2-Step Rounded CNC Shoulders (`z_wall_hi .. z_rb`)
+    #     Outer step sits 1.2 mm inward from hw (16.8 mm) & inner sits 1.2 mm outward from hi (14.8 mm),
+    #     ends inset 2.2 mm from y0/y1 -> crisp CNC shoulder step + ZERO ZF / ZERO non-manifold!
+    roof_outer_xz = [
+        (-hw + 0.0012, z_wall_hi - 0.0012),
+        (-hw + 0.0012, z_wall_hi + 0.0012),
+        (-hw + 0.0024, z_wall_hi + 0.0036),
+        (-ht - 0.0020, z_rb - 0.0018),
+        (-ht,          z_rb),
+        ( ht,          z_rb),
+        ( ht + 0.0020, z_rb - 0.0018),
+        ( hw - 0.0024, z_wall_hi + 0.0036),
+        ( hw - 0.0012, z_wall_hi + 0.0012),
+        ( hw - 0.0012, z_wall_hi - 0.0012),
     ]
-    inner_xz = [
-        (-hi,          z_split),          # 0
-        (-hi,          z_split + 0.0016), # 1
-        (-hi,          D.EJECT_Z0),       # 2
-        (-hi,          D.EJECT_Z1),       # 3
-        (-hi,          0.0225),           # 4
-        (-hi + 0.0014, 0.0252),           # 5
-        (-0.0110,      0.0272),           # 6
-        (-0.0092,      0.0278),           # 7
-        ( 0.0092,      0.0278),           # 8
-        ( 0.0110,      0.0272),           # 9
-        ( hi - 0.0014, 0.0252),           # 10
-        ( hi,          0.0225),           # 11
-        ( hi,          D.EJECT_Z1),       # 12
-        ( hi,          D.EJECT_Z0),       # 13
-        ( hi,          z_split + 0.0016), # 14
-        ( hi,          z_split),          # 15
+    roof_inner_xz = [
+        (-hi - 0.0012, z_wall_hi - 0.0012),
+        (-hi - 0.0012, z_wall_hi + 0.0010),
+        (-hi + 0.0012, z_wall_hi + 0.0030),
+        (-0.0108,      z_rb - 0.0062),
+        (-0.0090,      z_rb - 0.0056),
+        ( 0.0090,      z_rb - 0.0056),
+        ( 0.0108,      z_rb - 0.0062),
+        ( hi - 0.0012, z_wall_hi + 0.0030),
+        ( hi + 0.0012, z_wall_hi + 0.0010),
+        ( hi + 0.0012, z_wall_hi - 0.0012),
     ]
-    u_ys = [y0, 0.0140, 0.0680, 0.0960, D.EJECT_Y0, D.EJECT_Y1, y1 - 0.0085, y1]
-    # Segment 12 connects outer_xz[12] (EJECT_Z1) -> outer_xz[13] (EJECT_Z0) on the RIGHT (+X) wall!
     _add_perforated_extruded_shell_y(
-        bm, u_ys, outer_xz, inner_xz,
+        bm,
+        [y0 + 0.0022, 0.0440, 0.0880, y1 - 0.0012],
+        roof_outer_xz,
+        roof_inner_xz,
         closed_ring=False,
-        keep_seg_fn=lambda ym, is_: not (is_ == 12 and D.EJECT_Y0 < ym < D.EJECT_Y1),
+        keep_seg_fn=lambda ym, is_: True,
     )
 
-    # (b) 3 proud CNC chevron grip ribs on left & right flanks (+1.3 mm proud, -1.9 mm embedded -> 0 same-facing ZF!)
-    for side_sgn in (-1.0, 1.0):
-        for k in range(3):
-            cy = 0.0725 + k * 0.0072
-            add_beveled_quad_box(bm, (side_sgn * (hw - 0.0003), cy, 0.0090), (0.0032, 0.0022, 0.0145), bevel=0.0004)
-    # Subtle exterior brass deflector lip behind right ejection port (+3.2 mm proud, -1.8 mm embedded)
-    add_beveled_quad_box(bm, (hw + 0.0008, D.EJECT_Y0 - 0.0065, 0.0075), (0.0048, 0.0080, 0.0160), bevel=0.0010)
+    # (b) Crisp Lower Split-Line Bevel Molding (`z_split .. z_wall_lo+0.7mm`): 0.7mm > 0.5mm anti-parallel clear & 1.2mm > 1.0mm clear of notch -> 0 ZF!
+    for sgn in (-1.0, 1.0):
+        skirt_xz = [
+            (sgn * (hw - 0.0018), z_split),
+            (sgn * (hw - 0.0012), z_wall_lo + 0.0007),
+            (sgn * (hi + 0.0012), z_wall_lo + 0.0007),
+            (sgn * (hi + 0.0012), z_split),
+        ]
+        if sgn < 0.0:
+            skirt_xz = list(reversed(skirt_xz))
+        add_quad_prism_extrude(bm, skirt_xz, (y1 - y0) - 0.0044, plane="XZ", offset=y0 + 0.0022, both=False, bevel_end=0.0)
 
-    # (c) Front barrel-nut bulkhead ring + 24-seg CNC barrel trunnion collar (all 4 radial clearances >= 1.2 mm -> 0 ZF!)
+    # (c) ONE MONOLITHIC Pure-Quad CNC Milled Right Wall (+X, [y0..y1]):
+    #     Recessed 3 Angled Chevrons + Stepped-Bezel Rounded Ejection Port + Lower Nose Pocket!
+    W.add_quad_milled_wall_yz(
+        bm,
+        (y0, y1),
+        (z_wall_lo, z_wall_hi),
+        x_out=hw,
+        x_in=hi,
+        pockets=[
+            {
+                "kind": "chevron_band",
+                "y_centers": [0.0560, 0.0645, 0.0730],
+                "z_bot": -0.0095, "z_kink": 0.0045, "z_top": 0.0145,
+                "groove_w": 0.0032, "depth": 0.0016, "kink_dy": -0.0052, "lip_chamfer": 0.00035,
+                "bay": (0.0440, 0.0860, -0.0135, 0.0185),
+            },
+            {
+                "kind": "rect_rounded",
+                "u0": D.EJECT_Y0, "u1": D.EJECT_Y1, "v0": D.EJECT_Z0, "v1": D.EJECT_Z1,
+                "radius": 0.0048,
+                "through": True,
+                "bezel_step": (0.0024, 0.0020),
+                "bay": (0.1260, 0.1890, -0.0080, 0.0220),
+            },
+            {
+                "kind": "rect_rounded",
+                "u0": 0.1360, "u1": 0.1800, "v0": -0.0148, "v1": -0.0098,
+                "radius": 0.0018,
+                "depth": 0.0018,
+                "bay": (0.1320, 0.1840, -0.0160, -0.0084),
+            },
+        ],
+    )
+
+    # (d) ONE MONOLITHIC Pure-Quad CNC Milled Left Wall (-X, [y0..y1]):
+    #     Recessed 3 Angled Chevrons + Left Bolt-Catch Upper Notch + Front Lower Shelf Pocket!
+    W.add_quad_milled_wall_yz(
+        bm,
+        (y0, y1),
+        (z_wall_lo, z_wall_hi),
+        x_out=-hw,
+        x_in=-hi,
+        pockets=[
+            {
+                "kind": "chevron_band",
+                "y_centers": [0.0560, 0.0645, 0.0730],
+                "z_bot": -0.0095, "z_kink": 0.0045, "z_top": 0.0145,
+                "groove_w": 0.0032, "depth": 0.0016, "kink_dy": -0.0052, "lip_chamfer": 0.00035,
+                "bay": (0.0440, 0.0860, -0.0135, 0.0185),
+            },
+            {
+                "kind": "rect_rounded",
+                "u0": 0.1260, "u1": 0.1410, "v0": -0.0156, "v1": -0.0075,
+                "radius": 0.0022,
+                "depth": 0.0026,
+                "bay": (0.1242, 0.1428, -0.0162, -0.0058),
+            },
+            {
+                "kind": "rect_rounded",
+                "u0": 0.1470, "u1": 0.1860, "v0": -0.0148, "v1": -0.0098,
+                "radius": 0.0018,
+                "depth": 0.0018,
+                "bay": (0.1445, 0.1890, -0.0160, -0.0084),
+            },
+        ],
+    )
+
+    # Subtle exterior brass deflector boss behind right ejection port (1.4 mm embedded inside wall -> 0 ZF!)
+    add_beveled_quad_box(bm, (hw + 0.0006, D.EJECT_Y0 - 0.0105, 0.0068), (0.0044, 0.0068, 0.0144), bevel=0.0011, segments=2)
+
+    # (e) Front barrel-nut bulkhead ring + 24-seg CNC barrel trunnion collar (clean >= 1.5 mm clearance from walls, trunnion & rail -> 0 ZF!)
     add_quad_cell_plate(
         bm,
-        [-hi - 0.0020, -0.0111, 0.0111, hi + 0.0020],
-        [z_split + 0.0020, -0.0111, 0.0111, 0.0250],
-        0.0085,
-        plane="XZ", offset=y1 - 0.0075, both=True,
+        [-hi - 0.0016, -0.0111, 0.0111, hi + 0.0016],
+        [z_split + 0.0034, -0.0111, 0.0111, 0.0220],
+        0.0046,
+        plane="XZ", offset=y1 - 0.0068, both=True,
         keep_cell_fn=lambda u, v: not (-0.0111 < u < 0.0111 and -0.0111 < v < 0.0111),
         bevel_outer=0.0005,
     )
@@ -946,177 +1012,245 @@ def build_quad_upper_receiver() -> bmesh.types.BMesh:
         [(y1 - 0.0105, 0.0124), (y1 - 0.0015, 0.0124), (y1 + 0.0025, 0.0118)],
         segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0098,
     )
-    # Internal 24-seg chamfered upper recoil buffer guide sleeve (raises Upper N_eff >= 18, clears BCG Y=0.0227 by 3.2 mm!)
+    # Internal 24-seg chamfered upper recoil buffer guide sleeve (0.0155..0.0215 -> 3.0 mm clear of rear bulkhead & 1.2 mm clear of BCG!)
     add_quad_revolve_y(
         bm,
-        [(y0 + 0.0095, 0.0080), (y0 + 0.0155, 0.0080)],
+        [(y0 + 0.0115, 0.0080), (y0 + 0.0175, 0.0080)],
         segs=24, axis_x=0.0, axis_z=0.0090, hollow_bore_r=0.0058,
     )
-    # 24-seg chamfered front upper takedown lug bore collar (0.1755..0.1825 -> 3.0 mm clear of trunnion 0.1855 & 2.5 mm clear of BCG 0.1730 -> 0 ZF!)
+    # 24-seg chamfered front upper takedown lug bore collar
     add_quad_revolve_y(
         bm,
         [(y1 - 0.0205, 0.0124), (y1 - 0.0135, 0.0124)],
         segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0102,
     )
 
-    # (d) Rear bulkhead cap closing upper receiver (rear face at y0+0.0090-0.0035=0.0095 -> 3.3 mm clear of Lower tower 0.0062!)
+    # (f) Rear bulkhead cap closing upper receiver ([0.0062..0.0122] -> 2.2mm clear of y0, 3.3mm clear of buffer sleeve, 1.8mm clear of ChargingHandle!)
     add_quad_cell_plate(
         bm,
-        [-hi - 0.0020, hi + 0.0020],
-        [z_split + 0.0020, 0.0250],
-        0.0070,
-        plane="XZ", offset=y0 + 0.0090, both=True,
+        [-hi - 0.0016, hi + 0.0016],
+        [z_split + 0.0038, 0.0220],
+        0.0056,
+        plane="XZ", offset=y0 + 0.0050, both=True,
         keep_cell_fn=lambda u, v: True,
         bevel_outer=0.0005,
     )
 
-    # (e) Continuous monolithic pure-quad MIL-STD-1913 top Picatinny rail ending at 0.1932 (1.8 mm clear of Handguard collar 0.1950 -> 0 B2B!)
+    # (g) Continuous monolithic pure-quad MIL-STD-1913 top Picatinny rail
     add_quad_picatinny_rail_y(bm, y0 + 0.0100, 0.1932, z_rb, up=True, phase_y0=PIC_GLOBAL_Y0, root_embed=0.0018)
     return bm
 
 
 # ---------------------------------------------------------------------------
-# 2. CMP9_LowerReceiver — Pure-Quad Billet Lower, Flared Magwell, Trigger Guard & Rear 1913
+# 2. CMP9_LowerReceiver — Pure-Quad CNC Milled Billet Lower, Pockets, Stadium Collar & Trigger Guard!
 # ---------------------------------------------------------------------------
 def build_quad_lower_receiver() -> bmesh.types.BMesh:
     bm = bmesh.new()
     hl = D.W_LOWER * 0.5          # 17.0 mm
-    hm = 0.0156                   # 1.4 mm clear of outer cheek 17.0 mm -> ZERO cheek<->magwell ZF!
-    t_side = 0.0032               # Inner cheek wall at +/-13.8 mm -> 1.4 mm clear of magwell inner +/-12.4 mm -> 0 ZF!
+    hm = 0.0158                   # 1.2 mm clear of outer cheek 17.0 mm -> ZERO ZF & >= 15.5 mm for GraphicUV!
+    x_in = 0.0138                 # Inner cheek wall at +/-13.8 mm (3.2 mm billet wall)
 
-    # (a) Left & Right strictly CONVEX flat billet chassis cheek walls (front 0.1970 = +1 mm past Y_UPPER_FRONT=0.1960!)
-    cheek_yz = [
-        (0.0010, D.Z_SPLIT + 0.0018),
-        (0.1970, D.Z_SPLIT + 0.0018),
-        (0.1970, -0.0360),
-        (0.1900, -0.0520),
-        (0.0140, -0.0520),
-        (0.0010, -0.0380),
-    ]
-    for sgn in (-1.0, 1.0):
-        x0 = (hl - t_side) if sgn > 0 else (-hl)
-        add_quad_prism_extrude(bm, cheek_yz, t_side, plane="YZ", offset=x0, both=False, bevel_end=0.0)
+    # (a) Left & Right Pure-Quad CNC Milled Billet Cheeks (Panels 6 & 7 real recessed pockets!)
+    def _lower_keep(uc: float, vc: float) -> bool:
+        if uc < 0.0140 and vc < -0.0410:
+            return False
+        if uc > 0.1890 and vc < -0.0380:
+            return False
+        return True
 
-    # (b) Solid FCG floor plate (ends at Y=0.1230 -> 6.5 mm clear of magwell rear 0.1295 -> 0 ZF!) & takedown blocks
-    add_beveled_quad_box(bm, (0.0, 0.0750, -0.0455), (0.0296, 0.0960, 0.0038), bevel=0.0005)
-    add_beveled_quad_box(bm, (0.0, 0.0195, -0.0335), (0.0292, 0.0210, 0.0240), bevel=0.0006)
-    add_beveled_quad_box(bm, (0.0, 0.1895, -0.0295), (0.0292, 0.0110, 0.0185), bevel=0.0006)
+    # Left Cheek (-X): Trapezoidal "MADE IN UAE" pocket (clears Safe pictogram!) + Bolt-Catch pocket + Mag-Release stadium pocket!
+    W.add_quad_milled_wall_yz(
+        bm,
+        (0.0010, 0.1970),
+        (-0.0520, D.Z_SPLIT),
+        x_out=-hl,
+        x_in=-x_in,
+        keep_cell_fn=_lower_keep,
+        u_extra=[0.0140, 0.1890],
+        v_extra=[-0.0410, -0.0380],
+        pockets=[
+            {
+                "kind": "polygon",
+                "pts_uv": [(0.0755, -0.0232), (0.1145, -0.0232), (0.1145, -0.0472), (0.0790, -0.0472)],
+                "radius": 0.0020,
+                "depth": 0.0012,
+                "bay": (0.0732, 0.1165, -0.0495, -0.0210),
+            },
+            {
+                "kind": "rect_rounded",
+                "u0": 0.1260, "u1": 0.1410, "v0": -0.0328, "v1": -0.0208,
+                "radius": 0.0022,
+                "depth": 0.0020,
+                "bay": (0.1235, 0.1435, -0.0345, -0.0196),
+            },
+            {
+                "kind": "rect_rounded",
+                "u0": 0.1195, "u1": 0.1475, "v0": -0.0478, "v1": -0.0392,
+                "radius": 0.0025,
+                "depth": 0.0018,
+                "bay": (0.1175, 0.1500, -0.0498, -0.0372),
+            },
+        ],
+    )
 
-    # (c) Rear vertical tower & monolithic pure-quad 5-slot 1913 stock rail (rail inset 1.4 mm from tower top/bot -> 0 ZF!)
+    # Right Cheek (+X): Trapezoidal "CARACAL / MADE IN UAE" pocket + Right Scalloped Bolt-Catch channel recess!
+    W.add_quad_milled_wall_yz(
+        bm,
+        (0.0010, 0.1970),
+        (-0.0520, D.Z_SPLIT),
+        x_out=hl,
+        x_in=x_in,
+        keep_cell_fn=_lower_keep,
+        u_extra=[0.0140, 0.1890],
+        v_extra=[-0.0410, -0.0380],
+        pockets=[
+            {
+                "kind": "polygon",
+                "pts_uv": [(0.0755, -0.0232), (0.1078, -0.0232), (0.1078, -0.0472), (0.0790, -0.0472)],
+                "radius": 0.0020,
+                "depth": 0.0012,
+                "bay": (0.0732, 0.1095, -0.0495, -0.0210),
+            },
+            {
+                "kind": "rect_rounded",
+                "u0": 0.1115, "u1": 0.1435, "v0": -0.0296, "v1": -0.0222,
+                "radius": 0.0022,
+                "depth": 0.0020,
+                "bay": (0.1100, 0.1455, -0.0314, -0.0204),
+            },
+        ],
+    )
+
+    # (b) Solid FCG floor plate & takedown lug blocks (>= 1.4 mm clear of pockets, magwell & front cheek notch -> 0 ZF!)
+    add_beveled_quad_box(bm, (0.0, 0.0725, -0.0455), (0.0288, 0.0910, 0.0038), bevel=0.0006, segments=2)
+    add_beveled_quad_box(bm, (0.0, 0.0195, -0.0335), (0.0308, 0.0210, 0.0240), bevel=0.0008, segments=2)
+    add_beveled_quad_box(bm, (0.0, 0.1895, -0.0285), (0.0308, 0.0110, 0.0150), bevel=0.0008, segments=2)
+
+    # (c) Rear vertical tower & monolithic pure-quad 5-slot 1913 stock rail (width 30.8 mm -> 1.6 mm clear of 13.8 & 17.0!)
     tower_yz = [
         (-0.0010, D.Z_STOCK_RAIL_BOT),
         (0.0062, D.Z_STOCK_RAIL_BOT),
         (0.0062, D.Z_STOCK_RAIL_TOP),
         (-0.0010, D.Z_STOCK_RAIL_TOP),
     ]
-    add_quad_prism_extrude(bm, tower_yz, 0.0312, plane="YZ", offset=0.0, both=True, bevel_end=0.0005)
+    add_quad_prism_extrude(bm, tower_yz, 0.0308, plane="YZ", offset=0.0, both=True, bevel_end=0.0007)
     add_quad_rear_1913_rail_z(bm, D.Z_STOCK_RAIL_BOT + 0.0014, D.Z_STOCK_RAIL_TOP - 0.0014, y_base=D.Y_REAR_BASE - 0.0008)
 
-    # (d) Pure-quad Hollow Flared Canted Magazine Well Chute (perpendicular sloped bottom lip matching Refs #2/#3/#4/#5!)
+    # (d) Pure-Quad Hollow Flared Canted Magazine Well Chute (deeper NB3-verified 45-deg front bevel + smooth rounded corners!)
     cant = math.radians(D.MAG_CANT_DEG)
     def _magwell_ring(z_val: float, flare: float = 0.0, inner: bool = False, tilt_scale: float = 0.0) -> list[tuple[float, float, float]]:
         dz = -0.0400 - z_val
         yc = 0.1540 + dz * math.tan(cant)
         if inner:
             hx, hy = 0.0124 + flare * 0.6, 0.0205 + flare * 0.6
+            ch_f = 0.0028
+            ch_r = 0.0022
         else:
             hx, hy = hm + flare, 0.0262 + flare
-        # 12-vertex beveled rectangle (even count -> clean pure quads!)
-        ch = 0.0026 if not inner else 0.0020
+            ch_f = 0.0052  # Authentic 45-deg Caracal flared front magwell bevel!
+            ch_r = 0.0028
+        # 16-vertex smooth beveled contour (keeps flat outer flank at +/-hx for crisp CARACAL/CMP-9 rollmarks!)
         pts_2d = [
-            (-hx + ch, yc - hy), (0.0, yc - hy), (hx - ch, yc - hy),
-            (hx, yc - hy + ch), (hx, yc), (hx, yc + hy - ch),
-            (hx - ch, yc + hy), (0.0, yc + hy), (-hx + ch, yc + hy),
-            (-hx, yc + hy - ch), (-hx, yc), (-hx, yc - hy + ch),
+            (-hx + ch_r,       yc - hy),
+            (0.0,              yc - hy),
+            (hx - ch_r,        yc - hy),
+            (hx - ch_r * 0.35, yc - hy + ch_r * 0.35),
+            (hx,               yc - hy + ch_r),
+            (hx,               yc),
+            (hx,               yc + hy - ch_f),
+            (hx - ch_f * 0.45, yc + hy - ch_f * 0.45),
+            (hx - ch_f,        yc + hy),
+            (0.0,              yc + hy),
+            (-hx + ch_f,       yc + hy),
+            (-hx + ch_f * 0.45,yc + hy - ch_f * 0.45),
+            (-hx,              yc + hy - ch_f),
+            (-hx,              yc),
+            (-hx,              yc - hy + ch_r),
+            (-hx + ch_r * 0.35,yc - hy + ch_r * 0.35),
         ]
-        # Bottom magwell rim slopes perpendicular to canted magazine axis (rear drops -3.2 mm, front rises +2.2 mm!)
         return [(x, y, z_val + tilt_scale * (y - yc) * math.sin(cant)) for x, y in pts_2d]
 
     mw_loop = [
-        _magwell_ring(-0.0360, 0.0, False, 0.0),
-        _magwell_ring(-0.0550, 0.0, False, 0.35),
-        _magwell_ring(-0.0710, 0.0004, False, 0.75),
-        _magwell_ring(D.Z_MAGWELL_BOT, 0.0014, False, 1.0),
-        _magwell_ring(D.Z_MAGWELL_BOT, 0.0012, True, 1.0),
+        _magwell_ring(-0.0496, 0.0, False, 0.0),
+        _magwell_ring(-0.0580, 0.0, False, 0.35),
+        _magwell_ring(-0.0710, 0.0005, False, 0.75),
+        _magwell_ring(D.Z_MAGWELL_BOT, 0.0016, False, 1.0),
+        _magwell_ring(D.Z_MAGWELL_BOT, 0.0013, True, 1.0),
         _magwell_ring(-0.0720, 0.0, True, 0.75),
-        _magwell_ring(-0.0360, 0.0, True, 0.0),
+        _magwell_ring(-0.0496, 0.0, True, 0.0),
     ]
-    add_quad_loft(bm, mw_loop, cap_start=False, cap_end=False, closed_loop=True, smooth_sides=False)
+    add_quad_loft(bm, mw_loop, cap_start=False, cap_end=False, closed_loop=True, smooth_sides=True)
 
-    # (e) Machined front-of-trigger-guard to magwell transition gusset (front at 0.1318..0.1355 -> >=2.2 mm clear of inner/outer magwell walls -> 0 ZF!)
+    # (e) Machined front trigger-guard transition gusset (>= 1.6 mm clear of magwell & tg_path -> 0 ZF!)
     gusset_yz = [
-        (0.1250, -0.0490),
-        (0.1318, -0.0490),
+        (0.1232, -0.0480),
+        (0.1318, -0.0480),
         (0.1355, -0.0705),
         (0.1300, -0.0695),
-        (0.1250, -0.0565),
+        (0.1232, -0.0565),
     ]
-    add_quad_prism_extrude(bm, gusset_yz, 0.0220, plane="YZ", offset=0.0, both=True, bevel_end=0.0010)
+    add_quad_prism_extrude(bm, gusset_yz, 0.0216, plane="YZ", offset=0.0, both=True, bevel_end=0.0014)
 
-    # (e2) Smooth Pure-Quad Sculpted Trigger Guard Bow (shifted -8 mm to 0.058..0.132 matching exact Ref #3/#4/#5!)
-    tg_spine = [
-        (0.0580, -0.0505, 0.0060),
-        (0.0610, -0.0610, 0.0050),
-        (0.0665, -0.0720, 0.0045),
-        (0.0760, -0.0782, 0.0044),
-        (0.0880, -0.0805, 0.0044),
-        (0.1040, -0.0805, 0.0044),
-        (0.1165, -0.0778, 0.0045),
-        (0.1255, -0.0700, 0.0050),
-        (0.1305, -0.0595, 0.0056),
-        (0.1340, -0.0505, 0.0062),
+    # Smooth 18-station rounded CNC trigger-guard bow (silky circular corner arcs matching Panels 6 & 7!)
+    tg_path = [
+        (0.0585, -0.0505),
+        (0.0598, -0.0575),
+        (0.0620, -0.0645),
+        (0.0652, -0.0702),
+        (0.0695, -0.0748),
+        (0.0750, -0.0780),
+        (0.0815, -0.0798),
+        (0.0885, -0.0805),
+        (0.0960, -0.0805),
+        (0.1035, -0.0805),
+        (0.1105, -0.0796),
+        (0.1168, -0.0774),
+        (0.1218, -0.0736),
+        (0.1254, -0.0685),
+        (0.1274, -0.0622),
+        (0.1282, -0.0560),
+        (0.1285, -0.0510),
     ]
-    tg_rings = []
-    for idx, (yp, zp, thick) in enumerate(tg_spine):
-        if idx == 0:
-            dy, dz = tg_spine[1][0] - yp, tg_spine[1][1] - zp
-        elif idx == len(tg_spine) - 1:
-            dy, dz = yp - tg_spine[-2][0], zp - tg_spine[-2][1]
-        else:
-            dy, dz = tg_spine[idx + 1][0] - tg_spine[idx - 1][0], tg_spine[idx + 1][1] - tg_spine[idx - 1][1]
-        dl = max(1e-6, math.hypot(dy, dz))
-        # Outward normal in YZ perpendicular to spine
-        ny, nz = dz / dl, -dy / dl
-        hw_tg = 0.0068
-        ht_tg = thick * 0.5
-        ch_x, ch_n = 0.0014, 0.0010
-        local_8 = [
-            (-hw_tg + ch_x, -ht_tg), (hw_tg - ch_x, -ht_tg),
-            (hw_tg, -ht_tg + ch_n), (hw_tg, ht_tg - ch_n),
-            (hw_tg - ch_x, ht_tg), (-hw_tg + ch_x, ht_tg),
-            (-hw_tg, ht_tg - ch_n), (-hw_tg, -ht_tg + ch_n),
-        ]
-        tg_rings.append([(lx, yp + ny * ln, zp + nz * ln) for lx, ln in local_8])
-    add_quad_loft(bm, tg_rings, cap_start=True, cap_end=True, smooth_sides=True)
+    W.add_quad_beveled_strut_yz(bm, tg_path, half_x=0.0072, half_thick=0.0026, chamfer_x=0.0018, chamfer_t=0.0011, corner_segs=2, closed=False)
 
-    # (f) Takedown pin & safety selector CNC boss rings (inner cap at +/-14.4 -> 1.4 mm clear of Controls +/-15.8 -> ZERO ZF!)
+    # (f) Takedown pin & safety selector CNC counterbore boss rings (20-seg smooth!)
     for py, pz, pr in (
         (D.Y_TAKEDOWN_REAR, D.Z_TAKEDOWN_REAR, 0.0052),
         (D.Y_TAKEDOWN_FRONT, D.Z_TAKEDOWN_FRONT, 0.0052),
         (D.Y_SAFETY, D.Z_SAFETY, 0.0074),
     ):
         for sgn in (-1.0, 1.0):
-            # Spans X = 14.4 .. 18.3 mm (inner 14.4 clears Controls 15.8 by 1.4 mm & cheek inner 13.8 by 0.6 -> use 12.6!)
-            # Spans X = 12.6 .. 18.3 mm (inner 12.6 clears cheek inner 13.8 by 1.2 mm & Controls 15.8 by 3.2 mm -> 0 ZF!)
-            add_quad_cylinder(bm, (sgn * 0.01545, py, pz), pr, 0.0057, axis="X", segs=16, bevel=0.0004)
-    # Right-side protective fence frame around oval magazine release button (Y=0.1190 -> cleanly clear of magwell rear 0.130 -> 0 ZF!)
-    add_beveled_quad_box(bm, (hl + 0.0001, 0.1190, -0.0366), (0.0032, 0.0155, 0.0024), bevel=0.0004)
-    add_beveled_quad_box(bm, (hl + 0.0001, 0.1190, -0.0494), (0.0032, 0.0155, 0.0024), bevel=0.0004)
+            add_quad_cylinder(bm, (sgn * 0.01545, py, pz), pr, 0.0057, axis="X", segs=20, bevel=0.0005)
+
+    # (g) Right-Side Hollowed Rounded Oval Stadium Protective Fence around Mag-Release Button (1.4 mm embedded -> 0 ZF!)
+    W.add_quad_stadium_collar_yz(
+        bm,
+        y_ctr=0.1235,
+        z_ctr=-0.0435,
+        len_y=0.0176,
+        len_z=0.0136,
+        r_out=0.0060,
+        x_base=hl - 0.0014,
+        height_x=0.0036,
+        wall_t=0.0021,
+        bevel_top=0.0005,
+        corner_segs=4,
+    )
     return bm
 
 
 # ---------------------------------------------------------------------------
-# 3. CMP9_Controls — Pure-Quad Curved Crescent Trigger & Machined Ambi Hardware
+# 3. CMP9_Controls — Pure-Quad Curved Crescent Trigger & REAL Milled Negative-Groove Controls!
 # ---------------------------------------------------------------------------
 def build_quad_controls() -> bmesh.types.BMesh:
     bm = bmesh.new()
     hl = D.W_LOWER * 0.5
 
-    # 1. Silky-smooth 10-station pure-quad curved ergonomic crescent trigger shoe (centered cleanly in 0.058..0.132 bow!)
+    # 1. Silky-smooth 20-seg elliptical curved ergonomic crescent trigger shoe (top -0.0415 clears FCG floor -0.0436 by 2.1 mm -> 0 ZF!)
     trig_stations = [
-        (-0.0440, 0.0925, 0.0060, 0.0070),
-        (-0.0485, 0.0920, 0.0060, 0.0065),
-        (-0.0530, 0.0908, 0.0060, 0.0060),
+        (-0.0415, 0.0928, 0.0060, 0.0070),
+        (-0.0465, 0.0922, 0.0060, 0.0066),
+        (-0.0520, 0.0910, 0.0060, 0.0060),
         (-0.0575, 0.0895, 0.0060, 0.0058),
         (-0.0618, 0.0892, 0.0060, 0.0056),
         (-0.0658, 0.0902, 0.0060, 0.0054),
@@ -1125,12 +1259,12 @@ def build_quad_controls() -> bmesh.types.BMesh:
         (-0.0736, 0.0968, 0.0044, 0.0040),
     ]
     t_rings = [
-        [(x, y, zv) for x, y in superellipse_ring_2d(0.0, yc, wx, wy, n_pts=16, front_pinch=0.88, rear_swell=1.04)]
+        [(x, y, zv) for x, y in superellipse_ring_2d(0.0, yc, wx, wy, n_pts=20, exp_x=0.98, exp_y=0.98, front_pinch=0.88, rear_swell=1.04)]
         for zv, yc, wx, wy in trig_stations
     ]
     add_quad_loft(bm, t_rings, cap_start=True, cap_end=True, smooth_sides=True)
 
-    # 2. Ambidextrous Faceted Diamond Safety Selector Levers (inner face at +/-15.6 mm -> 1.4 mm clear of Lower blocks 14.2 & outer 17.0!)
+    # 2. Ambidextrous Faceted Diamond Safety Selector Levers (2-seg smooth fillets + milled serration pad!)
     sel_poly = fillet_poly_2d([
         (D.Y_SAFETY - 0.0108, D.Z_SAFETY - 0.0028),
         (D.Y_SAFETY + 0.0028, D.Z_SAFETY - 0.0048),
@@ -1138,35 +1272,88 @@ def build_quad_controls() -> bmesh.types.BMesh:
         (D.Y_SAFETY + 0.0092, D.Z_SAFETY + 0.0024),
         (D.Y_SAFETY + 0.0024, D.Z_SAFETY + 0.0048),
         (D.Y_SAFETY - 0.0108, D.Z_SAFETY + 0.0024),
-    ], radius=0.0008, segs_per_corner=1)
+    ], radius=0.0009, segs_per_corner=2)
     for sgn in (-1.0, 1.0):
-        x0 = (hl - 0.0012) if sgn > 0 else (-hl - 0.0054)
-        add_quad_prism_extrude(bm, sel_poly, 0.0066, plane="YZ", offset=x0, both=False, bevel_end=0.0006)
-        # 3 crisp raised knurling ribs (+1.3 mm proud of hl+5.4 mm, -1.5 mm embedded -> 0 self-ZF!)
-        for k in range(3):
-            add_beveled_quad_box(bm, (sgn * (hl + 0.0053), D.Y_SAFETY - 0.0085 + k * 0.0024, D.Z_SAFETY), (0.0028, 0.0011, 0.0036), bevel=0.0002)
+        x0 = (hl - 0.0012) if sgn > 0 else (-hl - 0.0052)
+        add_quad_prism_extrude(bm, sel_poly, 0.0064, plane="YZ", offset=x0, both=False, bevel_end=0.0007)
+        # Milled rear thumb serration pad (len_z=3.6 mm clears selector bevels by 1.2+ mm -> 0 self-ZF!)
+        W.add_quad_milled_pad_yz(
+            bm,
+            y_ctr=D.Y_SAFETY - 0.0056,
+            z_ctr=D.Z_SAFETY,
+            len_y=0.0072,
+            len_z=0.0036,
+            r_corner=0.0009,
+            x_base=sgn * (hl + 0.0036),
+            x_top=sgn * (hl + 0.0072),
+            grooves_u=[-0.0022, 0.0, 0.0022],
+            groove_w=0.0009,
+            groove_d=0.0008,
+        )
 
-    # 3. Left-Side Vertical Checkered Bolt Catch Paddle (aligned cleanly above magwell rear at Y=0.1335!)
-    add_beveled_quad_box(bm, (-hl - 0.0017, 0.1335, -0.0235), (0.0058, 0.0105, 0.0165), bevel=0.0009)
-    for r in range(4):
-        for c in range(3):
-            add_beveled_quad_box(bm, (-hl - 0.0044, 0.1305 + c * 0.0030, -0.0285 + r * 0.0034), (0.0030, 0.0016, 0.0018), bevel=0.0002)
+    # 3. Left-Side Rounded Checkered Bolt-Catch Paddle (x_base=-11.0 mm clears magwell & inner wall -> 0 ZF!)
+    W.add_quad_milled_pad_yz(
+        bm,
+        y_ctr=0.1335,
+        z_ctr=-0.0205,
+        len_y=0.0096,
+        len_z=0.0172,
+        r_corner=0.0028,
+        x_base=-0.0110,
+        x_top=-hl - 0.0044,
+        grooves_u=[-0.0024, 0.0, 0.0024],
+        grooves_v=[-0.0048, -0.0016, 0.0016, 0.0048],
+        groove_w=0.0010,
+        groove_d=0.0011,
+    )
 
-    # 4. Right-Side Horizontal Scalloped Bolt Catch Bar (ribs +1.3 mm proud, top/bot 1.4 mm inside bar height 6.4 mm -> 0 ZF!)
-    add_beveled_quad_box(bm, (hl + 0.0017, 0.1260, -0.0260), (0.0058, 0.0300, 0.0064), bevel=0.0008)
-    for k in range(5):
-        add_beveled_quad_box(bm, (hl + 0.0044, 0.1145 + k * 0.0054, -0.0260), (0.0030, 0.0026, 0.0034), bevel=0.00025)
+    # 4. Right-Side Horizontal Scalloped Bolt-Catch Bar (x_base=+11.0 mm -> 0 ZF!)
+    W.add_quad_milled_pad_yz(
+        bm,
+        y_ctr=0.1275,
+        z_ctr=-0.0259,
+        len_y=0.0276,
+        len_z=0.0050,
+        r_corner=0.0020,
+        x_base=0.0110,
+        x_top=hl + 0.0042,
+        grooves_u=[-0.0092, -0.0046, 0.0, 0.0046, 0.0092],
+        groove_w=0.0013,
+        groove_d=0.0011,
+    )
 
-    # 5. Left-Side Magazine Release Horizontal Lever + Checkered Thumb Pad (ends at 0.132 -> clears magwell cleanly, 0 B2B!)
-    add_beveled_quad_box(bm, (-hl - 0.0016, 0.1220, -0.0435), (0.0056, 0.0200, 0.0052), bevel=0.0007)
-    add_beveled_quad_box(bm, (-hl - 0.0040, 0.1185, -0.0435), (0.0036, 0.0105, 0.0086), bevel=0.0007)
+    # 5. Left-Side Magazine Release Horizontal Lever + Rounded Milled Thumb Pad (>= 1.4 mm clear on all axes -> 0 ZF!)
+    add_beveled_quad_box(bm, (-0.0153, 0.1342, -0.0435), (0.0086, 0.0216, 0.0046), bevel=0.0009, segments=2)
+    W.add_quad_milled_pad_yz(
+        bm,
+        y_ctr=0.1246,
+        z_ctr=-0.0435,
+        len_y=0.0094,
+        len_z=0.0074,
+        r_corner=0.0020,
+        x_base=-0.0178,
+        x_top=-hl - 0.0048,
+        grooves_u=[-0.0022, 0.0, 0.0022],
+        groove_w=0.0009,
+        groove_d=0.0009,
+    )
 
-    # 6. Right-Side Oval Magazine Release Button (centered at Y=0.1190 inside protective fence!)
-    add_beveled_quad_box(bm, (hl + 0.0017, 0.1190, -0.0435), (0.0058, 0.0124, 0.0086), bevel=0.0014, segments=2)
-    for k in range(3):
-        add_beveled_quad_box(bm, (hl + 0.0044, 0.1158 + k * 0.0032, -0.0435), (0.0030, 0.0013, 0.0050), bevel=0.0002)
+    # 6. Right-Side Oval Magazine Release Button (x_base=+11.0 mm, centered inside stadium collar -> 0 ZF!)
+    W.add_quad_milled_pad_yz(
+        bm,
+        y_ctr=0.1235,
+        z_ctr=-0.0435,
+        len_y=0.0106,
+        len_z=0.0068,
+        r_corner=0.0028,
+        x_base=0.0110,
+        x_top=hl + 0.0042,
+        grooves_u=[-0.0026, 0.0, 0.0026],
+        groove_w=0.0010,
+        groove_d=0.0010,
+    )
 
-    # 7. 8 Beveled Quad Takedown & FCG Cross-Pin Caps (inner +/-15.8 mm clears Lower blocks 14.6 & bosses 12.6 -> ZERO ZF!)
+    # 7. 8 Beveled 20-seg Takedown & FCG Cross-Pin Caps
     for py, pz, pr, proud in (
         (D.Y_TAKEDOWN_REAR, D.Z_TAKEDOWN_REAR, 0.0033, 0.0030),
         (D.Y_TAKEDOWN_FRONT, D.Z_TAKEDOWN_FRONT, 0.0033, 0.0030),
@@ -1176,7 +1363,7 @@ def build_quad_controls() -> bmesh.types.BMesh:
         for sgn in (-1.0, 1.0):
             length_p = proud + 0.0012
             cx_p = sgn * (hl - 0.0012 + length_p * 0.5)
-            add_quad_cylinder(bm, (cx_p, py, pz), pr, length_p, axis="X", segs=16, bevel=0.00045)
+            add_quad_cylinder(bm, (cx_p, py, pz), pr, length_p, axis="X", segs=20, bevel=0.0005)
     return bm
 
 

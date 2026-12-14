@@ -30,6 +30,7 @@ sys.path.insert(0, str(ASSET_DIR))
 from vflib import bake as vf_bake
 from vflib import core as vf_core
 from vflib import refs as vf_refs
+from vflib import weapons as vf_weapons
 import cmp9_dims as D
 import cmp9_materials as M
 import cmp9_quad_attach as QA
@@ -156,15 +157,51 @@ def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict
     alt_obs: list[bpy.types.Object] = []
     all_mesh_obs: list[bpy.types.Object] = []
 
+    PART_MATERIAL_CLASS: dict[str, str] = {
+        "CMP9_UpperReceiver":         "cnc_billet",
+        "CMP9_LowerReceiver":         "forged_cast",
+        "CMP9_Controls":              "cnc_billet",
+        "CMP9_ChargingHandle":        "forged_cast",
+        "CMP9_Internal_BCG":          "cnc_billet",
+        "CMP9_Internal_Hammer":       "forged_cast",
+        "CMP9_Barrel_Std_9in":        "turned_cylinder",
+        "CMP9K_Barrel_6in":           "turned_cylinder",
+        "CMP9_Handguard_Std":         "cnc_billet",
+        "CMP9K_Handguard_MLOK":       "cnc_billet",
+        "CMP9_Muzzle_Suppressor":     "turned_cylinder",
+        "CMP9_Muzzle_FlashHider":     "turned_cylinder",
+        "CMP9_Optic_RedDot_Body":     "turned_cylinder",
+        "CMP9_Optic_RedDot_Glass":    "turned_cylinder",
+        "CMP9_Optic_EOTech_Body":     "forged_cast",
+        "CMP9_Optic_EOTech_Glass":    "turned_cylinder",
+        "CMP9_BUIS_Front_Folded":     "forged_cast",
+        "CMP9_BUIS_Rear_Folded":      "forged_cast",
+        "CMP9_BUIS_Front_Deployed":   "forged_cast",
+        "CMP9_BUIS_Rear_Deployed":    "forged_cast",
+        "CMP9_UnderRail_7Slot":       "cnc_billet",
+        "CMP9_Foregrip_Vertical":     "polymer_molded",
+        "CMP9_Foregrip_AFG2":         "polymer_molded",
+        "CMP9_PistolGrip":            "polymer_molded",
+        "CMP9_Mag_30rd":              "forged_cast",
+        "CMP9_Mag_30rd_Ammo":         "turned_cylinder",
+        "CMP9_Mag_20rd":              "forged_cast",
+        "CMP9_Stock_PDW_TwinRail":    "forged_cast",
+        "CMP9_Stock_FoldingTruss":    "forged_cast",
+        "CMP9_Stock_M4Collapsible":   "forged_cast",
+        "CMP9_Stock_MinimalistBrace": "forged_cast",
+    }
+
     for name, mat_key, asset_set, is_hero, is_movable, is_glass in PART_MANIFEST:
         target_col = hero_col if is_hero else alt_col
         bm = bmeshes[name]
+        mat_cls = PART_MATERIAL_CLASS.get(name, "cnc_billet")
+        sharp_deg = vf_weapons.resolve_sharp_deg(material_class=mat_cls)
         ob = QC.finalize_quad_object(
             bm,
             target_col,
             name=name,
             mat=mats[mat_key],
-            sharp_angle_deg=34.0,
+            sharp_angle_deg=sharp_deg,
             quad_flow_required=True,
         )
         # Bake clean WeightedNormal (`FACE_AREA_WITH_ANGLE`, `keep_sharp=True`) preserving 100% pure quads!
@@ -188,7 +225,8 @@ def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict
         ob["vf_asset_set"] = asset_set
         ob["vf_detail_class"] = "glazing" if is_glass else "hero_prop"
         ob["vf_cad_source"] = True
-        ob["vf_cad_sharp_angle_deg"] = 34.0
+        ob["vf_cad_sharp_angle_deg"] = float(sharp_deg)
+        ob["vf_material_class"] = mat_cls
         ob["vf_cad_weighted_normals"] = True
         ob["vf_quad_flow_required"] = True
         ob["vf_modular_slot"] = "hero" if is_hero else "detachable_kit"
@@ -272,6 +310,8 @@ def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict
         f"Hero bbox={size_m} m | L/H={wh_ratio} (Ref #2 = 2.521) | min_z={min(zs):.5f} m",
         flush=True,
     )
+
+    vf_core.frame_all_viewports(sc, objs=hero_obs)
 
     if save_blend:
         bpy.ops.wm.save_as_mainfile(filepath=str(BLEND_OUT))
