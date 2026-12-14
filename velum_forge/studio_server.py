@@ -120,6 +120,16 @@ _AUTO_UPDATE_STATE: dict[str, Any] = {
 
 _WATCH_IGNORE_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache"}
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+_LIVE_MESH_EXTS = {".glb", ".gltf", ".obj"}
+
+_LIVE_PREVIEW_LOCK = threading.Lock()
+_LIVE_PREVIEW_STATE: dict[str, Any] = {
+    "auto_build": os.environ.get("VELUM_FORGE_LIVE_PREVIEW", "1").strip().lower() not in ("0", "false", "off"),
+    "building_dirs": set(),
+    "pending_rebuilds": {},  # asset_dir -> {"script": str, "blend": str, "due_at": float}
+    "last_error": {},  # asset_dir -> str
+    "last_parts": {},  # asset_dir -> list[str]
+}
 
 
 def _broadcast_event(event_type: str, payload: dict[str, Any]) -> None:
@@ -345,6 +355,300 @@ def _scan_asset_files(asset_dir: Path, max_depth: int = 3) -> list[tuple[Path, f
     return found
 
 
+def _read_live_preview_info(
+    asset_dir: Path,
+    *,
+    model_exports: list[dict[str, Any]] | None = None,
+    build_script: Path | None = None,
+    blend_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return live 3D model preview status, mesh stats, part list, and revision history for `asset_dir`."""
+    rsub = asset_dir.resolve()
+    rsub_str = str(rsub)
+    live_dir = rsub / ".velum_live"
+    live_glb = live_dir / "live_preview.glb"
+    meta_path = live_dir / "live_preview_meta.json"
+
+    meta: dict[str, Any] = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except Exception:
+            meta = {}
+
+    if build_script is None:
+        cands = sorted(rsub.glob("build_*.py"))
+        build_script = cands[0] if cands else None
+    if blend_file is None:
+        bcands = sorted(b for b in rsub.glob("*.blend") if not b.name.startswith("tmp_"))
+        blend_file = bcands[0] if bcands else None
+
+    fallback_model: str | None = None
+    fallback_mtime = 0.0
+    if model_exports:
+        for item in model_exports:
+            p_str = str(item.get("path") or "")
+            if p_str and Path(p_str).suffix.lower() in _LIVE_MESH_EXTS and Path(p_str).is_file():
+                fallback_model = p_str
+                try:
+                    fallback_mtime = Path(p_str).stat().st_mtime
+                except OSError:
+                    pass
+                break
+    else:
+        for search_dir in (rsub / "exports", rsub / "baked", rsub):
+            if not search_dir.is_dir():
+                continue
+            for ext in (".glb", ".gltf", ".obj"):
+                cands = sorted(search_dir.glob(f"*{ext}"))
+                if cands:
+                    fallback_model = str(cands[0].resolve())
+                    try:
+                        fallback_mtime = cands[0].stat().st_mtime
+                    except OSError:
+                        pass
+                    break
+            if fallback_model:
+                break
+
+    has_live_glb = live_glb.is_file() and live_glb.stat().st_size > 12
+    live_mtime = live_glb.stat().st_mtime if has_live_glb else 0.0
+
+    # Pick whichever mesh is fresher (live preview GLB or an explicit fresh export)
+    if has_live_glb and (not fallback_model or live_mtime >= fallback_mtime - 0.5):
+        active_model = str(live_glb.resolve())
+        active_mtime = live_mtime
+        source_kind = "live_preview"
+    elif fallback_model:
+        active_model = fallback_model
+        active_mtime = fallback_mtime
+        source_kind = "export"
+    else:
+        active_model = None
+        active_mtime = 0.0
+        source_kind = "none"
+
+    with _LIVE_PREVIEW_LOCK:
+        building = rsub_str in _LIVE_PREVIEW_STATE["building_dirs"]
+        auto_build = bool(_LIVE_PREVIEW_STATE["auto_build"])
+        cached_err = str(_LIVE_PREVIEW_STATE["last_error"].get(rsub_str) or "")
+
+    err_msg = str(meta.get("error") or cached_err or "")
+    history = [
+        h for h in (meta.get("history") or [])
+        if isinstance(h, dict) and Path(str(h.get("path") or "")).is_file()
+    ]
+    return {
+        "asset_dir": rsub_str,
+        "asset_name": rsub.name,
+        "building": building,
+        "auto_build": auto_build,
+        "can_build": bool(build_script or blend_file),
+        "has_live_glb": has_live_glb,
+        "source_kind": source_kind,
+        "model_path": active_model,
+        "mtime": active_mtime,
+        "revision": int(meta.get("revision") or (1 if active_model else 0)),
+        "stage_label": str(meta.get("stage_label") or (Path(active_model).name if active_model else "")),
+        "build_ms": int(meta.get("build_ms") or 0),
+        "total_verts": int(meta.get("total_verts") or 0),
+        "total_tris": int(meta.get("total_tris") or 0),
+        "object_count": int(meta.get("object_count") or 0),
+        "parts": list(meta.get("parts") or []),
+        "dimensions_m": meta.get("dimensions_m"),
+        "dimensions_studs": meta.get("dimensions_studs"),
+        "history": history,
+        "error": err_msg,
+        "updated_at": float(meta.get("updated_at") or active_mtime or 0.0),
+    }
+
+
+def _schedule_live_preview_rebuild(
+    asset_dir: Path,
+    *,
+    script: Path | None = None,
+    blend: Path | None = None,
+    delay_s: float = 0.9,
+) -> None:
+    rsub = asset_dir.resolve()
+    key = str(rsub)
+    with _LIVE_PREVIEW_LOCK:
+        if not _LIVE_PREVIEW_STATE["auto_build"]:
+            return
+        entry = _LIVE_PREVIEW_STATE["pending_rebuilds"].get(key) or {}
+        if script and script.is_file():
+            entry["script"] = str(script.resolve())
+        if blend and blend.is_file():
+            entry["blend"] = str(blend.resolve())
+        entry["due_at"] = time.time() + max(0.2, delay_s)
+        _LIVE_PREVIEW_STATE["pending_rebuilds"][key] = entry
+
+
+def _flush_due_live_rebuilds() -> None:
+    now = time.time()
+    due: list[tuple[Path, str, str]] = []
+    with _LIVE_PREVIEW_LOCK:
+        if not _LIVE_PREVIEW_STATE["auto_build"]:
+            _LIVE_PREVIEW_STATE["pending_rebuilds"].clear()
+            return
+        for key, item in list(_LIVE_PREVIEW_STATE["pending_rebuilds"].items()):
+            if key in _LIVE_PREVIEW_STATE["building_dirs"]:
+                continue
+            if float(item.get("due_at") or 0.0) <= now:
+                _LIVE_PREVIEW_STATE["pending_rebuilds"].pop(key, None)
+                due.append((Path(key), str(item.get("script") or ""), str(item.get("blend") or "")))
+    for adir, script_str, blend_str in due:
+        _trigger_live_preview_build(
+            adir,
+            script=Path(script_str) if script_str else None,
+            blend=Path(blend_str) if blend_str else None,
+            reason="auto",
+        )
+
+
+def _trigger_live_preview_build(
+    asset_dir: Path,
+    *,
+    script: Path | None = None,
+    blend: Path | None = None,
+    reason: str = "manual",
+) -> dict[str, Any]:
+    """Launch a single-flight headless Blender live GLB preview export in a background thread."""
+    rsub = asset_dir.resolve()
+    rsub_str = str(rsub)
+    if not rsub.is_dir():
+        return {"ok": False, "error": f"Asset directory not found: {rsub}"}
+
+    if script is None:
+        cands = sorted(rsub.glob("build_*.py"))
+        script = cands[0] if cands else None
+    if blend is None:
+        bcands = sorted(b for b in rsub.glob("*.blend") if not b.name.startswith("tmp_"))
+        blend = bcands[0] if bcands else None
+
+    if not script and not blend:
+        return {"ok": False, "error": "No build_*.py script or .blend file found in asset folder."}
+
+    blender_exe = find_blender_exe()
+    if not blender_exe:
+        msg = "Blender executable not found (set Blender path in Doctor & Sync to enable live 3D rebuilds)."
+        with _LIVE_PREVIEW_LOCK:
+            _LIVE_PREVIEW_STATE["last_error"][rsub_str] = msg
+        return {"ok": False, "error": msg}
+
+    with _LIVE_PREVIEW_LOCK:
+        if rsub_str in _LIVE_PREVIEW_STATE["building_dirs"]:
+            return {"ok": True, "already_building": True, "live_preview": _read_live_preview_info(rsub)}
+        _LIVE_PREVIEW_STATE["building_dirs"].add(rsub_str)
+        _LIVE_PREVIEW_STATE["last_error"].pop(rsub_str, None)
+
+    live_dir = rsub / ".velum_live"
+    out_glb = live_dir / "live_preview.glb"
+    meta_json = live_dir / "live_preview_meta.json"
+    history_dir = live_dir / "history"
+    exporter_script = Path(__file__).resolve().parent / "live_preview.py"
+
+    # Prefer executing build script when explicitly changed or when no newer blend exists
+    use_script = ""
+    use_blend = ""
+    if script and script.is_file() and (not blend or not blend.is_file() or script.stat().st_mtime >= blend.stat().st_mtime):
+        use_script = str(script.resolve())
+    elif blend and blend.is_file():
+        use_blend = str(blend.resolve())
+    elif script and script.is_file():
+        use_script = str(script.resolve())
+
+    source_label = Path(use_script or use_blend).name
+    _broadcast_event(
+        "live_model_building",
+        {
+            "asset_dir": rsub_str,
+            "asset_name": rsub.name,
+            "source_file": source_label,
+            "reason": reason,
+            "ts": time.time(),
+        },
+    )
+
+    def _worker() -> None:
+        cmd = [
+            str(blender_exe),
+            "--background",
+            "--factory-startup",
+            "--python",
+            str(exporter_script),
+            "--",
+            "--asset-dir",
+            rsub_str,
+            "--out-glb",
+            str(out_glb),
+            "--meta-json",
+            str(meta_json),
+            "--history-dir",
+            str(history_dir),
+        ]
+        if use_script:
+            cmd.extend(["--script", use_script])
+        elif use_blend:
+            cmd.extend(["--blend", use_blend])
+
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(REPO_ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=rsub_str,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                env=env,
+                creationflags=windows_creationflags(),
+            )
+            ok = proc.returncode == 0 and out_glb.is_file()
+            err_text = ""
+            if not ok:
+                err_text = (proc.stderr or proc.stdout or f"Blender exited with {proc.returncode}").strip()[-1200:]
+        except subprocess.TimeoutExpired:
+            ok = False
+            err_text = "Live 3D preview rebuild timed out after 180s."
+        except Exception as exc:
+            ok = False
+            err_text = str(exc)
+
+        with _LIVE_PREVIEW_LOCK:
+            _LIVE_PREVIEW_STATE["building_dirs"].discard(rsub_str)
+            prev_parts = list(_LIVE_PREVIEW_STATE["last_parts"].get(rsub_str) or [])
+            if err_text:
+                _LIVE_PREVIEW_STATE["last_error"][rsub_str] = err_text
+
+        info = _read_live_preview_info(rsub)
+        if ok and info.get("model_path"):
+            cur_parts = [str(p.get("name") or "") for p in info.get("parts") or []]
+            added_parts = [n for n in cur_parts if n and n not in prev_parts]
+            with _LIVE_PREVIEW_LOCK:
+                _LIVE_PREVIEW_STATE["last_parts"][rsub_str] = cur_parts
+            info["added_parts"] = added_parts[:10]
+            _record_activity(
+                "mesh",
+                f"Live 3D preview ready: {rsub.name} (rev #{info['revision']}, {info['total_tris']:,} tris, {info['object_count']} parts)",
+                asset_name=rsub.name,
+                asset_dir=rsub_str,
+                rel_path=".velum_live/live_preview.glb",
+                abs_path=str(info["model_path"]),
+                action="live_preview",
+            )
+            _broadcast_event("live_model_updated", info)
+            _broadcast_event("assets_changed", {"ts": time.time(), "asset_dir": rsub_str})
+        else:
+            info["error"] = info.get("error") or err_text or "Live 3D preview failed."
+            _broadcast_event("live_model_error", info)
+
+    threading.Thread(target=_worker, name=f"velum-live-3d-{rsub.name}", daemon=True).start()
+    return {"ok": True, "building": True, "live_preview": _read_live_preview_info(rsub)}
+
+
 def _poll_live_filesystem(initial: bool = False) -> None:
     """Scan asset directories & `.qa-out` for newly created or modified files and emit live SSE events."""
     asset_dirs = _iter_asset_dirs()
@@ -362,6 +666,10 @@ def _poll_live_filesystem(initial: bool = False) -> None:
                 _FILE_SNAPSHOT[key] = (mtime, size)
                 if not initial:
                     rel = fp.relative_to(adir).as_posix()
+                    if rel.startswith(".velum_live/"):
+                        if fp.name == "live_preview.glb":
+                            _broadcast_event("live_model_updated", _read_live_preview_info(adir))
+                        continue
                     kind, is_img = _classify_asset_file(rel)
                     _record_activity(
                         kind,
@@ -373,11 +681,21 @@ def _poll_live_filesystem(initial: bool = False) -> None:
                         action="created",
                         is_image=is_img,
                     )
+                    if fp.suffix.lower() in _LIVE_MESH_EXTS:
+                        _broadcast_event("live_model_updated", _read_live_preview_info(adir))
+                    elif fp.name.startswith("build_") and fp.suffix.lower() == ".py":
+                        _schedule_live_preview_rebuild(adir, script=fp)
+                    elif fp.suffix.lower() == ".blend" and not fp.name.startswith("tmp_"):
+                        _schedule_live_preview_rebuild(adir, blend=fp)
                     changed_any = True
             elif abs(prev[0] - mtime) > 0.05 or prev[1] != size:
                 _FILE_SNAPSHOT[key] = (mtime, size)
                 if not initial:
                     rel = fp.relative_to(adir).as_posix()
+                    if rel.startswith(".velum_live/"):
+                        if fp.name == "live_preview.glb":
+                            _broadcast_event("live_model_updated", _read_live_preview_info(adir))
+                        continue
                     kind, is_img = _classify_asset_file(rel)
                     _record_activity(
                         kind,
@@ -389,6 +707,12 @@ def _poll_live_filesystem(initial: bool = False) -> None:
                         action="modified",
                         is_image=is_img,
                     )
+                    if fp.suffix.lower() in _LIVE_MESH_EXTS:
+                        _broadcast_event("live_model_updated", _read_live_preview_info(adir))
+                    elif fp.name.startswith("build_") and fp.suffix.lower() == ".py":
+                        _schedule_live_preview_rebuild(adir, script=fp)
+                    elif fp.suffix.lower() == ".blend" and not fp.name.startswith("tmp_"):
+                        _schedule_live_preview_rebuild(adir, blend=fp)
                     changed_any = True
 
     # Also watch `.qa-out` folders adjacent to roots for live QA renders/reports
@@ -437,6 +761,8 @@ def _poll_live_filesystem(initial: bool = False) -> None:
 
     if changed_any:
         _broadcast_event("assets_changed", {"ts": time.time()})
+    if not initial:
+        _flush_due_live_rebuilds()
 
 
 def _ensure_live_monitor_started() -> None:
@@ -1356,6 +1682,12 @@ def discover_assets() -> list[dict[str, Any]]:
                 "blend_file": str(main_blend.resolve()) if main_blend else None,
                 "model_exports": model_exports,
                 "primary_model_export": model_exports[0]["path"] if model_exports else None,
+                "live_preview": _read_live_preview_info(
+                    rsub,
+                    model_exports=model_exports,
+                    build_script=build_script,
+                    blend_file=main_blend,
+                ),
                 "has_variants_report": bool(report_data),
                 "report": report_data,
                 "qa_summary": qa_summary,
@@ -2016,6 +2348,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self._send_json({"jobs": [_serialize_job(j, include_logs=False) for j in list(_JOBS.values())[-20:]]})
             return
 
+        if route == "/api/live-preview":
+            ad = (qs.get("asset_dir") or [""])[0]
+            if not ad or not Path(ad).is_dir():
+                self._send_json({"ok": False, "error": "Asset directory not found"}, status=404)
+                return
+            self._send_json({"ok": True, "live_preview": _read_live_preview_info(Path(ad))})
+            return
+
         if route == "/api/file":
             raw_p = (qs.get("path") or [""])[0]
             p = Path(raw_p)
@@ -2023,7 +2363,15 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "File access denied or not found"}, status=404)
                 return
             data = p.read_bytes()
-            mime, _ = mimetypes.guess_type(str(p))
+            ext_low = p.suffix.lower()
+            if ext_low == ".glb":
+                mime = "model/gltf-binary"
+            elif ext_low == ".gltf":
+                mime = "model/gltf+json"
+            elif ext_low == ".obj":
+                mime = "text/plain; charset=utf-8"
+            else:
+                mime, _ = mimetypes.guess_type(str(p))
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", mime or "application/octet-stream")
             self.send_header("Content-Length", str(len(data)))
@@ -2078,6 +2426,31 @@ class StudioHandler(BaseHTTPRequestHandler):
             ws_path = Path(ws_raw).resolve() if ws_raw else None
             res = stage_roblox_asset_handoff(Path(asset_dir_raw), ws_path)
             self._send_json(res, status=200 if res.get("ok") else 400)
+            return
+
+        if route == "/api/live-preview/build":
+            asset_dir_raw = str(body.get("asset_dir") or "").strip()
+            if not asset_dir_raw:
+                self._send_json({"ok": False, "error": "asset_dir is required"}, status=400)
+                return
+            script_raw = str(body.get("script") or "").strip()
+            blend_raw = str(body.get("blend") or "").strip()
+            res = _trigger_live_preview_build(
+                Path(asset_dir_raw),
+                script=Path(script_raw) if script_raw else None,
+                blend=Path(blend_raw) if blend_raw else None,
+                reason="manual",
+            )
+            self._send_json(res, status=200 if res.get("ok") else 400)
+            return
+
+        if route == "/api/live-preview/config":
+            with _LIVE_PREVIEW_LOCK:
+                if "auto_build" in body:
+                    _LIVE_PREVIEW_STATE["auto_build"] = bool(body.get("auto_build"))
+                ab = bool(_LIVE_PREVIEW_STATE["auto_build"])
+            _broadcast_event("live_preview_config", {"auto_build": ab, "ts": time.time()})
+            self._send_json({"ok": True, "auto_build": ab})
             return
 
         if route == "/api/jobs/cancel":

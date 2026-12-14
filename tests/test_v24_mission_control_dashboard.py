@@ -200,6 +200,82 @@ class TestMissionControlDashboard(unittest.TestCase):
             self.assertEqual(len(res["dimensions_studs"]), 3)
             self.assertTrue((ws_dir / "assets" / "roblox" / "sci_fi_rifle" / "roblox_import_manifest.json").is_file())
 
+    def test_live_3d_preview_api_config_and_glb_serving(self) -> None:
+        # Dashboard HTML contains embedded offline WebGL live 3D viewport
+        with urllib.request.urlopen(f"{self.base}/", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+        self.assertIn('id="live-3d-canvas"', html)
+        self.assertIn("live_model_updated", html)
+        self.assertIn("live_model_building", html)
+        self.assertIn("class Live3dViewport", html)
+
+        # Toggle Auto-3D config
+        off = self._post_json("/api/live-preview/config", {"auto_build": False})
+        self.assertTrue(off["ok"])
+        self.assertFalse(off["auto_build"])
+        on = self._post_json("/api/live-preview/config", {"auto_build": True})
+        self.assertTrue(on["ok"])
+        self.assertTrue(on["auto_build"])
+
+        # Asset with live_preview.glb + metadata + revision history
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_dir = Path(tmp)
+            asset_dir = ws_dir / "assets" / "models" / "live_blade"
+            live_dir = asset_dir / ".velum_live"
+            hist_dir = live_dir / "history"
+            hist_dir.mkdir(parents=True)
+            (asset_dir / "asset_spec.json").write_text(
+                json.dumps({"slug": "live_blade", "title": "Live Blade"}),
+                encoding="utf-8",
+            )
+            (asset_dir / "build_live_blade.py").write_text("# blender build\n", encoding="utf-8")
+            glb_bytes = b"glTF\x02\x00\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00JSON"
+            live_glb = live_dir / "live_preview.glb"
+            rev1_glb = hist_dir / "rev_001.glb"
+            live_glb.write_bytes(glb_bytes)
+            rev1_glb.write_bytes(glb_bytes)
+            (live_dir / "live_preview_meta.json").write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "revision": 2,
+                        "total_verts": 1400,
+                        "total_tris": 2600,
+                        "object_count": 3,
+                        "parts": [
+                            {"name": "Blade", "verts": 800, "tris": 1500, "material": "Steel"},
+                            {"name": "Guard", "verts": 350, "tris": 650, "material": "Brass"},
+                            {"name": "Grip", "verts": 250, "tris": 450, "material": "Leather"},
+                        ],
+                        "dimensions_m": [0.95, 0.14, 0.05],
+                        "dimensions_studs": [3.39, 0.5, 0.18],
+                        "history": [
+                            {"revision": 1, "path": str(rev1_glb), "tris": 1200, "verts": 700, "parts": 1, "label": "blockout"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            self._post_json("/api/workspace", {"workspace_dir": str(ws_dir)})
+            q = urllib.parse.urlencode({"asset_dir": str(asset_dir)})
+            res = self._get_json(f"/api/live-preview?{q}")
+            self.assertTrue(res["ok"])
+            lp = res["live_preview"]
+            self.assertTrue(lp["has_live_glb"])
+            self.assertTrue(lp["can_build"])
+            self.assertEqual(lp["revision"], 2)
+            self.assertEqual(lp["total_tris"], 2600)
+            self.assertEqual(lp["object_count"], 3)
+            self.assertEqual(len(lp["history"]), 1)
+
+            # Verify /api/file serves live_preview.glb with model/gltf-binary MIME
+            fq = urllib.parse.urlencode({"path": lp["model_path"]})
+            with urllib.request.urlopen(f"{self.base}/api/file?{fq}", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), "model/gltf-binary")
+                self.assertEqual(resp.read(), glb_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()
