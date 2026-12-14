@@ -631,6 +631,22 @@ def main(argv: list[str] | None = None) -> int:
     p_ins.add_argument("mesh", help="Path to .glb/.stl/.obj/.ply")
     p_ins.add_argument("--json", action="store_true")
 
+    p_ver = sub.add_parser(
+        "verify",
+        help="Run 5-layer software-first 3D verification (~85-95%% fewer LLM tokens) and emit compact JSON defect ticket",
+    )
+    p_ver.add_argument("asset_dir", help="Asset folder path")
+    p_ver.add_argument("--mode", default=None, choices=["hybrid", "software", "full_critic"], help="Verification mode")
+    p_ver.add_argument("--autofix", action="store_true", help="Run deterministic Blender mesh/material auto-repair first")
+    p_ver.add_argument("--no-craft", action="store_true", help="Skip headless Blender craft audit (score existing JSON/renders only)")
+    p_ver.add_argument("--compact", action="store_true", help="Emit ultra-compact single-line JSON defect ticket (~220 tokens)")
+
+    p_fix = sub.add_parser(
+        "autofix",
+        help="Deterministically repair signed-volume normals, doubles, grounding, WeightedNormal & Non-Color textures (0 LLM tokens)",
+    )
+    p_fix.add_argument("asset_dir", help="Asset folder path")
+
     args = parser.parse_args(parse_argv)
 
     if args.cmd in (None, "studio"):
@@ -1220,6 +1236,28 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             cmd.append("--json")
         return subprocess.call(cmd)
+
+    if args.cmd == "verify":
+        from .verify import format_compact_defect_ticket, run_software_verify
+
+        res = run_software_verify(
+            args.asset_dir,
+            mode=args.mode,
+            autofix=bool(args.autofix),
+            run_craft=not bool(args.no_craft),
+        )
+        if args.compact and res.get("ok"):
+            print(format_compact_defect_ticket(res))
+        else:
+            print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.cmd == "autofix":
+        from .verify import run_software_verify
+
+        res = run_software_verify(args.asset_dir, mode="software", autofix=True, run_craft=True)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
 
     return 0
 

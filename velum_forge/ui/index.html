@@ -725,6 +725,7 @@
 
           <div id="live-3d-revisions" class="live-3d-strip" style="display:none;"></div>
           <div id="live-3d-parts" class="live-3d-strip" style="display:none;"></div>
+          <div id="live-verify-strip" class="live-3d-strip" style="display:none;padding:8px 10px;border-radius:9px;background:rgba(10,16,29,0.85);border:1px solid var(--border);justify-content:space-between;"></div>
 
           <div id="spotlight-quick-views" class="pill-row" style="margin-top:10px;"></div>
           <div id="spotlight-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);"></div>
@@ -1432,6 +1433,15 @@
             const cfg = JSON.parse(e.data);
             LIVE_3D_AUTO_BUILD = !!cfg.auto_build;
             syncLive3dToolbar();
+          } catch (_err) {}
+        });
+        SSE_SOURCE.addEventListener('verify_updated', e => {
+          try {
+            const v = JSON.parse(e.data);
+            const hit = ASSETS.find(x => x.dir === v.asset_dir);
+            if (hit) hit.verify_summary = v;
+            toast(`Software Verify: ${v.asset_name} scored ${v.software_score}/10 (${v.gate_pass ? 'PASS' : (v.top_defects?.length || 0) + ' defect(s)'})`, v.gate_pass ? 'ok' : 'info');
+            renderSpotlight();
           } catch (_err) {}
         });
         SSE_SOURCE.addEventListener('git_status', e => {
@@ -2653,6 +2663,95 @@
       }
     }
 
+    async function runSoftwareVerifyNow(autofix) {
+      const a = getSpotlightAsset();
+      if (!a) return;
+      toast(autofix ? `Running Software Auto-Fix + Verify on ${a.title}...` : `Running Software Verify (0 vision tokens) on ${a.title}...`, 'info');
+      try {
+        const res = await fetch('/api/verify/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ asset_dir: a.dir, mode: a.verification_mode || 'hybrid', autofix: !!autofix })
+        });
+        const data = await res.json();
+        if (!data.ok) toast(data.error || 'Software Verify failed.', 'err');
+      } catch (e) {
+        toast('Verify error: ' + e.message, 'err');
+      }
+    }
+
+    async function setAssetVerifyMode(mode) {
+      const a = getSpotlightAsset();
+      if (!a) return;
+      a.verification_mode = mode;
+      renderSpotlight();
+      try {
+        await fetch('/api/verify/mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ asset_dir: a.dir, mode })
+        });
+        const labels = { hybrid: 'Hybrid Eco (~92% fewer tokens)', software: 'Software Only (0 vision tokens)', full_critic: 'Full Visual Critic' };
+        toast(`Verification mode set to ${labels[mode] || mode}.`, 'ok');
+      } catch (_e) {}
+    }
+
+    function sendCompactVerifyTicketToAgent() {
+      const a = getSpotlightAsset();
+      if (!a || !a.verify_summary) return;
+      const v = a.verify_summary;
+      const ticket = JSON.stringify({
+        mode: v.verification_mode,
+        software_score: v.software_score,
+        gate_pass: v.gate_pass,
+        vision_required: v.vision_required,
+        metrics: v.metrics,
+        top_defects: v.top_defects || []
+      });
+      const rule = v.vision_required
+        ? `Software gates PASSED (${v.software_score}/10). Inspect ONLY \`${v.signoff_card_path || 'latest render'}\` for final sign-off.`
+        : `DO NOT open PNG renders yet (save ~28k vision tokens). Fix every numeric defect in \`top_defects\`, then run \`forge_verify\`.`;
+      const prompt = `[Software-First Verification Ticket: ${a.title}]\n${rule}\n\`\`\`json\n${ticket}\n\`\`\``;
+      sendPromptToVelumAgent(`Software Verify Fix: ${a.title}`, prompt, a.dir);
+    }
+
+    function renderSpotlightVerifyStrip(a) {
+      const box = document.getElementById('live-verify-strip');
+      if (!box) return;
+      box.style.display = 'flex';
+      const v = a.verify_summary || null;
+      const mode = a.verification_mode || (v && v.verification_mode) || 'hybrid';
+      const scoreHtml = v
+        ? `<strong style="color:${v.gate_pass ? '#4ade80' : 'var(--gold)'};">SW Verify: ${Number(v.software_score || 0).toFixed(1)}/10</strong>`
+          + `<span class="pill ${v.gate_pass ? 'ok' : 'warn'}">${v.gate_pass ? 'GATE PASS' : ((v.top_defects || []).length + ' DEFECTS')}</span>`
+          + (v.estimated_tokens_saved ? `<span style="color:var(--cyan);">~${Math.round(v.estimated_tokens_saved / 1000)}k tok saved</span>` : '')
+        : `<strong style="color:var(--text-soft);">Software Verify</strong><span style="color:var(--muted);">0 vision tokens</span>`;
+
+      const defectsHtml = (v && Array.isArray(v.top_defects) && v.top_defects.length)
+        ? `<div style="width:100%;display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;">` +
+          v.top_defects.slice(0, 4).map(d =>
+            `<span class="part-chip" title="${escHtml(d.fix || '')}"><strong style="color:${d.severity === 'error' ? '#f87171' : 'var(--gold)'};">${escHtml(d.part || d.kind)}</strong>: ${escHtml(d.detail)}</span>`
+          ).join('') + `</div>`
+        : '';
+
+      box.innerHTML = `
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+          ${scoreHtml}
+        </div>
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+          <select class="inline-select" style="padding:2px 6px;font-size:10.5px;" onchange="setAssetVerifyMode(this.value)" title="Token-saving verification mode">
+            <option value="hybrid" ${mode === 'hybrid' ? 'selected' : ''}>Hybrid Eco (-92% tok)</option>
+            <option value="software" ${mode === 'software' ? 'selected' : ''}>Software Only (0 vision)</option>
+            <option value="full_critic" ${mode === 'full_critic' ? 'selected' : ''}>Full Critic</option>
+          </select>
+          <button class="btn btn-sm btn-primary" onclick="runSoftwareVerifyNow(false)">SW Verify</button>
+          <button class="btn btn-sm" onclick="runSoftwareVerifyNow(true)" title="Auto-repair normals, doubles, grounding, WeightedNormal & Non-Color textures (0 LLM tokens)">Auto-Fix</button>
+          ${v ? `<button class="btn btn-sm btn-ai" onclick="sendCompactVerifyTicketToAgent()">Fix Ticket (~220 tok)</button>` : ''}
+        </div>
+        ${defectsHtml}
+      `;
+    }
+
     function renderSpotlight() {
       const sel = document.getElementById('dashboard-asset-select');
       sel.innerHTML = ASSETS.map(a => `<option value="${escHtml(a.id)}" ${a.id === SPOTLIGHT_ASSET_ID ? 'selected' : ''}>${escHtml(a.title)} (${escHtml(a.kind)})</option>`).join('');
@@ -2693,6 +2792,7 @@
       LIVE_VIEWPORT_LABEL = `${a.title} · ${bestLabel}`;
 
       renderSpotlightLive3d(a);
+      renderSpotlightVerifyStrip(a);
       if (SPOTLIGHT_VP_MODE === '2d') {
         setLiveViewport(bestImg, `${a.title} · ${bestLabel}`, `Updated ${relAge(a.last_modified_ts)}`, false);
       }

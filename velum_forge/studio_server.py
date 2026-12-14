@@ -66,6 +66,13 @@ from .review import (
     start_new_review_session,
 )
 from .scaffold import scaffold_asset
+from .verify import (
+    dinov2_status,
+    format_compact_defect_ticket,
+    load_verify_summary,
+    normalize_verification_mode,
+    run_software_verify,
+)
 
 _JOBS_LOCK = threading.Lock()
 _JOBS: dict[str, dict[str, Any]] = {}
@@ -1693,6 +1700,8 @@ def discover_assets() -> list[dict[str, Any]]:
                 "qa_summary": qa_summary,
                 "qa_details": qa_details,
                 "review_loop": review_cfg,
+                "verification_mode": review_cfg.get("verification_mode") or spec_data.get("verification_mode") or "hybrid",
+                "verify_summary": load_verify_summary(rsub),
                 "review_history": review_history,
                 "session_status": session_status,
                 "pipeline": pipeline,
@@ -2356,6 +2365,23 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "live_preview": _read_live_preview_info(Path(ad))})
             return
 
+        if route == "/api/verify":
+            ad = (qs.get("asset_dir") or [""])[0]
+            if not ad or not Path(ad).is_dir():
+                self._send_json({"ok": False, "error": "Asset directory not found"}, status=404)
+                return
+            p_ad = Path(ad).resolve()
+            v_sum = load_verify_summary(p_ad)
+            self._send_json(
+                {
+                    "ok": True,
+                    "verify_summary": v_sum,
+                    "compact_ticket": format_compact_defect_ticket(v_sum) if v_sum else None,
+                    "dinov2": dinov2_status(),
+                }
+            )
+            return
+
         if route == "/api/file":
             raw_p = (qs.get("path") or [""])[0]
             p = Path(raw_p)
@@ -2451,6 +2477,51 @@ class StudioHandler(BaseHTTPRequestHandler):
                 ab = bool(_LIVE_PREVIEW_STATE["auto_build"])
             _broadcast_event("live_preview_config", {"auto_build": ab, "ts": time.time()})
             self._send_json({"ok": True, "auto_build": ab})
+            return
+
+        if route == "/api/verify/mode":
+            ad = str(body.get("asset_dir") or "").strip()
+            mode = normalize_verification_mode(body.get("mode"))
+            if not ad or not Path(ad).is_dir():
+                self._send_json({"ok": False, "error": "Asset directory not found"}, status=400)
+                return
+            set_review_config(Path(ad), verification_mode=mode)
+            _broadcast_event("assets_changed", {"ts": time.time(), "asset_dir": str(Path(ad).resolve())})
+            self._send_json({"ok": True, "verification_mode": mode})
+            return
+
+        if route == "/api/verify/run":
+            ad = str(body.get("asset_dir") or "").strip()
+            if not ad or not Path(ad).is_dir():
+                self._send_json({"ok": False, "error": "Asset directory not found"}, status=400)
+                return
+            p_ad = Path(ad).resolve()
+            mode = body.get("mode")
+            autofix = bool(body.get("autofix", False))
+            run_craft = bool(body.get("run_craft", True))
+            sync = bool(body.get("sync", False))
+
+            if sync:
+                res = run_software_verify(p_ad, mode=mode, autofix=autofix, run_craft=run_craft)
+                _broadcast_event("verify_updated", res)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+
+            def _run_bg() -> None:
+                res = run_software_verify(p_ad, mode=mode, autofix=autofix, run_craft=run_craft)
+                if res.get("ok"):
+                    _record_activity(
+                        "qa",
+                        f"Software Verify ({res.get('verification_mode')}): {p_ad.name} scored {res.get('software_score')}/10 ({len(res.get('top_defects') or [])} defect(s))",
+                        asset_name=p_ad.name,
+                        asset_dir=str(p_ad),
+                        action="software_verify",
+                    )
+                _broadcast_event("verify_updated", res)
+                _broadcast_event("assets_changed", {"ts": time.time(), "asset_dir": str(p_ad)})
+
+            threading.Thread(target=_run_bg, name=f"velum-verify-{p_ad.name}", daemon=True).start()
+            self._send_json({"ok": True, "running": True, "asset_dir": str(p_ad)})
             return
 
         if route == "/api/jobs/cancel":

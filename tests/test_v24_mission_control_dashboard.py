@@ -276,6 +276,95 @@ class TestMissionControlDashboard(unittest.TestCase):
                 self.assertEqual(resp.headers.get("Content-Type"), "model/gltf-binary")
                 self.assertEqual(resp.read(), glb_bytes)
 
+    def test_software_first_verify_pipeline_and_compact_ticket(self) -> None:
+        from PIL import Image
+        from velum_forge.review import build_next_iteration_prompt
+        from velum_forge.verify import format_compact_defect_ticket, run_software_verify
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asset_dir = Path(tmp) / "tactical_smg"
+            (asset_dir / "renders").mkdir(parents=True)
+            (asset_dir / "references").mkdir(parents=True)
+            (asset_dir / ".velum_live").mkdir(parents=True)
+            (asset_dir / "asset_spec.json").write_text(
+                json.dumps({"slug": "tactical_smg", "title": "Tactical SMG", "kind": "weapon"}),
+                encoding="utf-8",
+            )
+            # Create synthetic render + reference images
+            Image.new("RGB", (320, 240), (45, 50, 58)).save(asset_dir / "renders" / "hero.png")
+            Image.new("RGB", (320, 240), (48, 52, 60)).save(asset_dir / "references" / "ref_side.png")
+
+            # Case 1: Failing software gates (unbeveled razor edges + slivers + low IoU) -> vision_required=False
+            (asset_dir / "renders" / "qa_report.json").write_text(
+                json.dumps({"pass": True, "errors": [], "warnings": [], "total_tris": 8200, "reference_audit": {"silhouette_iou": 0.78}}),
+                encoding="utf-8",
+            )
+            (asset_dir / ".velum_live" / "craft_audit.json").write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "total_tris": 8200,
+                        "bevel_coverage": 0.62,
+                        "unbeveled_parts": [{"part": "Upper_Receiver", "razor_edges": 14, "hard_edges": 36}],
+                        "sliver_tris": 16,
+                        "sliver_parts": [{"part": "Rail", "sliver_tris": 16}],
+                        "warped_quads": 0,
+                        "sharp_unseamed_edges": 0,
+                        "texel_density_spread": 1.15,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res = self._post_json(
+                "/api/verify/run",
+                {"asset_dir": str(asset_dir), "mode": "hybrid", "run_craft": False, "sync": True},
+            )
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["gate_pass"])
+            self.assertFalse(res["vision_required"])
+            self.assertGreaterEqual(res["estimated_tokens_saved"], 20000)
+            self.assertTrue(any(d.get("part") == "Upper_Receiver" and d.get("kind") == "bevel" for d in res["top_defects"]))
+
+            ticket = format_compact_defect_ticket(res)
+            self.assertLess(len(ticket), 1400)
+            prompt = build_next_iteration_prompt(asset_dir)
+            self.assertIn("DO NOT open or inspect PNG renders yet", prompt)
+
+            # Case 2: Passing software gates in hybrid mode -> vision_required=True + single 1024px sign-off card
+            (asset_dir / "renders" / "qa_report.json").write_text(
+                json.dumps({"pass": True, "errors": [], "warnings": [], "total_tris": 9400, "reference_audit": {"silhouette_iou": 0.94}}),
+                encoding="utf-8",
+            )
+            (asset_dir / ".velum_live" / "craft_audit.json").write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "total_tris": 9400,
+                        "bevel_coverage": 0.98,
+                        "unbeveled_parts": [],
+                        "sliver_tris": 0,
+                        "warped_quads": 0,
+                        "sharp_unseamed_edges": 0,
+                        "texel_density_spread": 1.1,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res_pass = run_software_verify(asset_dir, mode="hybrid", run_craft=False)
+            self.assertTrue(res_pass["gate_pass"])
+            self.assertTrue(res_pass["vision_required"])
+            self.assertGreaterEqual(res_pass["software_score"], 9.5)
+            self.assertIsNotNone(res_pass["signoff_card_path"])
+            self.assertTrue(Path(res_pass["signoff_card_path"]).is_file())
+
+            # Case 3: Software-only mode -> vision_required stays False (0 vision tokens)
+            mode_res = self._post_json("/api/verify/mode", {"asset_dir": str(asset_dir), "mode": "software"})
+            self.assertTrue(mode_res["ok"])
+            self.assertEqual(mode_res["verification_mode"], "software")
+            res_sw = run_software_verify(asset_dir, mode="software", run_craft=False)
+            self.assertTrue(res_sw["gate_pass"])
+            self.assertFalse(res_sw["vision_required"])
+
 
 if __name__ == "__main__":
     unittest.main()

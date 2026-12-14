@@ -71,6 +71,7 @@ DEFAULT_REVIEW_CONFIG: dict[str, Any] = {
     "require_zero_qa_errors": True,
     "require_zero_qa_warnings": True,
     "strict_ten": True,
+    "verification_mode": "hybrid",
     "focus_notes": "",
     "rubric_weights": dict(DEFAULT_RUBRIC_WEIGHTS),
 }
@@ -125,6 +126,14 @@ def normalize_review_config(raw: dict[str, Any] | None = None) -> dict[str, Any]
             cfg["require_zero_qa_warnings"] = bool(raw["require_zero_qa_warnings"])
         if "focus_notes" in raw and raw["focus_notes"] is not None:
             cfg["focus_notes"] = str(raw["focus_notes"]).strip()
+        if "verification_mode" in raw and raw["verification_mode"] is not None:
+            vm = str(raw["verification_mode"]).strip().lower()
+            if vm in ("software", "software_only", "zero_vision", "local"):
+                cfg["verification_mode"] = "software"
+            elif vm in ("full", "full_critic", "vision", "legacy"):
+                cfg["verification_mode"] = "full_critic"
+            else:
+                cfg["verification_mode"] = "hybrid"
         if isinstance(raw.get("rubric_weights"), dict):
             weights = {}
             for k, default_w in DEFAULT_RUBRIC_WEIGHTS.items():
@@ -159,6 +168,7 @@ def set_review_config(
     require_zero_qa_errors: bool | None = None,
     require_zero_qa_warnings: bool | None = None,
     strict_ten: bool | None = None,
+    verification_mode: str | None = None,
     focus_notes: str | None = None,
     high_poly_uncapped: bool | None = None,
     allow_web_research: bool | None = None,
@@ -220,6 +230,15 @@ def set_review_config(
         cfg["require_zero_qa_warnings"] = bool(require_zero_qa_warnings)
     if focus_notes is not None:
         cfg["focus_notes"] = str(focus_notes).strip()
+    if verification_mode is not None:
+        vm = str(verification_mode).strip().lower()
+        if vm in ("software", "software_only", "zero_vision", "local"):
+            cfg["verification_mode"] = "software"
+        elif vm in ("full", "full_critic", "vision", "legacy"):
+            cfg["verification_mode"] = "full_critic"
+        else:
+            cfg["verification_mode"] = "hybrid"
+        spec["verification_mode"] = cfg["verification_mode"]
 
     # Always keep target locked at 10.0 / 10 regardless of caller override
     cfg["target_score"] = 10.0
@@ -1667,6 +1686,29 @@ def build_next_iteration_prompt(asset_dir: str | Path) -> str:
     spec = _load_json(ad / "asset_spec.json")
     hist = load_review_history(ad)
     cfg = hist.get("config") or get_review_config(ad)
+    v_mode = str(cfg.get("verification_mode") or spec.get("verification_mode") or "hybrid")
+
+    # Token-saving software-first path: when a compact software verification ticket exists
+    # (or mode is explicitly `software`), emit a ~250-token numeric defect prompt with ZERO PNG bloat!
+    verify_file = ad / ".velum_live" / "verify_summary.json"
+    if (v_mode == "software" or (v_mode == "hybrid" and verify_file.is_file())) and verify_file.is_file():
+        from .verify import format_compact_defect_ticket, load_verify_summary
+
+        v_sum = load_verify_summary(ad)
+        if v_sum:
+            title_s = spec.get("title") or ad.name.replace("_", " ").title()
+            ticket = format_compact_defect_ticket(v_sum)
+            vision_rule = (
+                "DO NOT open or inspect PNG renders yet — fix every defect in `top_defects` purely from the JSON metrics below, then re-run `vforge verify`."
+                if not v_sum.get("vision_required")
+                else f"All software gates PASSED ({v_sum.get('software_score')}/10). Inspect ONLY the single compact sign-off card `{v_sum.get('signoff_card_path')}` for final approval."
+            )
+            return (
+                f"Software-First Refinement for **{title_s}** (`{ad}` | mode=`{v_mode}`):\n"
+                f"- {vision_rule}\n"
+                f"- Defect Ticket:\n```json\n{ticket}\n```\n"
+                f"- Re-verify via `vforge verify \"{ad}\" --mode {v_mode} --autofix --compact`"
+            )
     iters = hist.get("iterations") or []
     title = spec.get("title") or ad.name.replace("_", " ").title()
     slug = spec.get("slug") or ad.name
