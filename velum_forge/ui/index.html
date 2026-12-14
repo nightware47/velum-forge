@@ -1004,13 +1004,18 @@
     <section id="tab-doctor" class="view">
       <div class="card" style="margin-bottom:14px;">
         <div class="card-head">
-          <div class="card-title">GitHub Repository Sync (<code style="color:var(--cyan);">velumix/velum-forge</code>)</div>
-          <div style="display:flex;gap:8px;">
-            <button class="btn btn-sm" onclick="checkGitRemote()">Check for Updates</button>
-            <button class="btn btn-sm btn-primary" id="btn-git-pull" onclick="pullGitUpdate()">Pull Latest from GitHub</button>
+          <div class="card-title">GitHub Auto-Sync (<code style="color:var(--cyan);">velumix/velum-forge</code>)</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-soft);cursor:pointer;" title="Automatically pull and populate live updates on startup and whenever new commits land on GitHub main">
+              <input type="checkbox" id="chk-auto-update" checked style="accent-color:var(--cyan);" onchange="toggleAutoUpdate(this.checked)" />
+              Auto-Update Live
+            </label>
+            <button class="btn btn-sm" onclick="checkGitRemote()">Check Now</button>
+            <button class="btn btn-sm btn-primary" id="btn-git-pull" onclick="pullGitUpdate()">Pull Latest Now</button>
           </div>
         </div>
         <div id="git-sync-details" class="metrics-grid"></div>
+        <div id="git-recent-commits" style="margin-top:10px;"></div>
       </div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
@@ -1257,6 +1262,29 @@
         });
         SSE_SOURCE.addEventListener('assets_changed', () => {
           scheduleDashboardRefresh(500);
+        });
+        SSE_SOURCE.addEventListener('git_status', e => {
+          try {
+            GIT_STATUS = JSON.parse(e.data);
+            renderGitStatusUI();
+            renderKPIs();
+          } catch (_err) {}
+        });
+        SSE_SOURCE.addEventListener('git_updated', e => {
+          try {
+            const payload = JSON.parse(e.data);
+            if (payload.git) GIT_STATUS = payload.git;
+            renderGitStatusUI();
+            renderKPIs();
+            const shortSha = payload.local_short || (GIT_STATUS && GIT_STATUS.local_short) || 'latest';
+            const subj = payload.local_subject || '';
+            toast(`Velum Forge live-updated to @${shortSha}${subj ? ' — ' + subj : ''}! Populating update...`, 'ok');
+            if (payload.server_changed && hasVelumIpc()) {
+              sendToVelumHost({ type: 'forge_server_reload_needed', local_short: shortSha, local_subject: subj });
+            } else {
+              setTimeout(() => window.location.reload(), 1200);
+            }
+          } catch (_err) {}
         });
         SSE_SOURCE.onerror = () => {
           dot.className = 'dot warn';
@@ -2454,21 +2482,67 @@
       if (!g) return;
       const updBadge = document.getElementById('header-update-badge');
       updBadge.style.display = g.update_available ? 'inline-flex' : 'none';
+      if (g.update_available) {
+        updBadge.textContent = g.deferred_reason ? `Update @${g.remote_short} (Paused)` : `Update @${g.remote_short}`;
+        updBadge.title = g.deferred_reason || `Click to pull @${g.remote_short}`;
+      }
+      const chk = document.getElementById('chk-auto-update');
+      if (chk && typeof g.auto_update === 'boolean') chk.checked = g.auto_update;
       const side = document.getElementById('sidebar-git-info');
       if (side) {
+        const autoTxt = g.auto_update === false ? 'manual' : 'auto-sync';
         side.textContent = g.local_short
-          ? `velum-forge @ ${g.local_short}${g.update_available ? ' (Update ready)' : ''}`
-          : `velum-forge v${g.version || '2.2'}`;
+          ? `velum-forge @ ${g.local_short} (${autoTxt})${g.update_available ? ' · update ready' : ''}`
+          : `velum-forge v${g.version || '2.2'} (${autoTxt})`;
       }
       const det = document.getElementById('git-sync-details');
       if (det) {
+        const statusText = g.update_available
+          ? (g.deferred_reason || 'Update Available')
+          : (g.last_updated_ts ? `Auto-Updated ${relAge(g.last_updated_ts)}` : 'Live & Up to Date');
         det.innerHTML = `
           <div class="metric-box"><label>Local Commit (${escHtml(g.branch || 'detached')})</label><strong>${escHtml(g.local_short || 'N/A')} ${g.dirty ? '(dirty)' : ''}</strong></div>
-          <div class="metric-box"><label>GitHub main HEAD</label><strong>${escHtml(g.remote_short || 'Click Check')}</strong></div>
-          <div class="metric-box"><label>Sync Status</label><strong style="color:${g.update_available ? 'var(--gold)' : '#4ade80'}">${g.update_available ? 'Update Available' : 'Up to Date'}</strong></div>
+          <div class="metric-box"><label>GitHub main HEAD</label><strong>${escHtml(g.remote_short || 'Checking...')}</strong></div>
+          <div class="metric-box"><label>Sync Status (${g.auto_update === false ? 'Manual' : 'Auto-Update ON'})</label><strong style="color:${g.update_available ? 'var(--gold)' : '#4ade80'};font-size:12px;">${escHtml(statusText)}</strong></div>
           <div class="metric-box"><label>Latest Commit</label><strong style="font-size:11.5px;">${escHtml(g.remote_subject || g.local_subject || '—')}</strong></div>
         `;
       }
+      const recentBox = document.getElementById('git-recent-commits');
+      if (recentBox) {
+        const commits = g.recent_commits || [];
+        if (commits.length) {
+          recentBox.innerHTML = `
+            <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">Latest Live Commits on velumix/velum-forge (main)</div>
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              ${commits.map(c => {
+                const isCur = g.local_sha && c.sha && c.sha === g.local_sha;
+                return `
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;border-radius:7px;background:rgba(10,16,29,0.75);border:1px solid ${isCur ? 'rgba(34,197,94,0.45)' : 'var(--border)'};font-size:11.5px;">
+                    <div style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                      <code style="color:var(--cyan);margin-right:7px;">@${escHtml(c.short)}</code>
+                      <span>${escHtml(c.subject)}</span>
+                    </div>
+                    ${isCur ? '<span class="pill ok">RUNNING</span>' : '<span class="pill">main</span>'}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `;
+        } else {
+          recentBox.innerHTML = '';
+        }
+      }
+    }
+
+    async function toggleAutoUpdate(enabled) {
+      const r = await fetch('/api/git/config', { method: 'POST', body: JSON.stringify({ auto_update: !!enabled, check_now: !!enabled }) });
+      const d = await r.json();
+      if (d.git) {
+        GIT_STATUS = d.git;
+        renderGitStatusUI();
+        renderKPIs();
+      }
+      toast(enabled ? 'Live Auto-Update enabled (checks on startup & every 2m).' : 'Live Auto-Update paused (manual pull only).', 'info');
     }
 
     async function checkGitRemote() {

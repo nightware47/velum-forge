@@ -103,7 +103,20 @@ _FILE_SNAPSHOT: dict[str, tuple[float, int]] = {}
 _ASSET_LAST_TOUCHED: dict[str, float] = {}
 
 _GITHUB_REPO = "velumix/velum-forge"
-_GIT_REMOTE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_GIT_REMOTE_CACHE: dict[str, Any] = {"ts": 0.0, "etag": "", "data": None, "recent_commits": []}
+_AUTO_UPDATE_LOCK = threading.Lock()
+_AUTO_UPDATER_STARTED = False
+_AUTO_UPDATE_STATE: dict[str, Any] = {
+    "enabled": os.environ.get("VELUM_FORGE_AUTO_UPDATE", "1").strip().lower() not in ("0", "false", "off"),
+    "interval_s": 120,
+    "last_checked_ts": 0.0,
+    "last_updated_ts": 0.0,
+    "last_updated_sha": "",
+    "last_updated_short": "",
+    "last_updated_subject": "",
+    "deferred_reason": "",
+    "updating_now": False,
+}
 
 _WATCH_IGNORE_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache"}
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -446,6 +459,110 @@ def _ensure_live_monitor_started() -> None:
                 pass
 
     threading.Thread(target=_loop, name="velum-forge-live-monitor", daemon=True).start()
+    _ensure_auto_updater_started()
+
+
+def _has_running_jobs() -> bool:
+    with _JOBS_LOCK:
+        return any(j.get("status") == "running" for j in _JOBS.values())
+
+
+def _run_auto_update_check(trigger: str = "poll") -> dict[str, Any]:
+    """Check GitHub `velumix/velum-forge` `main` and automatically pull live updates when safe."""
+    with _AUTO_UPDATE_LOCK:
+        if _AUTO_UPDATE_STATE["updating_now"]:
+            return {"ok": True, "busy": True}
+        enabled = bool(_AUTO_UPDATE_STATE["enabled"])
+        _AUTO_UPDATE_STATE["updating_now"] = True
+
+    try:
+        status = _collect_git_status(check_remote=True)
+        now = time.time()
+        with _AUTO_UPDATE_LOCK:
+            _AUTO_UPDATE_STATE["last_checked_ts"] = now
+            _AUTO_UPDATE_STATE["deferred_reason"] = ""
+
+        if not status.get("update_available"):
+            _broadcast_event("git_status", status)
+            return {"ok": True, "updated": False, "git": status}
+
+        if not enabled:
+            _broadcast_event("git_status", status)
+            return {"ok": True, "updated": False, "git": status}
+
+        if not status.get("is_git"):
+            with _AUTO_UPDATE_LOCK:
+                _AUTO_UPDATE_STATE["deferred_reason"] = "Host manages updates for non-git install"
+            _broadcast_event("git_status", _collect_git_status(check_remote=False))
+            return {"ok": True, "updated": False, "git": status}
+
+        if status.get("dirty"):
+            with _AUTO_UPDATE_LOCK:
+                _AUTO_UPDATE_STATE["deferred_reason"] = "Local uncommitted changes — pull manually to avoid overwriting edits"
+            enriched = _collect_git_status(check_remote=False)
+            _broadcast_event("git_status", enriched)
+            return {"ok": True, "updated": False, "deferred": "dirty", "git": enriched}
+
+        if _has_running_jobs():
+            with _AUTO_UPDATE_LOCK:
+                _AUTO_UPDATE_STATE["deferred_reason"] = "Update ready — will auto-apply once running job completes"
+            enriched = _collect_git_status(check_remote=False)
+            _broadcast_event("git_status", enriched)
+            return {"ok": True, "updated": False, "deferred": "running_job", "git": enriched}
+
+        pull_res = _pull_git_update(trigger=trigger)
+        if pull_res.get("ok"):
+            updated_git = pull_res.get("git") or _collect_git_status(check_remote=False)
+            with _AUTO_UPDATE_LOCK:
+                _AUTO_UPDATE_STATE["last_updated_ts"] = time.time()
+                _AUTO_UPDATE_STATE["last_updated_sha"] = updated_git.get("local_sha", "")
+                _AUTO_UPDATE_STATE["last_updated_short"] = updated_git.get("local_short", "")
+                _AUTO_UPDATE_STATE["last_updated_subject"] = updated_git.get("local_subject", "")
+                _AUTO_UPDATE_STATE["deferred_reason"] = ""
+            payload = {
+                "ts": time.time(),
+                "trigger": trigger,
+                "local_short": updated_git.get("local_short", ""),
+                "local_subject": updated_git.get("local_subject", ""),
+                "changed_files": pull_res.get("changed_files") or [],
+                "server_changed": bool(pull_res.get("server_changed", False)),
+                "git": _collect_git_status(check_remote=False),
+            }
+            _broadcast_event("git_updated", payload)
+            return {"ok": True, "updated": True, **payload}
+
+        _broadcast_event("git_status", _collect_git_status(check_remote=False))
+        return pull_res
+    finally:
+        with _AUTO_UPDATE_LOCK:
+            _AUTO_UPDATE_STATE["updating_now"] = False
+
+
+def _ensure_auto_updater_started() -> None:
+    global _AUTO_UPDATER_STARTED
+    if os.environ.get("VELUM_FORGE_DISABLE_BG_UPDATER", "").strip() in ("1", "true", "yes"):
+        return
+    with _AUTO_UPDATE_LOCK:
+        if _AUTO_UPDATER_STARTED:
+            return
+        _AUTO_UPDATER_STARTED = True
+
+    def _watcher() -> None:
+        # Run startup check shortly after boot so live updates populate immediately.
+        time.sleep(1.5)
+        try:
+            _run_auto_update_check(trigger="startup")
+        except Exception:
+            pass
+        while True:
+            interval = max(30, int(_AUTO_UPDATE_STATE.get("interval_s") or 120))
+            time.sleep(interval)
+            try:
+                _run_auto_update_check(trigger="live_poll")
+            except Exception:
+                pass
+
+    threading.Thread(target=_watcher, name="velum-forge-auto-updater", daemon=True).start()
 
 
 def _detect_active_processes(force: bool = False) -> list[dict[str, Any]]:
@@ -665,7 +782,10 @@ def _compute_pipeline_stages(
 
 
 def _collect_git_status(check_remote: bool = False) -> dict[str, Any]:
-    """Inspect local `velum-forge` git status and optionally check GitHub `velumix/velum-forge` `main` HEAD."""
+    """Inspect local `velum-forge` git status and optionally check GitHub `velumix/velum-forge` `main` HEAD (ETag-cached)."""
+    with _AUTO_UPDATE_LOCK:
+        au = dict(_AUTO_UPDATE_STATE)
+
     info: dict[str, Any] = {
         "repo": _GITHUB_REPO,
         "repo_dir": str(REPO_ROOT),
@@ -680,7 +800,14 @@ def _collect_git_status(check_remote: bool = False) -> dict[str, Any]:
         "remote_short": "",
         "remote_subject": "",
         "remote_date": "",
+        "recent_commits": list(_GIT_REMOTE_CACHE.get("recent_commits") or []),
         "update_available": False,
+        "auto_update": bool(au["enabled"]),
+        "last_checked_ts": au["last_checked_ts"],
+        "last_updated_ts": au["last_updated_ts"],
+        "last_updated_short": au["last_updated_short"],
+        "last_updated_subject": au["last_updated_subject"],
+        "deferred_reason": au["deferred_reason"],
         "version": __version__,
         "error": None,
     }
@@ -713,22 +840,46 @@ def _collect_git_status(check_remote: bool = False) -> dict[str, Any]:
         remote_data = cached
         if check_remote or not cached or (now - _GIT_REMOTE_CACHE["ts"]) >= 300:
             try:
+                headers = {
+                    "User-Agent": "VelumForge-Studio/2.2",
+                    "Accept": "application/vnd.github+json",
+                }
+                if _GIT_REMOTE_CACHE.get("etag"):
+                    headers["If-None-Match"] = str(_GIT_REMOTE_CACHE["etag"])
                 req = urllib.request.Request(
-                    f"https://api.github.com/repos/{_GITHUB_REPO}/commits/main",
-                    headers={
-                        "User-Agent": "VelumForge-Studio/2.2",
-                        "Accept": "application/vnd.github+json",
-                    },
+                    f"https://api.github.com/repos/{_GITHUB_REPO}/commits?sha=main&per_page=5",
+                    headers=headers,
                 )
-                with urllib.request.urlopen(req, timeout=6.0) as resp:
-                    payload = json.loads(resp.read().decode("utf-8"))
-                    remote_data = {
-                        "sha": str(payload.get("sha") or ""),
-                        "subject": str(((payload.get("commit") or {}).get("message") or "").splitlines()[0]),
-                        "date": str((((payload.get("commit") or {}).get("committer") or {}).get("date")) or ""),
-                    }
-                    _GIT_REMOTE_CACHE["ts"] = now
-                    _GIT_REMOTE_CACHE["data"] = remote_data
+                try:
+                    with urllib.request.urlopen(req, timeout=6.0) as resp:
+                        etag = resp.headers.get("ETag") or ""
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        if isinstance(payload, list) and payload:
+                            head = payload[0]
+                            remote_data = {
+                                "sha": str(head.get("sha") or ""),
+                                "subject": str(((head.get("commit") or {}).get("message") or "").splitlines()[0]),
+                                "date": str((((head.get("commit") or {}).get("committer") or {}).get("date")) or ""),
+                            }
+                            recent_list = [
+                                {
+                                    "sha": str(c.get("sha") or ""),
+                                    "short": str(c.get("sha") or "")[:7],
+                                    "subject": str(((c.get("commit") or {}).get("message") or "").splitlines()[0]),
+                                    "date": str((((c.get("commit") or {}).get("committer") or {}).get("date")) or ""),
+                                }
+                                for c in payload[:5]
+                            ]
+                            _GIT_REMOTE_CACHE["ts"] = now
+                            _GIT_REMOTE_CACHE["etag"] = etag
+                            _GIT_REMOTE_CACHE["data"] = remote_data
+                            _GIT_REMOTE_CACHE["recent_commits"] = recent_list
+                            info["recent_commits"] = recent_list
+                except urllib.error.HTTPError as http_err:
+                    if http_err.code == 304:
+                        _GIT_REMOTE_CACHE["ts"] = now
+                    else:
+                        raise
             except Exception as exc:
                 if check_remote:
                     info["error"] = f"GitHub check failed: {exc}"
@@ -742,11 +893,19 @@ def _collect_git_status(check_remote: bool = False) -> dict[str, Any]:
     return info
 
 
-def _pull_git_update() -> dict[str, Any]:
+def _pull_git_update(*, trigger: str = "manual") -> dict[str, Any]:
     """Fast-forward pull latest `velumix/velum-forge` `main` into `REPO_ROOT`."""
     if not (REPO_ROOT / ".git").exists():
         return {"ok": False, "error": "Velum Forge directory is not a git checkout."}
     try:
+        prev_sha = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            creationflags=windows_creationflags(),
+            check=False,
+        ).stdout.strip()
         fetch = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "fetch", "origin", "main"],
             capture_output=True,
@@ -770,10 +929,43 @@ def _pull_git_update() -> dict[str, Any]:
                 "ok": False,
                 "error": (pull.stderr or pull.stdout or "git pull --ff-only failed (local uncommitted changes?)").strip(),
             }
+        new_sha = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            creationflags=windows_creationflags(),
+            check=False,
+        ).stdout.strip()
+        changed_files: list[str] = []
+        if prev_sha and new_sha and prev_sha != new_sha:
+            diff_cp = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "diff", "--name-only", f"{prev_sha}..{new_sha}"],
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+                creationflags=windows_creationflags(),
+                check=False,
+            )
+            changed_files = [ln.strip() for ln in (diff_cp.stdout or "").splitlines() if ln.strip()]
+        server_changed = any(f.endswith(".py") for f in changed_files)
+
         _GIT_REMOTE_CACHE["ts"] = 0.0
+        _GIT_REMOTE_CACHE["etag"] = ""
         status = _collect_git_status(check_remote=True)
-        _record_activity("git", f"Pulled latest Velum Forge from GitHub ({status.get('local_short')})", action="updated")
-        return {"ok": True, "output": (pull.stdout or "Already up to date.").strip(), "git": status}
+        verb = "Auto-updated" if trigger != "manual" else "Pulled latest"
+        _record_activity(
+            "git",
+            f"{verb} Velum Forge from GitHub (@{status.get('local_short')}) — {status.get('local_subject')}",
+            action="updated",
+        )
+        return {
+            "ok": True,
+            "output": (pull.stdout or "Already up to date.").strip(),
+            "changed_files": changed_files,
+            "server_changed": server_changed,
+            "git": status,
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -1294,6 +1486,10 @@ def _start_chained_job(
             _broadcast_event("job_update", snap)
             _broadcast_event("assets_changed", {"ts": time.time()})
             _record_activity("job", f"Completed job: {title}", asset_name=asset_name, asset_dir=asset_dir, action="done")
+            with _AUTO_UPDATE_LOCK:
+                has_deferred = bool(_AUTO_UPDATE_STATE.get("deferred_reason")) and bool(_AUTO_UPDATE_STATE.get("enabled"))
+            if has_deferred and not _has_running_jobs():
+                threading.Thread(target=_run_auto_update_check, kwargs={"trigger": "post_job"}, daemon=True).start()
         except Exception as exc:
             with _JOBS_LOCK:
                 _JOB_PROCS.pop(jid, None)
@@ -1707,8 +1903,40 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(res, status=200 if res.get("ok") else 404)
             return
 
+        if route == "/api/git/config":
+            with _AUTO_UPDATE_LOCK:
+                if "auto_update" in body:
+                    _AUTO_UPDATE_STATE["enabled"] = bool(body.get("auto_update"))
+                if body.get("interval_s") is not None:
+                    try:
+                        _AUTO_UPDATE_STATE["interval_s"] = max(30, min(3600, int(body["interval_s"])))
+                    except (TypeError, ValueError):
+                        pass
+                enabled_now = bool(_AUTO_UPDATE_STATE["enabled"])
+            if bool(body.get("check_now", False)) or enabled_now:
+                res = _run_auto_update_check(trigger="config")
+                self._send_json({"ok": True, "auto_update": enabled_now, "git": res.get("git") or _collect_git_status(check_remote=False), "updated": bool(res.get("updated"))})
+                return
+            st = _collect_git_status(check_remote=False)
+            _broadcast_event("git_status", st)
+            self._send_json({"ok": True, "auto_update": enabled_now, "git": st})
+            return
+
         if route == "/api/git/update":
-            res = _pull_git_update()
+            res = _pull_git_update(trigger="manual")
+            if res.get("ok"):
+                _broadcast_event(
+                    "git_updated",
+                    {
+                        "ts": time.time(),
+                        "trigger": "manual",
+                        "local_short": (res.get("git") or {}).get("local_short", ""),
+                        "local_subject": (res.get("git") or {}).get("local_subject", ""),
+                        "changed_files": res.get("changed_files") or [],
+                        "server_changed": bool(res.get("server_changed", False)),
+                        "git": res.get("git"),
+                    },
+                )
             self._send_json(res, status=200 if res.get("ok") else 400)
             return
 

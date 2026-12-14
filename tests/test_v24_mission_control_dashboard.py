@@ -155,6 +155,18 @@ class TestMissionControlDashboard(unittest.TestCase):
         self.assertEqual(res["git"]["repo"], "velumix/velum-forge")
         self.assertTrue(res["git"]["is_git"])
         self.assertTrue(len(res["git"]["local_short"]) >= 7)
+        self.assertIn("auto_update", res["git"])
+
+    def test_git_auto_update_config_toggle(self) -> None:
+        off = self._post_json("/api/git/config", {"auto_update": False, "check_now": False})
+        self.assertTrue(off["ok"])
+        self.assertFalse(off["auto_update"])
+        self.assertFalse(off["git"]["auto_update"])
+
+        on = self._post_json("/api/git/config", {"auto_update": True, "check_now": False})
+        self.assertTrue(on["ok"])
+        self.assertTrue(on["auto_update"])
+        self.assertTrue(on["git"]["auto_update"])
 
 
 if __name__ == "__main__":
