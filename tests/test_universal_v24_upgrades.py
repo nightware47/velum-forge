@@ -197,6 +197,34 @@ class TestUniversalV24Upgrades(unittest.TestCase):
         self.assertGreater(m["aspect_ratio_err_pct"], 5.0)
         self.assertIn("NEVER squish", m["variant_mismatch_hint"])
 
+    def test_v25_zero_daylight_seam_contract_and_gates_wired(self) -> None:
+        # 1. compute_flush_split_seam_bounds defaults to EXACT 0.0000 mm outer contact + recessed conical caps + interlock!
+        qf_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "quadflow.py").read_text(encoding="utf-8")
+        self.assertIn("parting_gap_m: float = 0.0", qf_src)
+        self.assertIn("recessed_cap_m: float = 0.0020", qf_src)
+        self.assertIn("interlock_overlap_m: float = 0.0040", qf_src)
+
+        # 2. Universal 3D BVH through-seam light-leak audit wired in integrity.py & qa_check.py as HARD QA ERROR
+        int_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        self.assertIn("def audit_through_seam_light_leaks(", int_src)
+        self.assertIn("SEAM AIR-SLIT GAP", int_src)
+        self.assertIn("max_spine_gap_m: float = 0.00015", int_src)
+        self.assertIn("max_outer_seam_gap_m: float = 0.00015", int_src)
+
+        qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
+        self.assertIn("audit_through_seam_light_leaks(", qa_src)
+        self.assertIn("seam-light-leak-audit", qa_src)
+
+        # 3. Orthographic Backlit Seam Audit wired in qa_pipeline.py
+        pipe_src = (REPO_ROOT / "engine" / "blender" / "qa_pipeline.py").read_text(encoding="utf-8")
+        self.assertIn("ORTHO BACKLIT SEAM AUDIT", pipe_src)
+
+        # 4. Recessed conical end-caps supported in vflib/weapons.py
+        wp_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "weapons.py").read_text(encoding="utf-8")
+        self.assertIn("recessed_front_cap_m", wp_src)
+        self.assertIn("recessed_rear_cap_m", wp_src)
+        self.assertIn("recessed_seam_caps", wp_src)
+
     def test_agents_md_byte_identical_parity(self) -> None:
         root_md = REPO_ROOT / "AGENTS.md"
         plug_md = REPO_ROOT / "plugins" / "velum-forge" / "rules" / "AGENTS.md"

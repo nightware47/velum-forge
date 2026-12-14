@@ -292,7 +292,7 @@ def main() -> int:
     clay_mags_compare = {"CMP9_Mag_30rd", "CMP9_Mag_30rd_Ribbed", "CMP9_Mag_20rd"}
 
     clay_shots = [
-        ("c01_seam_sculpt_km", "1. CLAY SEAM MACRO: Sculpted Upper <-> KeyMod Handguard Continuous Phase-Locked Rail (0.6mm Seam!)",
+        ("c01_seam_sculpt_km", "1. CLAY SEAM MACRO: Sculpted Upper <-> KeyMod Handguard Continuous Phase-Locked Rail (0.000mm Zero-Gap!)",
          hero_m4_set, None, (-0.22, 0.25, z0 + 0.09), (0.0, 0.196, z0 + 0.025), 75.0, None),
         ("c02_seam_orig_mlok", "2. CLAY SEAM MACRO: Original Upper <-> Original M-LOK Handguard Continuous Rail (User Img 5 FIXED!)",
          clay_orig_pair, None, (-0.22, 0.25, z0 + 0.09), (0.0, 0.196, z0 + 0.025), 75.0, None),

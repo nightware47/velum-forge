@@ -9369,21 +9369,24 @@ def audit_mating_profile_continuity(
     objs,
     *,
     max_outer_step_m: float = 0.0006,
-    max_spine_gap_m: float = 0.0015,
+    max_spine_gap_m: float = 0.00015,
+    max_outer_seam_gap_m: float = 0.00015,
     seam_band_m: float = 0.012,
     spine_band_m: tuple[float, float] = (0.0062, 0.0018),
 ) -> list[str]:
-    """UNIVERSAL HARD QA ERROR gate verifying flush cross-section continuity & unbroken linear spines
+    """UNIVERSAL HARD QA ERROR gate verifying ZERO-GAP flush cross-section continuity & unbroken linear spines
     across split modular assemblies (e.g. Upper Receiver -> Handguard continuous rail, vehicle body
     panels/beltlines, architectural parapet/cornice runs, split CAD housings).
 
     Checks objects tagged with a shared `vf_continuous_seam_group`:
-      1. Outer lateral width & top-deck height step across the mating seam MUST be `<= max_outer_step_m`
+      1. Outer hull seam gap (`seam_pos_start - seam_neg_end`) MUST be `<= max_outer_seam_gap_m`
+         (default `0.15 mm` — strictly rejects `0.6 mm` daylight air slits! Use `0.0000 mm` outer
+         contact + `2.0 mm` recessed conical inner end-caps via `compute_flush_split_seam_bounds`!).
+      2. Outer lateral flank & top-deck height step across the mating seam MUST be `<= max_outer_step_m`
          (default `0.6 mm` — rejects unintended `1.2 mm+` width jumps or jagged overhangs!).
-      2. Continuous top-spine/rail/cornice base across the mating seam MUST NOT have a missing notch/gap
-         `> max_spine_gap_m` (default `1.5 mm` — allows clean `0.6 mm` CNC parting hairlines while
-         rejecting `5–6 mm` broken rail gaps!).
-      3. Objects tagged `vf_monolithic_shell=True` MUST NOT split their primary hull into `>= 2`
+      3. Continuous top-spine/rail/cornice base across the mating seam MUST NOT have a missing notch/gap
+         `> max_spine_gap_m` (default `0.15 mm` — rejects BOTH `0.6 mm` slits AND `5–6 mm` broken rail gaps!).
+      4. Objects tagged `vf_monolithic_shell=True` MUST NOT split their primary hull into `>= 2`
          large disconnected stacked slab islands occupying >35% of the same longitudinal span.
     """
     meshes = [
@@ -9531,7 +9534,16 @@ def audit_mating_profile_continuity(
                         f"jumps by {top_step * 1000.0:.2f} mm (limit {max_outer_step_m * 1000.0:.2f} mm) across seam!"
                     )
 
-                # 2b. Check continuous top-spine/rail base continuity right across seam (catches 5.9 mm broken rail notches!)
+                # 2a. Check outer hull daylight slit (MUST meet flush at 0.000 mm, NEVER leave a 0.6 mm air gap!)
+                outer_seam_gap = seam_pos_start - seam_neg_end
+                if outer_seam_gap > float(max_outer_seam_gap_m):
+                    violations.append(
+                        f"SEAM AIR-SLIT GAP [{grp_name}]: '{o_neg.name}' <-> '{o_pos.name}' outer mating shells "
+                        f"have a {outer_seam_gap * 1000.0:.2f} mm daylight slit (limit {max_outer_seam_gap_m * 1000.0:.2f} mm) — "
+                        f"meet outer perimeters at EXACT 0.000 mm with 2.0 mm recessed conical inner end-caps & interlocking backing!"
+                    )
+
+                # 2b. Check continuous top-spine/rail base continuity right across seam (catches 0.6 mm slits & 5.9 mm broken rail notches!)
                 ref_top_z = min(top_z_n, top_z_p)
                 sp_lo = ref_top_z - float(spine_band_m[0])
                 sp_hi = ref_top_z - float(spine_band_m[1])
@@ -9543,7 +9555,271 @@ def audit_mating_profile_continuity(
                         violations.append(
                             f"BROKEN CONTINUOUS SPINE/RAIL [{grp_name}]: '{o_neg.name}' <-> '{o_pos.name}' top rail/spine "
                             f"has a {spine_gap * 1000.0:.2f} mm discontinuity gap across seam (limit {max_spine_gap_m * 1000.0:.2f} mm) — "
-                            f"extend both spines to a flush 0.6 mm machined parting seam & phase-lock lugs via compute_split_rail_phase_origin!"
+                            f"meet both spines at EXACT 0.000 mm with recessed conical end-caps, internal spline key & compute_split_rail_phase_origin!"
+                        )
+
+    return violations
+
+
+def audit_through_seam_light_leaks(
+    objs,
+    *,
+    ray_step_m: float = 0.00025,
+    span_step_m: float = 0.0015,
+    max_seam_slit_m: float = 0.0028,
+    min_leak_rays: int = 2,
+) -> list[str]:
+    """UNIVERSAL HARD QA ERROR gate that casts 3D BVH through-rays perpendicular to EVERY mating seam
+    across the assembled opaque scene to catch see-through daylight slits, T-holes under rails/trims,
+    and levitating horizontal/vertical splits that `min_dist` seam-gap checks miss when an internal pin touches!
+
+    Works across ALL 3D categories (firearms, vehicles, architecture, props, CAD housings):
+      - Builds ONE combined BVH across all visible opaque meshes (glass/neon/helpers excluded).
+      - Finds every adjacent mating pair `(A, B)` whose bounding boxes meet or slightly overlap (`-15 mm .. +2.0 mm`)
+        with `>= 10 mm` shared silhouette overlap.
+      - Casts dense `ray_step_m` (`0.25 mm`) rays across the narrow seam window `[c_seam - 2.0 mm, c_seam + 2.0 mm]`
+        ONLY at cross-section rows where BOTH flanks (`c_seam - 6.0 mm` AND `c_seam + 6.0 mm`) hit solid opaque
+        geometry — guaranteeing genuine cutouts/windows/slots (`>= 8 mm` wide) NEVER trigger false positives while
+        EVERY unintended `0.20..2.80 mm` through-seam daylight crack or rail T-hole is caught immediately!
+    """
+    from mathutils.bvhtree import BVHTree
+
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.vertices) > 0
+        and not o.name.startswith("VF_") and not o.name.startswith("Ref_")
+        and str(o.get("sc_role") or "").strip().lower() not in ("glass", "neon")
+        and not bool(o.get("vf_is_bulb"))
+    ]
+    if len(meshes) < 2:
+        return []
+
+    bpy.context.view_layer.update()
+    sc_scale = max(float(bpy.context.scene.get("vf_scene_scale") or 1.0), 1e-3)
+    verts_all: list[Vector] = []
+    tris_all: list[tuple[int, int, int]] = []
+    bboxes: dict[str, tuple[Vector, Vector]] = {}
+
+    for ob in meshes:
+        bm = _world_bmesh(ob)
+        try:
+            bmesh.ops.triangulate(bm, faces=bm.faces)
+            base = len(verts_all)
+            xs, ys, zs = [], [], []
+            for v in bm.verts:
+                p = v.co.copy()
+                verts_all.append(p)
+                xs.append(p.x)
+                ys.append(p.y)
+                zs.append(p.z)
+            if not xs:
+                continue
+            bboxes[ob.name] = (Vector((min(xs), min(ys), min(zs))), Vector((max(xs), max(ys), max(zs))))
+            for f in bm.faces:
+                if len(f.verts) == 3:
+                    tris_all.append((f.verts[0].index + base, f.verts[1].index + base, f.verts[2].index + base))
+        finally:
+            bm.free()
+
+    if not tris_all or len(bboxes) < 2:
+        return []
+
+    g_lo = Vector((min(b[0].x for b in bboxes.values()), min(b[0].y for b in bboxes.values()), min(b[0].z for b in bboxes.values())))
+    g_hi = Vector((max(b[1].x for b in bboxes.values()), max(b[1].y for b in bboxes.values()), max(b[1].z for b in bboxes.values())))
+    max_dim = max(g_hi.x - g_lo.x, g_hi.y - g_lo.y, g_hi.z - g_lo.z) / max(sc_scale, 1e-3)
+    if max_dim > 4.0:
+        return []
+
+    bvh = BVHTree.FromPolygons(verts_all, tris_all, epsilon=0.0)
+    ray_step = float(ray_step_m) * sc_scale
+    span_step = float(span_step_m) * sc_scale
+    flank_off = 0.0060 * sc_scale
+    half_win = 0.0022 * sc_scale
+    max_slit = float(max_seam_slit_m) * sc_scale
+    ray_span = max(2.0, (g_hi - g_lo).length * 2.5)
+    x_orig = g_lo.x - 0.5 * ray_span
+    z_orig = g_hi.z + 0.5 * ray_span
+    y_orig = g_lo.y - 0.5 * ray_span
+
+    def _hit_x(y_q: float, z_q: float) -> bool:
+        return bvh.ray_cast(Vector((x_orig, y_q, z_q)), Vector((1.0, 0.0, 0.0)), ray_span * 2.0)[0] is not None
+
+    def _hit_y(x_q: float, z_q: float) -> bool:
+        return bvh.ray_cast(Vector((x_q, y_orig, z_q)), Vector((0.0, 1.0, 0.0)), ray_span * 2.0)[0] is not None
+
+    def _hit_z(x_q: float, y_q: float) -> bool:
+        return bvh.ray_cast(Vector((x_q, y_q, z_orig)), Vector((0.0, 0.0, -1.0)), ray_span * 2.0)[0] is not None
+
+    violations: list[str] = []
+    seen_seams: set[tuple[str, int, int]] = set()
+    valid_meshes = [o for o in meshes if o.name in bboxes]
+
+    for i in range(len(valid_meshes)):
+        oa = valid_meshes[i]
+        mna, mxa = bboxes[oa.name]
+        for j in range(i + 1, len(valid_meshes)):
+            ob = valid_meshes[j]
+            mnb, mxb = bboxes[ob.name]
+            ov_x = min(mxa.x, mxb.x) - max(mna.x, mnb.x)
+            ov_y = min(mxa.y, mxb.y) - max(mna.y, mnb.y)
+            ov_z = min(mxa.z, mxb.z) - max(mna.z, mnb.z)
+
+            # 1) Y-axis vertical seam (viewed along +X AND top-down -Z)
+            if ov_x >= 0.006 * sc_scale and ov_z >= 0.010 * sc_scale:
+                for (o1, mn1, mx1, o2, mn2, mx2) in ((oa, mna, mxa, ob, mnb, mxb), (ob, mnb, mxb, oa, mna, mxa)):
+                    sep = mn2.y - mx1.y
+                    if not (-0.015 * sc_scale <= sep <= 0.0020 * sc_scale):
+                        continue
+                    same_grp = bool(
+                        str(o1.get("vf_continuous_seam_group") or "").strip()
+                        and str(o1.get("vf_continuous_seam_group") or "").strip() == str(o2.get("vf_continuous_seam_group") or "").strip()
+                    )
+                    c_y = 0.5 * (mx1.y + mn2.y) if sep >= -0.0015 * sc_scale else mn2.y
+                    if same_grp:
+                        mw1, mw2 = o1.matrix_world, o2.matrix_world
+                        z_mid1 = 0.5 * (mn1.z + mx1.z)
+                        z_mid2 = 0.5 * (mn2.z + mx2.z)
+                        oy1 = [((mw1 @ v.co).y) for v in o1.data.vertices if (mw1 @ v.co).z >= z_mid1]
+                        oy2 = [((mw2 @ v.co).y) for v in o2.data.vertices if (mw2 @ v.co).z >= z_mid2]
+                        if oy1 and oy2:
+                            c_y = 0.5 * (max(oy1) + min(oy2))
+                    seam_key = ("Y", int(round(c_y / (0.003 * sc_scale))), 0)
+                    if seam_key in seen_seams:
+                        continue
+                    y_lo, y_hi = c_y - half_win, c_y + half_win
+                    z0 = max(mn1.z, mn2.z) + 0.0020 * sc_scale
+                    z1 = min(mx1.z, mx2.z) - 0.0020 * sc_scale
+                    if z1 <= z0:
+                        continue
+                    ny = max(5, int((y_hi - y_lo) / ray_step) + 1)
+                    nz = max(5, int((z1 - z0) / span_step) + 1)
+                    leaks_side: list[tuple[float, float]] = []
+                    for iz in range(nz):
+                        zv = z0 + (z1 - z0) * iz / max(1, nz - 1)
+                        if not (_hit_x(c_y - flank_off, zv) and _hit_x(c_y + flank_off, zv)):
+                            continue
+                        row_miss: list[float] = []
+                        for iy in range(ny):
+                            yv = y_lo + (y_hi - y_lo) * iy / max(1, ny - 1)
+                            if not _hit_x(yv, zv):
+                                row_miss.append(yv)
+                        if row_miss and (max(row_miss) - min(row_miss)) <= max_slit:
+                            for yv in row_miss:
+                                leaks_side.append((yv, zv))
+                    x0 = max(mn1.x, mn2.x) + 0.0020 * sc_scale
+                    x1 = min(mx1.x, mx2.x) - 0.0020 * sc_scale
+                    leaks_top: list[tuple[float, float]] = []
+                    if x1 > x0:
+                        nx = max(5, int((x1 - x0) / span_step) + 1)
+                        for ix in range(nx):
+                            xv = x0 + (x1 - x0) * ix / max(1, nx - 1)
+                            if not (_hit_z(xv, c_y - flank_off) and _hit_z(xv, c_y + flank_off)):
+                                continue
+                            row_miss_t: list[float] = []
+                            for iy in range(ny):
+                                yv = y_lo + (y_hi - y_lo) * iy / max(1, ny - 1)
+                                if not _hit_z(xv, yv):
+                                    row_miss_t.append(yv)
+                            if row_miss_t and (max(row_miss_t) - min(row_miss_t)) <= max_slit:
+                                for yv in row_miss_t:
+                                    leaks_top.append((xv, yv))
+                    if len(leaks_side) >= min_leak_rays or len(leaks_top) >= min_leak_rays:
+                        seen_seams.add(seam_key)
+                        parts_msg = []
+                        if len(leaks_side) >= min_leak_rays:
+                            ys = [p[0] for p in leaks_side]
+                            zs = [p[1] for p in leaks_side]
+                            parts_msg.append(
+                                f"side={len(leaks_side)} rays (Y=[{min(ys):.4f}..{max(ys):.4f}], Z=[{min(zs):.4f}..{max(zs):.4f}])"
+                            )
+                        if len(leaks_top) >= min_leak_rays:
+                            ys = [p[1] for p in leaks_top]
+                            parts_msg.append(f"top={len(leaks_top)} rays (Y=[{min(ys):.4f}..{max(ys):.4f}])")
+                        violations.append(
+                            f"SEAM LIGHT-LEAK / THROUGH-HOLE (Y-seam): '{o1.name}' <-> '{o2.name}' has daylight passing "
+                            f"straight through seam ({', '.join(parts_msg)}) — close outer shells to EXACT 0.000 mm with "
+                            f"recessed conical inner end-caps + internal interlocking backing flange (ZERO 0.6 mm air slits)!"
+                        )
+
+            # 2) Z-axis horizontal seam (e.g. Upper <-> Lower receiver split, stepped chassis/deck seam, viewed along +X)
+            if ov_x >= 0.008 * sc_scale and ov_y >= 0.015 * sc_scale:
+                for (o1, mn1, mx1, o2, mn2, mx2) in ((oa, mna, mxa, ob, mnb, mxb), (ob, mnb, mxb, oa, mna, mxa)):
+                    sep = mn2.z - mx1.z
+                    is_stepped_seat = (mn1.z + 0.008 * sc_scale < mn2.z < mx1.z - 0.002 * sc_scale) and (mx2.z > mx1.z - 0.002 * sc_scale)
+                    if not ((-0.006 * sc_scale <= sep <= 0.0020 * sc_scale) or is_stepped_seat):
+                        continue
+                    c_z = 0.5 * (mx1.z + mn2.z) if (-0.0015 * sc_scale <= sep <= 0.0020 * sc_scale) else mn2.z
+                    seam_key = ("Z", int(round(c_z / (0.003 * sc_scale))), 0)
+                    if seam_key in seen_seams:
+                        continue
+                    z_lo, z_hi = c_z - half_win, c_z + half_win
+                    y0 = max(mn1.y, mn2.y) + 0.0030 * sc_scale
+                    y1 = min(mx1.y, mx2.y) - 0.0030 * sc_scale
+                    if y1 <= y0:
+                        continue
+                    nz = max(5, int((z_hi - z_lo) / ray_step) + 1)
+                    ny = max(5, int((y1 - y0) / (span_step * 1.5)) + 1)
+                    leaks_z: list[tuple[float, float]] = []
+                    for iy in range(ny):
+                        yv = y0 + (y1 - y0) * iy / max(1, ny - 1)
+                        if not (_hit_x(yv, c_z - flank_off) and _hit_x(yv, c_z + flank_off)):
+                            continue
+                        row_miss_z: list[float] = []
+                        for iz in range(nz):
+                            zv = z_lo + (z_hi - z_lo) * iz / max(1, nz - 1)
+                            if not _hit_x(yv, zv):
+                                row_miss_z.append(zv)
+                        if row_miss_z and (max(row_miss_z) - min(row_miss_z)) <= max_slit:
+                            for zv in row_miss_z:
+                                leaks_z.append((yv, zv))
+                    if len(leaks_z) >= min_leak_rays:
+                        seen_seams.add(seam_key)
+                        ys = [p[0] for p in leaks_z]
+                        zs = [p[1] for p in leaks_z]
+                        violations.append(
+                            f"SEAM LIGHT-LEAK / THROUGH-HOLE (Z-seam): '{o1.name}' <-> '{o2.name}' has {len(leaks_z)} "
+                            f"daylight rays passing through horizontal split (Y=[{min(ys):.4f}..{max(ys):.4f}], "
+                            f"Z=[{min(zs):.4f}..{max(zs):.4f}]) — seat outer skirt at EXACT 0.000 mm with angled inner bevel & internal dust-seal lip!"
+                        )
+
+            # 3) X-axis lateral seam (e.g. left/right split housings or vehicle door/fender, viewed along +Y)
+            if ov_y >= 0.010 * sc_scale and ov_z >= 0.010 * sc_scale:
+                for (o1, mn1, mx1, o2, mn2, mx2) in ((oa, mna, mxa, ob, mnb, mxb), (ob, mnb, mxb, oa, mna, mxa)):
+                    sep = mn2.x - mx1.x
+                    if not (-0.008 * sc_scale <= sep <= 0.0020 * sc_scale):
+                        continue
+                    c_x = 0.5 * (mx1.x + mn2.x) if sep >= -0.0015 * sc_scale else mn2.x
+                    seam_key = ("X", int(round(c_x / (0.003 * sc_scale))), 0)
+                    if seam_key in seen_seams:
+                        continue
+                    x_lo, x_hi = c_x - half_win, c_x + half_win
+                    z0 = max(mn1.z, mn2.z) + 0.0020 * sc_scale
+                    z1 = min(mx1.z, mx2.z) - 0.0020 * sc_scale
+                    if z1 <= z0:
+                        continue
+                    nx = max(5, int((x_hi - x_lo) / ray_step) + 1)
+                    nz = max(5, int((z1 - z0) / span_step) + 1)
+                    leaks_x: list[tuple[float, float]] = []
+                    for iz in range(nz):
+                        zv = z0 + (z1 - z0) * iz / max(1, nz - 1)
+                        if not (_hit_y(c_x - flank_off, zv) and _hit_y(c_x + flank_off, zv)):
+                            continue
+                        row_miss_x: list[float] = []
+                        for ix in range(nx):
+                            xv = x_lo + (x_hi - x_lo) * ix / max(1, nx - 1)
+                            if not _hit_y(xv, zv):
+                                row_miss_x.append(xv)
+                        if row_miss_x and (max(row_miss_x) - min(row_miss_x)) <= max_slit:
+                            for xv in row_miss_x:
+                                leaks_x.append((xv, zv))
+                    if len(leaks_x) >= min_leak_rays:
+                        seen_seams.add(seam_key)
+                        xs = [p[0] for p in leaks_x]
+                        zs = [p[1] for p in leaks_x]
+                        violations.append(
+                            f"SEAM LIGHT-LEAK / THROUGH-HOLE (X-seam): '{o1.name}' <-> '{o2.name}' has {len(leaks_x)} "
+                            f"daylight rays passing through lateral split (X=[{min(xs):.4f}..{max(xs):.4f}], "
+                            f"Z=[{min(zs):.4f}..{max(zs):.4f}]) — close split to 0.000 mm with recessed conical caps & interlocking overlap!"
                         )
 
     return violations

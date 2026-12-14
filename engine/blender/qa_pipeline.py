@@ -2702,6 +2702,7 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     break
 
             seam_dir = _oriented_dir((-0.78, -0.58, 0.34), args.forward_axis)
+            ortho_side_dir = _oriented_dir((-1.0, 0.0, 0.0), args.forward_axis)
             for si_idx, (oa, ob_, j_ctr, j_span) in enumerate(chosen_seams):
                 j_lo = j_ctr - Vector((j_span, j_span, j_span * 0.75))
                 j_hi = j_ctr + Vector((j_span, j_span, j_span * 0.75))
@@ -2713,12 +2714,28 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     "path": s_png,
                     "projection": "PERSP",
                 })
+                # For the primary continuous/mating seam, ALSO render a dead-on Orthographic Backlit Side Macro
+                # against pure black background so even a 0.2 mm daylight slit or rail T-hole is immediately visible!
+                if si_idx == 0:
+                    o_lo = j_ctr - Vector((j_span * 0.65, j_span * 0.65, j_span * 0.75))
+                    o_hi = j_ctr + Vector((j_span * 0.65, j_span * 0.65, j_span * 0.75))
+                    _frame_camera(cam, o_lo, o_hi, ortho_side_dir, "ORTHO", res_x, res_y)
+                    so_png = os.path.join(args.out_dir, f"tile_topo_seam_ortho_{si_idx:02d}.png")
+                    _render_still(sc, so_png)
+                    topology_audit_tiles.append({
+                        "label": f"ORTHO BACKLIT SEAM AUDIT: {oa.name} <-> {ob_.name}",
+                        "path": so_png,
+                        "projection": "ORTHO",
+                    })
 
             if topology_audit_tiles:
                 topology_audit_sheet_path = os.path.abspath(os.path.join(args.out_dir, "contact_sheet_topology.png"))
                 qa["topology_sheet"] = topology_audit_sheet_path
         except Exception as _topo_exc:
             print(f"[vforge-qa] topology macro sheet warning: {_topo_exc}", flush=True)
+
+        # Restore full-asset Hero 3/4 framing before Diagnostic Part Colors & Face Orientation!
+        _frame_camera(cam, lo, hi, hero_dir, "PERSP", res_x, res_y)
 
         # 3) Diagnostic 2: Part Colors (Hero 3/4)
         _set_workbench(sc, "RANDOM", cavity=True)

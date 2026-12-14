@@ -814,12 +814,14 @@ def add_quad_picatinny_rail_y(
     phase_origin_y: float | None = None,
     end_margin: float = 0.0,
     end_parting_chamfer: tuple[float, float] = (0.0, 0.0),
+    recessed_seam_caps: tuple[float, float] = (0.0, 0.0),
 ) -> list[tuple[float, float]]:
     """Build a 100% pure-quad MIL-STD-1913 Picatinny rail along +Y (top or inverted bottom rail).
 
     Pass `phase_origin_y` (from `compute_split_rail_phase_origin`) so split Upper + Handguard rails
     maintain exact `10.000 mm` lug-to-lug continuity across the mating plane with zero drift or gap!
-    Pass `end_parting_chamfer=(ch_start, ch_end)` to add a crisp 45-deg machined parting bevel on split ends.
+    Pass `recessed_seam_caps=(rc_start, rc_end)` (e.g. `(0.0018, 0.0)` on Handguard and `(0.0, 0.0018)` on Upper)
+    so flush `0.0000 mm` meeting rail ends recess their internal end-caps inward -> ZERO daylight slit, ZERO B2B, ZERO ZF!
     Returns the list of `(lug_y0, lug_y1)` spans so clamps/attachments can phase-lock cleanly.
     """
     sgn = -1.0 if upside_down else 1.0
@@ -860,10 +862,28 @@ def add_quad_picatinny_rail_y(
     else:
         spine_rings.append(_rail_ring(y1, inset=0.0))
 
+    rc_s = max(0.0, min(float(recessed_seam_caps[0]), (float(y1) - float(y0)) * 0.25))
+    rc_e = max(0.0, min(float(recessed_seam_caps[1]), (float(y1) - float(y0)) * 0.25))
     for r_a, r_b in zip(spine_rings[:-1], spine_rings[1:]):
         _bridge_rings_quad(bm, r_a, r_b, closed=True)
-    _strip_cap_quads(bm, spine_rings[0], flip=not upside_down)
-    _strip_cap_quads(bm, spine_rings[-1], flip=upside_down)
+    if rc_s > 1e-5:
+        r0 = spine_rings[0]
+        cx0 = sum(v.co.x for v in r0) / len(r0)
+        cz0 = sum(v.co.z for v in r0) / len(r0)
+        r0_in = [bm.verts.new((cx0 + (v.co.x - cx0) * 0.55, y0 + rc_s, cz0 + (v.co.z - cz0) * 0.55)) for v in r0]
+        _bridge_rings_quad(bm, r0_in, r0, closed=True)
+        _strip_cap_quads(bm, r0_in, flip=not upside_down)
+    else:
+        _strip_cap_quads(bm, spine_rings[0], flip=not upside_down)
+    if rc_e > 1e-5:
+        rn = spine_rings[-1]
+        cxn = sum(v.co.x for v in rn) / len(rn)
+        czn = sum(v.co.z for v in rn) / len(rn)
+        rn_in = [bm.verts.new((cxn + (v.co.x - cxn) * 0.55, y1 - rc_e, czn + (v.co.z - czn) * 0.55)) for v in rn]
+        _bridge_rings_quad(bm, rn, rn_in, closed=True)
+        _strip_cap_quads(bm, rn_in, flip=upside_down)
+    else:
+        _strip_cap_quads(bm, spine_rings[-1], flip=upside_down)
 
     # Individual pure-quad dovetail lugs inset cleanly above spine (0 coplanar Z-fighting!)
     lugs = picatinny_lug_spans(
@@ -1753,6 +1773,8 @@ def add_quad_sculpted_milled_shell_y(
     close_rear: bool = True,
     close_front: bool = True,
     front_parting_chamfer: float = 0.0,
+    recessed_front_cap_m: float = 0.0,
+    recessed_rear_cap_m: float = 0.0,
 ) -> tuple[list[float], list[float]]:
     """Build ONE monolithic, watertight, 100% pure-quad sculpted continuous chamfered billet shell along +Y
     with REAL integrated CNC milled side pockets, recessed chevrons, and stepped-bezel through-cutouts!
@@ -1999,6 +2021,37 @@ def add_quad_sculpted_milled_shell_y(
 
     # 6. Weld all shared boundary vertices along z_hi / z_lo / crown / skirt into ONE monolithic continuous watertight shell!
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+
+    # Optional zero-daylight recessed conical end-caps: keeps outer hull rim at EXACT y0/y1 (`0.0000 mm` contact!)
+    # while sloping inner-cavity rim vertices cleanly inward by `recessed_*_cap_m` -> ZERO B2B, ZERO ZF, ZERO holes!
+    rc_front = max(0.0, float(recessed_front_cap_m))
+    if rc_front > 1e-5 and len(us) >= 2:
+        max_safe_f = max(0.0, 0.45 * (us[-1] - us[-2]))
+        rc_f = min(rc_front, max_safe_f)
+        if rc_f > 1e-5:
+            # Shift ONLY inner-cavity perimeter verts at y == y1 (strictly inward of outer crown/wall/skirt!)
+            top_x_outer = min(p[0] for p in crown)
+            top_z_outer = crown[0][1]
+            for v in bm.verts:
+                if abs(v.co.y - y1) <= 1.5e-5:
+                    is_inner_wall = abs(v.co.x) <= xi + 0.0004 and v.co.z <= z_hi + 0.0004
+                    is_inner_arch = (inner_rings is not None) and (v.co.z < top_z_outer - 0.0015 and abs(v.co.x) <= xi + 0.0004)
+                    if is_inner_wall or is_inner_arch:
+                        v.co.y -= rc_f
+
+    rc_rear = max(0.0, float(recessed_rear_cap_m))
+    if rc_rear > 1e-5 and len(us) >= 2:
+        max_safe_r = max(0.0, 0.45 * (us[1] - us[0]))
+        rc_r = min(rc_rear, max_safe_r)
+        if rc_r > 1e-5:
+            top_z_outer = crown[0][1]
+            for v in bm.verts:
+                if abs(v.co.y - y0) <= 1.5e-5:
+                    is_inner_wall = abs(v.co.x) <= xi + 0.0004 and v.co.z <= z_hi + 0.0004
+                    is_inner_arch = (inner_rings is not None) and (v.co.z < top_z_outer - 0.0015 and abs(v.co.x) <= xi + 0.0004)
+                    if is_inner_wall or is_inner_arch:
+                        v.co.y += rc_r
+
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return (us, vs)
 

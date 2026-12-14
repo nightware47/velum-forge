@@ -18,16 +18,17 @@
   - Measure overall receiver height/length from the invariant core datum (bore centerline to top rail deck) before adding stocks or handguards.
 - **Pure-Quad Topology Strategy:**
   - Author the entire sculpted upper billet hull as ONE continuous shared-vertex shell via `add_quad_sculpted_milled_shell_y` (integrating double-chamfer upper crown, recessed CNC grooves/chevrons, stepped-bezel through-wall ejection port, and lower waist bevel skirt in ONE watertight manifold — NEVER stack disconnected roof + wall + skirt slabs!).
-  - Phase-lock the top MIL-STD-1913 Picatinny rail across the Upper->Handguard split seam using `compute_split_rail_phase_origin(split_y)` + `add_quad_picatinny_rail_y(..., phase_origin_y=..., end_parting_chamfer=...)` with flush `0.6 mm` CNC parting clearance and a recessed internal trunnion spigot.
-  - Tag Upper and mating Handguard with a shared `vf_continuous_seam_group` (`vf_monolithic_shell=True` on sculpted upper) so `audit_mating_profile_continuity` enforces `<= 0.6 mm` outer step and `<= 1.5 mm` continuous spine continuity!
+  - Meet ALL mating shells (`Upper <-> Handguard`, `Upper <-> Lower`, `Upper <-> StockAdapter`) at EXACT `0.0000 mm` outer perimeter contact (`compute_flush_split_seam_bounds(parting_gap_m=0.0)`) — NEVER leave `0.60 mm` daylight air slits to dodge B2B! Instead use `recessed_front_cap_m`/`recessed_rear_cap_m` (`1.2–2.0 mm` conical internal end-cap recess) + an internal interlocking sleeve/rail spline key + `compute_split_rail_phase_origin(split_y)` + `add_quad_picatinny_rail_y(..., recessed_seam_caps=...)` so zero daylight rays pass from ANY angle!
+  - Tag Upper and mating Handguard with a shared `vf_continuous_seam_group` (`vf_monolithic_shell=True` on sculpted upper) so `audit_mating_profile_continuity` (`<= 0.15 mm` seam/spine gap, `<= 0.6 mm` outer step) and `audit_through_seam_light_leaks` (`seam-light-leak-audit`, `0` light-leak rays) pass cleanly!
 - **Recommended `vflib.weapons` Primitives:** `vflib.weapons.add_quad_sculpted_milled_shell_y`, `vflib.weapons.compute_split_rail_phase_origin`, `vflib.weapons.add_quad_picatinny_rail_y`, `vflib.weapons.add_quad_rear_1913_rail_z`, `vflib.weapons.finalize_quad_weapon_part(..., material_class='cnc_billet')`
 - **Clearance Rules:**
-  - Match outer cross-section half-width and top rail base height flush (`<= 0.6 mm` step) with ALL mating Handguard options at the split plane, using a `0.6 mm` machined parting chamfer (`compute_flush_split_seam_bounds`) + recessed internal spigot (`>= 2.0 mm` inward of outer walls).
+  - Match outer cross-section half-width and top rail base height flush (`<= 0.6 mm` step) with ALL mating Handguard options at EXACT `0.0000 mm` outer contact (`compute_flush_split_seam_bounds(parting_gap_m=0.0)`), using `1.2–2.0 mm` recessed conical internal end-caps + internal interlocking backing sleeve/rail spline (`>= 1.2 mm` inward of outer walls) -> `0` daylight slits, `0` B2B, `0` ZF!
   - Maintain `>= 1.2 mm` internal receiver cavity clearance around the Bolt Carrier Group (BCG) across the entire ejection-port stroke.
   - Keep `>= 0.7 mm` (`anti_parallel_min_mm`) clearance on internal non-shared seams so zero B2B warnings occur.
 - **Anti-Pitfalls (NEVER Repeat):**
+  - NEVER leave `0.3–0.6 mm` outer parting air slits or levitate Picatinny rail decks `+0.6 mm` above the crown to avoid B2B/ZF (creates ugly black vertical slits and T-holes under the rail — caught immediately by `seam-light-leak-audit` and `ORTHO BACKLIT SEAM AUDIT`!).
   - NEVER stack separate disconnected roof, side wall, and lower skirt prisms on top of each other (creates harsh specular seams and boxy shading — always weld into ONE continuous shared-vertex shell!).
-  - NEVER offset Handguard wider than Upper or gap the top Picatinny rail spine by `> 1.5 mm` at the split seam to dodge Z-fighting.
+  - NEVER offset Handguard wider than Upper or gap the top Picatinny rail spine by `> 0.15 mm` at the split seam to dodge Z-fighting.
   - NEVER glue raised vertical bars onto a flat wall instead of cutting true recessed `chevron_band` / slide serrations, and NEVER close the ejection port with a fake black sticker.
 
 ### `lower_receiver` — Lower Receiver / Frame / Magwell & Trigger Guard
@@ -63,9 +64,10 @@
 - **Recommended `vflib.weapons` Primitives:** `vflib.weapons.add_perforated_octagonal_handguard`, `vflib.weapons.add_quad_picatinny_rail_y`, `vflib.weapons.add_quad_loft_rings`, `vflib.weapons.finalize_quad_weapon_part(..., material_class='cnc_billet')`
 - **Clearance Rules:**
   - Maintain `>= 2.0 mm` radial clearance between inner handguard walls and the free-floating barrel / gas block.
-  - Flush-mate rear handguard cross-section & top rail spine cleanly to Upper Receiver (`<= 0.6 mm` outer step, `0.6 mm` chamfered parting seam, global `phase_origin_y` lug pitch continuity) with a recessed internal trunnion/barrel-nut collar — ZERO `1–2 mm` outer overhang steps or `5 mm` rail notches!
+  - Flush-mate rear handguard cross-section & top rail spine cleanly to Upper Receiver at EXACT `0.0000 mm` outer contact (`compute_flush_split_seam_bounds(parting_gap_m=0.0)`, `<= 0.6 mm` outer step, `<= 0.15 mm` seam/spine gap, global `phase_origin_y` lug pitch continuity) using `1.2–2.0 mm` recessed conical internal end-caps (`recessed_rear_cap_m` / `recessed_seam_caps`) + internal interlocking sleeve/rail spline — ZERO `0.60 mm` daylight air slits, ZERO under-rail T-holes, ZERO outer overhang steps!
 - **Anti-Pitfalls (NEVER Repeat):**
   - NEVER boolean-cut M-LOK or cooling slots out of a cylinder/box (creates Steiner starburst poles and shredded sliver fans).
+  - NEVER leave `0.3–0.6 mm` outer parting air slits or levitate the top rail above the crown (`z_vis0 = z_base + 0.6 mm`) to dodge B2B/ZF — always tuck the rail base into the crown and recess ONLY the internal end-cap faces!
   - NEVER widen a handguard `1–2 mm` wider than the mating upper receiver or gap the continuous top Picatinny rail spine across the seam.
   - NEVER drop asymmetric lower chamfers, countersunk slot lips, or front 45 deg chin bevels, and keep distinct handguard options (e.g. KeyMod vs M-LOK vs K-compact) as selectable modular parts when references show multiple variants.
 

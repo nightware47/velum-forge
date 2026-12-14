@@ -36,14 +36,16 @@ MLOK_PITCH = 0.0360         # 36.0 mm slot pitch matching Ref #2/#4/#5
 # ---------------------------------------------------------------------------
 Y_REAR_BASE = 0.0000        # Rear vertical base plane of upper/lower receiver
 Y_REAR_RAIL_BACK = -0.0088  # Protrusion of rear vertical 5-slot 1913 stock rail
-Y_UPPER_START = 0.0040      # Upper receiver rear face (meets rear bulkhead lip)
+Y_UPPER_START = 0.0010      # Upper receiver rear face (flush with LowerReceiver cheeks at Y=0.0010 -> ZERO flank gap!)
 Y_UPPER_FRONT = 0.1960      # Upper receiver / handguard mating plane (exact valley center!)
 
-# Universal Flush Upper <-> Handguard Split-Seam Contract (ALL 2 Uppers x 3 Handguards share identical mating profile!)
+# Universal ZERO-DAYLIGHT Flush Upper <-> Handguard Split-Seam Contract (ALL 2 Uppers x 3 Handguards!)
+# Outer shells & rails meet at EXACT 0.0000 mm (`Y=0.19600`) with 2.0 mm recessed conical inner end-caps
+# and internal interlocking backing sleeves -> ZERO daylight slits, ZERO T-holes, ZERO B2B, ZERO ZF!
 UPPER_HG_HW = 0.0195        # Shared 39.0 mm billet outer half-width (ZERO visible step across ANY pairing!)
-SPLIT_PARTING_GAP = 0.0006  # Crisp 0.60 mm CNC parting seam (> 0.50 mm B2B epsilon, <= 1.50 mm continuity gate!)
-Y_SPLIT_UPPER_END = Y_UPPER_FRONT - 0.5 * SPLIT_PARTING_GAP   # 0.1957 m
-Y_SPLIT_HG_START = Y_UPPER_FRONT + 0.5 * SPLIT_PARTING_GAP    # 0.1963 m
+SPLIT_PARTING_GAP = 0.0000  # EXACT 0.0000 mm flush outer skin contact (ZERO air slit!)
+Y_SPLIT_UPPER_END = Y_UPPER_FRONT - 0.5 * SPLIT_PARTING_GAP   # 0.1960 m
+Y_SPLIT_HG_START = Y_UPPER_FRONT + 0.5 * SPLIT_PARTING_GAP    # 0.1960 m
 # Global MIL-STD-1913 phase origin placing Y_UPPER_FRONT dead-center in a 5.23 mm recoil slot valley!
 Y_RAIL_PHASE_ORIGIN = (Y_UPPER_FRONT - 0.5 * (PIC_PITCH + PIC_TOOTH_W)) % PIC_PITCH
 

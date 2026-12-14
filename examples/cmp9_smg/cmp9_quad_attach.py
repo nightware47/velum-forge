@@ -1177,18 +1177,20 @@ def build_quad_m4_stock_adapter() -> bmesh.types.BMesh:
     cross-lug (`0.000 mm` seam gap, `0` B2B, `0` ZF!) while presenting OFF's sleek 45 mm tapered billet silhouette!
     """
     bm = bmesh.new()
-    # Monolithic U-channel billet body clamping rear vertical 1913 rail (`Y = -0.0205 .. -0.0018`, `Z = -0.0215 .. +0.0235`)
+    # Monolithic U-channel billet body wrapping rear vertical 1913 tower cleanly (`Y=-0.0205..+0.0032`, `Z=-0.0185..+0.0255`
+    # -> after 1.6 mm bevel still spans past Y=0.0010 -> ZERO top-down flank leaks, ZERO B2B, ZERO ZF!)
     add_quad_cell_plate(
         bm,
         [-0.0172, -0.0100, 0.0100, 0.0172],
-        [-0.0205, -0.0108, -0.0018],
-        0.0450,
-        plane="XY", offset=D.Z_BUFFER, both=True,
-        keep_cell_fn=lambda u, v: not (-0.0100 < u < 0.0100 and -0.0108 < v < -0.0018),
+        [-0.0205, -0.0108, 0.0032],
+        0.0440,
+        plane="XY", offset=D.Z_BUFFER + 0.0025, both=True,
+        keep_cell_fn=lambda u, v: not (-0.0100 < u < 0.0100 and -0.0108 < v < 0.0032),
         bevel_outer=0.0016,
     )
-    # Internal MIL-STD-1913 recoil cross-lug engaging center rear 1913 valley (`0.000 mm` lock, `0` B2B!)
-    add_beveled_quad_box(bm, (0.0, -0.0074, D.Z_STOCK_RAIL_CTR), (0.0172, 0.0044, 0.0042), bevel=0.0005, segments=1)
+    # Internal MIL-STD-1913 recoil cross-lug spanning full U-channel across center valley (Y=-0.0132..-0.0022, h=3.2 mm ->
+    # 2.4 mm behind U-back -0.0108, 1.2 mm clear of tower rear -0.0010 & >= 1.01 mm clear of 1913 lugs -> 0 ZF, 0 B2B!)
+    add_beveled_quad_box(bm, (0.0, -0.0077, D.Z_STOCK_RAIL_CTR), (0.0240, 0.0110, 0.0032), bevel=0.0004, segments=1)
     # Tapered rear billet collar stepping smoothly from U-clamp to 24-seg cylindrical castle boss (`OFF` L1567-1575!)
     add_quad_revolve_y(
         bm,
@@ -1217,7 +1219,7 @@ def build_quad_m4_adapter_bolts() -> bmesh.types.BMesh:
 def build_quad_m4_buffer_tube() -> bmesh.types.BMesh:
     """Best-of-OFF 24-Seg Cylindrical Mil-Spec M4 Buffer Tube + Castle Nut Collar & 6-Position Index Detents!"""
     bm = bmesh.new()
-    # Stepped mil-spec buffer tube with fine turned castle-nut shoulder + 6 rear index rings (ends -0.160 -> 10 mm clear of 0.91x buttpad!)
+    # Stepped mil-spec buffer tube with flush castle-nut collar & deep threaded engagement into StockAdapter (-0.0200 -> 0 leaks!)
     tube_prof = [
         (-0.1600, 0.0136),
         (-0.1580, 0.0154),
@@ -1228,9 +1230,9 @@ def build_quad_m4_buffer_tube() -> bmesh.types.BMesh:
         (-0.0440, 0.0154),
         (-0.0365, 0.0154),
         (-0.0355, 0.0176),  # Front mil-spec castle nut ring (realistic detail + breaks sparse tube!)
-        (-0.0305, 0.0176),
-        (-0.0295, 0.0168),
-        (-0.0255, 0.0166),
+        (-0.0285, 0.0176),  # Overlaps cleanly +1.5 mm past StockAdapter rear chamfer -0.0300 -> ZERO V-notch light leak!
+        (-0.0275, 0.0156),
+        (-0.0200, 0.0156),
     ]
     add_quad_revolve_y(bm, tube_prof, segs=24, axis_x=0.0, axis_z=D.Z_BUFFER, cap_start=True, cap_end=True)
     # 4 castle-nut spanner wrench lugs around the front collar (`Y = -0.0330`, clearly visible on exposed neck!)
@@ -1389,19 +1391,27 @@ def build_quad_stock_m4_collapsible() -> bmesh.types.BMesh:
         bevel=0.0016 * s, segments=2,
     )
 
-    # 6. ROUND 20-SEG RECESSED QD SLING SWIVEL SOCKET BOSS
-    W.add_quad_revolve_axis(
-        bm,
-        [
-            (-_m4_x(0.0140), 0.0086 * s), (-_m4_x(0.0172), 0.0078 * s), (-_m4_x(0.0172), 0.0048 * s), (-_m4_x(0.0120), 0.0048 * s),
-            ( _m4_x(0.0120), 0.0048 * s), ( _m4_x(0.0172), 0.0048 * s), ( _m4_x(0.0172), 0.0078 * s), ( _m4_x(0.0140), 0.0086 * s),
-        ],
-        axis="X",
-        center=(0.0, _my(-0.2790), _mz(0.1725)),
-        segs=20,
-        cap_start=True,
-        cap_end=True,
-    )
+    # 6. ROUND 20-SEG RECESSED QD SLING SWIVEL SOCKET CUPS (monotonic positive-volume cup_revolve -> 100% BLUE outward normals!)
+    # center at ±13.5*s (1.54 mm proud of QD boss ±11.8*s), back at -3.8*s (1.92 mm deep inside boss) -> ZERO self-ZF!
+    qd_cup_prof = [
+        (0.0014 * s,  0.0000),
+        (0.0048 * s,  0.0000),
+        (0.0048 * s,  0.0040 * s),
+        (0.0076 * s,  0.0040 * s),
+        (0.0086 * s,  0.0026 * s),
+        (0.0086 * s, -0.0038 * s),
+        (0.0014 * s, -0.0038 * s),
+    ]
+    for sx in (-1.0, 1.0):
+        W.add_quad_cup_revolve(
+            bm,
+            center=(sx * _m4_x(0.0135), _my(-0.2790), _mz(0.1725)),
+            axis_u=(0.0, sx, 0.0),
+            axis_v=(0.0, 0.0, 1.0),
+            axis_n=(sx, 0.0, 0.0),
+            profile_rd=qd_cup_prof,
+            segs=20,
+        )
     add_beveled_quad_box(
         bm,
         (0.0, 0.5 * (_my(-0.2920) + _my(-0.2680)), 0.5 * (_mz(0.1615) + _mz(0.1820))),
@@ -1418,8 +1428,8 @@ def build_quad_m4_buttpad() -> bmesh.types.BMesh:
     _my, _mz = _m4_y, _m4_z
 
     def _m4_pad_prof(t: float) -> tuple[float, float, float, float]:
-        z_on = 0.1175 + t * (0.2405 - 0.1175)
-        yf_on = -0.2940 - t * 0.0080
+        z_on = 0.1175 + t * (0.2422 - 0.1175)  # Top heel +1.55 mm proud of cheek top (0.2404) -> ZERO heel ZF!
+        yf_on = -0.2925 - t * 0.0050  # Clears aframe_rear front (-0.2903) & rear (-0.3027) by >= 2.2 mm -> ZERO toe crack, ZERO ZF, ZERO B2B!
         if t < 0.04:
             yr_on = -0.3055 - (t / 0.04) * 0.0040
             hx = 0.0142 + (t / 0.04) * 0.0026

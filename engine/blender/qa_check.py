@@ -745,6 +745,10 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in mating_cont_viols:
         flag("arch", f"mating-profile-continuity: {msg}")
 
+    light_leak_viols = vf_integrity.audit_through_seam_light_leaks(obs)
+    for msg in light_leak_viols:
+        flag("arch", f"seam-light-leak-audit: {msg}")
+
     datum_planarity_viols = vf_integrity.audit_datum_planarity_and_coplanar_seams(obs)
     for msg in datum_planarity_viols:
         flag("arch", f"datum-planarity-audit: {msg}")
@@ -920,6 +924,7 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         "island_normals_and_uvs": island_norm_uv_viols,
         "topology_hygiene": topo_hygiene_viols,
         "mating_profile_continuity": mating_cont_viols,
+        "seam_light_leaks": light_leak_viols,
         "plumbing_and_fixtures": plumbing_viols,
         "glass_separation": glass_sep_viols,
         "single_material": single_mat_viols,
