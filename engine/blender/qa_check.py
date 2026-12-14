@@ -792,6 +792,13 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in island_norm_uv_viols:
         flag("arch", f"island-normal-uv-audit: {msg}")
 
+    topo_hygiene_res = vf_integrity.audit_mesh_topology_hygiene(obs)
+    topo_hygiene_viols = list(topo_hygiene_res.get("errors") or [])
+    for msg in topo_hygiene_viols:
+        flag("arch", f"topology-hygiene-audit: {msg}")
+    for msg in topo_hygiene_res.get("warnings") or []:
+        warnings.append(f"topology-hygiene-audit: {msg}")
+
     plumbing_viols = vf_integrity.audit_plumbing_and_fixtures(obs)
     for msg in plumbing_viols:
         flag("arch", f"plumbing-fixture-audit: {msg}")
@@ -907,6 +914,7 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         "window_obstructions": win_obs_viols,
         "prop_craft": prop_craft_viols,
         "island_normals_and_uvs": island_norm_uv_viols,
+        "topology_hygiene": topo_hygiene_viols,
         "plumbing_and_fixtures": plumbing_viols,
         "glass_separation": glass_sep_viols,
         "single_material": single_mat_viols,

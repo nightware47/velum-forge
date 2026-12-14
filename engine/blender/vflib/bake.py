@@ -1051,7 +1051,10 @@ def bake_pbr_set(objs, out_dir, prefix, *, res=2048, samples=64, isolate_for_ao=
             f"__vf_bake_{pass_type}_{os.path.basename(target_path)}",
             width=res, height=res, alpha=False, float_buffer=True,
         )
-        img.colorspace_settings.name = colorspace
+        # CRITICAL (Blender 5.3+): Keep temporary float32 bake target in "Non-Color" (scene-linear) so
+        # `bpy.ops.object.bake(type="DIFFUSE")` writes pure scene-linear floats into `img.pixels`
+        # instead of pre-encoding sRGB (which would double-gamma-wash dark surfaces when `lin_arr_to_srgb` runs!).
+        img.colorspace_settings.name = "Non-Color"
         added = _ensure_bake_target_nodes(all_mats, img)
         hidden_restore = []
         saved_metals = []

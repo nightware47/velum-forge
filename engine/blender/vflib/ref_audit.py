@@ -296,15 +296,100 @@ def _drop_tiny_noise_components(mask: np.ndarray, min_frac: float = 0.008) -> np
 # Core Public Quantitative Functions (Pure-Python / NumPy / Optional PIL)
 # ---------------------------------------------------------------------------
 
+def _largest_central_component(mask: np.ndarray, *, min_area_frac: float = 0.005) -> np.ndarray:
+    """Keep the primary central connected subject component, dropping scattered background clutter/casings/watermarks."""
+    h, w = mask.shape
+    total = int(mask.sum())
+    if total < 24:
+        return mask
+    try:
+        from scipy import ndimage as _ndi  # type: ignore
+
+        labeled, n_comp = _ndi.label(mask)
+    except Exception:
+        # Pure-NumPy iterative BFS fallback for inside Blender Python without scipy
+        labeled = np.zeros((h, w), dtype=np.int32)
+        n_comp = 0
+        ys, xs = np.where(mask)
+        visited = np.zeros((h, w), dtype=bool)
+        for sy, sx in zip(ys.tolist(), xs.tolist()):
+            if visited[sy, sx]:
+                continue
+            n_comp += 1
+            stack = [(sy, sx)]
+            visited[sy, sx] = True
+            while stack:
+                cy, cx = stack.pop()
+                labeled[cy, cx] = n_comp
+                for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                    if 0 <= ny < h and 0 <= nx < w and mask[ny, nx] and not visited[ny, nx]:
+                        visited[ny, nx] = True
+                        stack.append((ny, nx))
+
+    if n_comp <= 1:
+        return mask
+    counts = np.bincount(labeled.ravel())
+    counts[0] = 0
+    # Score each component by area weighted by proximity to image center (ignores corner watermarks/brackets)
+    cy_mid, cx_mid = h * 0.5, w * 0.5
+    best_id = 0
+    best_score = -1.0
+    for cid in range(1, n_comp + 1):
+        area = int(counts[cid])
+        if area < max(24, int(h * w * min_area_frac)):
+            continue
+        ys_c, xs_c = np.where(labeled == cid)
+        dy = (float(ys_c.mean()) - cy_mid) / max(h * 0.5, 1.0)
+        dx = (float(xs_c.mean()) - cx_mid) / max(w * 0.5, 1.0)
+        center_w = math.exp(-0.65 * (dx * dx + dy * dy))
+        sc_val = float(area) * (0.25 + 0.75 * center_w)
+        if sc_val > best_score:
+            best_score = sc_val
+            best_id = cid
+    if best_id <= 0:
+        best_id = int(np.argmax(counts))
+    return labeled == best_id
+
+
+def _load_explicit_ref_mask(ref_img_or_path: Any, h: int, w: int) -> np.ndarray | None:
+    """Check for a verified pre-computed mask at `<ref_dir>/../ref_masks/<stem>_mask.png` or `<ref_dir>/<stem>_mask.png`."""
+    if not isinstance(ref_img_or_path, (str, os.PathLike)):
+        return None
+    rp = Path(str(ref_img_or_path))
+    cands = [
+        rp.parent.parent / "ref_masks" / f"{rp.stem}_mask.png",
+        rp.parent / f"{rp.stem}_mask.png",
+    ]
+    for mp in cands:
+        if mp.is_file():
+            m_rgba = _load_image_rgba(str(mp))
+            if m_rgba.shape[0] != h or m_rgba.shape[1] != w:
+                m_rgba = _resize_rgba(m_rgba, w, h)
+            # Support grayscale mask OR RGBA alpha mask
+            if np.any(m_rgba[..., 3] < 250) and np.any(m_rgba[..., 3] > 128):
+                mask = m_rgba[..., 3] > 128
+            else:
+                mask = m_rgba[..., 0] > 128
+            if float(mask.mean()) >= 0.002:
+                return mask
+    return None
+
+
 def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int, int, int, int], str]:
-    """Segment reference foreground via (1) alpha, (2) studio border flood-fill, or (3) saliency.
+    """Segment reference foreground via (0) explicit mask, (1) alpha, (2) studio border flood-fill,
+    or (3) shadow-invariant chromaticity + luminance border model + largest central subject extraction.
 
     Returns:
-        `(mask_bool, bbox_xyxy, mode)` where `bbox_xyxy = (x0, y0, x1, y1)` and
-        `mode` is `"alpha"`, `"studio_backdrop"`, or `"outdoor_perspective"`.
+        `(mask_bool, bbox_xyxy, mode)` where `bbox_xyxy = (x0, y0, x1, y1)`.
     """
     rgba = _load_image_rgba(img_rgba_or_rgb)
     h, w = rgba.shape[:2]
+
+    # 0. Explicit verified mask override (when staged in `ref_masks/<stem>_mask.png`)
+    exp_mask = _load_explicit_ref_mask(img_rgba_or_rgb, h, w)
+    if exp_mask is not None:
+        return exp_mask, _mask_bbox(exp_mask), "explicit_mask"
+
     alpha = rgba[..., 3]
 
     # 1. Alpha channel segmentation
@@ -317,10 +402,10 @@ def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int,
     rgb_f = rgba[..., :3].astype(np.float32)
     border_pts = np.concatenate(
         [
-            rgb_f[:2, :, :].reshape(-1, 3),
-            rgb_f[-2:, :, :].reshape(-1, 3),
-            rgb_f[:, :2, :].reshape(-1, 3),
-            rgb_f[:, -2:, :].reshape(-1, 3),
+            rgb_f[:3, :, :].reshape(-1, 3),
+            rgb_f[-3:, :, :].reshape(-1, 3),
+            rgb_f[:, :3, :].reshape(-1, 3),
+            rgb_f[:, -3:, :].reshape(-1, 3),
         ],
         axis=0,
     )
@@ -329,24 +414,71 @@ def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int,
     uniform_frac = float((border_dist <= 28.0).mean())
     bg_lum = float(0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2])
 
-    # 2. Studio backdrop flood-fill from image corners/borders (preserves interior white highlights!)
+    # 2. Studio backdrop flood-fill from image corners/borders (preserves interior highlights, drops stray noise!)
     is_studio = uniform_frac >= 0.72 or (bg_lum >= 225.0 and float((border_pts.min(axis=1) >= 205.0).mean()) >= 0.65)
     if is_studio:
         dist_all = np.linalg.norm(rgb_f - bg_rgb[None, None, :], axis=2)
         eligible = dist_all <= 28.0
         if float(bg_rgb.min()) >= 228.0:
-            # Suppress faint neutral studio floor shadows connected to the white backdrop
             min_ch = rgb_f.min(axis=2)
             chroma = rgb_f.max(axis=2) - min_ch
             eligible |= (min_ch >= 216.0) & (chroma <= 16.0)
         visited = _flood_fill_from_borders(eligible)
-        fg_mask = _drop_tiny_noise_components(~visited)
+        fg_mask = _largest_central_component(_drop_tiny_noise_components(~visited))
         frac = float(fg_mask.mean())
         if 0.004 <= frac <= 0.97:
             return fg_mask, _mask_bbox(fg_mask), "studio_backdrop"
 
-    # 3. Outdoor perspective fallback: edge density + border color contrast + gentle center prior
+    # 3. Shadow-invariant chromaticity + luminance separation for textured backdrops (e.g., matte-black object on sand/wall)
+    rgb_sum = rgb_f.sum(axis=2) + 12.0
+    r_ch = rgb_f[..., 0] / rgb_sum
+    g_ch = rgb_f[..., 1] / rgb_sum
+    b_ch = rgb_f[..., 2] / rgb_sum
+    b_sum = border_pts.sum(axis=1) + 12.0
+    bg_rc = float(np.median(border_pts[:, 0] / b_sum))
+    bg_gc = float(np.median(border_pts[:, 1] / b_sum))
+    bg_bc = float(np.median(border_pts[:, 2] / b_sum))
+    bg_chrom_spread = max(
+        0.025,
+        float(
+            np.percentile(
+                np.sqrt(
+                    (border_pts[:, 0] / b_sum - bg_rc) ** 2
+                    + (border_pts[:, 1] / b_sum - bg_gc) ** 2
+                    + (border_pts[:, 2] / b_sum - bg_bc) ** 2
+                ),
+                90,
+            )
+        ),
+    )
+    chrom_dist = np.sqrt((r_ch - bg_rc) ** 2 + (g_ch - bg_gc) ** 2 + (b_ch - bg_bc) ** 2)
     gray = 0.299 * rgb_f[..., 0] + 0.587 * rgb_f[..., 1] + 0.114 * rgb_f[..., 2]
+    b_gray = 0.299 * border_pts[:, 0] + 0.587 * border_pts[:, 1] + 0.114 * border_pts[:, 2]
+    bg_gray_med = float(np.median(b_gray))
+    bg_gray_std = max(12.0, float(np.std(b_gray)))
+    # Background warmth / saturation check: shadows on warm sand keep warm chroma (R > B), dark metal/polymer is neutral!
+    bg_sat = float(np.max(bg_rgb) - np.min(bg_rgb))
+    pix_sat = rgb_f.max(axis=2) - rgb_f.min(axis=2)
+
+    if bg_sat >= 24.0:
+        # Colored textured backdrop (sand, wood, desk, foliage): require chromaticity divergence OR neutral dark subject!
+        is_neutral_dark = (gray < min(bg_gray_med - 2.0 * bg_gray_std, 96.0)) & (pix_sat <= 26.0)
+        is_chrom_fg = chrom_dist > max(0.055, bg_chrom_spread * 1.95)
+        raw_fg = is_neutral_dark | (is_chrom_fg & (np.abs(gray - bg_gray_med) > 16.0))
+    else:
+        # Neutral/gray wall or studio gradient backdrop: flood-fill background by local luminance+chroma similarity!
+        bg_elig = (np.abs(gray - bg_gray_med) <= max(36.0, bg_gray_std * 2.4)) & (chrom_dist <= max(0.045, bg_chrom_spread * 2.2))
+        visited_bg = _flood_fill_from_borders(bg_elig)
+        raw_fg = ~visited_bg
+
+    # Clean noise & isolate the single primary central subject (removes scattered shell casings & watermarks!)
+    fg_clean = _drop_tiny_noise_components(raw_fg)
+    fg_mask = _largest_central_component(fg_clean, min_area_frac=0.008)
+    frac = float(fg_mask.mean())
+    if 0.015 <= frac <= 0.88:
+        return fg_mask, _mask_bbox(fg_mask), "subject_segmented"
+
+    # Final fallback: edge + border contrast + largest central component
     grad = _sobel_magnitude(gray)
     dist_all = np.linalg.norm(rgb_f - bg_rgb[None, None, :], axis=2)
     g95 = float(np.percentile(grad, 95)) + 1e-5
@@ -356,8 +488,7 @@ def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int,
     center_prior = 0.35 + 0.65 * np.exp(-0.5 * ((xx / 0.65) ** 2 + (yy / 0.65) ** 2))
     sal = (0.55 * np.clip(grad / g95, 0.0, 1.5) + 0.45 * np.clip(dist_all / d95, 0.0, 1.5)) * center_prior
     sal_smooth = _box_blur_2d(sal, k=max(5, min(h, w) // 48 | 1))
-    thresh = float(np.percentile(sal_smooth, 55))
-    fg_mask = sal_smooth >= thresh
+    fg_mask = _largest_central_component(sal_smooth >= float(np.percentile(sal_smooth, 65)))
     frac = float(fg_mask.mean())
     if frac < 0.02 or frac > 0.96:
         fg_mask = np.zeros((h, w), dtype=bool)
@@ -468,17 +599,166 @@ def _edge_chamfer_distance(
     return float(0.5 * (np.mean(d_r2m) + np.mean(d_m2r)))
 
 
+def compute_core_locked_part_diffs(
+    ref_mask: np.ndarray,
+    mod_mask: np.ndarray,
+    *,
+    ref_length_mm: float | None = None,
+    facing_right: bool | None = None,
+    max_shift_frac: float = 0.12,
+) -> dict[str, Any]:
+    """Compute core-locked silhouette IoU and signed per-extremity pixel/millimeter diffs.
+
+    Searches integer `(dx, dy)` shifts around the tight-bbox alignment so peripheral
+    attachment variations (e.g. longer stock, suppressor, moved optic) do not drag the
+    core body off-center, then reports exact signed outer boundary deltas (`left`, `right`,
+    `top`, `bottom` in px, plus `rear`, `front`, `top`, `bottom` in mm when `ref_length_mm`
+    is supplied).
+    """
+    h, w = ref_mask.shape[:2]
+    rx0, ry0, rx1, ry1 = _mask_bbox(ref_mask)
+    rw = max(1, rx1 - rx0)
+    rh = max(1, ry1 - ry0)
+
+    # Downsample slightly for fast coarse search on large images, then refine 1px around peak
+    scale = 1
+    if max(h, w) > 360:
+        scale = max(1, int(round(max(h, w) / 280.0)))
+    r_sub = ref_mask[::scale, ::scale]
+    m_sub = mod_mask[::scale, ::scale]
+    sh, sw = r_sub.shape[:2]
+    max_dx = max(2, int(round((rw / float(scale)) * max_shift_frac)))
+    max_dy = max(2, int(round((rh / float(scale)) * max_shift_frac)))
+    step_c = max(1, max(max_dx, max_dy) // 10)
+
+    def _shifted_iou(rm: np.ndarray, mm: np.ndarray, dx: int, dy: int) -> float:
+        mh, mw = rm.shape[:2]
+        y_r0 = max(0, dy)
+        y_r1 = min(mh, mh + dy)
+        x_r0 = max(0, dx)
+        x_r1 = min(mw, mw + dx)
+        if y_r1 <= y_r0 or x_r1 <= x_r0:
+            return 0.0
+        y_m0 = max(0, -dy)
+        y_m1 = y_m0 + (y_r1 - y_r0)
+        x_m0 = max(0, -dx)
+        x_m1 = x_m0 + (x_r1 - x_r0)
+        r_crop = rm[y_r0:y_r1, x_r0:x_r1]
+        m_crop = mm[y_m0:y_m1, x_m0:x_m1]
+        inter = int(np.logical_and(r_crop, m_crop).sum())
+        if inter == 0:
+            return 0.0
+        # Exact union across full canvas: |R| + |M| - |R n M|
+        union = int(rm.sum()) + int(mm.sum()) - inter
+        return float(inter) / float(max(union, 1))
+
+    def _better(v: float, dx: int, dy: int, bv: float, bdx: int, bdy: int) -> bool:
+        if v > bv + 1e-6:
+            return True
+        if abs(v - bv) <= 1e-6 and (dx * dx + dy * dy) < (bdx * bdx + bdy * bdy):
+            return True
+        return False
+
+    best_dx_s, best_dy_s = 0, 0
+    best_iou_s = _shifted_iou(r_sub, m_sub, 0, 0)
+    for dy in range(-max_dy, max_dy + 1, step_c):
+        for dx in range(-max_dx, max_dx + 1, step_c):
+            v = _shifted_iou(r_sub, m_sub, dx, dy)
+            if _better(v, dx, dy, best_iou_s, best_dx_s, best_dy_s):
+                best_iou_s = v
+                best_dx_s, best_dy_s = dx, dy
+
+    # Fine 1-pixel refinement in downsampled space
+    if step_c > 1:
+        r_dx0, r_dy0 = best_dx_s, best_dy_s
+        for dy in range(r_dy0 - step_c, r_dy0 + step_c + 1):
+            for dx in range(r_dx0 - step_c, r_dx0 + step_c + 1):
+                v = _shifted_iou(r_sub, m_sub, dx, dy)
+                if _better(v, dx, dy, best_iou_s, best_dx_s, best_dy_s):
+                    best_iou_s = v
+                    best_dx_s, best_dy_s = dx, dy
+
+    # Full-resolution fine search around scaled peak
+    best_dx = best_dx_s * scale
+    best_dy = best_dy_s * scale
+    best_iou = _shifted_iou(ref_mask, mod_mask, best_dx, best_dy)
+    fine_rad = max(1, scale)
+    c_dx, c_dy = best_dx, best_dy
+    for dy in range(c_dy - fine_rad, c_dy + fine_rad + 1):
+        for dx in range(c_dx - fine_rad, c_dx + fine_rad + 1):
+            v = _shifted_iou(ref_mask, mod_mask, dx, dy)
+            if _better(v, dx, dy, best_iou, best_dx, best_dy):
+                best_iou = v
+                best_dx, best_dy = dx, dy
+
+    # Signed outer extremity deltas after core lock: positive = model protrudes farther than ref
+    mx0, my0, mx1, my1 = _mask_bbox(mod_mask)
+    m_x0_s = mx0 + best_dx
+    m_x1_s = mx1 + best_dx
+    m_y0_s = my0 + best_dy
+    m_y1_s = my1 + best_dy
+    diff_left_px = float(rx0 - m_x0_s)
+    diff_right_px = float(m_x1_s - rx1)
+    diff_top_px = float(ry0 - m_y0_s)
+    diff_bot_px = float(m_y1_s - ry1)
+
+    out: dict[str, Any] = {
+        "core_locked_iou": round(float(best_iou), 4),
+        "core_shift_px": [int(best_dx), int(best_dy)],
+        "part_diffs_px": {
+            "left": round(diff_left_px, 2),
+            "right": round(diff_right_px, 2),
+            "top": round(diff_top_px, 2),
+            "bottom": round(diff_bot_px, 2),
+        },
+        "px_per_mm": None,
+        "part_diffs_mm": None,
+    }
+    if ref_length_mm is not None and float(ref_length_mm) > 1.0:
+        px_per_mm = float(rw) / float(ref_length_mm)
+        out["px_per_mm"] = round(px_per_mm, 4)
+        if facing_right is True:
+            rear_mm = diff_left_px / px_per_mm
+            front_mm = diff_right_px / px_per_mm
+            out["part_diffs_mm"] = {
+                "rear": round(rear_mm, 2),
+                "front": round(front_mm, 2),
+                "top": round(diff_top_px / px_per_mm, 2),
+                "bottom": round(diff_bot_px / px_per_mm, 2),
+            }
+        elif facing_right is False:
+            rear_mm = diff_right_px / px_per_mm
+            front_mm = diff_left_px / px_per_mm
+            out["part_diffs_mm"] = {
+                "rear": round(rear_mm, 2),
+                "front": round(front_mm, 2),
+                "top": round(diff_top_px / px_per_mm, 2),
+                "bottom": round(diff_bot_px / px_per_mm, 2),
+            }
+        else:
+            out["part_diffs_mm"] = {
+                "left": round(diff_left_px / px_per_mm, 2),
+                "right": round(diff_right_px / px_per_mm, 2),
+                "top": round(diff_top_px / px_per_mm, 2),
+                "bottom": round(diff_bot_px / px_per_mm, 2),
+            }
+    return out
+
+
 def compute_pixel_verification_metrics(
     ref_img: Any,
     model_rgba: Any,
     *,
     brief_ratios: dict[str, float] | None = None,
     actual_ratios: dict[str, float] | None = None,
+    ref_length_mm: float | None = None,
+    facing_right: bool | None = None,
+    ref_role: str = "",
 ) -> dict[str, Any]:
     """Compute hard quantitative alignment & shape metrics between reference and model render."""
     ref_rgba = _load_image_rgba(ref_img)
     ref_h_img, ref_w_img = ref_rgba.shape[:2]
-    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_rgba)
+    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_img)
     rx0, ry0, rx1, ry1 = ref_bbox
     rw = max(1, rx1 - rx0)
     rh = max(1, ry1 - ry0)
@@ -510,6 +790,9 @@ def compute_pixel_verification_metrics(
     aspect_err_pct = abs(mod_aspect - ref_aspect) / max(ref_aspect, 1e-6) * 100.0
 
     # 3. 10-Slice horizontal width error % across 5%..95% height of ref_bbox
+    # For single-hull slices (fill/span >= 0.72, e.g. caps/bottles/buildings), use outer bounding span `xs.max - xs.min + 1`.
+    # For multi-branch slices separated by empty air (e.g. firearm mag + air + grip, tripod/chair legs), use mean filled
+    # cross-sectional foreground pixel width so a 1 px branch-tip height delta never jumps across 200 px of empty air!
     slice_errs: list[float] = []
     min_denom = max(1.0, 0.08 * float(rw))
     for k in range(10):
@@ -517,11 +800,22 @@ def compute_pixel_verification_metrics(
         y_c = ry0 + frac * rh
         y_a = max(ry0, int(round(y_c - 0.025 * rh)))
         y_b = min(ry1, max(y_a + 1, int(round(y_c + 0.025 * rh))))
+        band_h = float(max(1, y_b - y_a))
 
-        xs_r = np.where(ref_mask[y_a:y_b])[1]
-        xs_m = np.where(placed_mask[y_a:y_b])[1]
-        w_r = float(int(xs_r.max()) - int(xs_r.min()) + 1) if xs_r.size else 0.0
-        w_m = float(int(xs_m.max()) - int(xs_m.min()) + 1) if xs_m.size else 0.0
+        band_r = ref_mask[y_a:y_b]
+        band_m = placed_mask[y_a:y_b]
+        xs_r = np.where(band_r)[1]
+        xs_m = np.where(band_m)[1]
+        span_r = float(int(xs_r.max()) - int(xs_r.min()) + 1) if xs_r.size else 0.0
+        span_m = float(int(xs_m.max()) - int(xs_m.min()) + 1) if xs_m.size else 0.0
+        fill_r = float(band_r.sum()) / band_h
+        fill_m = float(band_m.sum()) / band_h
+        is_multi_branch = (
+            (span_r > 0.0 and (fill_r / span_r) < 0.72)
+            or (span_m > 0.0 and (fill_m / span_m) < 0.72)
+        )
+        w_r = fill_r if is_multi_branch else span_r
+        w_m = fill_m if is_multi_branch else span_m
         err_k = abs(w_m - w_r) / max(w_r, min_denom) * 100.0
         slice_errs.append(round(float(err_k), 3))
     slice_mean = float(np.mean(slice_errs)) if slice_errs else 0.0
@@ -592,13 +886,27 @@ def compute_pixel_verification_metrics(
         if errs_b:
             brief_ratio_err_pct = round(max(errs_b), 3)
 
+    # 8. Core-locked alignment IoU + per-extremity pixel/mm diffs
+    core_diff = compute_core_locked_part_diffs(
+        ref_mask,
+        placed_mask,
+        ref_length_mm=ref_length_mm,
+        facing_right=facing_right,
+    )
+
     return {
         "segmentation_mode": seg_mode,
+        "role": str(ref_role or "").strip().lower(),
         "ref_size": [int(ref_w_img), int(ref_h_img)],
         "ref_bbox": [int(rx0), int(ry0), int(rx1), int(ry1)],
         "ref_aspect": round(ref_aspect, 4),
         "model_aspect": round(mod_aspect, 4),
         "silhouette_iou": round(iou, 4),
+        "core_locked_iou": core_diff["core_locked_iou"],
+        "core_shift_px": core_diff["core_shift_px"],
+        "part_diffs_px": core_diff["part_diffs_px"],
+        "part_diffs_mm": core_diff["part_diffs_mm"],
+        "px_per_mm": core_diff["px_per_mm"],
         "aspect_ratio_err_pct": round(aspect_err_pct, 3),
         "slice_10_width_err_pct": round(slice_mean, 3),
         "slice_10_max_err_pct": round(slice_max, 3),
@@ -639,9 +947,9 @@ def build_4panel_arrays(
     """
     ref_rgba = _load_image_rgba(ref_img)
     ref_h, ref_w = ref_rgba.shape[:2]
-    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_rgba)
+    ref_mask, ref_bbox, seg_mode = segment_ref_foreground(ref_img)
     if not metrics:
-        metrics = compute_pixel_verification_metrics(ref_rgba, model_rgba)
+        metrics = compute_pixel_verification_metrics(ref_img, model_rgba)
 
     bg_rgb = _sample_border_bg_rgb(ref_rgba) if seg_mode == "studio_backdrop" else (255, 255, 255)
     placed_canvas, placed_mask = place_tight_bbox_on_canvas(
@@ -1066,12 +1374,22 @@ def solve_reference_camera_pose(
             score = (float(m["silhouette_iou"]), -float(m["slice_10_width_err_pct"]))
             return score, m, tmp_png
 
-        # Stage 1: Coarse search over azimuth, elevation, lens (+ free 2D roll check in NumPy!)
+        # Stage 1: Perspective focal-length + full/seeded azimuth/elevation search (+ free 2D roll check!)
         coarse_cands: list[tuple[tuple[float, float], dict[str, float]]] = []
-        coarse_az = [az0 + d for d in (-20.0, -10.0, 0.0, 10.0, 20.0)]
-        coarse_el = [max(-30.0, min(75.0, el0 + d)) for d in (-8.0, 0.0, 8.0)]
-        coarse_lens = [lens0] if "lens_mm" in pose0 else [40.0, 55.0]
+        if "azimuth_deg" in pose0:
+            coarse_az = [az0 + d for d in (-20.0, -10.0, 0.0, 10.0, 20.0)]
+        else:
+            # Full-hemisphere sweep when azimuth is unknown (never traps solver at 30 deg when photo is -90 or +90!)
+            coarse_az = [-150.0, -120.0, -90.0, -60.0, -30.0, 0.0, 30.0, 60.0, 90.0, 120.0, 150.0]
+        coarse_el = [max(-30.0, min(75.0, el0 + d)) for d in (-10.0, 0.0, 10.0)]
+        coarse_lens = [lens0] if "lens_mm" in pose0 else [35.0, 50.0, 85.0]
         ref_coarse_rgba = _resize_rgba(ref_rgba, c_res_x, c_res_y)
+        # Preserve exact explicit/subject mask when evaluating coarse candidates!
+        ref_full_mask, _, _ = segment_ref_foreground(str(ref_img_path))
+        ref_coarse_rgba = ref_coarse_rgba.copy()
+        m_rgba_tmp = np.zeros((rh, rw, 4), dtype=np.uint8)
+        m_rgba_tmp[..., 3] = np.where(ref_full_mask, 255, 0).astype(np.uint8)
+        ref_coarse_rgba[..., 3] = _resize_rgba(m_rgba_tmp, c_res_x, c_res_y)[..., 3]
 
         idx = 0
         for lv in coarse_lens:

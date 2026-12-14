@@ -18,7 +18,9 @@ examples/*/*.blend[0-9]
 examples/*/*.glb
 examples/*/*.fbx
 examples/*/cad/
+examples/*/cad_parts/
 examples/*/export/
+examples/*/exports/
 examples/*/lods/
 examples/*/rigged/
 examples/*/renders/
@@ -27,6 +29,13 @@ examples/*/roblox/
 examples/*/textures/
 examples/*/textures_src/
 examples/*/variants/
+examples/*/ref_masks/
+examples/*/references/crops/
+examples/*/references/depth_normal/
+examples/*/references/parts/
+examples/*/references/nanobanana/
+examples/*/references/grid_*.png
+examples/*/references/ref_analysis.json
 
 # OS / IDE
 .DS_Store

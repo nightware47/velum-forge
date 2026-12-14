@@ -16,7 +16,19 @@ from .brief import segment_foreground_mask
 from .genres.registry import canonical_kind, resolve_methodology
 from .review import normalize_review_config
 
-VALID_KINDS: tuple[str, ...] = ("building", "arch", "ugc", "prop", "cad", "vehicle", "boat", "organic", "fish", "retexture")
+VALID_KINDS: tuple[str, ...] = (
+    "building",
+    "arch",
+    "ugc",
+    "prop",
+    "cad",
+    "vehicle",
+    "boat",
+    "organic",
+    "fish",
+    "retexture",
+    "weapon",
+)
 DEFAULT_KIND_LENGTHS: dict[str, float] = {
     "building": 16.0,
     "arch": 16.0,
@@ -28,6 +40,7 @@ DEFAULT_KIND_LENGTHS: dict[str, float] = {
     "organic": 1.2,
     "fish": 1.1,
     "retexture": 1.0,
+    "weapon": 0.72,
 }
 
 VALID_DETAIL_TIERS: tuple[str, ...] = ("low", "standard", "high", "ultra")
@@ -181,6 +194,9 @@ DEFAULT_CAMERA_PRESETS: dict[str, dict[str, Any]] = {
     "closeup": {"lens_mm": 55.0, "azimuth_deg": 18.0, "elevation_deg": 10.0, "distance_scale": 0.72},
     "aerial": {"lens_mm": 35.0, "azimuth_deg": 38.0, "elevation_deg": 48.0, "distance_scale": 1.25},
     "interior": {"lens_mm": 24.0, "azimuth_deg": 0.0, "elevation_deg": 5.0, "eye_height_m": 1.60, "distance_scale": 0.85},
+    "side_profile": {"lens_mm": 85.0, "azimuth_deg": 90.0, "elevation_deg": 0.0, "distance_scale": 1.12},
+    "front_persp": {"lens_mm": 65.0, "azimuth_deg": 0.0, "elevation_deg": 4.0, "distance_scale": 1.15},
+    "top_persp": {"lens_mm": 65.0, "azimuth_deg": 0.0, "elevation_deg": 82.0, "distance_scale": 1.15},
     "photo": {"lens_mm": 35.0, "azimuth_deg": 35.0, "elevation_deg": 16.0, "distance_scale": 1.15},
 }
 
@@ -214,13 +230,21 @@ def classify_reference_view(filename: str, explicit_view: str = "auto", explicit
     elif any(k in low for k in ("ortho_side", "blueprint_side", "side_elevation", "side_ortho", "profile_blueprint")):
         view = "ortho_side"
     elif any(k in low for k in ("blueprint", "ortho", "elevation")):
-        view = "ortho_side"
+        if "front" in low:
+            view = "ortho_front"
+        elif "back" in low or "rear" in low:
+            view = "ortho_back"
+        elif "top" in low or "plan" in low:
+            view = "ortho_top"
+        else:
+            view = "ortho_side"
     elif "side" in low or "profile" in low:
-        view = "ortho_side"
+        # Real photographed side/profile shots are ALWAYS perspective unless explicitly tagged ortho/blueprint!
+        view = "side_profile"
     elif "front" in low:
-        view = "ortho_front"
+        view = "front_persp"
     elif "top" in low:
-        view = "ortho_top"
+        view = "top_persp"
     else:
         # Default real photos, pasted screenshots, and multi-angle captures to perspective!
         view = "hero"
@@ -282,6 +306,39 @@ def classify_asset_kind(
     if any(k in low for k in ("hat", "cap", "helmet", "beanie", "fedora", "ugc", "hair", "pauldron", "backpack", "wings", "glasses", "mask", "collar", "scarf", "waist")):
         meth = resolve_methodology("ugc", subcategory=explicit_subcategory, prompt=name_or_prompt)
         return "ugc", meth.subcategory
+    if any(
+        k in low
+        for k in (
+            "weapon",
+            "firearm",
+            "submachine",
+            " smg",
+            "smg ",
+            "pdw",
+            "rifle",
+            "carbine",
+            "pistol",
+            "handgun",
+            "sidearm",
+            "revolver",
+            "shotgun",
+            "sniper",
+            "gun",
+            "cmp9",
+            "mp5",
+            "mp7",
+            "ar15",
+            "ar-15",
+            "ak47",
+            "suppressor",
+            "blaster",
+            "bayonet",
+            "dagger",
+            "combat knife",
+        )
+    ):
+        meth = resolve_methodology("weapon", subcategory=explicit_subcategory, prompt=name_or_prompt)
+        return "weapon", meth.subcategory
     if any(k in low for k in ("building", "arch", "cafe", "bistro", "store", "supermarket", "shop", "garage", "warehouse", "memorial", "cairn", "monument", "house", "villa", "restaurant", "hotel")):
         meth = resolve_methodology("building", subcategory=explicit_subcategory, prompt=name_or_prompt)
         return "building", meth.subcategory
@@ -416,12 +473,32 @@ def sync_references_into_spec(asset_dir: Path, added_refs: list[dict[str, Any]])
 
     existing = list(spec.get("references") or [])
     by_path = {str(r.get("path", "")).lower(): idx for idx, r in enumerate(existing)}
+    by_name = {Path(str(r.get("path", "") or r.get("filename", ""))).name.lower(): idx for idx, r in enumerate(existing)}
     for r in added_refs:
         key = str(r.get("path", "")).lower()
-        if key in by_path:
-            existing[by_path[key]] = r
+        name_key = Path(str(r.get("path", "") or r.get("filename", ""))).name.lower()
+        idx_match = by_path.get(key)
+        if idx_match is None and name_key:
+            idx_match = by_name.get(name_key)
+        if idx_match is not None:
+            prev = dict(existing[idx_match])
+            merged = dict(prev)
+            merged.update(r)
+            # Preserve manually solved camera pose, custom per-ref loadout_parts, part_offsets & explicit role!
+            for keep_k in ("camera", "loadout_parts", "part_offsets", "role", "view", "projection", "notes"):
+                if prev.get(keep_k) is not None and prev.get(keep_k) != "" and prev.get(keep_k) != {}:
+                    if keep_k == "camera" and isinstance(prev.get("camera"), dict) and prev["camera"].get("azimuth_deg") is not None:
+                        merged["camera"] = prev["camera"]
+                    elif keep_k != "camera":
+                        merged[keep_k] = prev[keep_k]
+            if not merged.get("role") and r.get("suggested_role"):
+                merged["role"] = r["suggested_role"]
+            existing[idx_match] = merged
         else:
-            existing.append(r)
+            new_r = dict(r)
+            if not new_r.get("role") and new_r.get("suggested_role"):
+                new_r["role"] = new_r["suggested_role"]
+            existing.append(new_r)
 
     merged_palette: list[str] = list(spec.get("extracted_palette") or [])
     for r in existing:

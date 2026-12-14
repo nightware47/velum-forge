@@ -8,6 +8,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, EXAMPLES_DIR, REPO_ROOT, __version__
@@ -33,11 +34,14 @@ from .references import (
 )
 from .review import (
     build_next_iteration_prompt,
+    compute_active_display_iteration,
+    get_active_session_status,
     get_review_config,
     load_review_history,
     record_iteration_review,
     set_review_config,
     snapshot_iteration_renders,
+    start_new_review_session,
 )
 from .scaffold import scaffold_asset
 from .studio_server import launch_studio
@@ -130,6 +134,8 @@ def _run_qa_cli(
         return subprocess.call(cmd, cwd=str(REPO_ROOT), creationflags=windows_creationflags())
 
     # Cross-platform macOS / Linux path: run Blender QA pipeline + compose_sheet.py + optional snapshot
+    qa_start_ts = time.time()
+    active_iter = compute_active_display_iteration(asset_dir, for_new_snapshot=snapshot_iteration)
     blender_exe = find_blender_exe() or "blender"
     out_d = REPO_ROOT / ".qa-out" / asset_p.stem
     out_d.mkdir(parents=True, exist_ok=True)
@@ -198,6 +204,8 @@ def _run_qa_cli(
             c_cmd.extend(["--ref-dir", str(asset_dir / "references")])
         if (asset_dir / "reviews" / "review_history.json").is_file():
             c_cmd.extend(["--review-history", str(asset_dir / "reviews" / "review_history.json")])
+        if active_iter > 0:
+            c_cmd.extend(["--iteration", str(active_iter)])
 
         rc_c = subprocess.call(c_cmd, cwd=str(REPO_ROOT))
         if rc_c != 0:
@@ -208,6 +216,10 @@ def _run_qa_cli(
     for src_name, dst_name in (
         ("contact_sheet_material.png", "qa_contact_material.png"),
         ("contact_sheet_diagnostic.png", "qa_contact_diagnostic.png"),
+        ("contact_sheet_topology.png", "qa_contact_topology.png"),
+        ("contact_sheet_arch_audit.png", "contact_sheet_arch_audit.png"),
+        ("contact_sheet_ugc_audit.png", "contact_sheet_ugc_audit.png"),
+        ("contact_sheet_surface_audit.png", "contact_sheet_surface_audit.png"),
         ("ref_comparison.png", "ref_comparison.png"),
         ("qa_report.json", "qa_report.json"),
     ):
@@ -218,7 +230,7 @@ def _run_qa_cli(
         shutil.copy2(rc_tile, renders_dir / rc_tile.name.replace("tile_", "", 1))
 
     if snapshot_iteration:
-        snapshot_iteration_renders(asset_dir)
+        snapshot_iteration_renders(asset_dir, iteration=active_iter, fresh_since_ts=qa_start_ts, qa_out_dir=out_d)
     return 0
 
 
@@ -359,8 +371,11 @@ def main(argv: list[str] | None = None) -> int:
     p_ref.add_argument("--projection", default="auto", choices=["auto", "perspective", "ortho_blueprint"])
     p_ref.add_argument("--lens", type=float, default=None, help="Optional focal length in mm for perspective photos (e.g. 28, 35, 50)")
 
-    p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px/%% measurement grids & 3x crops on references/")
+    p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px grids, depth/normal maps, per-part feature cards & cross-ref reconciliation")
     p_anref.add_argument("asset_dir", help="Target asset directory")
+    p_anref.add_argument("--kind", default=None, choices=list(VALID_KINDS), help="Optional category override for per-part feature decomposition")
+    p_anref.add_argument("--nanobanana", action="store_true", help="Opt-in Nano Banana 3 / Gemini vision per-part analysis (requires GEMINI_API_KEY)")
+    p_anref.add_argument("--turnaround", action="store_true", help="With --nanobanana, also synthesize a clean studio orthographic turnaround sheet")
 
     p_brf = sub.add_parser("brief", help="Print AI Agent Handoff Prompt or build Stage 0 asset_brief.json + PROPORTION_SHEET.md")
     p_brf.add_argument("asset_dir", help="Target asset directory")
@@ -425,7 +440,9 @@ def main(argv: list[str] | None = None) -> int:
     p_rcfg.add_argument("--detail-override", action="append", default=None, help="Set per-category segment override(s) as 'category=segs' (repeatable)")
     p_rcfg.add_argument("--ref-url", action="append", default=None, help="Set reference URL(s) (Google Maps, website) on this asset (repeatable)")
     p_rcfg.add_argument("--target", type=float, default=None, help="Target honest rating (locked at 10.0/10)")
-    p_rcfg.add_argument("--max-iter", type=int, default=None, help="Optional iteration tracking cap (0 = unlimited; never approves below 10.0/10)")
+    p_rcfg.add_argument("--max-iter", type=int, default=None, help="Optional global lifetime iteration cap (0 = unlimited)")
+    p_rcfg.add_argument("--session-budget", type=int, default=None, help="Per-session iteration limit to save quota (default: 10)")
+    p_rcfg.add_argument("--plateau-patience", type=int, default=None, help="Consecutive flat iterations triggering 0-error hard-pass (default: 3)")
     p_rcfg.add_argument("--allow-qa-warnings", action="store_true", help="Allow QA warnings without capping rating at 8.9")
     p_rcfg.add_argument("--require-zero-warnings", action="store_true", help="Require 0 QA warnings to approve")
     p_rcfg.add_argument("--focus", default=None, help="Custom critic focus notes")
@@ -453,6 +470,12 @@ def main(argv: list[str] | None = None) -> int:
     p_rprm = rev_sub.add_parser("prompt", help="Print the targeted Next-Iteration Defect Fix prompt for an AI agent")
     p_rprm.add_argument("asset_dir", help="Target asset directory")
 
+    p_rns = rev_sub.add_parser("new-session", help="Start a fresh review session granting 10 more iterations for follow-up modifications")
+    p_rns.add_argument("asset_dir", help="Target asset directory")
+    p_rns.add_argument("--budget", type=int, default=None, help="Iterations allowed in this new session (default: 10)")
+    p_rns.add_argument("--reason", default="user_modification", help="Reason for opening a new modification session")
+    p_rns.add_argument("--json", action="store_true")
+
     # 4. SYSTEM / STUDIO / QA / BAKE / INSPECT
     p_doc = sub.add_parser("doctor", help="Check Blender 5.2+, CAD B-Rep venv, GPU & AI agent plugins")
     p_doc.add_argument("--json", action="store_true")
@@ -471,7 +494,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("setup-gui", help="Launch the Setup & Workflow Installer GUI")
 
-    p_new = sub.add_parser("new", help="Scaffold a blank 3D asset generator (`building`, `arch`, `ugc`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`, `retexture`)")
+    p_new = sub.add_parser("new", help="Scaffold a blank 3D asset generator (`building`, `arch`, `ugc`, `weapon`, `prop`, `cad`, `vehicle`, `boat`, `organic`, `fish`, `retexture`)")
     p_new.add_argument("kind", choices=list(VALID_KINDS))
     p_new.add_argument("name", help="Asset name or slug")
     p_new.add_argument("--subcategory", default=None, help="Optional genre subcategory (e.g. commercial_retail, hospitality_cafe, industrial_bay, hat, back, stone_engraving)")
@@ -713,14 +736,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "analyze-ref":
         ad = Path(args.asset_dir).resolve()
-        summary = analyze_references_dir(ad)
+        summary = analyze_references_dir(
+            ad,
+            kind=args.kind,
+            use_nanobanana=bool(args.nanobanana),
+            generate_turnaround=bool(args.turnaround),
+        )
         ref_dir = ad / "references"
         if (ad / "asset_spec.json").is_file() and ref_dir.is_dir():
-            updated = [
-                analyze_reference_image(Path(item["source"]))
-                for item in summary.get("references") or []
-                if item.get("source") and Path(item["source"]).is_file()
-            ]
+            updated = []
+            for item in summary.get("references") or []:
+                if item.get("source") and Path(item["source"]).is_file():
+                    meta = analyze_reference_image(Path(item["source"]))
+                    if item.get("suggested_role"):
+                        meta["suggested_role"] = item["suggested_role"]
+                    if item.get("depth_path"):
+                        meta["depth_path"] = item["depth_path"]
+                    if item.get("normal_path"):
+                        meta["normal_path"] = item["normal_path"]
+                    if item.get("relief_sheet_path"):
+                        meta["relief_sheet_path"] = item["relief_sheet_path"]
+                    updated.append(meta)
             if updated:
                 sync_references_into_spec(ad, updated)
         print(json.dumps(summary, indent=2))
@@ -861,6 +897,8 @@ def main(argv: list[str] | None = None) -> int:
                 enabled=en,
                 target_score=args.target,
                 max_iterations=args.max_iter,
+                max_iterations_per_session=args.session_budget,
+                plateau_patience=args.plateau_patience,
                 require_zero_qa_warnings=req_w,
                 strict_ten=True if args.rate_to_10 else None,
                 focus_notes=args.focus,
@@ -916,8 +954,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(hist, indent=2))
             else:
                 cfg = hist.get("config") or get_review_config(ad)
+                sess_st = get_active_session_status(hist, cfg)
                 print(f"=== Velum Forge Review Status: {hist.get('asset_title')} ===")
-                print(f"Iterative Mode: {'ENABLED' if cfg.get('enabled') else 'DISABLED (Optional)'} | Target: {cfg.get('target_score')}/10 | Max Iters: {cfg.get('max_iterations')}")
+                print(
+                    f"Iterative Mode: {'ENABLED' if cfg.get('enabled') else 'DISABLED (Optional)'} | Target: {cfg.get('target_score')}/10 | "
+                    f"Session #{sess_st['session_id']}: {sess_st['iterations_used']}/{sess_st['budget']} "
+                    f"(allowed up to Iter {sess_st['max_allowed_iteration']}, rem={sess_st['iterations_remaining']}) | "
+                    f"Plateau: {cfg.get('plateau_patience', 3)} flat iters"
+                )
                 print(f"Status: {hist.get('status')} | Latest: {hist.get('latest_rating')} | Best: {hist.get('best_rating')}")
                 for it in hist.get("iterations") or []:
                     d = it.get("delta_from_previous")
@@ -930,6 +974,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.review_cmd == "prompt":
             print(build_next_iteration_prompt(ad))
+            return 0
+        if args.review_cmd == "new-session":
+            st = start_new_review_session(ad, budget=args.budget, reason=args.reason)
+            if args.json:
+                print(json.dumps(st, indent=2))
+            else:
+                print(
+                    f"Started Review Session #{st['session_id']} (iterations {st['start_iteration']}..{st['max_allowed_iteration']}, "
+                    f"budget={st['budget']})."
+                )
             return 0
 
     if args.cmd == "setup-gui":

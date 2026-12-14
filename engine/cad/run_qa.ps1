@@ -125,6 +125,17 @@ $AssetParentDir = Split-Path $AssetPath -Parent
 $AutoSpecPath = Join-Path $AssetParentDir "asset_spec.json"
 $AutoRefDir = Join-Path $AssetParentDir "references"
 $AutoReviewHist = Join-Path $AssetParentDir "reviews\review_history.json"
+$QaStartTs = [double][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+
+# Resolve live iteration number BEFORE composing sheets so ref_comparison.png NEVER stamps a stale ITER N badge!
+$ActiveIter = 0
+if (Test-Path -LiteralPath $AssetParentDir) {
+    $forSnap = if ($SnapshotIteration) { "True" } else { "False" }
+    $iterOut = (& $CadPython -c "import sys; sys.path.insert(0, r'$RepoRoot'); from velum_forge.review import compute_active_display_iteration; print(compute_active_display_iteration(r'$AssetParentDir', for_new_snapshot=$forSnap))" 2>$null | Select-Object -Last 1)
+    if ($LASTEXITCODE -eq 0 -and $iterOut -match "^\d+$") {
+        $ActiveIter = [int]$iterOut.Trim()
+    }
+}
 
 $SafeThreads = if ($Threads -gt 0) { $Threads } else { [Math]::Min(8, [Math]::Max(2, [int]([Environment]::ProcessorCount / 2))) }
 $env:VELUM_BLENDER_THREADS = "$SafeThreads"
@@ -193,6 +204,10 @@ $QaJson = Join-Path $OutDir "qa_report.json"
 $ManifestJson = Join-Path $OutDir "render_manifest.json"
 $OutMaterial = Join-Path $OutDir "contact_sheet_material.png"
 $OutDiagnostic = Join-Path $OutDir "contact_sheet_diagnostic.png"
+$OutTopology = Join-Path $OutDir "contact_sheet_topology.png"
+$OutArchAudit = Join-Path $OutDir "contact_sheet_arch_audit.png"
+$OutUgcAudit = Join-Path $OutDir "contact_sheet_ugc_audit.png"
+$OutSurfaceAudit = Join-Path $OutDir "contact_sheet_surface_audit.png"
 $OutRef = Join-Path $OutDir "ref_comparison.png"
 
 if ((-not $Fast) -and (Test-Path -LiteralPath $ManifestJson)) {
@@ -206,6 +221,7 @@ if ((-not $Fast) -and (Test-Path -LiteralPath $ManifestJson)) {
     )
     if ($OrthoGrid) { $ComposeArgs += "--ortho-grid" }
     if (Test-Path -LiteralPath $AutoReviewHist) { $ComposeArgs += @("--review-history", $AutoReviewHist) }
+    if ($ActiveIter -gt 0) { $ComposeArgs += @("--iteration", "$ActiveIter") }
     if (-not [string]::IsNullOrWhiteSpace($Ref)) {
         $RefPath = (Resolve-Path $Ref).Path
         $ComposeArgs += @("--ref", $RefPath)
@@ -221,12 +237,16 @@ if ((-not $Fast) -and (Test-Path -LiteralPath $ManifestJson)) {
     Write-Host "[vforge-qa] Fast headless mode — skipped contact sheet composition." -ForegroundColor Cyan
 }
 
-# Mirror QA contact sheets, qa_report.json, matched perspective cameras (+ ref_comparison.png) into <asset_dir>/renders/!
+# Mirror QA contact sheets, topology sheet, qa_report.json, matched perspective cameras (+ ref_comparison.png) into <asset_dir>/renders/!
 $AssetRendersDir = Join-Path $AssetParentDir "renders"
 if (Test-Path -LiteralPath $AssetParentDir) {
     New-Item -ItemType Directory -Force -Path $AssetRendersDir | Out-Null
     if (Test-Path -LiteralPath $OutMaterial) { Copy-Item -LiteralPath $OutMaterial -Destination (Join-Path $AssetRendersDir "qa_contact_material.png") -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $OutDiagnostic) { Copy-Item -LiteralPath $OutDiagnostic -Destination (Join-Path $AssetRendersDir "qa_contact_diagnostic.png") -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $OutTopology) { Copy-Item -LiteralPath $OutTopology -Destination (Join-Path $AssetRendersDir "qa_contact_topology.png") -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $OutArchAudit) { Copy-Item -LiteralPath $OutArchAudit -Destination (Join-Path $AssetRendersDir "contact_sheet_arch_audit.png") -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $OutUgcAudit) { Copy-Item -LiteralPath $OutUgcAudit -Destination (Join-Path $AssetRendersDir "contact_sheet_ugc_audit.png") -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $OutSurfaceAudit) { Copy-Item -LiteralPath $OutSurfaceAudit -Destination (Join-Path $AssetRendersDir "contact_sheet_surface_audit.png") -Force -ErrorAction SilentlyContinue }
     Copy-Item -LiteralPath $QaJson -Destination (Join-Path $AssetRendersDir "qa_report.json") -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $OutRef) {
         Copy-Item -LiteralPath $OutRef -Destination (Join-Path $AssetRendersDir "ref_comparison.png") -Force -ErrorAction SilentlyContinue
@@ -238,8 +258,9 @@ if (Test-Path -LiteralPath $AssetParentDir) {
 }
 
 if ($SnapshotIteration -and (Test-Path -LiteralPath $AssetParentDir)) {
-    Write-Host "[vforge-qa] Archiving iteration render snapshot into reviews/..." -ForegroundColor Cyan
-    $snapPy = "import sys, json; sys.path.insert(0, r'$RepoRoot'); from velum_forge.review import snapshot_iteration_renders; print(json.dumps(snapshot_iteration_renders(r'$AssetParentDir')))"
+    $iterArg = if ($ActiveIter -gt 0) { "$ActiveIter" } else { "None" }
+    Write-Host "[vforge-qa] Archiving fresh iteration render snapshot (iter_$($ActiveIter.ToString('00'))) into reviews/..." -ForegroundColor Cyan
+    $snapPy = "import sys, json; sys.path.insert(0, r'$RepoRoot'); from velum_forge.review import snapshot_iteration_renders; print(json.dumps(snapshot_iteration_renders(r'$AssetParentDir', iteration=$iterArg, fresh_since_ts=$QaStartTs, qa_out_dir=r'$OutDir')))"
     Invoke-NativeQuiet $CadPython @("-c", $snapPy) | Out-Null
 }
 

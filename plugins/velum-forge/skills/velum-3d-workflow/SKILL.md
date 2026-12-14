@@ -56,11 +56,13 @@ Stage 6: Clean LOD0 Export + Animations/Manifest (0 `_src`; opt-in --lods for LO
 | **`boat` / `vehicle` / `prop`** | `velum-cad-brep` + `velum-pbr-bake-lods` — Refs: `examples/sunrunner_24/`, `examples/cruiser_boat_7c/` | `--profile roblox` (or `--profile game` for high-poly) |
 | **`fish` / `creature` / `organic`** | `velum-organic-species` + `velum-pbr-bake-lods` — Ref: `examples/mahi_mahi/` | `--profile roblox` (or `--profile game` for high-poly) |
 | **`cad`** (precision mechanical assembly) | `velum-cad-brep` + `velum-pbr-bake-lods` | `--profile roblox` / `--profile print` |
+| **`weapon`** (modular firearms, SMGs, rifles, pistols, shotguns, optics, melee blades) | `velum-weapons-firearms` + `velum-cad-brep` (archival STEP/STL) + `velum-pbr-bake-lods` — Ref: `examples/cmp9_smg/` | `--profile roblox` (`1:1 m` scale, `<= 20k` tris/part, `SOCKET_*` attachments, separate optic `*_Glass`) |
 | **`retexture`** (UV unwrap, texture, engrave & bake existing `.blend` objects in-place) | `velum-in-place-retexture` + `velum-pbr-bake-lods` (`vforge retexture <source.blend>`) | In-place source `.blend` preservation (scenes, workspaces, render & unit settings untouched) |
 
-5. **Reference Mode & Opt-In Web Research (`--web-research` / `--ref-url`, OFF by default):**
-   - **Perspective photos (`projection: "perspective"`):** Mount matched Blender perspective cameras (`refs.load_references` / `refs.add_perspective_ref_camera`) — never force ortho planes or `--ortho-grid` onto perspective photos!
-   - **Orthographic blueprints (`projection: "ortho_blueprint"`):** Mount `1:1 m` orthographic planes and use `--ortho-grid` strictly on ortho elevations.
+5. **Stage 0 Per-Part Depth/Normal Forensics, Cross-Ref Reconciliation & Opt-In Web Research:**
+   - Run `vforge analyze-ref "<asset_dir>" [--kind weapon|...] [--nanobanana]` before modeling to synthesize Depth + Tangent-Space Normal maps (`references/depth_normal/*_relief_sheet.png`), individual per-part RGB|Depth|Normal feature cards (`references/parts/`), and `cross_ref_reconciliation` (detecting stock/optic/attachment variants & rail `part_offsets` across photos).
+   - **Perspective photos (`projection: "perspective"`):** Real objects photographed by cameras are ALWAYS perspective — mount matched Blender perspective cameras (`refs.load_references` / `refs.add_perspective_ref_camera`) and never force ortho planes or `--ortho-grid` onto real photos!
+   - **Orthographic blueprints (`projection: "ortho_blueprint"`):** Mount `1:1 m` orthographic planes and use `--ortho-grid` strictly on explicit ortho blueprints/elevations.
    - **Opt-In Web Research:** When `--ref-url` or `--web-research` is enabled, verify real dimensions, awnings, signage, rooftop details, and interiors online and stage discovered angles via `vforge add-ref`.
 6. **Starting from CLI:**
    ```powershell
@@ -99,17 +101,20 @@ Stage 6: Clean LOD0 Export + Animations/Manifest (0 `_src`; opt-in --lods for LO
 - **Always inspect visually** (`read_file`): **`contact_sheet_arch_audit.png`**, `renders/qa_contact_material.png`, `renders/qa_contact_diagnostic.png`, `renders/ref_comparison.png`, and `renders/refcam_*.png` before approving any building or advancing to Stage 5.
 - **Custom Close-Up / Inspection Scripts (`vforge run`):** If rendering extra close-ups from an existing `.blend`, **NEVER invoke raw `blender.exe -b` directly** — always run `vforge run <script.py> --blend <scene.blend> [-- <out_dir>]` so `safe_bake_runner.py` enforces GPU-only Cycles, GPU denoising, `-t 8`, and thermal cooldowns.
 
-### Stage 4B (OPTIONAL) — Iterative Visual Critic & Strict Always-10/10 Loop (`vforge review`)
+### Stage 4B (OPTIONAL) — Iterative Visual Critic, Quota Guard & Plateau Hard-Pass (`vforge review`)
 Check `asset_spec.json["review_loop"]["enabled"]` (or whether iterative review was requested).
 - **If `enabled == false`:** skip straight to Stage 5 once Stage 4 passes (`0` errors, `0` warnings).
-- **If `enabled == true` (always Strict `10.0 / 10`):**
-  1. Visually inspect ALL rendered & macro views — explicitly including **`contact_sheet_arch_audit.png`** (`BACK -Y [MANDATORY]`, `[REAR]` doors, 3-frame bay door animation strip, Rear Vents/HVAC/Parapet/Plinth macros) — against ALL reference photos + `qa_report.json`.
-  2. Rate honestly from `0` to `10` (no grade inflation, never rush or fake scores, never add botanics/roads/LODs/variants when their opt-in toggle is OFF!). **NEVER approve or proceed to Stage 5 below `10.0 / 10`** (even `9.5` or `9.6` must keep iterating!).
-  3. Record each iteration via `vforge review log` (automatic QA/defect caps, archives snapshots, updates `reviews/REVIEW_LOG.md` & `reviews/iteration_progression.png`):
+- **If `enabled == true`:**
+  1. Visually inspect ALL rendered & macro views — explicitly including `contact_sheet_topology.png` (Light-Gray Clay + Wireframe close-ups), `contact_sheet_arch_audit.png` (for buildings), `ref_comparison.png` (live `ITER N` badge), and core-locked `part_diffs_mm` in `qa_report.json` — against ALL reference photos.
+  2. Rate honestly from `0` to `10` (no grade inflation, never add botanics/roads/LODs/variants when OFF). Heterogeneous reference sets (studio profiles + outdoor perspective + alternate variants) use role-aware evaluation (`canonical_studio` vs `hero_perspective`/`alternate_variant`).
+  3. Record each iteration via `vforge review log` (`--snapshot-iteration` archives ONLY fresh current-iteration renders into sequential `reviews/iter_XX/` folders):
      ```powershell
-     vforge review log path\to\asset_dir --score 7.8 --summary "Progress check" --strength "Welded walls & working bay rig" --defect "Detail|major|Workshop lift too blocky|Upgrade to standard tier bevels and rams"
+     vforge review log path\to\asset_dir --score 8.6 --summary "Progress check" --strength "Pure-quad grip & rail phase lock" --defect "Silhouette|minor|Stock +6mm rear|Trim buttpad 6mm"
      ```
-  4. Keep iterating until **`honest_rating == 10.0 / 10`**, `0` unresolved defects, AND `QA PASS (0E/0W)`.
+  4. **Quota & Plateau Circuit Breakers:**
+     - **3-Iteration Plateau Hard-Pass:** If `3` consecutive iterations in the active session show zero measurable improvement (`delta_rating <= 0`, `delta_iou < 0.005`, `0` QA errors), `review.py` emits `HARD_PASS_PLATEAU` so the pipeline moves immediately to Stage 5 instead of burning quota.
+     - **Per-Session Limit (`10` Iterations/Session):** Default `max_iterations_per_session = 10` (`HARD_PASS_SESSION_CAP` at `10` with `0` QA errors). When the user requests follow-up modifications later, run `vforge review new-session "<asset_dir>" --budget 10` to unlock `10` fresh iterations (e.g., passing at Iter `9` -> new session allows up to Iter `19`).
+     - Still **NEVER** stop early below `10.0/10` while improvements continue or while any hard QA error (`errors_count > 0`) remains!
 
 ### Stage 5 — Dedicated `2048x2048` Per-Set Cycles GPU PBR Bake (`velum-pbr-bake-lods`)
 - Partition large scenes by `ob["vf_asset_set"]` (`vflib.bake.group_objects_by_asset_set(..., exclude_neon=True)`) and bake **each set onto its own `2048x2048` (2K)** 6-map atlas (`Color` `sRGB` via `lin_arr_to_srgb` + OpenGL `Normal`, `Roughness`, `Metalness`, `AO`, `ORM` `Non-Color`) via GPU-only Cycles (`vforge bake` / `enable_cycles_gpu`), with `isolate_for_ao=True`, `GraphicUV` preservation, clamp-before-nudge UVs, `preserve_uvs=True` on RMF cylindrical tubes, and **preserving `ARMATURE` modifiers & vertex groups on skinned bay doors (`_Frame` & `_Glass`)**.

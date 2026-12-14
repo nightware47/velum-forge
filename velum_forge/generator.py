@@ -98,6 +98,7 @@ def build_agent_handoff_prompt(
     is_arch = c_kind == "building"
     is_ugc = c_kind == "ugc"
     is_retexture = c_kind == "retexture"
+    is_weapon = c_kind == "weapon"
     hp_on = bool(spec.get("high_poly_uncapped", False)) if high_poly is None else bool(high_poly)
     bot_on = bool(spec.get("include_botanics", False)) if include_botanics is None else bool(include_botanics)
     roads_on = bool(spec.get("include_roads", False)) if include_roads is None else bool(include_roads)
@@ -258,12 +259,16 @@ def build_agent_handoff_prompt(
         "`velum-in-place-retexture`, "
         if is_retexture
         else (
-            "`velum-architecture-environments`, "
-            if is_arch
+            "`velum-weapons-firearms`, "
+            if is_weapon
             else (
-                "`velum-ugc-accessories`, "
-                if is_ugc
-                else ("`velum-organic-species`, " if c_kind == "organic" else "")
+                "`velum-architecture-environments`, "
+                if is_arch
+                else (
+                    "`velum-ugc-accessories`, "
+                    if is_ugc
+                    else ("`velum-organic-species`, " if c_kind == "organic" else "")
+                )
             )
         )
     )

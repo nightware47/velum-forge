@@ -430,8 +430,8 @@ def _compose_multi_ref_comparison(
         metrics: dict[str, Any] = dict(p.get("ref_metrics") or {})
         if ref_audit is not None:
             if not metrics:
-                metrics = ref_audit.compute_pixel_verification_metrics(ref_rgb, mod_rgba)
-            p1_arr, p2_arr, _p3_arr, p4_arr, metrics = ref_audit.build_4panel_arrays(ref_rgb, mod_rgba, metrics)
+                metrics = ref_audit.compute_pixel_verification_metrics(p["ref_path"], mod_rgba)
+            p1_arr, p2_arr, _p3_arr, p4_arr, metrics = ref_audit.build_4panel_arrays(p["ref_path"], mod_rgba, metrics)
             p1_im = _resize_cover_pad(Image.fromarray(p1_arr, mode="RGB"), panel_w, panel_h, bg=(24, 28, 36))
             p2_im = _resize_cover_pad(Image.fromarray(p2_arr, mode="RGB"), panel_w, panel_h, bg=(24, 28, 36))
             p4_im = _resize_cover_pad(Image.fromarray(p4_arr, mode="RGB"), panel_w, panel_h, bg=(18, 22, 30))
@@ -773,17 +773,33 @@ def _compose_surface_audit_sheet(
     )
 
 
-def _load_review_badge(history_path: str) -> str:
-    if not history_path or not os.path.isfile(history_path):
-        return ""
-    try:
-        data = json.loads(Path(history_path).read_text(encoding="utf-8-sig"))
-        iters = data.get("iterations") or []
-        if iters:
-            last = iters[-1]
-            return f"ITER {last['iteration']}  •  {float(last['honest_rating']):.1f} / 10"
-    except Exception:
-        pass
+def _load_review_badge(history_path: str, active_iteration: int = 0, qa: dict[str, Any] | None = None) -> str:
+    last_iter = 0
+    last_rating: float | None = None
+    if history_path and os.path.isfile(history_path):
+        try:
+            data = json.loads(Path(history_path).read_text(encoding="utf-8-sig"))
+            iters = data.get("iterations") or []
+            if iters:
+                last = iters[-1]
+                last_iter = int(last.get("iteration", 0))
+                last_rating = float(last.get("honest_rating", 0.0))
+        except Exception:
+            pass
+    if active_iteration and int(active_iteration) > 0:
+        act = int(active_iteration)
+        if act == last_iter and last_rating is not None:
+            return f"ITER {act}  •  {last_rating:.1f} / 10"
+        if isinstance(qa, dict):
+            errs = len(qa.get("errors") or [])
+            warns = len(qa.get("warnings") or [])
+            st = "QA PASS" if bool(qa.get("pass", errs == 0)) and errs == 0 else f"QA FAIL ({errs}E)"
+            if warns > 0 and errs == 0:
+                st = f"QA PASS ({warns}W)"
+            return f"ITER {act}  •  {st}"
+        return f"ITER {act}"
+    if last_iter > 0 and last_rating is not None:
+        return f"ITER {last_iter}  •  {last_rating:.1f} / 10"
     return ""
 
 
@@ -802,6 +818,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-surface-audit", default="", help="Optional output path for non-arch Top/Bottom/Rear Surface Audit sheet")
     parser.add_argument("--ortho-grid", action="store_true", help="Overlay subtle metric grid strictly on ORTHO blueprint tiles")
     parser.add_argument("--review-history", default="", help="Optional path to reviews/review_history.json for rating header badge")
+    parser.add_argument("--iteration", type=int, default=0, help="Active iteration number to display on sheet badges (prevents stale ITER N labels)")
     args = parser.parse_args(argv)
 
     with open(args.qa_json, encoding="utf-8") as fh:
@@ -812,9 +829,11 @@ def main(argv: list[str] | None = None) -> int:
     arch_audit_tiles: list[dict[str, Any]] = []
     ugc_audit_tiles: list[dict[str, Any]] = []
     surface_audit_tiles: list[dict[str, Any]] = []
+    topology_audit_tiles: list[dict[str, Any]] = []
     manifest_arch_sheet = ""
     manifest_ugc_sheet = ""
     manifest_surface_sheet = ""
+    manifest_topology_sheet = ""
     manifest_ortho_grid = False
     manifest_fast = False
 
@@ -826,14 +845,16 @@ def main(argv: list[str] | None = None) -> int:
         arch_audit_tiles.extend(manifest.get("arch_audit_tiles", []))
         ugc_audit_tiles.extend(manifest.get("ugc_audit_tiles", []))
         surface_audit_tiles.extend(manifest.get("surface_audit_tiles", []))
+        topology_audit_tiles.extend(manifest.get("topology_audit_tiles", []))
         manifest_arch_sheet = str(manifest.get("arch_audit_sheet") or "")
         manifest_ugc_sheet = str(manifest.get("ugc_audit_sheet") or "")
         manifest_surface_sheet = str(manifest.get("surface_audit_sheet") or "")
+        manifest_topology_sheet = str(manifest.get("topology_audit_sheet") or "")
         manifest_ortho_grid = bool(manifest.get("ortho_grid", False))
         manifest_fast = bool(manifest.get("fast", False))
 
     use_ortho_grid = bool(args.ortho_grid or manifest_ortho_grid)
-    review_badge = _load_review_badge(args.review_history)
+    review_badge = _load_review_badge(args.review_history, active_iteration=int(args.iteration or 0), qa=qa)
 
     if args.tiles:
         raw = json.loads(args.tiles)
@@ -902,7 +923,8 @@ def main(argv: list[str] | None = None) -> int:
                 return
             existing_ref_paths.add(nrp)
             low = os.path.basename(rp).lower()
-            is_ortho = any(k in low for k in ("ortho", "blueprint", "elevation")) or ("side" in low or "front" in low or "top" in low)
+            # Real object photos are ALWAYS perspective — only explicit CAD blueprints/schematics use ORTHO!
+            is_ortho = any(k in low for k in ("blueprint", "schematic", "cad_drawing"))
             use_key = "side" if "side" in low else ("front" if "front" in low else ("top" if "top" in low else "hero"))
             mod_label, mod_path, mod_meta = tile_entry(use_key, "MODEL", "ORTHO" if is_ortho else "PERSP")
             if mod_path and os.path.exists(mod_path):
@@ -917,7 +939,9 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.ref:
             _append_fallback_ref(args.ref)
-        if args.ref_dir and os.path.isdir(args.ref_dir):
+        # Only fall back to scanning raw ref_dir when render_manifest.json provided ZERO matched ref_pairs
+        # (never dump alternate-loadout or unaligned photos onto mismatched default HERO 3/4 cameras!)
+        if not ref_pairs and args.ref_dir and os.path.isdir(args.ref_dir):
             for fn in sorted(os.listdir(args.ref_dir)):
                 if fn.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
                     _append_fallback_ref(os.path.join(args.ref_dir, fn))
@@ -993,6 +1017,33 @@ def main(argv: list[str] | None = None) -> int:
             if qa.get("surface_audit_sheet") != abs_surf:
                 qa["surface_audit_sheet"] = abs_surf
                 qa_dirty = True
+
+    # Mandatory Light-Gray Clay + Wireframe Close-Up Topology Macro Sheet (exposes shading warps & Delaunay poles!)
+    if topology_audit_tiles:
+        out_topo = (
+            manifest_topology_sheet
+            or os.path.join(os.path.dirname(os.path.abspath(args.out_material)), "contact_sheet_topology.png")
+        )
+        t_specs = [
+            (str(t.get("label") or "TOPOLOGY"), t.get("path"), {"projection": t.get("projection", "PERSP")})
+            for t in topology_audit_tiles
+        ]
+        n_rows_t = max(1, (len(t_specs) + 1) // 2)
+        _compose_grid(
+            t_specs,
+            cols=2,
+            rows=n_rows_t,
+            qa=qa,
+            subtitle="CLAY & WIREFRAME TOPOLOGY MACRO AUDIT",
+            out_path=out_topo,
+            footer_lines=_build_footer_lines(qa),
+            ortho_grid=False,
+            review_badge=review_badge,
+        )
+        abs_topo = os.path.abspath(out_topo)
+        if qa.get("topology_sheet") != abs_topo:
+            qa["topology_sheet"] = abs_topo
+            qa_dirty = True
 
     if qa_dirty:
         try:

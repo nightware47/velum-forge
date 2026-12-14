@@ -1,0 +1,1061 @@
+{
+  "schema": "velum-forge/asset-brief/v2",
+  "slug": "cmp9_smg",
+  "title": "Caracal CMP 9 Modular 9mm Submachine Gun",
+  "category": "cad",
+  "subcategory": "mechanical_hardware",
+  "ugc_type": null,
+  "prompt": "Production-grade modular Caracal CMP 9 9x19mm submachine gun built with build123d OpenCascade B-Rep CAD. Hero default loadout: Standard 9-inch barrel + octagonal M-LOK handguard, 5-ring ribbed tactical 9mm suppressor, Micro Red Dot optic on high riser with flipped-up front lens cap (separate glass lenses), folded front & rear BUIS, Caracal vertical foregrip on bottom Picatinny rail, telescoping twin-rail PDW stock on rear 1913 rail, 30-rd curved 9mm magazine, detachable ergonomic stippled Caracal pistol grip, ambidextrous T-charging handle, and field-strip internal blowback BCG + hammer. Full modular detachable kit stowed in organized sub-collections & individual GLB/STEP files: CMP 9K 6-inch barrel + K M-LOK handguard, birdcage flash hider, EOTech EXPS holographic sight, deployed front/rear BUIS, AFG-2 angled foregrip, side-folding skeleton truss stock, M4 collapsible carbine stock w/ 1913 buffer adapter, minimalist folding single-strut brace, and 20-rd compact magazine.",
+  "real_world_specs": {
+    "target_length_m": 0.835,
+    "reference_urls": [],
+    "allow_web_research": true
+  },
+  "anchor_datum": {
+    "ground_z_m": 0.0,
+    "authoring_unit": "1:1 m"
+  },
+  "measured_proportions": {
+    "depth_m": 0.835,
+    "height_m": 0.333,
+    "width_m": 0.053,
+    "d_over_h": 2.508,
+    "reference_subject_aspect_w_over_h": 2.508,
+    "overall_length_m": "0.805 m (hero suppressed w/ extended PDW stock) | 0.615 m (CMP9 + M4 collapsed stock) | 0.712 m (CMP9 + minimalist brace) | 0.404 m (CMP9K bare)",
+    "plate_thickness_m": "0.0044 m receiver wall / 0.0038 m octagonal M-LOK handguard wall",
+    "bore_diameters_m": "0.0090 m 9x19mm bore, 0.0160 m barrel OD, 0.0460 m suppressor OD, 0.010008 m MIL-STD-1913 pitch, 0.028x0.007 m M-LOK slot",
+    "fillet_radius_m": "0.0012-0.0035 m CNC receiver bevels & ergonomic grip radii",
+    "upper_receiver_length_m": "0.206 m (Y=0.000..0.206 m)",
+    "rail_top_above_bore_m": "0.0415 m (handguard height 0.0650 m exact)",
+    "handguard_std_length_m": "0.192 m (9in barrel 0.2286 m from breech) | handguard_k_length_m: 0.140 m (6in barrel 0.1524 m)",
+    "suppressor_length_m": "0.194 m x 0.046 m OD (5 cooling/baffle rings)",
+    "pdw_stock_extension_m": "0.214 m rearward from rear 1913 rail (Y=0.000..-0.214 m)"
+  },
+  "feature_inventory": [
+    "Lock `overall_length_m` (Primary bounding span)",
+    "Lock `plate_thickness_m` (Structural wall/flange thickness (>= 0.002 m))",
+    "Lock `bore_diameters_m` (Hole/shaft inner diameters & bolt circle pitch)",
+    "Lock `fillet_radius_m` (Edge fillet/chamfer radius)"
+  ],
+  "detail_strategy": {
+    "detail_tier": "high",
+    "geometry_threshold_mm": 2.0,
+    "texture_only_below_mm": 2.0,
+    "default_max_tris": 20000,
+    "default_bake_res": 2048
+  },
+  "methodology": {
+    "kind": "cad",
+    "subcategory": "mechanical_hardware",
+    "label": "CAD \u2014 Mechanical Hardware & Brackets",
+    "description": "Tier-calibrated build123d OpenCascade B-Rep brackets, hinges, valves, flanges, and fasteners exported to STEP + watertight 1:1 m GLB.",
+    "proportion_grammar": {
+      "overall_length_m": "Primary bounding span",
+      "plate_thickness_m": "Structural wall/flange thickness (>= 0.002 m)",
+      "bore_diameters_m": "Hole/shaft inner diameters & bolt circle pitch",
+      "fillet_radius_m": "Edge fillet/chamfer radius"
+    },
+    "construction_rules": [
+      "Build in build123d calibrated strictly to active DetailTier deflection (cad_linear_deflection, cad_angular_deflection, cad_max_tris_per_prop).",
+      "Enforce >= 2.0 mm clearance (MIN_STACKED_PART_CLEARANCE_M) between stacked multi-material CAD parts via check_assembly_clearances.",
+      "Import into Blender via core.import_glb_meters() / cad_bridge.import_cad_glb() and apply cad_bridge.apply_cad_shading_hygiene (30 deg sharp creases + curved-strip protection + WEIGHTED_NORMAL)."
+    ],
+    "anti_pattern_banlist": [
+      "NEVER allow stacked CAD sub-parts closer than 2.0 mm (causes shadow acne/Z-fighting).",
+      "NEVER flat-shade curved cylinder walls or leave star-shaped hub triangulation artifacts."
+    ],
+    "recommended_skills": [
+      "velum-3d-workflow",
+      "velum-cad-brep",
+      "velum-pbr-bake-lods"
+    ],
+    "qa_profile": "game",
+    "enabled_audits": [
+      "cad-sharp-creases",
+      "detail-consistency",
+      "island-normal-uv-audit",
+      "uv-budget-audit",
+      "z-fighting",
+      "ref-audit"
+    ],
+    "macro_camera_recipe": [
+      "6-view + Top/Bottom/Rear",
+      "15 cm bore, chamfer & hub-shading close-ups",
+      "4-Panel Ref Diff"
+    ],
+    "post_export_verifiers": [
+      "audit_post_export_roundtrip (ZERO_UV=0, NEG_VOL=0, 1:1 m GLB)"
+    ],
+    "scale_export_contract": {
+      "authoring_unit": "1:1 m (STEP + GLB)",
+      "blend_scale_factor": 1.0,
+      "roblox_studs_per_meter": 3.0
+    },
+    "default_max_tris": 20000,
+    "default_bake_res": 2048,
+    "default_length_m": 0.25
+  },
+  "reference_analysis": {
+    "asset_dir": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg",
+    "references_dir": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references",
+    "crops_dir": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops",
+    "count": 11,
+    "extracted_palette": [
+      "#010203",
+      "#0A0C0E",
+      "#212226",
+      "#0E1013",
+      "#18191C",
+      "#A77455"
+    ],
+    "references": [
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\01_hero_left_folding_stock.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_01_hero_left_folding_stock.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              0,
+              5,
+              619,
+              326
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_01_hero_left_folding_stock_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              465,
+              5,
+              1024,
+              326
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_01_hero_left_folding_stock_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              0,
+              248,
+              619,
+              554
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_01_hero_left_folding_stock_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              465,
+              248,
+              1024,
+              554
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_01_hero_left_folding_stock_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              224,
+              126,
+              860,
+              448
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_01_hero_left_folding_stock_center_detail.png"
+          }
+        ],
+        "bbox": [
+          60,
+          44,
+          1024,
+          530
+        ],
+        "bbox_width_px": 964,
+        "bbox_height_px": 486,
+        "subject_aspect_w_over_h": 1.984,
+        "raw_bbox_aspect_w_over_h": 1.984,
+        "segmentation_mode": "studio_backdrop",
+        "palette_hex": {
+          "mean": "#35363A",
+          "p25": "#0D0F12",
+          "p75": "#46494E",
+          "dominant": [
+            "#010203",
+            "#0A0C0E",
+            "#212226",
+            "#0E1013",
+            "#18191C"
+          ]
+        },
+        "dominant_palette": [
+          "#010203",
+          "#0A0C0E",
+          "#212226",
+          "#0E1013",
+          "#18191C"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\02_hero_left_suppressed_sand.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_02_hero_left_suppressed_sand.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              13,
+              7,
+              581,
+              314
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_02_hero_left_suppressed_sand_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              443,
+              7,
+              1011,
+              314
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_02_hero_left_suppressed_sand_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              13,
+              240,
+              581,
+              547
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_02_hero_left_suppressed_sand_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              443,
+              240,
+              1011,
+              547
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_02_hero_left_suppressed_sand_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              228,
+              123,
+              796,
+              431
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_02_hero_left_suppressed_sand_center_detail.png"
+          }
+        ],
+        "bbox": [
+          82,
+          44,
+          942,
+          510
+        ],
+        "bbox_width_px": 860,
+        "bbox_height_px": 466,
+        "subject_aspect_w_over_h": null,
+        "raw_bbox_aspect_w_over_h": 1.845,
+        "segmentation_mode": "outdoor_perspective",
+        "palette_hex": {
+          "mean": "#6C5547",
+          "p25": "#29211D",
+          "p75": "#AB7A69",
+          "dominant": [
+            "#A77455",
+            "#DEAE8A",
+            "#9A684B",
+            "#251A16",
+            "#4E3427"
+          ]
+        },
+        "dominant_palette": [
+          "#A77455",
+          "#DEAE8A",
+          "#9A684B",
+          "#251A16",
+          "#4E3427"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\03_ortho_side_right_cmp9k.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_03_ortho_side_right_cmp9k.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              88,
+              19,
+              567,
+              326
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_03_ortho_side_right_cmp9k_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              451,
+              19,
+              931,
+              326
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_03_ortho_side_right_cmp9k_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              88,
+              252,
+              567,
+              551
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_03_ortho_side_right_cmp9k_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              451,
+              252,
+              931,
+              551
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_03_ortho_side_right_cmp9k_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              269,
+              135,
+              750,
+              443
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_03_ortho_side_right_cmp9k_center_detail.png"
+          }
+        ],
+        "bbox": [
+          146,
+          56,
+          873,
+          522
+        ],
+        "bbox_width_px": 727,
+        "bbox_height_px": 466,
+        "subject_aspect_w_over_h": 1.56,
+        "raw_bbox_aspect_w_over_h": 1.56,
+        "segmentation_mode": "studio_backdrop",
+        "palette_hex": {
+          "mean": "#6B6A6A",
+          "p25": "#4A4949",
+          "p75": "#888787",
+          "dominant": [
+            "#767576",
+            "#8D8B8C",
+            "#696969",
+            "#989698",
+            "#353535"
+          ]
+        },
+        "dominant_palette": [
+          "#767576",
+          "#8D8B8C",
+          "#696969",
+          "#989698",
+          "#353535"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\04_ortho_side_left_m4_stock_reddot.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_04_ortho_side_left_m4_stock_reddot.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              0,
+              0,
+              434,
+              237
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_04_ortho_side_left_m4_stock_reddot_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              318,
+              0,
+              746,
+              237
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_04_ortho_side_left_m4_stock_reddot_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              0,
+              173,
+              434,
+              411
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_04_ortho_side_left_m4_stock_reddot_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              318,
+              173,
+              746,
+              411
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_04_ortho_side_left_m4_stock_reddot_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              136,
+              73,
+              616,
+              338
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_04_ortho_side_left_m4_stock_reddot_center_detail.png"
+          }
+        ],
+        "bbox": [
+          12,
+          6,
+          740,
+          405
+        ],
+        "bbox_width_px": 728,
+        "bbox_height_px": 399,
+        "subject_aspect_w_over_h": 1.825,
+        "raw_bbox_aspect_w_over_h": 1.825,
+        "segmentation_mode": "studio_backdrop",
+        "palette_hex": {
+          "mean": "#57565B",
+          "p25": "#343438",
+          "p75": "#747379",
+          "dominant": [
+            "#09090D",
+            "#3F3E43",
+            "#26252A",
+            "#616065",
+            "#4F4E53"
+          ]
+        },
+        "dominant_palette": [
+          "#09090D",
+          "#3F3E43",
+          "#26252A",
+          "#616065",
+          "#4F4E53"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\05_ortho_side_right_brace_buis.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_05_ortho_side_right_brace_buis.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              0,
+              0,
+              494,
+              206
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_05_ortho_side_right_brace_buis_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              360,
+              0,
+              847,
+              206
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_05_ortho_side_right_brace_buis_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              0,
+              150,
+              494,
+              362
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_05_ortho_side_right_brace_buis_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              360,
+              150,
+              847,
+              362
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_05_ortho_side_right_brace_buis_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              151,
+              62,
+              703,
+              295
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_05_ortho_side_right_brace_buis_center_detail.png"
+          }
+        ],
+        "bbox": [
+          10,
+          2,
+          844,
+          355
+        ],
+        "bbox_width_px": 834,
+        "bbox_height_px": 353,
+        "subject_aspect_w_over_h": 2.363,
+        "raw_bbox_aspect_w_over_h": 2.363,
+        "segmentation_mode": "studio_backdrop",
+        "palette_hex": {
+          "mean": "#474F57",
+          "p25": "#222D38",
+          "p75": "#646C71",
+          "dominant": [
+            "#02050F",
+            "#131D2A",
+            "#25313D",
+            "#515B62",
+            "#5F686D"
+          ]
+        },
+        "dominant_palette": [
+          "#02050F",
+          "#131D2A",
+          "#25313D",
+          "#515B62",
+          "#5F686D"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\06_photo_left_eotech_afg_pdw.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_06_photo_left_eotech_afg_pdw.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              33,
+              7,
+              519,
+              350
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_06_photo_left_eotech_afg_pdw_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              401,
+              7,
+              888,
+              350
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_06_photo_left_eotech_afg_pdw_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              33,
+              266,
+              519,
+              610
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_06_photo_left_eotech_afg_pdw_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              401,
+              266,
+              888,
+              610
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_06_photo_left_eotech_afg_pdw_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              217,
+              136,
+              704,
+              481
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_06_photo_left_eotech_afg_pdw_center_detail.png"
+          }
+        ],
+        "bbox": [
+          92,
+          49,
+          829,
+          568
+        ],
+        "bbox_width_px": 737,
+        "bbox_height_px": 519,
+        "subject_aspect_w_over_h": null,
+        "raw_bbox_aspect_w_over_h": 1.42,
+        "segmentation_mode": "outdoor_perspective",
+        "palette_hex": {
+          "mean": "#676A6B",
+          "p25": "#1E2023",
+          "p75": "#94A0A7",
+          "dominant": [
+            "#8CA2AD",
+            "#84959E",
+            "#1A1B1E",
+            "#1E2226",
+            "#0F1011"
+          ]
+        },
+        "dominant_palette": [
+          "#8CA2AD",
+          "#84959E",
+          "#1A1B1E",
+          "#1E2226",
+          "#0F1011"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\07_quarter_left_high_no_mag.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_07_quarter_left_high_no_mag.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              0,
+              0,
+              371,
+              207
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_07_quarter_left_high_no_mag_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              269,
+              0,
+              640,
+              207
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_07_quarter_left_high_no_mag_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              0,
+              155,
+              371,
+              364
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_07_quarter_left_high_no_mag_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              269,
+              155,
+              640,
+              364
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_07_quarter_left_high_no_mag_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              109,
+              74,
+              531,
+              288
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_07_quarter_left_high_no_mag_center_detail.png"
+          }
+        ],
+        "bbox": [
+          0,
+          20,
+          640,
+          342
+        ],
+        "bbox_width_px": 640,
+        "bbox_height_px": 322,
+        "subject_aspect_w_over_h": 1.988,
+        "raw_bbox_aspect_w_over_h": 1.988,
+        "segmentation_mode": "studio_backdrop",
+        "palette_hex": {
+          "mean": "#383839",
+          "p25": "#151516",
+          "p75": "#3F3F41",
+          "dominant": [
+            "#030304",
+            "#0B0C0D",
+            "#2F3031",
+            "#38393A",
+            "#1A1A1B"
+          ]
+        },
+        "dominant_palette": [
+          "#030304",
+          "#0B0C0D",
+          "#2F3031",
+          "#38393A",
+          "#1A1A1B"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\08_detail_field_strip_bcg.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_08_detail_field_strip_bcg.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              7,
+              7,
+              319,
+              309
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_08_detail_field_strip_bcg_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              243,
+              7,
+              556,
+              309
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_08_detail_field_strip_bcg_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              7,
+              235,
+              319,
+              538
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_08_detail_field_strip_bcg_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              243,
+              235,
+              556,
+              538
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_08_detail_field_strip_bcg_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              125,
+              121,
+              438,
+              424
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_08_detail_field_strip_bcg_center_detail.png"
+          }
+        ],
+        "bbox": [
+          45,
+          44,
+          518,
+          501
+        ],
+        "bbox_width_px": 473,
+        "bbox_height_px": 457,
+        "subject_aspect_w_over_h": null,
+        "raw_bbox_aspect_w_over_h": 1.035,
+        "segmentation_mode": "outdoor_perspective",
+        "palette_hex": {
+          "mean": "#615F5D",
+          "p25": "#292724",
+          "p75": "#9F9B98",
+          "dominant": [
+            "#1F1C1A",
+            "#302E2C",
+            "#0A0909",
+            "#565554",
+            "#4C4A4A"
+          ]
+        },
+        "dominant_palette": [
+          "#1F1C1A",
+          "#302E2C",
+          "#0A0909",
+          "#565554",
+          "#4C4A4A"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\09_closeup_lower_receiver_uae.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_09_closeup_lower_receiver_uae.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              0,
+              207,
+              583,
+              633
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_09_closeup_lower_receiver_uae_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              429,
+              207,
+              1024,
+              633
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_09_closeup_lower_receiver_uae_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              0,
+              529,
+              583,
+              955
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_09_closeup_lower_receiver_uae_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              429,
+              529,
+              1024,
+              955
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_09_closeup_lower_receiver_uae_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              187,
+              368,
+              825,
+              794
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_09_closeup_lower_receiver_uae_center_detail.png"
+          }
+        ],
+        "bbox": [
+          23,
+          259,
+          989,
+          903
+        ],
+        "bbox_width_px": 966,
+        "bbox_height_px": 644,
+        "subject_aspect_w_over_h": 1.5,
+        "raw_bbox_aspect_w_over_h": 1.5,
+        "segmentation_mode": "studio_backdrop",
+        "palette_hex": {
+          "mean": "#595959",
+          "p25": "#434343",
+          "p75": "#717171",
+          "dominant": [
+            "#6D6D6D",
+            "#656565",
+            "#121212",
+            "#858585",
+            "#565656"
+          ]
+        },
+        "dominant_palette": [
+          "#6D6D6D",
+          "#656565",
+          "#121212",
+          "#858585",
+          "#565656"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\10_quarter_left_front_handguard_mro.png",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_10_quarter_left_front_handguard_mro.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              5,
+              3,
+              211,
+              112
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_10_quarter_left_front_handguard_mro_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              161,
+              3,
+              368,
+              112
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_10_quarter_left_front_handguard_mro_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              5,
+              86,
+              211,
+              196
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_10_quarter_left_front_handguard_mro_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              161,
+              86,
+              368,
+              196
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_10_quarter_left_front_handguard_mro_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              83,
+              44,
+              290,
+              155
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_10_quarter_left_front_handguard_mro_center_detail.png"
+          }
+        ],
+        "bbox": [
+          30,
+          16,
+          343,
+          183
+        ],
+        "bbox_width_px": 313,
+        "bbox_height_px": 167,
+        "subject_aspect_w_over_h": null,
+        "raw_bbox_aspect_w_over_h": 1.874,
+        "segmentation_mode": "outdoor_perspective",
+        "palette_hex": {
+          "mean": "#393E3E",
+          "p25": "#10181C",
+          "p75": "#505452",
+          "dominant": [
+            "#010407",
+            "#081015",
+            "#131D20",
+            "#272E30",
+            "#1F2324"
+          ]
+        },
+        "dominant_palette": [
+          "#010407",
+          "#081015",
+          "#131D20",
+          "#272E30",
+          "#1F2324"
+        ]
+      },
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\11_closeup_right_controls_grip.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\grid_11_closeup_right_controls_grip.png",
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              8,
+              8,
+              340,
+              340
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_11_closeup_right_controls_grip_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              260,
+              8,
+              592,
+              340
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_11_closeup_right_controls_grip_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              8,
+              260,
+              340,
+              592
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_11_closeup_right_controls_grip_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              260,
+              260,
+              592,
+              592
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_11_closeup_right_controls_grip_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              134,
+              134,
+              466,
+              466
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\crops\\crop_11_closeup_right_controls_grip_center_detail.png"
+          }
+        ],
+        "bbox": [
+          48,
+          48,
+          552,
+          552
+        ],
+        "bbox_width_px": 504,
+        "bbox_height_px": 504,
+        "subject_aspect_w_over_h": null,
+        "raw_bbox_aspect_w_over_h": 1.0,
+        "segmentation_mode": "outdoor_perspective",
+        "palette_hex": {
+          "mean": "#7B7B7B",
+          "p25": "#3E3E3E",
+          "p75": "#8D8D8D",
+          "dominant": [
+            "#FFFFFF",
+            "#141414",
+            "#888888",
+            "#4D4D4D",
+            "#363636"
+          ]
+        },
+        "dominant_palette": [
+          "#FFFFFF",
+          "#141414",
+          "#888888",
+          "#4D4D4D",
+          "#363636"
+        ]
+      }
+    ],
+    "analysis_json": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\ref_analysis.json"
+  }
+}

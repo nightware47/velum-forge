@@ -2,7 +2,7 @@
 
 Provides reusable engineering contracts (proportion grammars, construction rules, anti-pattern
 banlists, active QA profiles/audits, macro camera recipes, post-export verifiers, and scale
-contracts) across all 7 core 3D categories and 31 subcategories — never copy-paste templates.
+contracts) across all 8 core 3D categories and 36 subcategories — never copy-paste templates.
 """
 from __future__ import annotations
 
@@ -17,6 +17,15 @@ KIND_ALIASES: dict[str, str] = {
     "engrave": "retexture",
     "uv_texture": "retexture",
     "resurface": "retexture",
+    "firearm": "weapon",
+    "gun": "weapon",
+    "smg": "weapon",
+    "rifle": "weapon",
+    "pistol": "weapon",
+    "shotgun": "weapon",
+    "carbine": "weapon",
+    "blaster": "weapon",
+    "melee": "weapon",
 }
 
 SUBCATEGORY_ALIASES: dict[str, dict[str, str]] = {
@@ -115,6 +124,39 @@ SUBCATEGORY_ALIASES: dict[str, dict[str, str]] = {
         "reuv": "pbr_resurface",
         "reunwrap": "pbr_resurface",
         "lookdev": "pbr_resurface",
+    },
+    "weapon": {
+        "smg": "smg_pdw",
+        "pdw": "smg_pdw",
+        "submachine": "smg_pdw",
+        "submachine_gun": "smg_pdw",
+        "cmp9": "smg_pdw",
+        "mp5": "smg_pdw",
+        "mp7": "smg_pdw",
+        "mpx": "smg_pdw",
+        "rifle": "rifle_carbine",
+        "carbine": "rifle_carbine",
+        "assault_rifle": "rifle_carbine",
+        "ar15": "rifle_carbine",
+        "m4": "rifle_carbine",
+        "ak": "rifle_carbine",
+        "dmr": "rifle_carbine",
+        "sniper": "rifle_carbine",
+        "pistol": "pistol_handgun",
+        "handgun": "pistol_handgun",
+        "sidearm": "pistol_handgun",
+        "revolver": "pistol_handgun",
+        "glock": "pistol_handgun",
+        "shotgun": "shotgun_heavy",
+        "lmg": "shotgun_heavy",
+        "heavy": "shotgun_heavy",
+        "launcher": "shotgun_heavy",
+        "melee": "melee_blade",
+        "sword": "melee_blade",
+        "knife": "melee_blade",
+        "blade": "melee_blade",
+        "dagger": "melee_blade",
+        "axe": "melee_blade",
     },
 }
 
@@ -396,6 +438,75 @@ def _ugc_entry(
         scale_export_contract=dict(_UGC_SCALE_CONTRACT, attachment_names=attachment_names, bounds_studs=bounds_hint),
         default_max_tris=4000,
         default_bake_res=1024,
+        default_length_m=default_length_m,
+        default_subcategories_keywords=keywords,
+    )
+
+
+def _weapon_entry(
+    sub: str,
+    label: str,
+    desc: str,
+    grammar: dict[str, str],
+    extra_rules: tuple[str, ...],
+    extra_bans: tuple[str, ...] = (),
+    *,
+    default_length_m: float = 0.72,
+    default_max_tris: int = 45000,
+    keywords: tuple[str, ...] = (),
+) -> GenreMethodology:
+    return GenreMethodology(
+        kind="weapon",
+        subcategory=sub,
+        label=label,
+        description=desc,
+        proportion_grammar=grammar,
+        construction_rules=(
+            "Stage 0 Mandatory Per-Part Forensics: Run `vforge analyze-ref <dir> --kind weapon` to generate Depth + Tangent-Space Normal maps (`references/depth_normal/`) and individual RGB|Depth|Normal feature cards (`references/parts/`) for EVERY component (receiver, handguard, stock, optic, muzzle, magazine, pistol grip, foregrip) before writing geometry.",
+            "Reconcile cross-reference differences explicitly in `asset_spec.json` (`role`, `loadout_parts`, `part_offsets`): e.g. Ref 1 stock A vs Ref 2 stock B, or Ref 3 optic slid forward along the top rail — NEVER let different loadouts or cluttered outdoor shots corrupt core receiver proportions.",
+            "Build curved, ergonomic, and perforated weapon components using structured pure-quad flow (`vflib.weapons`: `add_quad_picatinny_rail_y`, `add_quad_picatinny_clamp`, `add_perforated_octagonal_handguard`, `add_quad_curved_magazine`, `add_quad_ergonomic_grip`, `add_quad_revolve_y`) — ZERO Booleans, ZERO Delaunay soup, ZERO Steiner starburst poles (`valence >= 9`), ZERO needle slivers.",
+            "Keep EVERY modular attachment (barrel, suppressor, muzzle brake, handguard, optic, flip-up sights, stock, pistol grip, foregrip, magazine, charging handle) as its own separate watertight Mesh object (`<= 20,000` tris/MeshPart) mounted on canonical `SOCKET_*` anchors with mid-lug Picatinny slot phase alignment (`compute_midlug_y`) and `0.000 mm` air gaps.",
+            "Keep optical scope/red-dot lenses as separate `*_Glass` meshes (`sc_role='glass'`) — NEVER merge glass lenses with opaque aluminum or polymer housings.",
+            "Author & save at strict `1:1 m` real-world scale (`blend_scale_factor = 1.0`, NEVER `ARCH_SCALE 4.0x`), verify against real photos strictly in perspective (`vforge qa` + `contact_sheet_topology.png`), export archival CAD `.step`/`.stl` when requested, and generate a matched Roblox Studio perspective verification rig via `velum_forge.roblox_verify`.",
+            *extra_rules,
+        ),
+        anti_pattern_banlist=(
+            "NEVER model grips, stocks, shrouds, or optics by stacking raw un-beveled primitive boxes or triangulated Boolean soups.",
+            "NEVER leave Delaunay Steiner starburst poles (`valence >= 9`), needle slivers (`< 4.5 deg`), or smooth-shading diagonal kinks (`> 38 deg`) — inspect `contact_sheet_topology.png` (Light-Gray Clay + Wireframe) before baking.",
+            "NEVER treat real firearm photos as orthographic blueprints — real objects photographed by cameras are ALWAYS perspective.",
+            "NEVER mix glass scope lenses with opaque receiver/optic materials on the same mesh, and NEVER leave rail-end Z-fighting or floating attachment gaps.",
+            *extra_bans,
+        ),
+        recommended_skills=("velum-3d-workflow", "velum-weapons-firearms", "velum-cad-brep", "velum-pbr-bake-lods"),
+        qa_profile="roblox",
+        enabled_audits=(
+            "topology-hygiene-audit",
+            "seam-gap-audit",
+            "detail-consistency",
+            "glass-separation-audit",
+            "cad-sharp-creases",
+            "island-normal-uv-audit",
+            "uv-budget-audit",
+            "z-fighting",
+            "ref-audit",
+        ),
+        macro_camera_recipe=(
+            "6-view material + 4-view diag + Light-Gray Clay & Wireframe `contact_sheet_topology.png`",
+            "15-35 cm macros: Receiver/Controls, Handguard/M-LOK/Chin-Bevel, Optic/Rail Clamp, Grip/Magwell, Stock Hinge, Muzzle/Suppressor",
+            "Matched Perspective 4-Panel Ghost/Diff `ref_comparison.png` with per-ref `loadout_parts` & `part_offsets` + core-locked mm diffs",
+        ),
+        post_export_verifiers=(
+            "audit_post_export_roundtrip (ZERO_UV=0, NEG_VOL=0, 0 mixed glass, topology-hygiene PASS, <=20k tris/part, 1:1 m GLB)",
+            "Roblox Studio matched-perspective verification rig (`velum_forge.roblox_verify`)",
+        ),
+        scale_export_contract={
+            "authoring_unit": "1:1 m (NEVER ARCH_SCALE 4.0x)",
+            "blend_scale_factor": 1.0,
+            "roblox_studs_per_meter": 3.5714,
+            "max_tris_per_meshpart": 20000,
+        },
+        default_max_tris=default_max_tris,
+        default_bake_res=2048,
         default_length_m=default_length_m,
         default_subcategories_keywords=keywords,
     )
@@ -1130,6 +1241,97 @@ GENRE_REGISTRY: dict[str, dict[str, GenreMethodology]] = {
             keywords=("retexture", "texture", "resurface", "unwrap", "uv", "material", "pbr", "reuv", "reunwrap", "lookdev", "existing"),
         ),
     },
+    "weapon": {
+        "smg_pdw": _weapon_entry(
+            "smg_pdw",
+            "Weapon — Submachine Gun / PDW",
+            "Compact modular 9mm/PDW submachine guns (e.g. Caracal CMP 9/9K, MP5, MPX, APC9) with monolithic upper, M-LOK/Picatinny rails, curved stick mags, folding/telescoping stocks, optics, foregrips & suppressors.",
+            {
+                "overall_length_m": "Muzzle-to-buttpad total length in primary configuration (typically 0.58-0.78 m with stock/suppressor)",
+                "receiver_length_m": "Rear 1913 plate to upper-handguard seam (invariant core datum across all variants)",
+                "barrel_length_m": "Chamber-to-muzzle barrel length (e.g. 0.140-0.230 m)",
+                "bore_axis_height_m": "Height from trigger guard / grip datum to bore centerline & top rail deck",
+                "mag_sweep_angle_deg": "Forward magazine cant & curvature radius matching caliber (9x19mm curved stick)",
+            },
+            (
+                "Lock invariant core receiver dimensions first before attaching interchangeable stocks, handguard lengths (Standard vs K), optics, foregrips, and muzzle devices.",
+                "Verify exact 45-degree lower front handguard chin cutbacks, scalloped ejection port pockets, ambidextrous paddle/button controls, and hollow flash-hider/suppressor baffles against per-part Depth/Normal cards.",
+            ),
+            default_length_m=0.68,
+            default_max_tris=45000,
+            keywords=("smg", "pdw", "submachine", "9mm", "cmp9", "cmp", "mp5", "mp7", "mpx", "apc9", "uzi", "vector", "p90", "caracal"),
+        ),
+        "rifle_carbine": _weapon_entry(
+            "rifle_carbine",
+            "Weapon — Rifle / Carbine / DMR",
+            "Modular tactical rifles, carbines, and precision DMRs (AR-15/M4, SCAR, HK416, AK, bolt-action) with free-float rails, adjustable stocks, LPVO/red-dot optics, bipods & muzzle brakes.",
+            {
+                "overall_length_m": "Muzzle-to-buttpad length (typically 0.78-1.05 m)",
+                "barrel_length_m": "Barrel length from receiver face to crown (e.g. 0.368-0.508 m)",
+                "handguard_length_m": "Free-float M-LOK/quad-rail handguard span & gas-block clearance",
+                "optic_height_over_bore_m": "Centerline height of scope/LPVO/red-dot mount above rail deck (e.g. 39 mm lower-1/3)",
+                "length_of_pull_m": "Trigger shoe face to rear buttpad surface (0.31-0.36 m)",
+            },
+            (
+                "Separate upper receiver, lower receiver, free-float handguard, barrel + gas block/tube, bolt carrier/dust cover, buffer tube/folding stock, magazine, and modular rail optics/grips cleanly on `SOCKET_*` empties.",
+                "Verify scope tube concentricity, turret knurling/caps, and cantilevered mount ring spacing individually via per-part feature cards.",
+            ),
+            default_length_m=0.86,
+            default_max_tris=55000,
+            keywords=("rifle", "carbine", "assault", "ar15", "ar-15", "m4", "m16", "ak", "ak47", "ak74", "scar", "hk416", "dmr", "sniper", "bolt", "5.56", "7.62"),
+        ),
+        "pistol_handgun": _weapon_entry(
+            "pistol_handgun",
+            "Weapon — Pistol / Handgun / Sidearm",
+            "Semi-automatic pistols and revolvers with reciprocating slide, ejection port, serrations, ergonomic polymer/alloy frame, beaver tail, accessory under-rail, optic cut & detachable magazine.",
+            {
+                "overall_length_m": "Muzzle-to-beavertail length (typically 0.18-0.23 m)",
+                "barrel_length_m": "Barrel length (0.095-0.135 m)",
+                "slide_height_and_width_m": "Slide cross-section profile, bevels & serration pitch",
+                "grip_angle_deg": "Grip rake angle (typically 18-22 deg) and magwell contour",
+            },
+            (
+                "Separate reciprocating Slide, Barrel, Frame, Trigger, Hammer/Striker plate, Magazine, Optic (RMR/red-dot), and Under-Rail Light on canonical sockets so reload & blowback animations work cleanly.",
+                "Model slide serrations and chamfered slide top flats with clean quad loops — never coarse jagged Booleans.",
+            ),
+            default_length_m=0.21,
+            default_max_tris=25000,
+            keywords=("pistol", "handgun", "sidearm", "revolver", "glock", "1911", "beretta", "sig", "p320", "deagle", "desert eagle", "9mm pistol"),
+        ),
+        "shotgun_heavy": _weapon_entry(
+            "shotgun_heavy",
+            "Weapon — Shotgun / LMG / Heavy Weapon",
+            "Pump-action and semi-auto combat shotguns, belt-fed LMGs, and tactical launchers with dual-tube barrel/magazine assemblies, ribbed forends, heatshields & folding bipods.",
+            {
+                "overall_length_m": "Muzzle-to-buttpad total length (typically 0.88-1.15 m)",
+                "barrel_and_magtube_spacing_m": "Center-to-center spacing between upper barrel and under-barrel magazine tube/gas cylinder",
+                "receiver_loading_port_m": "Receiver length, ejection port & underside loading gate dimensions",
+                "forend_travel_m": "Pump forend / handguard length and rail/sling mount clearance",
+            },
+            (
+                "Maintain exact coaxial parallelism between barrel, magazine tube, barrel clamp, and sliding pump forend (`SOCKET_Forend`, `SOCKET_Barrel`, `SOCKET_Bipod`).",
+            ),
+            default_length_m=0.98,
+            default_max_tris=55000,
+            keywords=("shotgun", "pump", "benelli", "remington", "mossberg", "spas", "lmg", "machine gun", "minigun", "launcher", "rpg", "grenade", "heavy weapon", "12ga"),
+        ),
+        "melee_blade": _weapon_entry(
+            "melee_blade",
+            "Weapon — Tactical Knife / Sword / Melee Blade",
+            "Precision blades, combat knives, swords, and tactical tools with clean bevel grinds, fullers, guard/crossguard, pommel, tang, and contoured ergonomic grip scales.",
+            {
+                "overall_length_m": "Tip-to-pommel total length (0.28 m knife to 1.05 m sword)",
+                "blade_length_and_spine_m": "Blade length, spine thickness (>= 2.5 mm) & primary bevel grind angle",
+                "handle_length_m": "Guard-to-pommel ergonomic grip length & swell profile",
+            },
+            (
+                "Author blade bevel grinds, distal taper, fuller grooves, and tip convergence strictly with clean quad edge-flow along the bevel ridge — zero pinched razor triangles or flipped-normal zero-thickness edges (`>= 0.5 mm` edge bevel).",
+            ),
+            default_length_m=0.38,
+            default_max_tris=18000,
+            keywords=("knife", "dagger", "sword", "katana", "machete", "axe", "tomahawk", "bayonet", "blade", "melee", "combat knife"),
+        ),
+    },
 }
 
 _DEFAULT_SUBCATEGORY_BY_KIND: dict[str, str] = {
@@ -1140,6 +1342,7 @@ _DEFAULT_SUBCATEGORY_BY_KIND: dict[str, str] = {
     "vehicle": "marine_boat",
     "organic": "fish_marine",
     "retexture": "stone_engraving",
+    "weapon": "smg_pdw",
 }
 
 
