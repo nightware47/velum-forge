@@ -275,6 +275,55 @@ def import_glb_meters(filepath: str, **kwargs):
         sc.unit_settings.scale_length = prev_sl
 
 
+def frame_all_viewports(scene=None, *, objs=None, dist_mult: float = 2.35):
+    """Center every 3D viewport across all workspaces onto the scene's mesh bounding box.
+
+    Prevents small 1:1 m assets (weapons, props, UGC) from opening off-screen when using the
+    city-scale Project Americas 11-workspace template (whose default Modeling/Shading cameras sit
+    ~398 m away at Z = +246 m).
+    """
+    from mathutils import Euler  # local import to keep module header minimal
+
+    sc = scene or bpy.context.scene
+    if objs is None:
+        objs = [
+            o for o in sc.objects
+            if o.type == "MESH"
+            and not o.hide_viewport
+            and not o.name.startswith(("VF_", "Floor", "Backdrop", "Studio"))
+        ]
+    lo, hi = world_bbox(objs) if objs else (Vector(), Vector())
+    span = hi - lo
+    if span.length > 1e-4:
+        ctr = 0.5 * (lo + hi)
+        rad = max(0.08, span.length * 0.5)
+    else:
+        ctr = Vector((0.0, 0.0, 0.25))
+        rad = 0.65
+
+    q_hero = Euler((math.radians(76.0), 0.0, math.radians(-125.0)), "XYZ").to_quaternion()
+    dist = max(0.25, rad * float(dist_mult))
+    clip_s = min(0.01, max(0.001, rad * 0.01))
+    clip_e = max(1000.0, rad * 500.0)
+
+    for ws in bpy.data.workspaces:
+        for scr in ws.screens:
+            for ar in scr.areas:
+                if ar.type != "VIEW_3D":
+                    continue
+                sp = ar.spaces.active
+                r3d = getattr(sp, "region_3d", None)
+                if r3d is None:
+                    continue
+                r3d.view_location = ctr
+                r3d.view_distance = dist
+                r3d.view_rotation = q_hero
+                r3d.view_perspective = "PERSP"
+                sp.clip_start = clip_s
+                sp.clip_end = clip_e
+    return ctr, dist
+
+
 def reset_scene_with_project_layout(*, clear_objects=True, scene_scale=1.0, template_path=None):
     """Reset the Blender scene to the Project Americas 11-workspace layout + `0.1/cm` units."""
     ensure_object_mode()
@@ -290,6 +339,7 @@ def reset_scene_with_project_layout(*, clear_objects=True, scene_scale=1.0, temp
             bpy.data.collections.remove(col)
     sc = apply_project_units(bpy.context.scene)
     sc["vf_scene_scale"] = float(scene_scale)
+    frame_all_viewports(sc)
     wm = getattr(bpy.context, "window_manager", None)
     if wm and getattr(wm, "windows", None) and "Layout" in bpy.data.workspaces:
         wm.windows[0].workspace = bpy.data.workspaces["Layout"]
@@ -591,6 +641,7 @@ def migrate_blend_to_project_layout(
         sc["vf_scene_scale"] = pre_scale
         if target_scene_scale is not None and abs(float(target_scene_scale) - pre_scale) > 1e-4:
             scale_scene_uniform(float(target_scene_scale) / pre_scale, scene=sc)
+        frame_all_viewports(sc)
 
         wm = getattr(bpy.context, "window_manager", None)
         if wm and getattr(wm, "windows", None) and "Layout" in bpy.data.workspaces:
