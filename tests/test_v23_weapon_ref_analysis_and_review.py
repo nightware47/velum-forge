@@ -332,6 +332,93 @@ class TestStage0DepthNormalPerPartAndCrossRefReconciliation(unittest.TestCase):
             self.assertEqual(r1["normal_source"], "derived_from_nanobanana_depth")
             self.assertGreaterEqual(float(r1["depth_reg_iou"]), 0.94)
 
+    def test_normal_geometry_surface_form_classifier_outdoor_mask_and_oblique_exclusion(self) -> None:
+        h, w = 60, 120
+        mask = np.ones((h, w), dtype=bool)
+
+        # 1. Flat planar wall (#8080FF)
+        flat = np.full((h, w, 3), [128, 128, 255], dtype=np.uint8)
+        self.assertEqual(brief.analyze_part_normal_geometry(flat, mask)["surface_form"], "flat_planar")
+
+        # 2. Horizontal cylinder (ny sweeps +0.85 top -> -0.85 bottom)
+        yy = np.linspace(0.85, -0.85, h, dtype=np.float32)[:, None]
+        ny_c = np.broadcast_to(yy, (h, w))
+        nz_c = np.sqrt(np.clip(1.0 - ny_c * ny_c, 0.01, 1.0))
+        cyl_h = np.stack([
+            np.full((h, w), 128, dtype=np.uint8),
+            np.clip((ny_c * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+            np.clip((nz_c * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        ], axis=-1)
+        g_ch = brief.analyze_part_normal_geometry(cyl_h, mask)
+        self.assertEqual(g_ch["surface_form"], "horizontal_cylinder")
+        self.assertGreaterEqual(g_ch["cyl_horiz_corr"], 0.95)
+
+        # 3. Vertical curved ergonomic grip (nx sweeps -0.80 left -> +0.80 right)
+        xx = np.linspace(-0.80, 0.80, w, dtype=np.float32)[None, :]
+        nx_c = np.broadcast_to(xx, (h, w))
+        nz_v = np.sqrt(np.clip(1.0 - nx_c * nx_c, 0.01, 1.0))
+        cyl_v = np.stack([
+            np.clip((nx_c * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+            np.full((h, w), 128, dtype=np.uint8),
+            np.clip((nz_v * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8),
+        ], axis=-1)
+        g_cv = brief.analyze_part_normal_geometry(cyl_v, mask)
+        self.assertEqual(g_cv["surface_form"], "vertical_curved_ergonomic")
+        self.assertGreaterEqual(g_cv["cyl_vert_corr"], 0.95)
+
+        # 4. Beveled 45-deg faceted octagonal extrusion (top +45, middle flat, bottom -45)
+        bev = np.full((h, w, 3), [128, 128, 255], dtype=np.uint8)
+        bev[:15, :, :] = [128, 218, 218]
+        bev[-15:, :, :] = [128, 38, 218]
+        self.assertEqual(brief.analyze_part_normal_geometry(bev, mask)["surface_form"], "beveled_faceted")
+
+        # 5. Cluttered outdoor photo upgraded to `nanobanana_normal_mask` + closeup excluded as `oblique_detail`
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            ad = td_p / "outdoor_nb_smg"
+            ref_dir = ad / "references"
+            ref_dir.mkdir(parents=True)
+
+            # Busy textured sand background (defeats studio_backdrop -> outdoor_perspective)
+            rng = np.random.default_rng(7)
+            sand = rng.integers(140, 235, size=(320, 640, 3), dtype=np.uint8)
+            sand[110:170, 80:560] = [30, 32, 36]
+            Image.fromarray(sand, mode="RGB").save(ref_dir / "hero_sand_left.png", format="PNG")
+
+            # Clean NB3 Normal Map isolating the horizontal cylinder subject on #8080FF background
+            nb_nrm = np.full((320, 640, 3), [128, 128, 255], dtype=np.uint8)
+            nb_nrm[110:170, 80:560] = np.asarray(Image.fromarray(cyl_h, mode="RGB").resize((480, 60)), dtype=np.uint8)
+            nb_nrm_p = td_p / "hero_sand_normal_nb.png"
+            Image.fromarray(nb_nrm, mode="RGB").save(nb_nrm_p, format="PNG")
+
+            # Also add a closeup detail ref (must classify as `oblique_detail`, NEVER `canonical_studio`!)
+            _make_weapon_studio_profile(ref_dir / "09_closeup_receiver_detail.png", size=(320, 320), with_stock=False)
+
+            res = brief.analyze_references_dir(ad, kind="weapon", import_normal_maps={"hero_sand_left": nb_nrm_p})
+            by_name = {Path(r["source"]).name: r for r in res["references"]}
+            self.assertEqual(by_name["hero_sand_left.png"]["segmentation_mode"], "nanobanana_normal_mask")
+            self.assertEqual(by_name["hero_sand_left.png"]["normal_source"], "nanobanana")
+            self.assertEqual(by_name["09_closeup_receiver_detail.png"]["suggested_role"], "oblique_detail")
+            # Every present part card MUST carry decoded `normal_geometry`
+            present_parts = [p for p in by_name["hero_sand_left.png"]["part_breakdown"] if p["present"]]
+            self.assertGreaterEqual(len(present_parts), 2)
+            for p in present_parts:
+                self.assertIn("surface_form", p["normal_geometry"])
+
+            # Verify `vforge roblox-verify` CLI works end-to-end
+            from velum_forge import cli
+            (ad / "asset_spec.json").write_text(
+                json.dumps({
+                    "slug": "outdoor_nb_smg",
+                    "kind": "weapon",
+                    "references": [{"filename": "hero_sand_left.png", "width_px": 640, "height_px": 320, "camera": {"lens_mm": 70.0, "azimuth_deg": -90.0}}],
+                }),
+                encoding="utf-8",
+            )
+            rc = cli.main(["roblox-verify", str(ad)])
+            self.assertEqual(rc, 0)
+            self.assertTrue((ad / "outdoor_nb_smg_RobloxVerifyCam.luau").is_file())
+
 
 class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase):
     def _write_png(self, p: Path, color: tuple[int, int, int] = (40, 120, 200)) -> Path:

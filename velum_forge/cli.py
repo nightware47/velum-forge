@@ -374,11 +374,18 @@ def main(argv: list[str] | None = None) -> int:
     p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px grids, Nano Banana 3 depth/normal maps, per-part feature cards & cross-ref reconciliation")
     p_anref.add_argument("asset_dir", help="Target asset directory")
     p_anref.add_argument("--kind", default=None, choices=list(VALID_KINDS), help="Optional category override for per-part feature decomposition")
-    p_anref.add_argument("--nanobanana", action="store_true", help="Generate Nano Banana 3 Depth & Normal maps + Gemini 4 per-part analysis (uses GEMINI_API_KEY, or writes prompts for IDE image-generator)")
+    p_anref.add_argument("--nanobanana", action="store_true", help="Generate Nano Banana 3 OpenGL Normal maps (Normal-First default) + Gemini 4 per-part analysis")
     p_anref.add_argument("--nanobanana-model", default="gemini-3-pro-image", help="Nano Banana image model (default: gemini-3-pro-image; also supports gemini-nano-banana-2.1, gemini-3.1-flash-lite-image)")
+    p_anref.add_argument("--include-depth", action="store_true", help="Opt-in: also generate/display Nano Banana 3 Depth Map panel (default: OFF — Normal-First per A/B benchmark)")
     p_anref.add_argument("--turnaround", action="store_true", help="With --nanobanana, also synthesize a clean studio orthographic turnaround sheet")
-    p_anref.add_argument("--import-depth", action="append", default=[], help="Import an externally generated Nano Banana depth map as 'ref_stem=/path/to/depth.png' (repeatable)")
-    p_anref.add_argument("--import-normal", action="append", default=[], help="Import an externally generated Nano Banana normal map as 'ref_stem=/path/to/normal.png' (repeatable)")
+    p_anref.add_argument("--import-depth", action="append", default=[], help="Opt-in: import an externally generated Nano Banana depth map as 'ref_stem=/path/to/depth.png' (repeatable)")
+    p_anref.add_argument("--import-normal", action="append", default=[], help="Import an externally generated Nano Banana OpenGL normal map as 'ref_stem=/path/to/normal.png' (repeatable)")
+
+    p_rver = sub.add_parser("roblox-verify", help="Generate matched-perspective Roblox Studio reference verification camera script (<Slug>_RobloxVerifyCam.luau)")
+    p_rver.add_argument("asset_dir", help="Target asset directory containing asset_spec.json")
+    p_rver.add_argument("--model-name", default="", help="Model name inside Roblox Workspace (default: asset slug)")
+    p_rver.add_argument("--studs-per-meter", type=float, default=3.0, help="Roblox export scale in studs/m (default: 3.0; 4.0 for ARCH_SCALE buildings)")
+    p_rver.add_argument("--out", default="", help="Optional explicit output .luau path")
 
     p_brf = sub.add_parser("brief", help="Print AI Agent Handoff Prompt or build Stage 0 asset_brief.json + PROPORTION_SHEET.md")
     p_brf.add_argument("asset_dir", help="Target asset directory")
@@ -754,6 +761,7 @@ def main(argv: list[str] | None = None) -> int:
             kind=args.kind,
             use_nanobanana=bool(args.nanobanana),
             nanobanana_model=args.nanobanana_model,
+            include_depth=bool(args.include_depth),
             generate_turnaround=bool(args.turnaround),
             import_depth_maps=_parse_map_kv(args.import_depth) or None,
             import_normal_maps=_parse_map_kv(args.import_normal) or None,
@@ -1099,6 +1107,45 @@ def main(argv: list[str] | None = None) -> int:
             user_addons=args.user_addons,
             extra_script_args=extra_script_args,
         )
+
+    if args.cmd == "roblox-verify":
+        from .roblox_verify import generate_roblox_verify_luau
+
+        ad = Path(args.asset_dir).resolve()
+        spec_p = ad / "asset_spec.json"
+        if not spec_p.is_file():
+            print(f"ERROR: Missing asset_spec.json in {ad}", file=sys.stderr)
+            return 2
+        spec = json.loads(spec_p.read_text(encoding="utf-8-sig"))
+        qa_p = ad / "renders" / "qa_report.json"
+        bbox_min = (-0.03, -0.30, 0.0)
+        bbox_max = (0.03, 0.30, 0.25)
+        if qa_p.is_file():
+            try:
+                qa_d = json.loads(qa_p.read_text(encoding="utf-8-sig"))
+                bb = qa_d.get("bbox_m") or qa_d.get("bounds_m") or {}
+                if isinstance(bb, dict) and "min" in bb and "max" in bb:
+                    bbox_min = tuple(float(v) for v in bb["min"][:3])
+                    bbox_max = tuple(float(v) for v in bb["max"][:3])
+                elif isinstance(qa_d.get("dimensions_m"), (list, tuple)) and len(qa_d["dimensions_m"]) >= 3:
+                    dx, dy, dz = (float(v) for v in qa_d["dimensions_m"][:3])
+                    bbox_min = (-0.5 * dx, -0.5 * dy, 0.0)
+                    bbox_max = (0.5 * dx, 0.5 * dy, dz)
+            except Exception:
+                pass
+        slug_name = str(spec.get("slug") or ad.name)
+        model_nm = args.model_name.strip() or slug_name
+        out_luau = Path(args.out).resolve() if args.out else (ad / f"{slug_name}_RobloxVerifyCam.luau")
+        written = generate_roblox_verify_luau(
+            spec_p,
+            bbox_min,
+            bbox_max,
+            out_luau,
+            model_name=model_nm,
+            studs_per_meter=float(args.studs_per_meter),
+        )
+        print(json.dumps({"ok": True, "luau_path": str(written), "model_name": model_nm}, indent=2))
+        return 0
 
     if args.cmd == "inspect":
         py = find_venv_python()
