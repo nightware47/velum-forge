@@ -1382,6 +1382,146 @@ def discover_assets() -> list[dict[str, Any]]:
     return assets
 
 
+def stage_roblox_asset_handoff(
+    asset_dir: Path,
+    workspace_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Package exported 3D meshes (.fbx/.glb/.obj) + PBR textures for Roblox Studio import."""
+    rsub = asset_dir.resolve()
+    if not rsub.is_dir():
+        return {"ok": False, "error": f"Asset directory not found: {rsub}"}
+
+    def _load_json_dict(p: Path) -> dict[str, Any]:
+        if not p.is_file():
+            return {}
+        try:
+            data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    spec_data = _load_json_dict(rsub / "asset_spec.json")
+    qa_data = _load_json_dict(rsub / "qa_report.json")
+    slug = str(spec_data.get("slug") or rsub.name)
+    title = str(spec_data.get("title") or slug.replace("_", " ").title())
+
+    # Discover candidate 3D meshes (preferring .fbx for Roblox 3D Importer, then .glb/.gltf/.obj)
+    ext_rank = {".fbx": 0, ".glb": 1, ".gltf": 2, ".obj": 3}
+    mesh_candidates: list[Path] = []
+    for search_dir in (rsub / "exports", rsub / "baked", rsub):
+        if not search_dir.is_dir():
+            continue
+        for fp in sorted(search_dir.rglob("*")):
+            if fp.is_file() and fp.suffix.lower() in ext_rank:
+                if fp not in mesh_candidates:
+                    mesh_candidates.append(fp)
+    mesh_candidates.sort(key=lambda p: (ext_rank.get(p.suffix.lower(), 9), p.name.lower()))
+
+    if not mesh_candidates:
+        return {
+            "ok": False,
+            "error": (
+                f"No exported 3D mesh (.fbx/.glb/.gltf/.obj) found in {rsub}. "
+                "Run Bake & Export first so Roblox Studio has a mesh to import."
+            ),
+        }
+
+    # Discover PBR texture maps (png/jpg/webp matching common PBR channel suffixes)
+    pbr_tokens = (
+        "albedo",
+        "basecolor",
+        "base_color",
+        "diffuse",
+        "color",
+        "normal",
+        "roughness",
+        "metallic",
+        "metalness",
+        "ao",
+        "occlusion",
+        "emissive",
+    )
+    textures_found: list[Path] = []
+    for search_dir in (rsub / "textures", rsub / "baked", rsub / "exports", rsub):
+        if not search_dir.is_dir():
+            continue
+        for fp in sorted(search_dir.rglob("*")):
+            if not fp.is_file() or fp.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+                continue
+            low = fp.stem.lower()
+            if any(tok in low for tok in pbr_tokens) and "qa_" not in low and "contact" not in low:
+                if fp not in textures_found:
+                    textures_found.append(fp)
+
+    # Compute Roblox stud dimensions (1 meter = 3.5714 studs)
+    dims_m: list[float] | None = None
+    for key in ("dimensions_m", "dimensions", "bbox_size"):
+        raw_d = qa_data.get(key)
+        if isinstance(raw_d, (list, tuple)) and len(raw_d) == 3:
+            try:
+                dims_m = [max(0.05, float(v)) for v in raw_d]
+                break
+            except (TypeError, ValueError):
+                pass
+    if dims_m is None and spec_data.get("length_m"):
+        try:
+            lm = max(0.1, float(spec_data["length_m"]))
+            dims_m = [lm, round(lm * 0.45, 3), round(lm * 0.35, 3)]
+        except (TypeError, ValueError):
+            dims_m = None
+    dims_studs = [round(v * 3.5714, 2) for v in dims_m] if dims_m else None
+
+    safe_slug = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in slug).strip("_") or "forge_asset"
+    if workspace_dir and workspace_dir.is_dir():
+        staged_dir = (workspace_dir / "assets" / "roblox" / safe_slug).resolve()
+    else:
+        staged_dir = (rsub / "roblox_handoff").resolve()
+    staged_dir.mkdir(parents=True, exist_ok=True)
+
+    staged_meshes: list[str] = []
+    for mp in mesh_candidates[:6]:
+        dst = staged_dir / mp.name
+        if mp.resolve() != dst.resolve():
+            shutil.copy2(mp, dst)
+        staged_meshes.append(str(dst))
+
+    staged_textures: list[str] = []
+    tex_out = staged_dir / "textures"
+    if textures_found:
+        tex_out.mkdir(parents=True, exist_ok=True)
+    for tp in textures_found[:24]:
+        dst = tex_out / tp.name
+        if tp.resolve() != dst.resolve():
+            shutil.copy2(tp, dst)
+        staged_textures.append(str(dst))
+
+    manifest = {
+        "asset_name": safe_slug,
+        "title": title,
+        "source_dir": str(rsub),
+        "staged_dir": str(staged_dir),
+        "primary_mesh": staged_meshes[0],
+        "meshes": staged_meshes,
+        "textures": staged_textures,
+        "dimensions_m": dims_m,
+        "dimensions_studs": dims_studs,
+        "recommended_import": "Roblox Studio -> Avatar/Home -> Import 3D (select primary_mesh)",
+        "staged_at": time.time(),
+    }
+    manifest_path = staged_dir / "roblox_import_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    _record_activity(
+        "export",
+        f"Staged '{title}' for Roblox Studio ({len(staged_meshes)} mesh, {len(staged_textures)} PBR tex)",
+        asset_name=safe_slug,
+        asset_dir=str(rsub),
+        action="roblox_handoff",
+    )
+    _broadcast_event("roblox_handoff", manifest)
+    return {"ok": True, **manifest, "manifest_path": str(manifest_path)}
+
+
 def _serialize_job(job: dict[str, Any], *, include_logs: bool = True) -> dict[str, Any]:
     out = dict(job)
     started = float(out.get("started_at") or time.time())
@@ -1927,6 +2067,17 @@ class StudioHandler(BaseHTTPRequestHandler):
             roots = _register_workspace_root(ws)
             _broadcast_event("assets_changed", {"ts": time.time(), "workspace_dir": ws})
             self._send_json({"ok": True, "workspace_dir": _ACTIVE_WORKSPACE_DIR, "scan_roots": roots})
+            return
+
+        if route == "/api/roblox-handoff":
+            asset_dir_raw = str(body.get("asset_dir") or "").strip()
+            if not asset_dir_raw:
+                self._send_json({"ok": False, "error": "asset_dir is required"}, status=400)
+                return
+            ws_raw = str(body.get("workspace_dir") or _ACTIVE_WORKSPACE_DIR or "").strip()
+            ws_path = Path(ws_raw).resolve() if ws_raw else None
+            res = stage_roblox_asset_handoff(Path(asset_dir_raw), ws_path)
+            self._send_json(res, status=200 if res.get("ok") else 400)
             return
 
         if route == "/api/jobs/cancel":

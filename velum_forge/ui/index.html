@@ -1175,6 +1175,40 @@
       }
     }
 
+    async function sendAssetToRobloxStudio(assetDir, title) {
+      if (!assetDir) return;
+      toast(`Staging ${title || 'asset'} for Roblox Studio...`, 'info');
+      try {
+        const res = await fetch('/api/roblox-handoff', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ asset_dir: assetDir })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          toast(data.error || 'Failed to stage Roblox handoff.', 'err');
+          return;
+        }
+        const sent = sendToVelumHost({
+          type: 'send_to_roblox',
+          asset_name: data.asset_name || 'forge_asset',
+          title: data.title || title || 'Forge Asset',
+          model_path: data.primary_mesh || '',
+          staged_dir: data.staged_dir || '',
+          textures: data.textures || [],
+          dimensions_studs: data.dimensions_studs || null
+        });
+        const texCount = (data.textures || []).length;
+        if (sent) {
+          toast(`Sent ${data.title} (${texCount} PBR maps) to Roblox Studio via Gojo!`, 'ok');
+        } else {
+          toast(`Staged ${data.title} to ${data.staged_dir} (${texCount} PBR maps).`, 'ok');
+        }
+      } catch (e) {
+        toast('Roblox handoff error: ' + e.message, 'err');
+      }
+    }
+
     function switchTab(id, btn) {
       document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
       document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
@@ -1536,6 +1570,7 @@
         ${a.bake_script ? `<button class="btn btn-sm" onclick="runBake('${escPath(a.bake_script)}', ${!!a.generate_lods}, ${!!a.generate_variants}, '${escJs(a.detail_tier || 'standard')}')">${escHtml(bakeButtonLabel(a))}</button>` : ''}
         ${a.blend_file ? `<button class="btn btn-sm btn-gold" onclick="openBlender('${escPath(a.blend_file)}')">Open Blender</button>` : ''}
         ${a.primary_model_export ? `<button class="btn btn-sm btn-green" onclick="openInNative3dViewport('${escPath(a.primary_model_export)}', '${escJs(a.title)}')">3D GPU Viewport</button>` : ''}
+        ${a.primary_model_export ? `<button class="btn btn-sm" onclick="sendAssetToRobloxStudio('${escPath(a.dir)}', '${escJs(a.title)}')">Send to Roblox</button>` : ''}
       `;
     }
 
@@ -1893,6 +1928,7 @@
             <button class="btn btn-sm btn-ai" onclick="dispatchAssetToVelum('${escJs(a.id)}', false)">Send to Velum Agent</button>
             ${a.blend_file ? `<button class="btn btn-sm btn-gold" onclick="openBlender('${escPath(a.blend_file)}')">Open Blender</button>` : ''}
             ${a.primary_model_export ? `<button class="btn btn-sm btn-green" onclick="openInNative3dViewport('${escPath(a.primary_model_export)}', '${escJs(a.title)}')">3D GPU Viewport</button>` : ''}
+            ${a.primary_model_export ? `<button class="btn btn-sm" onclick="sendAssetToRobloxStudio('${escPath(a.dir)}', '${escJs(a.title)}')">Send to Roblox</button>` : ''}
             ${a.build_script ? `<button class="btn btn-sm" onclick="runQa('${escPath(a.build_script)}', ${!!a.ortho_blueprint_grid}, ${!!a.review_loop?.enabled}, '${escJs(a.qa_profile || 'roblox')}', ${a.qa_max_tris ?? 300000}, ${!!a.high_poly_uncapped}, '${escJs(a.detail_tier || 'standard')}')">Run QA</button>` : ''}
             ${a.bake_script ? `<button class="btn btn-sm btn-primary" onclick="runBake('${escPath(a.bake_script)}', ${!!a.generate_lods}, ${!!a.generate_variants}, '${escJs(a.detail_tier || 'standard')}')">${escHtml(bakeButtonLabel(a))}</button>` : ''}
           </div>

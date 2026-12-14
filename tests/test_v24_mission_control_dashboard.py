@@ -168,6 +168,38 @@ class TestMissionControlDashboard(unittest.TestCase):
         self.assertTrue(on["auto_update"])
         self.assertTrue(on["git"]["auto_update"])
 
+    def test_roblox_asset_handoff_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ws_dir = tmp_path / "workspace"
+            ws_dir.mkdir()
+            asset_dir = tmp_path / "sci_fi_rifle"
+            (asset_dir / "exports").mkdir(parents=True)
+            (asset_dir / "textures").mkdir(parents=True)
+            (asset_dir / "asset_spec.json").write_text(
+                json.dumps({"slug": "sci_fi_rifle", "title": "Sci-Fi Rifle", "length_m": 0.9}),
+                encoding="utf-8",
+            )
+            (asset_dir / "qa_report.json").write_text(
+                json.dumps({"dimensions_m": [0.9, 0.28, 0.1]}),
+                encoding="utf-8",
+            )
+            (asset_dir / "exports" / "sci_fi_rifle.fbx").write_bytes(b"FBX_DATA")
+            (asset_dir / "exports" / "sci_fi_rifle.glb").write_bytes(b"GLB_DATA")
+            (asset_dir / "textures" / "rifle_albedo.png").write_bytes(b"PNG_ALBEDO")
+            (asset_dir / "textures" / "rifle_normal.png").write_bytes(b"PNG_NORMAL")
+
+            res = self._post_json(
+                "/api/roblox-handoff",
+                {"asset_dir": str(asset_dir), "workspace_dir": str(ws_dir)},
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["asset_name"], "sci_fi_rifle")
+            self.assertTrue(res["primary_mesh"].endswith("sci_fi_rifle.fbx"))
+            self.assertEqual(len(res["textures"]), 2)
+            self.assertEqual(len(res["dimensions_studs"]), 3)
+            self.assertTrue((ws_dir / "assets" / "roblox" / "sci_fi_rifle" / "roblox_import_manifest.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
