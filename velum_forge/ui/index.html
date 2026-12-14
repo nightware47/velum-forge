@@ -3,91 +3,130 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Velum Forge Studio — Perspective &amp; Ortho 3D CAD, PBR &amp; Iterative Rating Studio</title>
+  <title>Velum Forge v2.2 — Live AI Mission Control &amp; 3D CAD Studio</title>
   <style>
     :root {
-      --bg-base: #070b14;
-      --bg-panel: rgba(15, 23, 42, 0.88);
-      --bg-card: rgba(22, 33, 58, 0.78);
-      --bg-hover: rgba(34, 50, 84, 0.90);
-      --border: rgba(148, 163, 184, 0.18);
-      --border-glow: rgba(34, 211, 238, 0.5);
+      --bg-base: #0a0e17;
+      --bg-panel: #0f1523;
+      --bg-surface: #131b2c;
+      --bg-card: rgba(20, 29, 48, 0.88);
+      --bg-card-solid: #141d30;
+      --bg-hover: rgba(34, 48, 78, 0.92);
+      --bg-input: #0a101d;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --border-glow: rgba(34, 211, 238, 0.52);
       --text: #f1f5f9;
-      --muted: #94a3b8;
+      --text-soft: #cbd5e1;
+      --muted: #8b9bb4;
       --cyan: #22d3ee;
       --blue: #38bdf8;
+      --indigo: #818cf8;
+      --violet: #a78bfa;
       --gold: #fbbf24;
       --green: #22c55e;
-      --red: #ef4444;
-      --purple: #818cf8;
+      --red: #f87171;
+      --mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+      --sans: "Segoe UI", Inter, -apple-system, BlinkMacSystemFont, sans-serif;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: "Segoe UI", Inter, -apple-system, BlinkMacSystemFont, sans-serif;
-      background: radial-gradient(circle at 14% 8%, #0f2442 0%, var(--bg-base) 54%);
+      font-family: var(--sans);
+      background: radial-gradient(circle at 12% 0%, #102341 0%, var(--bg-base) 50%);
       color: var(--text);
       height: 100vh;
       display: flex;
       overflow: hidden;
+      font-size: 13px;
     }
+
+    /* Sidebar */
     aside {
-      width: 274px;
+      width: 236px;
       background: var(--bg-panel);
       border-right: 1px solid var(--border);
-      backdrop-filter: blur(18px);
       display: flex;
       flex-direction: column;
-      padding: 20px 14px;
+      padding: 14px 10px;
       flex-shrink: 0;
+      gap: 4px;
     }
     .brand {
-      display: flex; align-items: center; gap: 12px;
-      padding: 6px 10px 20px; border-bottom: 1px solid var(--border); margin-bottom: 16px;
+      display: flex; align-items: center; gap: 10px;
+      padding: 4px 8px 14px; border-bottom: 1px solid var(--border); margin-bottom: 8px;
     }
     .brand-badge {
-      width: 40px; height: 40px; border-radius: 11px;
-      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
+      background: linear-gradient(135deg, #06b6d4, #6366f1);
       display: grid; place-items: center;
-      font-weight: 800; color: #fde047; font-size: 19px;
-      box-shadow: 0 0 20px rgba(34, 211, 238, 0.32);
+      font-weight: 800; color: #fef08a; font-size: 16px;
+      box-shadow: 0 0 16px rgba(34, 211, 238, 0.28);
     }
-    .brand h1 { font-size: 17px; font-weight: 700; }
-    .brand span { font-size: 11.5px; color: var(--cyan); display: block; margin-top: 2px; }
+    .brand h1 { font-size: 14.5px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand span { font-size: 10.5px; color: var(--cyan); display: block; margin-top: 1px; }
 
+    .nav-section-lbl {
+      font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em;
+      color: var(--muted); padding: 8px 10px 4px; font-weight: 700;
+    }
     .nav-btn {
       width: 100%; background: transparent; border: 1px solid transparent;
-      color: var(--muted); padding: 11px 14px; border-radius: 10px;
-      text-align: left; font-size: 13.5px; font-weight: 600; cursor: pointer;
-      display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 6px; transition: all 0.15s ease;
+      color: var(--muted); padding: 9px 11px; border-radius: 8px;
+      text-align: left; font-size: 12.5px; font-weight: 600; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      transition: all 0.14s ease;
     }
     .nav-btn:hover { background: var(--bg-hover); color: var(--text); }
     .nav-btn.active {
-      background: rgba(14, 165, 233, 0.18);
+      background: rgba(34, 211, 238, 0.13);
       border-color: var(--border-glow);
       color: #fff;
     }
-    .sidebar-footer {
-      margin-top: auto; padding: 13px; border-radius: 12px;
-      background: rgba(15, 23, 42, 0.92); border: 1px solid var(--border);
-      font-size: 12px; color: var(--muted); line-height: 1.5;
+    .nav-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .nav-icon { font-size: 14px; width: 18px; text-align: center; opacity: 0.9; }
+
+    .sidebar-live-card {
+      margin-top: auto; padding: 11px; border-radius: 10px;
+      background: rgba(11, 17, 30, 0.92); border: 1px solid var(--border);
+      font-size: 11.5px; color: var(--muted); line-height: 1.45;
+    }
+    .sse-row { display: flex; align-items: center; gap: 7px; font-weight: 600; color: var(--text); margin-bottom: 5px; }
+
+    /* Pulse Dots */
+    .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(34, 197, 94, 0.65); }
+    .dot.live {
+      background: var(--cyan); box-shadow: 0 0 10px rgba(34, 211, 238, 0.85);
+      animation: pulse 1.5s infinite;
+    }
+    .dot.warn { background: var(--gold); }
+    .dot.err { background: var(--red); }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.28); }
     }
 
+    /* Main Column */
     main { flex: 1; min-inline-size: 0; display: flex; flex-direction: column; overflow: hidden; }
     header {
-      height: 64px; padding: 0 28px; border-bottom: 1px solid var(--border);
-      display: flex; align-items: center; justify-content: space-between;
-      background: rgba(11, 17, 32, 0.74); backdrop-filter: blur(12px); flex-shrink: 0;
+      height: 54px; padding: 0 20px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      background: rgba(12, 18, 31, 0.86); backdrop-filter: blur(12px); flex-shrink: 0;
     }
-    header h2 { font-size: 17px; font-weight: 700; }
-    .header-actions { display: flex; gap: 10px; align-items: center; }
+    .header-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    header h2 { font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .header-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 
+    /* Buttons */
     .btn {
-      padding: 8px 14px; border-radius: 9px; border: 1px solid var(--border);
-      background: var(--bg-card); color: var(--text); font-size: 12.5px; font-weight: 600;
-      cursor: pointer; transition: all 0.15s ease;
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg-card-solid); color: var(--text); font-size: 12px; font-weight: 600;
+      cursor: pointer; transition: all 0.14s ease; display: inline-flex; align-items: center; gap: 6px;
+      white-space: nowrap;
     }
     .btn:hover { border-color: var(--cyan); background: var(--bg-hover); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-sm { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
     .btn-primary {
       background: linear-gradient(135deg, #0284c7, #2563eb);
       border-color: rgba(56, 189, 248, 0.55); color: #fff;
@@ -97,6 +136,7 @@
       background: linear-gradient(135deg, #4f46e5, #7c3aed);
       border-color: rgba(167, 139, 250, 0.55); color: #fff;
     }
+    .btn-ai:hover { filter: brightness(1.12); }
     .btn-gold {
       background: linear-gradient(135deg, #d97706, #b45309);
       border-color: rgba(251, 191, 36, 0.55); color: #fff;
@@ -105,357 +145,619 @@
       background: linear-gradient(135deg, #16a34a, #15803d);
       border-color: rgba(74, 222, 128, 0.55); color: #fff;
     }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.5); color: #fca5a5;
+    }
+    .btn-danger:hover { background: rgba(239, 68, 68, 0.3); color: #fff; }
 
-    .view { display: none; flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: 24px 28px; }
+    /* Pills */
+    .pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 10.5px; padding: 2px 8px; border-radius: 99px; font-weight: 600;
+      background: rgba(15, 23, 42, 0.9); border: 1px solid var(--border); color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .pill.ok { color: #4ade80; border-color: rgba(34, 197, 94, 0.42); background: rgba(34, 197, 94, 0.08); }
+    .pill.warn { color: #fbbf24; border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.08); }
+    .pill.err { color: #f87171; border-color: rgba(239, 68, 68, 0.48); background: rgba(239, 68, 68, 0.08); }
+    .pill.cyan { color: var(--cyan); border-color: rgba(34, 211, 238, 0.42); background: rgba(34, 211, 238, 0.08); }
+    .pill.ai { color: var(--violet); border-color: rgba(167, 139, 250, 0.45); background: rgba(139, 92, 246, 0.12); }
+
+    /* Views */
+    .view { display: none; flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: 18px 20px 26px; }
     .view.active { display: block; }
 
-    /* Generator Wizard Grid */
-    .gen-grid {
-      display: grid; grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr); gap: 22px; align-items: start;
+    /* Live AI Mission Control Banner */
+    .live-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      padding: 13px 16px; border-radius: 12px; margin-bottom: 14px;
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(99, 102, 241, 0.12));
+      border: 1px solid rgba(34, 211, 238, 0.32);
     }
-    .gen-grid > * { min-inline-size: 0; }
-    .step-card {
+    .live-banner.working {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(34, 211, 238, 0.16));
+      border-color: rgba(34, 211, 238, 0.65);
+      box-shadow: 0 0 24px rgba(34, 211, 238, 0.14);
+    }
+    .live-banner-main { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+    .live-banner-title { font-size: 13.5px; font-weight: 700; color: #fff; }
+    .live-banner-sub { font-size: 11.5px; color: var(--text-soft); margin-top: 2px; word-break: break-word; }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+      gap: 10px; margin-bottom: 16px;
+    }
+    .kpi-card {
       background: var(--bg-card); border: 1px solid var(--border);
-      border-radius: 16px; padding: 20px 22px; margin-bottom: 18px;
+      border-radius: 11px; padding: 11px 13px;
     }
-    .step-badge {
-      display: inline-block; font-size: 11px; font-weight: 700; color: var(--cyan);
-      background: rgba(34, 211, 238, 0.12); border: 1px solid rgba(34, 211, 238, 0.35);
-      padding: 2px 9px; border-radius: 99px; margin-bottom: 8px;
+    .kpi-label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+    .kpi-val { font-size: 20px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; display: flex; align-items: baseline; gap: 6px; }
+    .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Mission Control Split */
+    .mc-split {
+      display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.75fr);
+      gap: 14px; align-items: start; margin-bottom: 18px;
     }
-    .step-badge.opt {
-      color: var(--gold);
-      background: rgba(251, 191, 36, 0.12);
-      border-color: rgba(251, 191, 36, 0.35);
+    @media (max-width: 1080px) {
+      .mc-split { grid-template-columns: 1fr; }
     }
-    .field { margin-bottom: 13px; }
-    .field label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
-    .field input, .field select, .field textarea {
-      width: 100%; padding: 9px 12px; border-radius: 9px;
-      border: 1px solid var(--border); background: #0a1120; color: #fff;
-      font-size: 13px; font-family: inherit;
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px 16px; min-inline-size: 0;
     }
-    .field textarea { min-height: 74px; resize: vertical; }
-    .row-2 { display: grid; grid-template-columns: 1fr 155px; gap: 12px; }
-    .row-2-eq { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
-    .opt-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
-    .opt-toggle {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 10px 12px; border-radius: 11px;
-      background: rgba(10, 17, 32, 0.72); border: 1px solid var(--border);
+    .card-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      margin-bottom: 11px; padding-bottom: 9px; border-bottom: 1px solid var(--border);
     }
-    .opt-toggle.active-opt {
-      border-color: rgba(34, 211, 238, 0.55);
-      background: rgba(34, 211, 238, 0.08);
+    .card-title { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+
+    /* 7-Stage Pipeline Stepper */
+    .stage-strip {
+      display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px;
     }
-    .opt-toggle.heavy.active-opt {
-      border-color: rgba(251, 191, 36, 0.6);
-      background: rgba(251, 191, 36, 0.09);
+    @media (max-width: 900px) {
+      .stage-strip { grid-template-columns: repeat(auto-fit, minmax(95px, 1fr)); }
     }
-    .badge-heavy {
-      display: inline-block; font-size: 9.5px; font-weight: 700;
-      padding: 1px 6px; border-radius: 99px; margin-left: 5px;
-      color: var(--gold); background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.42);
-      vertical-align: middle;
+    .stage-node {
+      background: rgba(10, 16, 29, 0.86); border: 1px solid var(--border);
+      border-radius: 8px; padding: 7px 8px; transition: all 0.15s ease;
     }
-    .inline-select {
-      padding: 4px 8px; border-radius: 7px; font-size: 11.5px;
-      background: #0a1120; color: #fff; border: 1px solid var(--border);
+    .stage-node.done { border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.08); }
+    .stage-node.running {
+      border-color: var(--cyan); background: rgba(34, 211, 238, 0.14);
+      box-shadow: 0 0 12px rgba(34, 211, 238, 0.22);
     }
-    .inline-input {
-      padding: 4px 8px; border-radius: 7px; font-size: 11.5px; width: 175px;
-      background: #0a1120; color: #fff; border: 1px solid var(--border);
+    .stage-node.warn { border-color: rgba(251, 191, 36, 0.52); background: rgba(251, 191, 36, 0.08); }
+    .stage-code { font-size: 10px; font-weight: 800; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
+    .stage-node.done .stage-code { color: #4ade80; }
+    .stage-node.running .stage-code { color: var(--cyan); }
+    .stage-node.warn .stage-code { color: var(--gold); }
+    .stage-lbl { font-size: 11px; font-weight: 600; color: var(--text); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .stage-det { font-size: 9.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Live Viewport */
+    .live-stage {
+      position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 410px;
+      background: #060a12; border-radius: 10px; border: 1px solid var(--border);
+      overflow: hidden; display: flex; align-items: center; justify-content: center;
+      cursor: zoom-in;
+    }
+    .live-stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .live-stage-overlay {
+      position: absolute; top: 8px; left: 8px; right: 8px;
+      display: flex; justify-content: space-between; align-items: center; pointer-events: none;
+    }
+    .stage-chip {
+      background: rgba(7, 11, 20, 0.82); border: 1px solid var(--border-strong);
+      padding: 3px 9px; border-radius: 99px; font-size: 10.5px; font-weight: 600;
+      backdrop-filter: blur(8px); color: var(--text);
     }
 
-    /* Toggle Switch */
-    .toggle-row {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 12px 14px; border-radius: 12px;
-      background: rgba(10, 17, 32, 0.72); border: 1px solid var(--border);
+    /* Activity Feed */
+    .feed-list { display: flex; flex-direction: column; gap: 6px; max-height: 430px; overflow-y: auto; padding-right: 2px; }
+    .feed-item {
+      display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border-radius: 8px;
+      background: rgba(10, 16, 29, 0.78); border: 1px solid var(--border);
+      font-size: 11.5px; transition: border-color 0.14s ease;
     }
-    .toggle-row.active-opt {
-      border-color: rgba(251, 191, 36, 0.55);
-      background: rgba(251, 191, 36, 0.08);
+    .feed-item.clickable { cursor: pointer; }
+    .feed-item.clickable:hover { border-color: var(--cyan); }
+    .feed-tag {
+      font-size: 9.5px; font-weight: 800; padding: 2px 6px; border-radius: 5px;
+      text-transform: uppercase; flex-shrink: 0; margin-top: 1px;
+      background: rgba(148, 163, 184, 0.14); color: var(--text-soft);
     }
-    .switch {
-      position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0;
-    }
-    .switch input { opacity: 0; width: 0; height: 0; }
-    .slider {
-      position: absolute; cursor: pointer; inset: 0;
-      background: #1e293b; border: 1px solid var(--border);
-      border-radius: 99px; transition: 0.2s;
-    }
-    .slider:before {
-      position: absolute; content: ""; height: 18px; width: 18px; left: 2px; bottom: 2px;
-      background: #cbd5e1; border-radius: 50%; transition: 0.2s;
-    }
-    .switch input:checked + .slider { background: #d97706; border-color: var(--gold); }
-    .switch input:checked + .slider:before { transform: translateX(20px); background: #fff; }
-    .switch.cyan input:checked + .slider { background: #0284c7; border-color: var(--cyan); }
+    .feed-tag.qa { background: rgba(251, 191, 36, 0.18); color: var(--gold); }
+    .feed-tag.render { background: rgba(34, 211, 238, 0.18); color: var(--cyan); }
+    .feed-tag.code { background: rgba(129, 140, 248, 0.2); color: var(--indigo); }
+    .feed-tag.review { background: rgba(34, 197, 94, 0.18); color: #4ade80; }
+    .feed-tag.ref_analysis { background: rgba(167, 139, 250, 0.2); color: var(--violet); }
+    .feed-tag.job { background: rgba(56, 189, 248, 0.2); color: var(--blue); }
+    .feed-body { flex: 1; min-width: 0; }
+    .feed-summary { color: var(--text); font-weight: 500; word-break: break-word; }
+    .feed-meta { font-size: 10.5px; color: var(--muted); margin-top: 2px; display: flex; gap: 8px; }
 
-    /* Reference Dropzone */
-    .dropzone {
-      border: 2px dashed rgba(56, 189, 248, 0.42);
-      border-radius: 14px; padding: 22px 16px; text-align: center;
-      background: rgba(10, 17, 32, 0.65); cursor: pointer; transition: all 0.16s ease;
+    /* Running Job Mini Card */
+    .job-card {
+      background: rgba(10, 16, 29, 0.9); border: 1px solid var(--border);
+      border-radius: 9px; padding: 10px 12px; margin-bottom: 8px;
     }
-    .dropzone:hover, .dropzone.dragover {
-      border-color: var(--cyan); background: rgba(14, 165, 233, 0.12);
+    .job-card.running { border-color: rgba(34, 211, 238, 0.55); }
+    .job-card.failed { border-color: rgba(239, 68, 68, 0.5); }
+    .job-card.done { border-color: rgba(34, 197, 94, 0.4); }
+    .job-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .job-steps { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+    .log-box {
+      background: #060a12; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; font-family: var(--mono); font-size: 11px; color: #b8e6fe;
+      white-space: pre-wrap; word-break: break-word; overflow-y: auto; line-height: 1.48;
     }
-    .ref-preview-list {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-      gap: 10px; margin-top: 14px;
+
+    /* Assets Overview Grid */
+    .assets-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px;
     }
-    .ref-card {
-      background: #09101f; border: 1px solid var(--border); border-radius: 10px;
-      padding: 7px; position: relative;
+    .asset-tile {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 11px; overflow: hidden; cursor: pointer; transition: all 0.15s ease;
+      display: flex; flex-direction: column;
     }
-    .ref-card img { display: block; width: 100%; max-inline-size: 100%; height: 90px; object-fit: contain; border-radius: 6px; background: #050811; }
-    .ref-card select {
-      width: 100%; margin-top: 5px; padding: 4px 6px; font-size: 11px;
-      background: #111c33; color: #fff; border: 1px solid var(--border); border-radius: 6px;
+    .asset-tile:hover { border-color: var(--cyan); transform: translateY(-1px); }
+    .asset-tile.live-active { border-color: var(--cyan); box-shadow: 0 0 18px rgba(34, 211, 238, 0.18); }
+    .asset-tile-thumb {
+      width: 100%; height: 132px; background: #060a12; position: relative;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
     }
-    .ref-mode-pill {
-      position: absolute; top: 6px; left: 6px; font-size: 9.5px; font-weight: 700;
-      padding: 2px 6px; border-radius: 6px;
-    }
-    .ref-mode-pill.persp { background: rgba(34, 211, 238, 0.9); color: #08101c; }
-    .ref-mode-pill.ortho { background: rgba(251, 191, 36, 0.9); color: #08101c; }
-    .ref-remove {
-      position: absolute; top: 4px; right: 4px; width: 22px; height: 22px;
-      border-radius: 50%; border: none; background: rgba(239, 68, 68, 0.9);
-      color: #fff; font-weight: 700; cursor: pointer; font-size: 12px;
-    }
+    .asset-tile-thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .asset-tile-body { padding: 11px 12px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+    .progress-bar { height: 4px; background: rgba(148, 163, 184, 0.16); border-radius: 99px; overflow: hidden; }
+    .progress-fill { height: 100%; background: linear-gradient(90deg, #06b6d4, #22c55e); border-radius: 99px; }
 
     /* Showroom Split */
-    .studio-split { display: grid; grid-template-columns: 315px minmax(0, 1fr); gap: 22px; align-items: start; }
-    .asset-list { display: flex; flex-direction: column; gap: 10px; min-inline-size: 0; }
+    .studio-split { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 16px; align-items: start; }
+    @media (max-width: 960px) { .studio-split { grid-template-columns: 1fr; } }
+    .asset-list { display: flex; flex-direction: column; gap: 8px; }
     .asset-item {
-      padding: 13px 14px; border-radius: 12px; background: var(--bg-card);
-      border: 1px solid var(--border); cursor: pointer; transition: all 0.15s ease;
+      padding: 10px 12px; border-radius: 10px; background: var(--bg-card);
+      border: 1px solid var(--border); cursor: pointer; transition: all 0.14s ease;
     }
-    .asset-item:hover { border-color: rgba(56, 189, 248, 0.4); }
+    .asset-item:hover { border-color: rgba(56, 189, 248, 0.45); }
     .asset-item.selected {
-      border-color: var(--cyan);
-      box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
-      background: rgba(14, 165, 233, 0.13);
+      border-color: var(--cyan); background: rgba(14, 165, 233, 0.13);
+      box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.25);
     }
-    .asset-item h3 { font-size: 14px; margin-bottom: 3px; }
-    .pill-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
-    .pill {
-      font-size: 10.5px; padding: 2px 8px; border-radius: 99px; font-weight: 600;
-      background: rgba(15, 23, 42, 0.88); border: 1px solid var(--border); color: var(--muted);
-    }
-    .pill.ok { color: #4ade80; border-color: rgba(34, 197, 94, 0.42); }
-    .pill.warn { color: #fbbf24; border-color: rgba(251, 191, 36, 0.45); }
-    .pill.err { color: #f87171; border-color: rgba(239, 68, 68, 0.48); }
-    .pill.cyan { color: var(--cyan); border-color: rgba(34, 211, 238, 0.38); }
+    .asset-item h3 { font-size: 13px; margin-bottom: 2px; }
 
-    .detail-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px; padding: 22px; min-inline-size: 0; max-inline-size: 100%; }
-    .detail-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
+    /* Sub-tabs inside Showroom */
+    .subtabs {
+      display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--border);
+      padding-bottom: 10px; margin-bottom: 14px;
+    }
+    .subtab-btn {
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: rgba(10, 16, 29, 0.7); color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .subtab-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .subtab-btn.active { background: rgba(34, 211, 238, 0.15); border-color: var(--cyan); color: #fff; }
+
     .hero-stage {
-      position: relative;
-      inline-size: 100%; aspect-ratio: 16 / 9; max-block-size: min(60dvh, 560px); background: #0a101f;
-      border-radius: 12px; border: 1px solid var(--border); overflow: clip;
-      display: flex; align-items: center; justify-content: center; margin-bottom: 14px;
+      position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: min(56vh, 500px);
+      background: #060a12; border-radius: 10px; border: 1px solid var(--border);
+      overflow: hidden; display: flex; align-items: center; justify-content: center;
+      margin-bottom: 10px; cursor: zoom-in;
     }
-    .hero-stage img {
-      position: absolute; inset: 0; display: block;
-      inline-size: 100%; block-size: 100%; object-fit: contain; padding: 4px;
-    }
+    .hero-stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
     .thumb-strip {
-      display: flex; gap: 10px; overflow-x: auto; max-inline-size: 100%; min-inline-size: 0;
-      padding-bottom: 8px; margin-bottom: 16px; overscroll-behavior-x: contain;
+      display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 14px;
     }
     .thumb {
-      width: 124px; height: 76px; border-radius: 8px; overflow: clip;
-      border: 2px solid transparent; cursor: pointer; flex-shrink: 0; background: #0b1324; position: relative;
+      width: 118px; height: 72px; border-radius: 7px; overflow: hidden;
+      border: 2px solid transparent; cursor: pointer; flex-shrink: 0; background: #070c17; position: relative;
     }
     .thumb.active { border-color: var(--cyan); }
     .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
     .thumb span {
       position: absolute; bottom: 0; left: 0; right: 0;
-      background: rgba(7, 11, 20, 0.86); font-size: 10px; padding: 2px 5px;
+      background: rgba(7, 11, 20, 0.86); font-size: 9.5px; padding: 2px 5px;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
 
-    /* Review Section */
-    .review-panel {
-      margin-top: 18px; padding: 18px; border-radius: 14px;
-      background: rgba(10, 16, 31, 0.78); border: 1px solid var(--border);
+    /* Gallery Grids (Ref Intel, Part Cards, PBR Maps) */
+    .gallery-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px;
     }
-    .review-header {
-      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
-      padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 14px;
+    .gallery-card {
+      background: rgba(10, 16, 29, 0.88); border: 1px solid var(--border);
+      border-radius: 9px; overflow: hidden; cursor: zoom-in; transition: border-color 0.14s ease;
     }
-    .trajectory-bar {
-      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px;
+    .gallery-card:hover { border-color: var(--cyan); }
+    .gallery-card img { width: 100%; height: 135px; object-fit: contain; background: #050811; display: block; }
+    .gallery-card-cap { padding: 7px 9px; font-size: 11px; color: var(--text-soft); font-weight: 600; border-top: 1px solid var(--border); }
+
+    /* Generator Wizard */
+    .gen-grid { display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr); gap: 16px; align-items: start; }
+    @media (max-width: 1000px) { .gen-grid { grid-template-columns: 1fr; } }
+    .step-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+    .step-badge {
+      display: inline-block; font-size: 10.5px; font-weight: 700; color: var(--cyan);
+      background: rgba(34, 211, 238, 0.12); border: 1px solid rgba(34, 211, 238, 0.35);
+      padding: 2px 8px; border-radius: 99px; margin-bottom: 7px;
     }
-    .iter-card {
-      background: rgba(17, 25, 45, 0.92); border: 1px solid var(--border);
-      border-radius: 12px; padding: 15px 17px; margin-bottom: 12px;
+    .step-badge.opt { color: var(--gold); background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.35); }
+    .field { margin-bottom: 11px; }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    .field input, .field select, .field textarea {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg-input); color: #fff;
+      font-size: 12.5px; font-family: inherit;
     }
-    .iter-card-top {
-      display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;
+    .field textarea { min-height: 70px; resize: vertical; }
+    .row-2 { display: grid; grid-template-columns: 1fr 150px; gap: 10px; }
+    .row-2-eq { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+    .opt-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
+    .opt-toggle, .toggle-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 11px; border-radius: 10px;
+      background: rgba(10, 16, 29, 0.78); border: 1px solid var(--border);
     }
-    .rating-badge {
-      font-size: 13px; font-weight: 800; padding: 4px 11px; border-radius: 8px;
-      color: #09101c;
+    .opt-toggle.active-opt, .toggle-row.active-opt {
+      border-color: rgba(34, 211, 238, 0.55); background: rgba(34, 211, 238, 0.08);
     }
-    .rating-badge.high { background: var(--green); }
-    .rating-badge.mid { background: var(--gold); }
-    .rating-badge.low { background: var(--red); color: #fff; }
-    .defect-list { list-style: none; margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-    .defect-item {
-      font-size: 12.5px; line-height: 1.45; color: #e2e8f0;
-      padding: 7px 10px; border-radius: 8px; background: rgba(7, 11, 20, 0.7);
-      border-left: 3px solid var(--gold);
+    .opt-toggle.heavy.active-opt {
+      border-color: rgba(251, 191, 36, 0.6); background: rgba(251, 191, 36, 0.09);
     }
+    .badge-heavy {
+      display: inline-block; font-size: 9px; font-weight: 700;
+      padding: 1px 6px; border-radius: 99px; margin-left: 5px;
+      color: var(--gold); background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.42);
+    }
+    .inline-select, .inline-input {
+      padding: 4px 8px; border-radius: 7px; font-size: 11.5px;
+      background: var(--bg-input); color: #fff; border: 1px solid var(--border);
+    }
+    .switch { position: relative; display: inline-block; width: 40px; height: 22px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; cursor: pointer; inset: 0;
+      background: #1e293b; border: 1px solid var(--border); border-radius: 99px; transition: 0.2s;
+    }
+    .slider:before {
+      position: absolute; content: ""; height: 16px; width: 16px; left: 2px; bottom: 2px;
+      background: #cbd5e1; border-radius: 50%; transition: 0.2s;
+    }
+    .switch input:checked + .slider { background: #d97706; border-color: var(--gold); }
+    .switch input:checked + .slider:before { transform: translateX(18px); background: #fff; }
+    .switch.cyan input:checked + .slider { background: #0284c7; border-color: var(--cyan); }
+
+    /* Dropzone */
+    .dropzone {
+      border: 2px dashed rgba(56, 189, 248, 0.4); border-radius: 12px; padding: 18px 14px;
+      text-align: center; background: rgba(10, 16, 29, 0.68); cursor: pointer; transition: all 0.15s ease;
+    }
+    .dropzone:hover, .dropzone.dragover { border-color: var(--cyan); background: rgba(14, 165, 233, 0.12); }
+    .ref-preview-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 9px; margin-top: 12px; }
+    .ref-card { background: #09101f; border: 1px solid var(--border); border-radius: 9px; padding: 6px; position: relative; }
+    .ref-card img { display: block; width: 100%; height: 84px; object-fit: contain; border-radius: 5px; background: #050811; }
+    .ref-card select { width: 100%; margin-top: 5px; padding: 4px 5px; font-size: 10.5px; background: #111c33; color: #fff; border: 1px solid var(--border); border-radius: 5px; }
+    .ref-mode-pill { position: absolute; top: 5px; left: 5px; font-size: 9px; font-weight: 700; padding: 2px 5px; border-radius: 5px; }
+    .ref-mode-pill.persp { background: rgba(34, 211, 238, 0.9); color: #08101c; }
+    .ref-mode-pill.ortho { background: rgba(251, 191, 36, 0.9); color: #08101c; }
+    .ref-remove { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 50%; border: none; background: rgba(239, 68, 68, 0.9); color: #fff; font-weight: 700; cursor: pointer; font-size: 11px; }
+
+    /* Review & QA */
+    .iter-card { background: rgba(12, 19, 35, 0.92); border: 1px solid var(--border); border-radius: 10px; padding: 13px 15px; margin-bottom: 10px; }
+    .iter-card-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 7px; }
+    .rating-badge { padding: 3px 10px; border-radius: 99px; font-size: 11.5px; font-weight: 700; }
+    .rating-badge.high { background: rgba(34, 197, 94, 0.16); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.45); }
+    .rating-badge.mid { background: rgba(251, 191, 36, 0.16); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.45); }
+    .rating-badge.low { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45); }
+    .defect-list { list-style: none; display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+    .defect-item { padding: 7px 10px; border-radius: 7px; font-size: 11.5px; background: rgba(15, 23, 42, 0.85); border-left: 3px solid var(--gold); }
     .defect-item.critical { border-left-color: var(--red); }
     .defect-item.minor { border-left-color: var(--cyan); }
-    .review-form {
-      background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(34, 211, 238, 0.35);
-      border-radius: 12px; padding: 15px; margin-bottom: 14px;
+    .metrics-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 9px; margin-top: 8px; }
+    .metric-box { background: rgba(10, 16, 29, 0.85); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; }
+    .metric-box label { display: block; font-size: 10.5px; color: var(--muted); margin-bottom: 3px; }
+    .metric-box strong { font-size: 13px; color: var(--text); }
+    .check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 11px; }
+    .check-card { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--bg-card); border: 1px solid var(--border); }
+    .md-box {
+      background: #070c16; border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+      font-family: var(--mono); font-size: 11.5px; color: #dbeafe; white-space: pre-wrap;
+      word-break: break-word; overflow-y: auto; max-height: 70vh; line-height: 1.5;
     }
 
-    .metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; margin-top: 10px; }
-    .metric-box { padding: 12px 14px; border-radius: 10px; background: rgba(10, 16, 31, 0.72); border: 1px solid var(--border); }
-    .metric-box label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 4px; }
-    .metric-box strong { font-size: 14.5px; color: var(--text); }
-
-    .check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
-    .check-card { padding: 16px 18px; border-radius: 12px; background: var(--bg-card); border: 1px solid var(--border); display: flex; gap: 14px; }
-    .dot { width: 12px; height: 12px; border-radius: 50%; margin-top: 4px; flex-shrink: 0; }
-    .dot.ok { background: var(--green); box-shadow: 0 0 12px var(--green); }
-    .dot.warn { background: var(--gold); box-shadow: 0 0 12px var(--gold); }
-
-    pre.md-box {
-      background: #090f1d; border: 1px solid var(--border); border-radius: 12px;
-      padding: 16px; color: #cbd5e1; font-family: Consolas, monospace;
-      font-size: 12px; line-height: 1.55; white-space: pre-wrap; max-height: 60vh; overflow-y: auto;
-    }
-
+    /* Bottom Collapsible Console Drawer */
     .console-drawer {
-      height: 225px; background: #050811; border-top: 1px solid var(--border);
-      display: none; flex-direction: column; flex-shrink: 0;
+      display: none; flex-direction: column; height: 220px; flex-shrink: 0;
+      border-top: 1px solid var(--border-strong); background: #070b14;
     }
     .console-drawer.open { display: flex; }
     .console-bar {
-      padding: 7px 18px; background: #0c1426; border-bottom: 1px solid var(--border);
-      display: flex; justify-content: space-between; align-items: center; font-size: 12px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 6px 14px; background: #0d1424; border-bottom: 1px solid var(--border); font-size: 12px;
     }
     .console-out {
-      flex: 1; padding: 12px 18px; overflow-y: auto;
-      font-family: Consolas, monospace; font-size: 12px; color: #a5f3fc; white-space: pre-wrap;
+      flex: 1; overflow-y: auto; padding: 10px 14px; font-family: var(--mono);
+      font-size: 11.5px; color: #bae6fd; white-space: pre-wrap; line-height: 1.45;
     }
+
+    /* Lightbox Modal */
+    .lightbox {
+      display: none; position: fixed; inset: 0; z-index: 9999;
+      background: rgba(4, 7, 14, 0.92); backdrop-filter: blur(8px);
+      flex-direction: column; padding: 18px;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .lightbox-stage { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; }
+    .lightbox-stage img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+    .lightbox-stage.zoomed { align-items: flex-start; justify-content: flex-start; }
+    .lightbox-stage.zoomed img { max-width: none; max-height: none; }
+
+    /* Toast */
+    .toast-host { position: fixed; bottom: 18px; right: 18px; z-index: 9998; display: flex; flex-direction: column; gap: 8px; }
+    .toast {
+      background: #111b31; border: 1px solid var(--border-glow); color: #fff;
+      padding: 10px 14px; border-radius: 10px; font-size: 12px; font-weight: 600;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); max-width: 380px;
+    }
+    .toast.err { border-color: rgba(239, 68, 68, 0.7); color: #fecaca; }
+    .toast.ok { border-color: rgba(34, 197, 94, 0.65); }
   </style>
 </head>
 <body>
   <aside>
     <div class="brand">
-      <div class="brand-badge">V</div>
+      <div class="brand-badge">VF</div>
       <div>
         <h1>Velum Forge</h1>
-        <span>v1.3 &bull; Perspective &bull; Critic Loop</span>
+        <span id="brand-version">v2.2 Mission Control</span>
       </div>
     </div>
 
-    <button class="nav-btn active" id="nav-generate" onclick="switchTab('generate', this)">
-      <span>+ Generate 3D Asset</span>
-      <span class="pill ok">START</span>
+    <div class="nav-section-lbl">Workspace</div>
+    <button class="nav-btn active" id="nav-dashboard" onclick="switchTab('dashboard', this)">
+      <span class="nav-left"><span class="nav-icon">&#9673;</span> Live Dashboard</span>
+      <span class="pill cyan" id="live-pill">LIVE</span>
     </button>
     <button class="nav-btn" id="nav-assets" onclick="switchTab('assets', this)">
-      <span>Showroom &amp; Reviews</span>
-      <span id="asset-count" class="pill cyan">0</span>
+      <span class="nav-left"><span class="nav-icon">&#9723;</span> Showroom</span>
+      <span class="pill" id="asset-count">0</span>
     </button>
-    <button class="nav-btn" id="nav-doctor" onclick="switchTab('doctor', this)">
-      <span>Environment Doctor</span>
-      <span id="doc-badge" class="pill">...</span>
+    <button class="nav-btn" id="nav-generate" onclick="switchTab('generate', this)">
+      <span class="nav-left"><span class="nav-icon">&#43;</span> Create Asset</span>
+      <span class="pill">v2.2</span>
     </button>
-    <button class="nav-btn" id="nav-skills" onclick="switchTab('skills', this)">
-      <span>AI Skills &amp; Playbook</span>
-      <span id="skills-count" class="pill cyan">6</span>
+    <button class="nav-btn" id="nav-jobs" onclick="switchTab('jobs', this)">
+      <span class="nav-left"><span class="nav-icon">&#9881;</span> Live Jobs</span>
+      <span class="pill" id="jobs-badge">0</span>
     </button>
 
-    <div class="sidebar-footer">
-      <strong style="color:#fff;">Smart Reference Modes</strong><br/>
-      &bull; <strong>Photos / Street View:</strong> Matched Perspective Cameras (no ortho grid clutter).<br/>
-      &bull; <strong>Blueprints:</strong> 1:1m Ortho Planes + optional metric grid.<br/>
-      &bull; <strong>Honest Rating Loop:</strong> Optional per-asset toggle!
+    <div class="nav-section-lbl">System</div>
+    <button class="nav-btn" id="nav-doctor" onclick="switchTab('doctor', this)">
+      <span class="nav-left"><span class="nav-icon">&#10003;</span> Doctor &amp; Sync</span>
+      <span class="pill" id="doc-badge">...</span>
+    </button>
+    <button class="nav-btn" id="nav-skills" onclick="switchTab('skills', this)">
+      <span class="nav-left"><span class="nav-icon">&#9733;</span> Skills &amp; Rules</span>
+      <span class="pill" id="skills-count">0</span>
+    </button>
+
+    <div class="sidebar-live-card">
+      <div class="sse-row">
+        <span class="dot live" id="sse-dot"></span>
+        <span id="sse-status">Live Stream Connected</span>
+      </div>
+      <div id="sidebar-git-info" style="font-size:10.5px;color:var(--muted);margin-bottom:6px;">Repo: velumix/velum-forge</div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm" style="flex:1;justify-content:center;" onclick="refreshDashboard(true)">Refresh</button>
+        <button class="btn btn-sm" style="flex:1;justify-content:center;" onclick="toggleConsole()">Console</button>
+      </div>
     </div>
   </aside>
 
   <main>
     <header>
-      <h2 id="view-title">Create &amp; Generate 3D Model from Perspective Photos or Blueprints</h2>
+      <div class="header-left">
+        <h2 id="view-title">Live AI Mission Control Dashboard</h2>
+        <span class="pill cyan" id="header-active-badge" style="display:none;">AI ACTIVE</span>
+        <span class="pill warn" id="header-update-badge" style="display:none;cursor:pointer;" onclick="pullGitUpdate()">Update Available</span>
+      </div>
       <div class="header-actions">
-        <button class="btn" onclick="toggleConsole()">Pipeline Console</button>
-        <button class="btn btn-primary" onclick="syncAiSkills()">Sync AI Skills (Antigravity + Claude)</button>
+        <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);cursor:pointer;" title="Automatically focus whichever asset the AI touches next">
+          <input type="checkbox" id="auto-follow-ai" checked style="accent-color:var(--cyan);" />
+          Auto-Follow AI
+        </label>
+        <button class="btn btn-sm" onclick="checkGitRemote()">Check GitHub</button>
+        <button class="btn btn-sm btn-ai" onclick="syncAiSkills()">Sync Skills</button>
       </div>
     </header>
 
-    <!-- TAB 1: GENERATE -->
-    <section id="tab-generate" class="view active">
+    <!-- TAB 1: LIVE MISSION CONTROL DASHBOARD -->
+    <section id="tab-dashboard" class="view active">
+      <div class="live-banner" id="live-banner">
+        <div class="live-banner-main">
+          <span class="dot live" id="banner-dot"></span>
+          <div style="min-width:0;">
+            <div class="live-banner-title" id="banner-title">Live Watcher Active — Ready for AI &amp; Blender Pipeline Telemetry</div>
+            <div class="live-banner-sub" id="banner-sub">Watching workspace asset folders, renders, QA sheets, review logs, and Velum Code Agent events in real time.</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;" id="banner-actions">
+          <button class="btn btn-sm btn-primary" onclick="switchTab('generate', document.getElementById('nav-generate'))">+ New 3D Asset</button>
+          <button class="btn btn-sm" onclick="refreshDashboard(false)">Sync Now</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid" id="kpi-grid"></div>
+
+      <div class="mc-split">
+        <!-- Left: Live Asset Spotlight & Auto-Updating Viewport -->
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">
+              <span class="dot live" id="spotlight-dot"></span>
+              <span>Live Asset Pipeline &amp; Render Watch</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="dashboard-asset-select" class="inline-select" onchange="onDashboardAssetPick(this.value)"></select>
+              <button class="btn btn-sm" onclick="openSpotlightInShowroom()">Deep Inspect</button>
+            </div>
+          </div>
+
+          <div id="spotlight-stage-strip" class="stage-strip"></div>
+
+          <div class="live-stage" id="live-viewport" onclick="openLightbox(LIVE_VIEWPORT_IMG, LIVE_VIEWPORT_LABEL)">
+            <div class="live-stage-overlay">
+              <span class="stage-chip" id="live-viewport-label">Waiting for render...</span>
+              <span class="stage-chip" id="live-viewport-time">Live</span>
+            </div>
+            <img id="live-viewport-img" src="" alt="Live Render Preview" style="display:none;" />
+            <span id="live-viewport-empty" style="color:var(--muted);font-size:12.5px;">Select an asset or run QA / Stage 0 Ref Analysis to see live renders here.</span>
+          </div>
+
+          <div id="spotlight-quick-views" class="pill-row" style="margin-top:10px;"></div>
+          <div id="spotlight-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);"></div>
+        </div>
+
+        <!-- Right: Live AI Activity Timeline & Active Processes -->
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">Active Jobs &amp; Processes</div>
+              <span class="pill cyan" id="active-proc-count">0 active</span>
+            </div>
+            <div id="live-jobs-procs">
+              <div style="font-size:11.5px;color:var(--muted);">No active Blender or Forge CLI jobs right now.</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">Live AI Activity Stream</div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <button class="btn btn-sm" id="flt-all" onclick="setActivityFilter('all')">All</button>
+                <button class="btn btn-sm" id="flt-visual" onclick="setActivityFilter('visual')">Visuals</button>
+                <button class="btn btn-sm" id="flt-code" onclick="setActivityFilter('code')">Code</button>
+                <button class="btn btn-sm" id="flt-review" onclick="setActivityFilter('review')">QA/Review</button>
+              </div>
+            </div>
+            <div class="feed-list" id="activity-feed">
+              <div style="font-size:11.5px;color:var(--muted);padding:10px 4px;">Listening for AI edits, Blender renders, Stage 0 analysis, and QA sheets...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">All Workspace 3D Assets</div>
+          <span class="pill" id="workspace-root-pill">Scanning...</span>
+        </div>
+        <div class="assets-grid" id="dashboard-assets-grid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SHOWROOM & DEEP V2.2 INSPECTOR -->
+    <section id="tab-assets" class="view">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input id="asset-search" class="inline-input" style="width:220px;padding:6px 10px;" placeholder="Filter assets by name or kind..." oninput="renderAssetList()" />
+          <select id="asset-kind-filter" class="inline-select" style="padding:6px 9px;" onchange="renderAssetList()">
+            <option value="all">All Categories</option>
+            <option value="weapon">Weapons &amp; Firearms</option>
+            <option value="building">Buildings &amp; Arch</option>
+            <option value="prop">Props &amp; Furniture</option>
+            <option value="ugc">Roblox UGC</option>
+            <option value="vehicle">Vehicles &amp; Boats</option>
+            <option value="cad">Precision CAD</option>
+            <option value="organic">Organic &amp; Fish</option>
+            <option value="retexture">In-Place Retexture</option>
+          </select>
+        </div>
+        <button class="btn btn-sm" onclick="loadAssets()">Refresh Assets</button>
+      </div>
+      <div class="studio-split">
+        <div class="asset-list" id="asset-list"></div>
+        <div id="asset-detail" class="card">
+          <p style="color:var(--muted);">Loading discovered 3D assets...</p>
+        </div>
+      </div>
+      <input type="file" id="add-existing-ref-input" multiple accept="image/*" style="display:none;" onchange="uploadRefToSelectedAsset(this.files)" />
+    </section>
+
+    <!-- TAB 3: CREATE & GENERATE 3D ASSET (V2.2 FULL WIZARD) -->
+    <section id="tab-generate" class="view">
       <div class="gen-grid">
         <div>
           <div class="step-card">
-            <span class="step-badge">STEP 1 &bull; MODEL &amp; REAL-WORLD SCALE</span>
-            <h3 style="margin-bottom:12px;">Describe What You Want to Build</h3>
+            <span class="step-badge">STEP 1 &bull; ASSET SPEC &amp; V2.2 CATEGORY</span>
+            <h3 style="margin-bottom:10px;">Configure 3D Asset &amp; Engineering Options</h3>
             <div class="row-2">
               <div class="field">
-                <label>Asset Name</label>
-                <input id="gen-name" type="text" placeholder="e.g. 800 Ocean Dr News Cafe, Red Snapper, Patrol Boat" />
+                <label>Asset Name / Slug</label>
+                <input id="gen-name" type="text" placeholder="e.g. Caracal CMP 9 SMG or 800 Ocean Dr News Cafe" />
               </div>
               <div class="field">
-                <label>Real Length / Frontage (m)</label>
-                <input id="gen-length" type="number" step="0.1" min="0.05" value="1.10" />
+                <label>Length (m)</label>
+                <input id="gen-length" type="number" step="0.05" min="0.02" value="0.85" />
               </div>
             </div>
-            <div class="row-2-eq" style="margin-bottom:13px;">
-              <div class="field" style="margin-bottom:0;">
-                <label>3D Pipeline Archetype</label>
+            <div class="row-2-eq">
+              <div class="field">
+                <label>Category</label>
                 <select id="gen-kind" onchange="updateDefaultLength()">
-                  <option value="fish">Organic Species / Fish / Creature (Watertight S^2 + Scales + Fins + Eyes)</option>
-                  <option value="building">Architecture / Landmark / Retail (Multi-Datum + Interior + 2K Sets)</option>
-                  <option value="arch">Architecture / Street Scene (Facade + Recessed Glazing + Street Cams)</option>
-                  <option value="ugc">Roblox UGC Accessory (Hat / Hair / Face / Back / Waist &lt;=4k tris)</option>
-                  <option value="boat">Vehicle / Boat / Hard-Surface Assembly (Hull Loft + Console + Hardware)</option>
-                  <option value="cad">Precision Mechanical CAD Hardware (build123d STEP + Watertight GLB)</option>
-                  <option value="prop">Game Environment Prop (Beveled Multi-Part PBR + 4-Tier LODs)</option>
-                  <option value="retexture">Retexture / UV Unwrap &amp; Engrave Existing Object (In-Place .blend)</option>
+                  <option value="weapon">Weapon / Firearm (v2.2 Pure-Quad + Sockets)</option>
+                  <option value="building">Building / Architecture</option>
+                  <option value="prop" selected>Prop / Hard-Surface / Furniture</option>
+                  <option value="ugc">Roblox UGC Accessory (&lt;=4k tris)</option>
+                  <option value="cad">Precision Mechanical CAD (build123d)</option>
+                  <option value="vehicle">Vehicle / Automotive</option>
+                  <option value="boat">Marine Boat / Vessel</option>
+                  <option value="organic">Organic / Creature / Botanical</option>
+                  <option value="fish">Fish / Marine Species</option>
+                  <option value="retexture">Retexture Existing .blend (In-Place UV + Bake)</option>
                 </select>
               </div>
-              <div class="field" style="margin-bottom:0;">
-                <label>Subcategory Methodology</label>
+              <div class="field">
+                <label>Subcategory</label>
                 <select id="gen-subcategory">
                   <option value="auto" selected>Auto-Resolve from Prompt</option>
                 </select>
               </div>
             </div>
-            <div id="retexture-fields" style="display:none;margin-bottom:13px;padding:12px;border:1px solid rgba(56,189,248,0.28);border-radius:10px;background:rgba(14,116,144,0.08);">
-              <div class="row-2-eq" style="margin-bottom:10px;">
-                <div class="field" style="margin-bottom:0;">
-                  <label>Source .blend File Path (Preserves Project, Scenes &amp; Workspaces)</label>
-                  <input type="text" id="gen-source-blend" placeholder="e.g. D:\Blender\Blender Saves\Project Americas9.blend" />
+
+            <div id="retexture-fields" style="display:none;padding:12px;border-radius:10px;background:rgba(15,23,42,0.72);border:1px solid rgba(34,211,238,0.35);margin-bottom:12px;">
+              <div style="font-size:11.5px;font-weight:700;color:var(--cyan);margin-bottom:8px;">IN-PLACE .BLEND RETEXTURE TARGET</div>
+              <div class="row-2-eq">
+                <div class="field">
+                  <label>Source .blend Path</label>
+                  <input type="text" id="gen-source-blend" placeholder="e.g. D:\Assets\monument.blend" />
                 </div>
-                <div class="field" style="margin-bottom:0;">
-                  <label>Target Object Name (Leave Blank = Active/Selected MESH)</label>
-                  <input type="text" id="gen-target-object" placeholder="e.g. USS Thresher Memorial" />
+                <div class="field">
+                  <label>Target Mesh Object Name (Optional)</label>
+                  <input type="text" id="gen-target-object" placeholder="e.g. Memorial_Stone" />
                 </div>
               </div>
-              <div class="row-2-eq" style="margin-bottom:0;">
+              <div class="row-2-eq">
                 <div class="field" style="margin-bottom:0;">
                   <label>Textures Output Folder (Optional)</label>
-                  <input type="text" id="gen-textures-dir" placeholder="e.g. D:\Blender\Resources\Substance3d\textures_USS_Thresher_Memorial" />
+                  <input type="text" id="gen-textures-dir" placeholder="e.g. D:\Assets\textures_out" />
                 </div>
-                <div class="field" style="margin-bottom:0;display:flex;align-items:center;gap:10px;padding-top:18px;">
-                  <input type="checkbox" id="gen-in-place" checked />
+                <div class="field" style="margin-bottom:0;display:flex;align-items:center;gap:8px;padding-top:18px;">
+                  <input type="checkbox" id="gen-in-place" checked style="width:auto;" />
                   <label for="gen-in-place" style="margin:0;cursor:pointer;">Save Directly In-Place Into Source .blend (Auto-Creates Backup)</label>
                 </div>
               </div>
             </div>
+
             <div class="row-2">
               <div class="field">
                 <label>QA Profile</label>
@@ -475,16 +777,16 @@
                 </select>
               </div>
             </div>
+
             <div class="field">
-              <label>Detailed Description / AI Prompt (proportions, architecture, foliage, signage, materials)</label>
-              <textarea id="gen-prompt" placeholder="e.g. Art Deco 3-story Ocean Drive corner building with News Cafe awning, recessed dark glazing, perforated 3D breeze blocks, palm fronds, and realistic tropical shade trees..."></textarea>
+              <label>Detailed Description / AI Prompt</label>
+              <textarea id="gen-prompt" placeholder="Describe silhouette, proportions, materials, modular attachments, controls, or architectural features..."></textarea>
             </div>
-            <div class="toggle-row" id="hp-toggle-row" style="margin-bottom:12px;">
+
+            <div class="toggle-row" id="hp-toggle-row" style="margin-bottom:10px;">
               <div>
-                <strong style="font-size:13px;display:block;margin-bottom:2px;">High-Poly Photorealistic Mode (Optional — No 300k Tri Cap)</strong>
-                <span style="font-size:11.5px;color:var(--muted);">
-                  Toggle ON to remove 300k/20k tri caps (<code>--high-poly --max-tris 0</code>) and auto-bump <code>Standard</code> detail tier to <code>High</code> (you can still choose any tier freely below). Off by default.
-                </span>
+                <strong style="font-size:12.5px;display:block;margin-bottom:2px;">High-Poly Photorealistic Mode (Optional — No 300k Tri Cap)</strong>
+                <span style="font-size:11px;color:var(--muted);">Toggle ON to remove 300k/20k tri caps (<code>--high-poly --max-tris 0</code>) and bump Standard tier to High.</span>
               </div>
               <label class="switch cyan">
                 <input type="checkbox" id="gen-high-poly" onchange="toggleHighPolyOption()" />
@@ -492,7 +794,6 @@
               </label>
             </div>
 
-            <!-- ASSET DETAIL TIER & PER-CATEGORY OVERRIDES -->
             <div class="row-2-eq" style="margin-bottom:4px;">
               <div class="field" style="margin-bottom:0;">
                 <label>Asset Detail Tier (vflib + build123d + Hard QA Gate)</label>
@@ -514,7 +815,7 @@
               <div class="opt-toggle" id="opt-botanics-row">
                 <div>
                   <strong style="font-size:12px;display:block;">Botanics</strong>
-                  <span style="font-size:10.5px;color:var(--muted);">3D trees, palms, planters &amp; foliage (OFF by default)</span>
+                  <span style="font-size:10.5px;color:var(--muted);">3D trees, palms, planters &amp; foliage</span>
                 </div>
                 <label class="switch cyan">
                   <input type="checkbox" id="gen-botanics" onchange="syncOptToggleClass('opt-botanics-row', this.checked)" />
@@ -524,7 +825,7 @@
               <div class="opt-toggle" id="opt-roads-row">
                 <div>
                   <strong style="font-size:12px;display:block;">Roads &amp; Site Apron</strong>
-                  <span style="font-size:10.5px;color:var(--muted);">OFF = walls flush at Z=0.000 m, zero apron/curbs</span>
+                  <span style="font-size:10.5px;color:var(--muted);">OFF = walls flush at Z=0.000 m</span>
                 </div>
                 <label class="switch cyan">
                   <input type="checkbox" id="gen-roads" onchange="syncOptToggleClass('opt-roads-row', this.checked)" />
@@ -534,7 +835,7 @@
               <div class="opt-toggle heavy" id="opt-lods-row">
                 <div>
                   <strong style="font-size:12px;display:block;">LODs (LOD1&ndash;LOD3)<span class="badge-heavy">Compute-heavy</span></strong>
-                  <span style="font-size:10.5px;color:var(--muted);">OFF = skip LOD1&ndash;LOD3 &amp; lod_comparison_sheet.png</span>
+                  <span style="font-size:10.5px;color:var(--muted);">OFF = skip LOD1&ndash;LOD3 chain</span>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="gen-lods" onchange="syncOptToggleClass('opt-lods-row', this.checked)" />
@@ -544,7 +845,7 @@
               <div class="opt-toggle heavy" id="opt-variants-row">
                 <div>
                   <strong style="font-size:12px;display:block;">Variants (4 Palettes)<span class="badge-heavy">Token/Compute-heavy</span></strong>
-                  <span style="font-size:10.5px;color:var(--muted);">OFF = single primary finish (skip variants_lineup.png)</span>
+                  <span style="font-size:10.5px;color:var(--muted);">OFF = single primary finish</span>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="gen-variants" onchange="syncOptToggleClass('opt-variants-row', this.checked)" />
@@ -559,9 +860,9 @@
             <span class="step-badge opt">OPTIONAL CORE FEATURE &bull; CRITIC &amp; RATING REVIEWS</span>
             <div class="toggle-row" id="iter-toggle-row">
               <div>
-                <strong style="font-size:13.5px;display:block;margin-bottom:2px;">Enable Iterative Visual Critic &amp; Honest Rating Loop</strong>
-                <span style="font-size:11.5px;color:var(--muted);">
-                  Optional: Archive each iteration, rate honestly (0–10) against every reference photo &amp; <code>qa_report.json</code>, list categorized defects, and iterate until genuinely <strong>10.0 / 10</strong> (never stop or proceed on a lower score).
+                <strong style="font-size:13px;display:block;margin-bottom:2px;">Enable Iterative Visual Critic &amp; Honest Rating Loop</strong>
+                <span style="font-size:11px;color:var(--muted);">
+                  Archive each iteration, rate honestly (0–10) against references &amp; QA, with v2.2 3-iter plateau hard-pass &amp; 10/session quota guard.
                 </span>
               </div>
               <label class="switch">
@@ -569,15 +870,14 @@
                 <span class="slider"></span>
               </label>
             </div>
-
-            <div id="iter-options-panel" style="display:none;margin-top:14px;">
+            <div id="iter-options-panel" style="display:none;margin-top:12px;">
               <div class="row-3">
                 <div class="field">
-                  <label>Target Rating (Always Strict 10/10)</label>
+                  <label>Target Rating (Strict 10/10)</label>
                   <input id="gen-target-score" type="text" value="10.0" readonly style="opacity:0.85;color:var(--gold);font-weight:700;" />
                 </div>
                 <div class="field">
-                  <label>Max Iterations (0 = Unlimited until 10/10)</label>
+                  <label>Max Iterations (0 = Unlimited)</label>
                   <input id="gen-max-iters" type="number" min="0" max="20" value="0" />
                 </div>
                 <div class="field">
@@ -588,34 +888,32 @@
                   </select>
                 </div>
               </div>
-              <div class="field" style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+              <div class="field" style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
                 <input type="checkbox" id="gen-rate-to-10" checked disabled style="width:auto;accent-color:var(--gold);" />
-                <label for="gen-rate-to-10" style="margin:0;font-size:12px;color:var(--gold);">
-                  Strict 10 / 10 Rule (Always active — do not rush, fake score, or proceed below 10.0 / 10)
-                </label>
+                <label for="gen-rate-to-10" style="margin:0;font-size:11.5px;color:var(--gold);">Strict 10 / 10 Rule (with v2.2 plateau &amp; 10-iter session budget)</label>
               </div>
               <div class="field" style="margin-bottom:0;">
-                <label>Optional Critic Focus Notes (what to scrutinize hardest)</label>
-                <input id="gen-focus-notes" type="text" placeholder="e.g. Check tropical foliage realism, upper window depth, signage legibility & zero floating parts" />
+                <label>Optional Critic Focus Notes</label>
+                <input id="gen-focus-notes" type="text" placeholder="e.g. Verify rail lug phase alignment, clean quad topology, zero floating parts" />
               </div>
             </div>
           </div>
 
           <div class="step-card" style="margin-bottom:0;">
-            <span class="step-badge">STEP 3 &bull; GENERATE</span>
-            <h3 style="margin-bottom:8px;">Build 3D Asset + Multi-Angle Reference QA</h3>
-            <p style="font-size:12.5px;color:var(--muted);margin-bottom:14px;">
-              Extracts colors &amp; proportions, spawns matched <strong>Perspective Cameras</strong> (for real photos) or <strong>1:1m Ortho Planes</strong> (for blueprints), runs 10-view QA + multi-photo <code>ref_comparison.png</code>, and optionally tracks Honest Rating iterations.
-            </p>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button class="btn btn-primary" style="padding:11px 18px;font-size:13.5px;" onclick="runGenerate('parametric')">
-                Generate 3D Asset Now (Instant + Ref QA)
+            <span class="step-badge">STEP 3 &bull; LAUNCH BUILD</span>
+            <h3 style="margin-bottom:8px;">Build with Velum Code Agent, Local CLI, or Instant Parametric</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-ai" id="btn-velum-agent" style="padding:9px 14px;" onclick="runGenerate('velum_agent')">
+                Build Live in Velum Code Agent
               </button>
-              <button class="btn btn-ai" id="btn-ai-cli" style="padding:11px 16px;font-size:13px;" onclick="runGenerate('auto_ai')">
-                Generate Bespoke via Local AI CLI
+              <button class="btn btn-primary" style="padding:9px 14px;" onclick="runGenerate('parametric')">
+                Instant Parametric + Ref QA
               </button>
-              <button class="btn" style="padding:11px 14px;" onclick="runGenerate('handoff')">
-                Stage &amp; Copy Prompt for Antigravity / Cursor
+              <button class="btn" id="btn-ai-cli" style="padding:9px 12px;" onclick="runGenerate('auto_ai')">
+                Run Local AI CLI
+              </button>
+              <button class="btn" style="padding:9px 12px;" onclick="runGenerate('handoff')">
+                Stage &amp; Copy Prompt
               </button>
             </div>
           </div>
@@ -624,24 +922,21 @@
         <div>
           <div class="step-card">
             <span class="step-badge">STEP 2 &bull; PERSPECTIVE PHOTOS OR ORTHO BLUEPRINTS</span>
-            <h3 style="margin-bottom:6px;">Attach Street Views, Real Photos, or Orthos</h3>
-            <p style="font-size:12.5px;color:var(--muted);margin-bottom:12px;">
-              Drop multiple photos below or press <strong>Ctrl+V</strong>. Real photos default to <strong>Matched Perspective Cameras</strong> (not ortho grids!). Only tag as <em>Ortho Blueprint</em> for flat elevation drawings.
+            <h3 style="margin-bottom:6px;">Attach Reference Photos or Blueprints</h3>
+            <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+              Drop photos below or press <strong>Ctrl+V</strong>. Stage 0 automatically synthesizes Depth/Normal relief sheets &amp; per-part feature cards.
             </p>
             <input type="file" id="ref-file-input" multiple accept="image/*" style="display:none;" onchange="handleFileSelect(this.files)" />
             <div class="dropzone" id="ref-dropzone" onclick="document.getElementById('ref-file-input').click()">
-              <strong style="color:var(--cyan);font-size:14.5px;display:block;margin-bottom:4px;">Drop Reference Photos / Blueprints or Click to Upload</strong>
-              <span style="font-size:12px;color:var(--muted);">Multi-angle Street Views, 3/4 shots, close-ups, or ortho elevations &bull; Auto-builds paired Ref-vs-Model sheet!</span>
+              <strong style="color:var(--cyan);font-size:13.5px;display:block;margin-bottom:4px;">Drop Reference Photos / Blueprints or Click to Upload</strong>
+              <span style="font-size:11.5px;color:var(--muted);">Multi-angle photos, studio profiles, close-ups, or ortho elevations</span>
             </div>
             <div class="ref-preview-list" id="ref-preview-list"></div>
 
-            <!-- OPT-IN ORTHO BLUEPRINT METRIC GRID (STRICTLY FOR ORTHO BLUEPRINTS) -->
-            <div class="toggle-row" id="ortho-grid-row" style="margin-top:14px;opacity:0.65;">
+            <div class="toggle-row" id="ortho-grid-row" style="margin-top:12px;opacity:0.65;">
               <div>
-                <strong style="font-size:12.5px;display:block;">Metric Calibration Grid (Ortho Blueprints Only)</strong>
-                <span id="ortho-grid-hint" style="font-size:11px;color:var(--muted);">
-                  Attach an Ortho Blueprint (Side/Front/Top) to enable — never overlaid on perspective photos.
-                </span>
+                <strong style="font-size:12px;display:block;">Metric Calibration Grid (Ortho Blueprints Only)</strong>
+                <span id="ortho-grid-hint" style="font-size:10.5px;color:var(--muted);">Attach an Ortho Blueprint (Side/Front/Top) to enable — never overlaid on perspective photos.</span>
               </div>
               <label class="switch cyan">
                 <input type="checkbox" id="gen-ortho-grid" disabled />
@@ -649,17 +944,14 @@
               </label>
             </div>
 
-            <!-- OPT-IN REFERENCE URLS & WEB / STREET-VIEW RESEARCH -->
-            <div class="field" style="margin-top:14px;">
+            <div class="field" style="margin-top:12px;">
               <label>Reference URLs (Optional — Google Maps, Street View, Official Website, one per line)</label>
-              <textarea id="gen-ref-urls" style="min-height:54px;" oninput="onRefUrlsInput()" placeholder="https://maps.google.com/?q=800+Ocean+Dr+Miami+Beach&#10;https://newscafesouthbeach.com/"></textarea>
+              <textarea id="gen-ref-urls" style="min-height:50px;" oninput="onRefUrlsInput()" placeholder="https://maps.google.com/?q=..."></textarea>
             </div>
             <div class="toggle-row" id="web-research-row" style="margin-top:8px;margin-bottom:0;">
               <div>
-                <strong style="font-size:12.5px;display:block;">Allow Web &amp; Street-View Research (Optional)</strong>
-                <span style="font-size:11px;color:var(--muted);">
-                  Toggle ON (or paste Google Maps / site URLs above) so the AI agent can look up real dimensions, umbrellas, awnings, signage, rooftop HVAC &amp; interior photos online. Off by default.
-                </span>
+                <strong style="font-size:12px;display:block;">Allow Web &amp; Street-View Research (Optional)</strong>
+                <span style="font-size:10.5px;color:var(--muted);">Allow AI agent to verify real-world dimensions &amp; reference details online.</span>
               </div>
               <label class="switch cyan">
                 <input type="checkbox" id="gen-web-research" onchange="toggleWebResearchOption()" />
@@ -669,31 +961,60 @@
           </div>
 
           <div class="step-card" id="handoff-box" style="display:none;margin-bottom:0;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <strong style="color:var(--gold);font-size:13px;">AI Agent Handoff Prompt (Paste into Antigravity / Cursor / Claude)</strong>
-              <button class="btn" style="padding:4px 10px;font-size:11.5px;" onclick="copyHandoffText()">Copy Prompt</button>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+              <strong style="color:var(--gold);font-size:12.5px;">AI Agent Handoff Prompt</strong>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm btn-ai" onclick="dispatchHandoffToVelum()">Send to Velum Agent</button>
+                <button class="btn btn-sm" onclick="copyHandoffText()">Copy Prompt</button>
+              </div>
             </div>
-            <pre class="md-box" id="handoff-text" style="max-height:240px;font-size:11.5px;"></pre>
+            <pre class="md-box" id="handoff-text" style="max-height:240px;font-size:11px;"></pre>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- TAB 2: SHOWROOM & ITERATION REVIEWS -->
-    <section id="tab-assets" class="view">
-      <div class="studio-split">
-        <div class="asset-list" id="asset-list"></div>
-        <div id="asset-detail" class="detail-card">
-          <p style="color:var(--muted);">Loading discovered 3D assets...</p>
+    <!-- TAB 4: LIVE JOBS & CONSOLE -->
+    <section id="tab-jobs" class="view">
+      <div class="mc-split">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">Pipeline Job Queue &amp; History</div>
+            <button class="btn btn-sm" onclick="refreshJobs()">Refresh</button>
+          </div>
+          <div id="jobs-full-list">
+            <div style="font-size:12px;color:var(--muted);">No pipeline jobs executed in this session yet.</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title" id="selected-job-title">Live Job Log Output</div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm btn-danger" id="btn-stop-selected-job" style="display:none;" onclick="cancelSelectedJob()">Stop Job</button>
+              <button class="btn btn-sm" onclick="copySelectedJobLogs()">Copy Logs</button>
+            </div>
+          </div>
+          <div id="selected-job-steps" class="pill-row" style="margin-bottom:10px;"></div>
+          <div class="log-box" id="selected-job-logs" style="height:460px;">Select a job on the left to inspect real-time stdout/stderr output.</div>
         </div>
       </div>
-      <input type="file" id="add-existing-ref-input" multiple accept="image/*" style="display:none;" onchange="uploadRefToSelectedAsset(this.files)" />
     </section>
 
-    <!-- TAB 3: DOCTOR -->
+    <!-- TAB 5: DOCTOR & GITHUB SYNC -->
     <section id="tab-doctor" class="view">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
-        <p style="color:var(--muted);font-size:13.5px;">Auto-scans Registry, Steam libraries, all drives, Blender Launcher, MS Store, AI CLIs &amp; <code>.venv</code>.</p>
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-head">
+          <div class="card-title">GitHub Repository Sync (<code style="color:var(--cyan);">velumix/velum-forge</code>)</div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-sm" onclick="checkGitRemote()">Check for Updates</button>
+            <button class="btn btn-sm btn-primary" id="btn-git-pull" onclick="pullGitUpdate()">Pull Latest from GitHub</button>
+          </div>
+        </div>
+        <div id="git-sync-details" class="metrics-grid"></div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <p style="color:var(--muted);font-size:12.5px;">Auto-scans Blender 5.2+, `.venv`, Python 3.12, AI CLIs &amp; workspace scan roots.</p>
         <div style="display:flex;gap:8px;">
           <button class="btn btn-gold" onclick="browseBlender()">Locate blender.exe...</button>
           <button class="btn" onclick="loadDoctor()">Re-Scan System</button>
@@ -702,50 +1023,73 @@
       <div class="check-grid" id="doctor-grid"></div>
     </section>
 
-    <!-- TAB 4: AI SKILLS -->
+    <!-- TAB 6: SKILLS & RULES -->
     <section id="tab-skills" class="view">
-      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;" id="skill-tabs"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;" id="skill-tabs"></div>
       <pre class="md-box" id="skill-content">Loading skills...</pre>
     </section>
 
-    <!-- LIVE CONSOLE -->
+    <!-- COLLAPSIBLE LIVE CONSOLE DRAWER -->
     <div class="console-drawer" id="console-drawer">
       <div class="console-bar">
-        <strong id="job-title">Pipeline Ready</strong>
-        <button class="btn" style="padding:3px 10px;font-size:11px;" onclick="toggleConsole()">Hide</button>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="dot" id="console-dot"></span>
+          <strong id="job-title">Pipeline Ready</strong>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-sm btn-danger" id="console-stop-btn" style="display:none;" onclick="cancelActiveConsoleJob()">Stop</button>
+          <button class="btn btn-sm" onclick="toggleConsole()">Hide</button>
+        </div>
       </div>
       <div class="console-out" id="console-out">No active background jobs.</div>
     </div>
   </main>
 
+  <!-- IMAGE LIGHTBOX MODAL -->
+  <div class="lightbox" id="lightbox" onclick="if (event.target === this) closeLightbox()">
+    <div class="lightbox-bar">
+      <strong id="lightbox-title" style="font-size:13.5px;color:#fff;">Preview</strong>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-sm" onclick="toggleLightboxZoom()">Toggle 100% Zoom</button>
+        <button class="btn btn-sm" onclick="closeLightbox()">Close (Esc)</button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="lightbox-stage" onclick="toggleLightboxZoom()">
+      <img id="lightbox-img" src="" alt="Full preview" />
+    </div>
+  </div>
+
+  <div class="toast-host" id="toast-host"></div>
+
   <script>
+    let DASHBOARD = null;
     let ASSETS = [];
-    let SELECTED_IDX = 0;
+    let JOBS = [];
+    let ACTIVITY = [];
+    let PROCESSES = [];
+    let AGENT_TELEMETRY = {};
+    let GIT_STATUS = null;
+    let DOCTOR = null;
     let SKILLS = [];
-    let STAGED_REFS = []; // { filename, view, projection, lens_mm, data_url }
+
+    let SELECTED_ASSET_ID = null;
+    let SPOTLIGHT_ASSET_ID = null;
+    let SHOWROOM_SUBTAB = 'visuals'; // visuals | ref_intel | qa_topo | pbr | review
+    let ACTIVITY_FILTER = 'all';
+    let SELECTED_JOB_ID = null;
+    let ACTIVE_CONSOLE_JOB_ID = null;
     let REVIEW_FORM_OPEN = false;
+    let STAGED_REFS = [];
+    let LIVE_VIEWPORT_IMG = '';
+    let LIVE_VIEWPORT_LABEL = '';
+    let LAST_HANDOFF_ASSET_DIR = '';
+    let SSE_SOURCE = null;
+    let REFRESH_TIMER = null;
 
     const ORTHO_VIEWS = new Set(['ortho_side', 'ortho_front', 'ortho_back', 'ortho_top']);
 
-    function escHtml(s) {
-      return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    }
-
-    function switchTab(id, btn) {
-      document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-      document.getElementById('tab-' + id).classList.add('active');
-      if (btn) btn.classList.add('active');
-      const titles = {
-        generate: 'Create & Generate 3D Model from Perspective Photos or Blueprints',
-        assets: 'Asset Showroom, Multi-Ref QA & Optional Iteration Reviews',
-        doctor: 'System, Blender & AI Toolchain Doctor',
-        skills: 'Bundled AI Agent Skills & Blender 5.2 Guardrails'
-      };
-      document.getElementById('view-title').textContent = titles[id] || 'Velum Forge Studio';
-    }
-
     const SUBCATEGORIES_BY_KIND = {
+      weapon: ['smg_pdw', 'rifle_carbine', 'pistol_handgun', 'shotgun_heavy', 'melee_blade'],
       building: ['commercial_retail', 'hospitality_cafe', 'industrial_bay', 'civic_monument', 'residential'],
       arch: ['commercial_retail', 'hospitality_cafe', 'industrial_bay', 'civic_monument', 'residential'],
       ugc: ['hat', 'hair', 'face', 'neck', 'shoulder', 'front', 'back', 'waist'],
@@ -758,6 +1102,980 @@
       retexture: ['stone_engraving', 'painted_decal', 'sculpt_bake', 'pbr_resurface']
     };
 
+    function escHtml(s) {
+      return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function fileUrl(p) {
+      return '/api/file?path=' + encodeURIComponent(p) + '&t=' + Math.floor(Date.now() / 1000);
+    }
+
+    function relAge(ts) {
+      if (!ts) return 'never';
+      const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+      if (diff < 5) return 'just now';
+      if (diff < 60) return diff + 's ago';
+      if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+      if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+      return Math.floor(diff / 86400) + 'd ago';
+    }
+
+    function toast(msg, tone = 'info') {
+      const host = document.getElementById('toast-host');
+      const el = document.createElement('div');
+      el.className = 'toast ' + (tone === 'err' ? 'err' : tone === 'ok' ? 'ok' : '');
+      el.textContent = msg;
+      host.appendChild(el);
+      setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 0.25s'; }, 3400);
+      setTimeout(() => el.remove(), 3700);
+    }
+
+    function hasVelumIpc() {
+      return !!(window.ipc && typeof window.ipc.postMessage === 'function');
+    }
+
+    function sendToVelumHost(payload) {
+      if (hasVelumIpc()) {
+        try {
+          window.ipc.postMessage(JSON.stringify(payload));
+          return true;
+        } catch (_e) {}
+      }
+      return false;
+    }
+
+    async function sendPromptToVelumAgent(title, prompt, assetDir) {
+      if (!prompt) {
+        toast('No prompt available to dispatch.', 'err');
+        return;
+      }
+      if (sendToVelumHost({ type: 'send_to_agent', title: title || 'Velum Forge Task', prompt, asset_dir: assetDir || '' })) {
+        toast('Dispatched live task to Velum Code Agent Dock!', 'ok');
+      } else {
+        try {
+          await navigator.clipboard.writeText(prompt);
+          toast('Copied prompt to clipboard (open inside Velum Code 2 for 1-click live dispatch).', 'ok');
+        } catch (_e) {
+          toast('Ready in Handoff Prompt box.', 'info');
+        }
+      }
+    }
+
+    function switchTab(id, btn) {
+      document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      const target = document.getElementById('tab-' + id);
+      if (target) target.classList.add('active');
+      if (btn) btn.classList.add('active');
+      const titles = {
+        dashboard: 'Live AI Mission Control Dashboard',
+        assets: 'Asset Showroom & v2.2 Deep Inspector',
+        generate: 'Create & Generate 3D Asset (v2.2)',
+        jobs: 'Live Pipeline Jobs & Real-Time Console',
+        doctor: 'Environment Doctor & GitHub Sync',
+        skills: 'Bundled AI Skills & Guardrails'
+      };
+      document.getElementById('view-title').textContent = titles[id] || 'Velum Forge Studio';
+      if (id === 'jobs') refreshJobs();
+    }
+
+    function openLightbox(path, label) {
+      if (!path) return;
+      document.getElementById('lightbox-title').textContent = label || 'Preview';
+      document.getElementById('lightbox-img').src = fileUrl(path);
+      document.getElementById('lightbox-stage').classList.remove('zoomed');
+      document.getElementById('lightbox').classList.add('open');
+    }
+    function closeLightbox() { document.getElementById('lightbox').classList.remove('open'); }
+    function toggleLightboxZoom() { document.getElementById('lightbox-stage').classList.toggle('zoomed'); }
+    window.addEventListener('keydown', e => { if (e.key === 'Escape') closeLightbox(); });
+
+    function toggleConsole(forceOpen) {
+      const d = document.getElementById('console-drawer');
+      if (forceOpen === true) d.classList.add('open');
+      else d.classList.toggle('open');
+    }
+
+    /* ---------------- SSE REAL-TIME ENGINE ---------------- */
+    function connectSSE() {
+      if (SSE_SOURCE) { try { SSE_SOURCE.close(); } catch (_e) {} }
+      const dot = document.getElementById('sse-dot');
+      const lbl = document.getElementById('sse-status');
+      try {
+        SSE_SOURCE = new EventSource('/api/events');
+        SSE_SOURCE.addEventListener('hello', () => {
+          dot.className = 'dot live';
+          lbl.textContent = 'Live Stream Connected';
+        });
+        SSE_SOURCE.addEventListener('activity', e => {
+          try {
+            const ev = JSON.parse(e.data);
+            ACTIVITY.unshift(ev);
+            if (ACTIVITY.length > 80) ACTIVITY.length = 80;
+            renderActivityFeed();
+            updateLiveBanner();
+            if (ev.is_image && ev.abs_path && document.getElementById('auto-follow-ai')?.checked) {
+              setLiveViewport(ev.abs_path, `${ev.asset_name || 'QA'} · ${ev.rel_path}`, 'just now');
+            }
+            scheduleDashboardRefresh(900);
+          } catch (_err) {}
+        });
+        SSE_SOURCE.addEventListener('agent_telemetry', e => {
+          try {
+            AGENT_TELEMETRY = JSON.parse(e.data);
+            updateLiveBanner();
+          } catch (_err) {}
+        });
+        SSE_SOURCE.addEventListener('job_update', e => {
+          try {
+            const j = JSON.parse(e.data);
+            const idx = JOBS.findIndex(x => x.id === j.id);
+            if (idx >= 0) JOBS[idx] = { ...JOBS[idx], ...j };
+            else JOBS.unshift(j);
+            renderLiveJobsProcs();
+            renderJobsFullList();
+            updateLiveBanner();
+            if (j.id === SELECTED_JOB_ID) loadJobDetails(j.id);
+            if (j.id === ACTIVE_CONSOLE_JOB_ID) syncConsoleHeader(j);
+            if (j.status !== 'running') scheduleDashboardRefresh(400);
+          } catch (_err) {}
+        });
+        SSE_SOURCE.addEventListener('job_log', e => {
+          try {
+            const msg = JSON.parse(e.data);
+            if (msg.id === ACTIVE_CONSOLE_JOB_ID) {
+              const out = document.getElementById('console-out');
+              out.textContent += msg.chunk || '';
+              out.scrollTop = out.scrollHeight;
+            }
+            if (msg.id === SELECTED_JOB_ID) {
+              const box = document.getElementById('selected-job-logs');
+              box.textContent += msg.chunk || '';
+              box.scrollTop = box.scrollHeight;
+            }
+          } catch (_err) {}
+        });
+        SSE_SOURCE.addEventListener('assets_changed', () => {
+          scheduleDashboardRefresh(500);
+        });
+        SSE_SOURCE.onerror = () => {
+          dot.className = 'dot warn';
+          lbl.textContent = 'Reconnecting Live Stream...';
+        };
+      } catch (_e) {
+        dot.className = 'dot warn';
+        lbl.textContent = 'Polling Fallback Active';
+      }
+    }
+
+    function scheduleDashboardRefresh(delayMs = 600) {
+      if (REFRESH_TIMER) clearTimeout(REFRESH_TIMER);
+      REFRESH_TIMER = setTimeout(() => refreshDashboard(false), delayMs);
+    }
+
+    /* ---------------- DASHBOARD DATA & RENDERING ---------------- */
+    async function refreshDashboard(checkRemote = false) {
+      try {
+        const res = await fetch('/api/dashboard' + (checkRemote ? '?remote=1' : ''));
+        const data = await res.json();
+        if (!data.ok) return;
+        DASHBOARD = data;
+        ASSETS = data.assets || [];
+        JOBS = data.jobs || [];
+        ACTIVITY = data.recent_activity || [];
+        PROCESSES = data.active_processes || [];
+        AGENT_TELEMETRY = data.agent_telemetry || {};
+        GIT_STATUS = data.git || null;
+
+        document.getElementById('brand-version').textContent = `v${data.version || '2.2'} Mission Control`;
+        document.getElementById('asset-count').textContent = ASSETS.length;
+        const runningCount = JOBS.filter(j => j.status === 'running').length;
+        const jb = document.getElementById('jobs-badge');
+        jb.textContent = runningCount > 0 ? `${runningCount} RUN` : String(JOBS.length);
+        jb.className = 'pill ' + (runningCount > 0 ? 'cyan' : '');
+
+        if (document.getElementById('auto-follow-ai')?.checked && data.active_asset_id) {
+          SPOTLIGHT_ASSET_ID = data.active_asset_id;
+        } else if (!SPOTLIGHT_ASSET_ID && ASSETS.length) {
+          SPOTLIGHT_ASSET_ID = ASSETS[0].id;
+        }
+        if (!SELECTED_ASSET_ID && ASSETS.length) {
+          SELECTED_ASSET_ID = data.active_asset_id || ASSETS[0].id;
+        }
+
+        renderGitStatusUI();
+        updateLiveBanner();
+        renderKPIs();
+        renderSpotlight();
+        renderLiveJobsProcs();
+        renderActivityFeed();
+        renderDashboardAssetsGrid();
+        renderAssetList();
+        if (ASSETS.length) renderSelectedAssetDetail();
+        renderJobsFullList();
+
+        const wsRoot = document.getElementById('workspace-root-pill');
+        if (wsRoot) wsRoot.textContent = `${(data.scan_roots || []).length} root(s) · ${data.workspace_dir || ''}`;
+      } catch (_err) {}
+    }
+
+    function updateLiveBanner() {
+      const banner = document.getElementById('live-banner');
+      const dot = document.getElementById('banner-dot');
+      const title = document.getElementById('banner-title');
+      const sub = document.getElementById('banner-sub');
+      const badge = document.getElementById('header-active-badge');
+
+      const runningJob = JOBS.find(j => j.status === 'running');
+      const agentActive = !!(AGENT_TELEMETRY && AGENT_TELEMETRY.active);
+      const activeProc = PROCESSES[0];
+      const latestEv = ACTIVITY[0];
+      const evFresh = latestEv && ((Date.now() / 1000 - latestEv.ts) < 60);
+
+      if (agentActive) {
+        banner.classList.add('working');
+        dot.className = 'dot live';
+        badge.style.display = 'inline-flex';
+        badge.textContent = `AI: ${(AGENT_TELEMETRY.bot || 'AGENT').toUpperCase()}`;
+        const toolStr = AGENT_TELEMETRY.active_tool ? ` · Tool: ${AGENT_TELEMETRY.active_tool}` : '';
+        title.textContent = `Velum Code Agent Live — ${AGENT_TELEMETRY.bot || 'AI'} (${AGENT_TELEMETRY.phase || 'working'})${toolStr}`;
+        sub.textContent = `${AGENT_TELEMETRY.thread_title || 'Active thread'}${AGENT_TELEMETRY.detail ? ' — ' + AGENT_TELEMETRY.detail : ''}`;
+      } else if (runningJob) {
+        banner.classList.add('working');
+        dot.className = 'dot live';
+        badge.style.display = 'inline-flex';
+        badge.textContent = 'PIPELINE RUNNING';
+        const step = (runningJob.steps || [])[runningJob.current_step_index || 0];
+        title.textContent = `Running: ${runningJob.title} (${runningJob.elapsed_s || 0}s)`;
+        sub.textContent = step ? `Step ${(step.index || 0) + 1}/${runningJob.steps.length}: ${step.name}` : 'Executing Forge pipeline...';
+      } else if (activeProc) {
+        banner.classList.add('working');
+        dot.className = 'dot live';
+        badge.style.display = 'inline-flex';
+        badge.textContent = activeProc.role.toUpperCase();
+        title.textContent = `Detected Live Host Process: ${activeProc.role} (PID ${activeProc.pid})`;
+        sub.textContent = activeProc.command || activeProc.name;
+      } else if (evFresh) {
+        banner.classList.add('working');
+        dot.className = 'dot live';
+        badge.style.display = 'inline-flex';
+        badge.textContent = 'LIVE EDITS';
+        title.textContent = `Live Asset Activity: ${latestEv.summary}`;
+        sub.textContent = `${latestEv.asset_name || 'Workspace'} · ${latestEv.rel_path || ''} · ${relAge(latestEv.ts)}`;
+      } else {
+        banner.classList.remove('working');
+        dot.className = 'dot ok';
+        badge.style.display = 'none';
+        title.textContent = 'Mission Control Online — Watching All Forge Assets & AI Activity Live';
+        sub.textContent = 'Start a build in Velum Code Agent, run QA/Bake, or edit any asset script to see real-time stage progression, live renders, and telemetry here.';
+      }
+    }
+
+    function renderKPIs() {
+      const k = (DASHBOARD && DASHBOARD.kpis) || {};
+      const git = GIT_STATUS || {};
+      const docOk = DOCTOR ? DOCTOR.ok : null;
+      const el = document.getElementById('kpi-grid');
+      el.innerHTML = `
+        <div class="kpi-card">
+          <div class="kpi-label">3D Assets</div>
+          <div class="kpi-val">${k.total_assets ?? ASSETS.length} <span class="pill cyan">${k.active_assets || 0} live</span></div>
+          <div class="kpi-sub">Discovered across workspace roots</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">QA Pass Rate</div>
+          <div class="kpi-val" style="color:${k.qa_pass_rate === 100 ? '#4ade80' : (k.qa_pass_rate != null ? 'var(--gold)' : 'var(--muted)')}">
+            ${k.qa_pass_rate != null ? k.qa_pass_rate + '%' : '—'}
+          </div>
+          <div class="kpi-sub">${k.qa_passed || 0} / ${k.qa_tested || 0} QA-tested assets pass</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Honest Rating</div>
+          <div class="kpi-val" style="color:var(--gold)">${k.best_rating != null ? k.best_rating.toFixed(1) + '/10' : '—'}</div>
+          <div class="kpi-sub">${k.avg_rating != null ? 'Avg ' + k.avg_rating.toFixed(1) + '/10 across reviewed' : 'Log reviews to track score'}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Active Pipeline</div>
+          <div class="kpi-val" style="color:${(k.running_jobs || k.active_processes) ? 'var(--cyan)' : 'var(--text)'}">
+            ${(k.running_jobs || 0) + (k.active_processes || 0)}
+          </div>
+          <div class="kpi-sub">${k.running_jobs || 0} job(s) · ${k.active_processes || 0} host proc(s)</div>
+        </div>
+        <div class="kpi-card" style="cursor:pointer;" onclick="switchTab('doctor', document.getElementById('nav-doctor'))">
+          <div class="kpi-label">GitHub Forge Sync</div>
+          <div class="kpi-val" style="font-size:15px;color:${git.update_available ? 'var(--gold)' : '#4ade80'}">
+            ${git.local_short ? '@' + escHtml(git.local_short) : 'v' + escHtml(DASHBOARD?.version || '2.2')}
+            ${git.update_available ? '<span class="pill warn">UPDATE</span>' : '<span class="pill ok">SYNCED</span>'}
+          </div>
+          <div class="kpi-sub">${escHtml(git.local_subject || 'velumix/velum-forge')}</div>
+        </div>
+        <div class="kpi-card" style="cursor:pointer;" onclick="switchTab('doctor', document.getElementById('nav-doctor'))">
+          <div class="kpi-label">Environment</div>
+          <div class="kpi-val" style="font-size:15px;color:${docOk === true ? '#4ade80' : (docOk === false ? 'var(--gold)' : 'var(--muted)')}">
+            ${docOk === true ? 'HEALTHY' : (docOk === false ? 'NEEDS SETUP' : 'CHECKING')}
+          </div>
+          <div class="kpi-sub">Blender 5.2+ · .venv · AI CLIs</div>
+        </div>
+      `;
+    }
+
+    function getSpotlightAsset() {
+      return ASSETS.find(a => a.id === SPOTLIGHT_ASSET_ID) || ASSETS[0] || null;
+    }
+
+    function onDashboardAssetPick(id) {
+      SPOTLIGHT_ASSET_ID = id;
+      const chk = document.getElementById('auto-follow-ai');
+      if (chk) chk.checked = false;
+      renderSpotlight();
+    }
+
+    function setLiveViewport(path, label, ageText) {
+      LIVE_VIEWPORT_IMG = path || '';
+      LIVE_VIEWPORT_LABEL = label || '';
+      const img = document.getElementById('live-viewport-img');
+      const empty = document.getElementById('live-viewport-empty');
+      document.getElementById('live-viewport-label').textContent = label || 'No image selected';
+      document.getElementById('live-viewport-time').textContent = ageText || 'Live';
+      if (path) {
+        img.src = fileUrl(path);
+        img.style.display = 'block';
+        empty.style.display = 'none';
+      } else {
+        img.style.display = 'none';
+        empty.style.display = 'block';
+      }
+    }
+
+    function renderSpotlight() {
+      const sel = document.getElementById('dashboard-asset-select');
+      sel.innerHTML = ASSETS.map(a => `<option value="${escHtml(a.id)}" ${a.id === SPOTLIGHT_ASSET_ID ? 'selected' : ''}>${escHtml(a.title)} (${escHtml(a.kind)})</option>`).join('');
+
+      const a = getSpotlightAsset();
+      const stageStrip = document.getElementById('spotlight-stage-strip');
+      const quickViews = document.getElementById('spotlight-quick-views');
+      const actions = document.getElementById('spotlight-actions');
+      const dot = document.getElementById('spotlight-dot');
+
+      if (!a) {
+        stageStrip.innerHTML = '';
+        quickViews.innerHTML = '';
+        actions.innerHTML = '';
+        setLiveViewport('', 'No assets discovered yet', '');
+        return;
+      }
+
+      dot.className = a.is_active_now ? 'dot live' : 'dot ok';
+      const stages = (a.pipeline && a.pipeline.stages) || [];
+      stageStrip.innerHTML = stages.map(s => `
+        <div class="stage-node ${escHtml(s.status)}" title="${escHtml(s.label)}: ${escHtml(s.detail)}">
+          <div class="stage-code"><span>${escHtml(s.code)}</span><span>${s.status === 'done' ? '&#10003;' : (s.status === 'running' ? '&#9679;' : (s.status === 'warn' ? '!' : '&#9675;'))}</span></div>
+          <div class="stage-lbl">${escHtml(s.label)}</div>
+          <div class="stage-det">${escHtml(s.detail)}</div>
+        </div>
+      `).join('');
+
+      const viewCandidates = [
+        ...(a.images || []).slice(0, 6).map(im => ({ label: im.label, path: im.path })),
+        ...(a.relief_sheets || []).slice(0, 2).map(rs => ({ label: rs.label, path: rs.path })),
+        ...(a.references || []).slice(0, 2).map(rf => ({ label: rf.label, path: rf.path }))
+      ];
+
+      const bestImg = a.latest_image || a.hero_image || (viewCandidates[0] && viewCandidates[0].path) || '';
+      const bestLabel = (viewCandidates.find(v => v.path === bestImg) || {}).label || a.title;
+      setLiveViewport(bestImg, `${a.title} · ${bestLabel}`, `Updated ${relAge(a.last_modified_ts)}`);
+
+      quickViews.innerHTML = viewCandidates.map(v => `
+        <button class="btn btn-sm" onclick="setLiveViewport('${escJs(v.path)}', '${escJs(a.title + ' · ' + v.label)}', 'Selected')">
+          ${escHtml(v.label)}
+        </button>
+      `).join('');
+
+      const escPath = p => escJs(p || '');
+      actions.innerHTML = `
+        <button class="btn btn-sm btn-ai" onclick="dispatchAssetToVelum('${escJs(a.id)}', false)">Send to Velum Agent</button>
+        <button class="btn btn-sm" onclick="runAnalyzeRef('${escPath(a.dir)}', '${escJs(a.kind)}', false)">Stage 0 Ref Analyzer</button>
+        ${a.build_script ? `<button class="btn btn-sm btn-primary" onclick="runQa('${escPath(a.build_script)}', ${!!a.ortho_blueprint_grid}, ${!!a.review_loop?.enabled}, '${escJs(a.qa_profile || 'roblox')}', ${a.qa_max_tris ?? 300000}, ${!!a.high_poly_uncapped}, '${escJs(a.detail_tier || 'standard')}')">Run 10-View QA</button>` : ''}
+        ${a.bake_script ? `<button class="btn btn-sm" onclick="runBake('${escPath(a.bake_script)}', ${!!a.generate_lods}, ${!!a.generate_variants}, '${escJs(a.detail_tier || 'standard')}')">${escHtml(bakeButtonLabel(a))}</button>` : ''}
+        ${a.blend_file ? `<button class="btn btn-sm btn-gold" onclick="openBlender('${escPath(a.blend_file)}')">Open Blender</button>` : ''}
+      `;
+    }
+
+    function escJs(s) {
+      return String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, ' ');
+    }
+
+    function openSpotlightInShowroom() {
+      const a = getSpotlightAsset();
+      if (a) {
+        SELECTED_ASSET_ID = a.id;
+        switchTab('assets', document.getElementById('nav-assets'));
+        renderAssetList();
+        renderSelectedAssetDetail();
+      }
+    }
+
+    function renderLiveJobsProcs() {
+      const box = document.getElementById('live-jobs-procs');
+      const running = JOBS.filter(j => j.status === 'running');
+      const recent = running.length ? running : JOBS.slice(0, 2);
+      const countEl = document.getElementById('active-proc-count');
+      const activeTotal = running.length + PROCESSES.length;
+      countEl.textContent = `${activeTotal} active`;
+      countEl.className = 'pill ' + (activeTotal > 0 ? 'cyan' : '');
+
+      let html = '';
+      if (PROCESSES.length) {
+        html += PROCESSES.map(p => `
+          <div class="job-card running">
+            <div class="job-top">
+              <div style="display:flex;align-items:center;gap:7px;"><span class="dot live"></span><strong>${escHtml(p.role)}</strong></div>
+              <span class="pill cyan">PID ${p.pid}</span>
+            </div>
+            <div style="font-size:10.5px;color:var(--muted);margin-top:4px;font-family:var(--mono);word-break:break-all;">${escHtml(p.command || p.name)}</div>
+          </div>
+        `).join('');
+      }
+      if (recent.length) {
+        html += recent.map(j => `
+          <div class="job-card ${escHtml(j.status)}">
+            <div class="job-top">
+              <strong style="font-size:12px;">${escHtml(j.title)}</strong>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <span class="pill ${j.status === 'running' ? 'cyan' : (j.status === 'done' ? 'ok' : 'err')}">${escHtml(j.status.toUpperCase())} · ${j.elapsed_s ?? 0}s</span>
+                ${j.status === 'running' ? `<button class="btn btn-sm btn-danger" onclick="cancelJob('${escJs(j.id)}')">Stop</button>` : ''}
+                <button class="btn btn-sm" onclick="inspectJob('${escJs(j.id)}')">Logs</button>
+              </div>
+            </div>
+            <div class="job-steps">
+              ${(j.steps || []).map(st => `<span class="pill ${st.status === 'done' ? 'ok' : (st.status === 'running' ? 'cyan' : (st.status === 'failed' ? 'err' : ''))}">${st.index + 1}. ${escHtml(st.name)}</span>`).join('')}
+            </div>
+          </div>
+        `).join('');
+      }
+      if (!html) {
+        html = '<div style="font-size:11.5px;color:var(--muted);">Idle — no Blender, QA, or Forge CLI background processes detected.</div>';
+      }
+      box.innerHTML = html;
+    }
+
+    function setActivityFilter(flt) {
+      ACTIVITY_FILTER = flt;
+      renderActivityFeed();
+    }
+
+    function renderActivityFeed() {
+      const box = document.getElementById('activity-feed');
+      const filtered = ACTIVITY.filter(ev => {
+        if (ACTIVITY_FILTER === 'all') return true;
+        if (ACTIVITY_FILTER === 'visual') return ev.is_image || ['render', 'texture', 'ref_analysis'].includes(ev.kind);
+        if (ACTIVITY_FILTER === 'code') return ['code', 'mesh', 'spec'].includes(ev.kind);
+        if (ACTIVITY_FILTER === 'review') return ['qa', 'review', 'job'].includes(ev.kind);
+        return true;
+      });
+      if (!filtered.length) {
+        box.innerHTML = '<div style="font-size:11.5px;color:var(--muted);padding:10px 4px;">No activity events yet in this filter. Edits by Velum Code Agent, Blender renders, and QA runs appear here live.</div>';
+        return;
+      }
+      box.innerHTML = filtered.slice(0, 45).map(ev => `
+        <div class="feed-item ${ev.is_image ? 'clickable' : ''}" ${ev.is_image ? `onclick="openLightbox('${escJs(ev.abs_path)}', '${escJs(ev.summary)}')"` : ''}>
+          <span class="feed-tag ${escHtml(ev.kind)}">${escHtml(ev.kind.replace('_', ' '))}</span>
+          <div class="feed-body">
+            <div class="feed-summary">${escHtml(ev.summary)}</div>
+            <div class="feed-meta">
+              ${ev.asset_name ? `<span>${escHtml(ev.asset_name)}</span>` : ''}
+              <span>${relAge(ev.ts)}</span>
+              ${ev.is_image ? '<span style="color:var(--cyan);">Click to view</span>' : ''}
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderDashboardAssetsGrid() {
+      const grid = document.getElementById('dashboard-assets-grid');
+      if (!ASSETS.length) {
+        grid.innerHTML = '<div style="color:var(--muted);font-size:12px;">No 3D assets found yet. Click "+ New 3D Asset" to create one.</div>';
+        return;
+      }
+      grid.innerHTML = ASSETS.map(a => {
+        const qa = a.qa_summary || {};
+        const rh = a.review_history || {};
+        const ss = a.session_status || {};
+        const pipe = a.pipeline || {};
+        return `
+          <div class="asset-tile ${a.is_active_now ? 'live-active' : ''}" onclick="openAssetInShowroom('${escJs(a.id)}')">
+            <div class="asset-tile-thumb">
+              ${a.hero_image ? `<img src="${fileUrl(a.hero_image)}" alt="${escHtml(a.title)}" loading="lazy" />` : `<span style="color:var(--muted);font-size:11px;">No preview yet</span>`}
+              <div style="position:absolute;top:6px;left:6px;display:flex;gap:4px;">
+                <span class="stage-chip">${escHtml(a.kind)}</span>
+                ${a.is_active_now ? '<span class="stage-chip" style="border-color:var(--cyan);color:var(--cyan);">LIVE</span>' : ''}
+              </div>
+              <span class="stage-chip" style="position:absolute;bottom:6px;right:6px;">${escHtml(pipe.current_stage_code || 'S0')} · ${pipe.completion_pct || 0}%</span>
+            </div>
+            <div class="asset-tile-body">
+              <strong style="font-size:13px;">${escHtml(a.title)}</strong>
+              <div class="progress-bar"><div class="progress-fill" style="width:${pipe.completion_pct || 0}%;"></div></div>
+              <div class="pill-row">
+                ${qa.available ? `<span class="pill ${qa.pass ? 'ok' : 'err'}">QA ${qa.pass ? 'PASS' : 'FAIL'} (${qa.errors_count}E/${qa.warnings_count}W)</span>` : '<span class="pill">QA pending</span>'}
+                ${rh.latest_rating != null ? `<span class="pill ${rh.latest_rating >= 10 ? 'ok' : 'warn'}">${Number(rh.latest_rating).toFixed(1)}/10</span>` : ''}
+                ${ss.budget ? `<span class="pill">S#${ss.session_id}: ${ss.iterations_used}/${ss.budget}</span>` : ''}
+                ${(a.part_cards || []).length ? `<span class="pill ai">${a.part_cards.length} Part Cards</span>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function openAssetInShowroom(id) {
+      SELECTED_ASSET_ID = id;
+      switchTab('assets', document.getElementById('nav-assets'));
+      renderAssetList();
+      renderSelectedAssetDetail();
+    }
+
+    /* ---------------- SHOWROOM & V2.2 DEEP INSPECTOR ---------------- */
+    async function loadAssets(selectSlug) {
+      await refreshDashboard(false);
+      if (selectSlug) {
+        const found = ASSETS.find(a => a.name === selectSlug);
+        if (found) {
+          SELECTED_ASSET_ID = found.id;
+          SPOTLIGHT_ASSET_ID = found.id;
+        }
+      }
+      renderAssetList();
+      renderSelectedAssetDetail();
+    }
+
+    function renderAssetList() {
+      const el = document.getElementById('asset-list');
+      const q = (document.getElementById('asset-search')?.value || '').trim().toLowerCase();
+      const kf = document.getElementById('asset-kind-filter')?.value || 'all';
+      const filtered = ASSETS.filter(a => {
+        if (kf !== 'all' && a.canonical_kind !== kf && a.kind !== kf) return false;
+        if (q && !a.title.toLowerCase().includes(q) && !a.name.toLowerCase().includes(q) && !a.kind.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if (!filtered.length) {
+        el.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:12px;">No matching assets.</div>';
+        return;
+      }
+      el.innerHTML = filtered.map(a => {
+        const qa = a.qa_summary || {};
+        const rh = a.review_history || {};
+        const selected = a.id === SELECTED_ASSET_ID;
+        return `
+          <div class="asset-item ${selected ? 'selected' : ''}" onclick="selectAssetById('${escJs(a.id)}')">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <h3>${escHtml(a.title)}</h3>
+              ${a.is_active_now ? '<span class="dot live" title="Active now"></span>' : ''}
+            </div>
+            <span style="font-size:11px;color:var(--muted);">${escHtml(a.source)} &bull; ${escHtml(a.kind)} / ${escHtml(a.subcategory || '')}</span>
+            <div class="pill-row" style="margin-top:6px;">
+              ${qa.available ? `<span class="pill ${qa.pass ? 'ok' : 'err'}">QA ${qa.pass ? 'PASS' : 'FAIL'}</span>` : ''}
+              ${rh.latest_rating != null ? `<span class="pill ${rh.latest_rating >= 10 ? 'ok' : 'warn'}">${Number(rh.latest_rating).toFixed(1)}/10</span>` : ''}
+              <span class="pill">${escHtml(a.pipeline?.current_stage_code || 'S0')}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function selectAssetById(id) {
+      SELECTED_ASSET_ID = id;
+      REVIEW_FORM_OPEN = false;
+      renderAssetList();
+      renderSelectedAssetDetail();
+    }
+
+    function setShowroomSubtab(tab) {
+      SHOWROOM_SUBTAB = tab;
+      renderSelectedAssetDetail();
+    }
+
+    function buildRatingSparkline(iters) {
+      if (!iters || iters.length < 2) return '';
+      const w = 440, h = 88, pad = 18;
+      const pts = iters.map((it, i) => {
+        const x = pad + (i / (iters.length - 1)) * (w - pad * 2);
+        const score = Math.max(0, Math.min(10, Number(it.honest_rating || 0)));
+        const y = h - pad - (score / 10) * (h - pad * 2);
+        return { x, y, score, iter: it.iteration };
+      });
+      const poly = pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+      return `
+        <svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:480px;height:88px;background:#070c16;border:1px solid var(--border);border-radius:8px;margin-bottom:10px;display:block;">
+          <line x1="${pad}" y1="${pad}" x2="${w - pad}" y2="${pad}" stroke="rgba(74,222,128,0.35)" stroke-dasharray="4 4" />
+          <text x="${w - pad - 2}" y="${pad - 4}" text-anchor="end" fill="#4ade80" font-size="9">10.0 Target</text>
+          <polyline fill="none" stroke="#22d3ee" stroke-width="2.2" points="${poly}" />
+          ${pts.map(p => `
+            <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.6" fill="${p.score >= 10 ? '#4ade80' : '#fbbf24'}" />
+            <text x="${p.x.toFixed(1)}" y="${Math.max(12, p.y - 6).toFixed(1)}" text-anchor="middle" fill="#e2e8f0" font-size="9">${p.score.toFixed(1)}</text>
+          `).join('')}
+        </svg>
+      `;
+    }
+
+    function renderSelectedAssetDetail() {
+      const a = ASSETS.find(x => x.id === SELECTED_ASSET_ID) || ASSETS[0];
+      const box = document.getElementById('asset-detail');
+      if (!a) {
+        box.innerHTML = '<p style="color:var(--muted);">No 3D assets discovered yet.</p>';
+        return;
+      }
+      const escPath = p => escJs(p || '');
+      const stages = (a.pipeline && a.pipeline.stages) || [];
+      const refCount = (a.references || []).length;
+      const intelCount = (a.relief_sheets || []).length + (a.part_cards || []).length;
+      const pbrCount = (a.pbr_maps || []).length;
+      const iterCount = ((a.review_history || {}).iterations || []).length;
+
+      let tabBody = '';
+      if (SHOWROOM_SUBTAB === 'visuals') {
+        const allThumbs = [
+          ...(a.images || []).map(im => ({ label: im.label, path: im.path })),
+          ...(a.references || []).map(rf => ({ label: rf.label, path: rf.path }))
+        ];
+        const initialImg = a.hero_image || (allThumbs[0] && allThumbs[0].path) || '';
+        tabBody = `
+          ${initialImg ? `
+            <div class="hero-stage" onclick="openLightbox(document.getElementById('main-stage-img').dataset.path || '${escPath(initialImg)}', '${escJs(a.title)}')">
+              <img id="main-stage-img" data-path="${escHtml(initialImg)}" src="${fileUrl(initialImg)}" alt="Render" />
+            </div>
+            <div class="thumb-strip">
+              ${allThumbs.map((t, ti) => `
+                <div class="thumb ${ti === 0 ? 'active' : ''}" onclick="setStageImg('${escPath(t.path)}', this)">
+                  <img src="${fileUrl(t.path)}" loading="lazy" />
+                  <span>${escHtml(t.label)}</span>
+                </div>
+              `).join('')}
+            </div>
+          ` : `<div class="hero-stage"><span style="color:var(--muted);">Click "Run QA" or "Stage 0 Ref Analyzer" above to render visual sheets.</span></div>`}
+          ${(a.recent_files || []).length ? `
+            <div style="margin-top:8px;">
+              <strong style="font-size:12px;color:var(--cyan);display:block;margin-bottom:6px;">Recently Modified Files in Asset</strong>
+              <div class="pill-row">
+                ${a.recent_files.slice(0, 8).map(f => `<span class="pill">${escHtml(f.rel)} · ${relAge(f.mtime)}</span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+        `;
+      } else if (SHOWROOM_SUBTAB === 'ref_intel') {
+        const recon = a.cross_ref_reconciliation || {};
+        const reconJson = Object.keys(recon).length ? JSON.stringify(recon, null, 2) : '';
+        tabBody = `
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+            <span style="font-size:12px;color:var(--muted);">v2.2 Stage 0 Depth/Normal Relief Sheets, Per-Part Feature Cards &amp; Cross-Ref Reconciliation</span>
+            <div style="display:flex;gap:8px;">
+              <button class="btn btn-sm btn-primary" onclick="runAnalyzeRef('${escPath(a.dir)}', '${escJs(a.kind)}', false)">Run Stage 0 Ref Analyzer</button>
+              <button class="btn btn-sm btn-ai" onclick="runAnalyzeRef('${escPath(a.dir)}', '${escJs(a.kind)}', true)">Enrich w/ Nano Banana</button>
+            </div>
+          </div>
+          ${(a.relief_sheets || []).length ? `
+            <h4 style="font-size:12px;color:var(--cyan);margin-bottom:8px;">Synthesized Depth &amp; Normal Relief Sheets (${a.relief_sheets.length})</h4>
+            <div class="gallery-grid" style="margin-bottom:14px;">
+              ${a.relief_sheets.map(rs => `
+                <div class="gallery-card" onclick="openLightbox('${escPath(rs.path)}', '${escJs(rs.label)}')">
+                  <img src="${fileUrl(rs.path)}" loading="lazy" />
+                  <div class="gallery-card-cap">${escHtml(rs.label)}</div>
+                </div>
+              `).join('')}
+            </div>
+          ` : '<p style="font-size:12px;color:var(--muted);margin-bottom:12px;">No Depth/Normal relief sheets generated yet. Click <strong>Run Stage 0 Ref Analyzer</strong> above.</p>'}
+          ${(a.part_cards || []).length ? `
+            <h4 style="font-size:12px;color:var(--violet);margin-bottom:8px;">Per-Part Feature Cards (${a.part_cards.length})</h4>
+            <div class="gallery-grid" style="margin-bottom:14px;">
+              ${a.part_cards.map(pc => `
+                <div class="gallery-card" onclick="openLightbox('${escPath(pc.path)}', '${escJs(pc.group + ' · ' + pc.label)}')">
+                  <img src="${fileUrl(pc.path)}" loading="lazy" />
+                  <div class="gallery-card-cap">${escHtml(pc.label)} <span style="color:var(--muted);font-weight:400;">(${escHtml(pc.group)})</span></div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+          ${reconJson ? `<h4 style="font-size:12px;color:var(--gold);margin-bottom:6px;">Cross-Reference Variant &amp; Rail Offset Reconciliation</h4><pre class="md-box" style="max-height:220px;">${escHtml(reconJson)}</pre>` : ''}
+        `;
+      } else if (SHOWROOM_SUBTAB === 'qa_topo') {
+        const qa = a.qa_summary || {};
+        const det = a.qa_details || {};
+        const lods = (a.report || {}).lods || {};
+        const topoImgs = (a.images || []).filter(i => i.category === 'topology' || i.category === 'qa');
+        tabBody = `
+          <div class="pill-row" style="margin-bottom:12px;">
+            <span class="pill ${qa.available ? (qa.pass ? 'ok' : 'err') : ''}">QA ${qa.available ? (qa.pass ? 'PASS' : 'FAIL') : 'NOT RUN'}</span>
+            <span class="pill ${det.errors?.length ? 'err' : 'ok'}">${qa.errors_count ?? 0} Errors</span>
+            <span class="pill ${det.warnings?.length ? 'warn' : 'ok'}">${qa.warnings_count ?? 0} Warnings</span>
+            <span class="pill">Profile: ${escHtml(a.qa_profile || 'roblox')}</span>
+            <span class="pill">Tier: ${escHtml(a.detail_tier || 'standard')}</span>
+          </div>
+          ${topoImgs.length ? `
+            <div class="gallery-grid" style="margin-bottom:14px;">
+              ${topoImgs.map(im => `
+                <div class="gallery-card" onclick="openLightbox('${escPath(im.path)}', '${escJs(im.label)}')">
+                  <img src="${fileUrl(im.path)}" loading="lazy" />
+                  <div class="gallery-card-cap">${escHtml(im.label)}</div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+          ${(det.errors || []).length ? `<h4 style="font-size:12px;color:var(--red);margin-bottom:6px;">QA Errors</h4><ul class="defect-list" style="margin-bottom:12px;">${det.errors.map(e => `<li class="defect-item critical">${escHtml(typeof e === 'string' ? e : JSON.stringify(e))}</li>`).join('')}</ul>` : ''}
+          ${(det.warnings || []).length ? `<h4 style="font-size:12px;color:var(--gold);margin-bottom:6px;">QA Warnings</h4><ul class="defect-list" style="margin-bottom:12px;">${det.warnings.map(w => `<li class="defect-item">${escHtml(typeof w === 'string' ? w : JSON.stringify(w))}</li>`).join('')}</ul>` : ''}
+          ${Object.keys(det.topology_hygiene || {}).length ? `<h4 style="font-size:12px;color:var(--cyan);margin-bottom:6px;">v2.2 Topology Hygiene Audit</h4><pre class="md-box" style="max-height:180px;margin-bottom:12px;">${escHtml(JSON.stringify(det.topology_hygiene, null, 2))}</pre>` : ''}
+          ${Object.keys(det.part_diffs_mm || {}).length ? `<h4 style="font-size:12px;color:var(--violet);margin-bottom:6px;">Core-Locked Part Diffs (mm)</h4><pre class="md-box" style="max-height:180px;margin-bottom:12px;">${escHtml(JSON.stringify(det.part_diffs_mm, null, 2))}</pre>` : ''}
+          ${Object.keys(lods).length ? `
+            <h4 style="font-size:12px;color:var(--cyan);margin-bottom:6px;">Verified 4-Tier Game LOD Chain</h4>
+            <div class="metrics-grid">${Object.entries(lods).map(([k, v]) => `<div class="metric-box"><label>${escHtml(k)} (screen ${v.screen_size ?? 1.0})</label><strong>${(v.tris || 0).toLocaleString()} tris &bull; ${v.parts || '-'} parts</strong></div>`).join('')}</div>
+          ` : ''}
+        `;
+      } else if (SHOWROOM_SUBTAB === 'pbr') {
+        tabBody = (a.pbr_maps || []).length ? `
+          <div class="gallery-grid">
+            ${a.pbr_maps.map(mp => `
+              <div class="gallery-card" onclick="openLightbox('${escPath(mp.path)}', '${escJs(mp.label)}')">
+                <img src="${fileUrl(mp.path)}" loading="lazy" />
+                <div class="gallery-card-cap">${escHtml(mp.label)}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : '<p style="font-size:12px;color:var(--muted);">No baked PBR texture maps yet. Click <strong>Bake PBR</strong> in the header to generate 2K/4K maps.</p>';
+      } else if (SHOWROOM_SUBTAB === 'review') {
+        tabBody = renderReviewPanelHtml(a);
+      }
+
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+          <div>
+            <h2 style="font-size:18px;margin-bottom:2px;">${escHtml(a.title)}</h2>
+            <span style="font-size:11px;color:var(--muted);word-break:break-all;">${escHtml(a.dir)}</span>
+          </div>
+          <div style="display:flex;gap:7px;flex-wrap:wrap;">
+            <button class="btn btn-sm" onclick="document.getElementById('add-existing-ref-input').click()">+ Add Ref</button>
+            <button class="btn btn-sm btn-ai" onclick="dispatchAssetToVelum('${escJs(a.id)}', false)">Send to Velum Agent</button>
+            ${a.blend_file ? `<button class="btn btn-sm btn-gold" onclick="openBlender('${escPath(a.blend_file)}')">Open Blender</button>` : ''}
+            ${a.build_script ? `<button class="btn btn-sm" onclick="runQa('${escPath(a.build_script)}', ${!!a.ortho_blueprint_grid}, ${!!a.review_loop?.enabled}, '${escJs(a.qa_profile || 'roblox')}', ${a.qa_max_tris ?? 300000}, ${!!a.high_poly_uncapped}, '${escJs(a.detail_tier || 'standard')}')">Run QA</button>` : ''}
+            ${a.bake_script ? `<button class="btn btn-sm btn-primary" onclick="runBake('${escPath(a.bake_script)}', ${!!a.generate_lods}, ${!!a.generate_variants}, '${escJs(a.detail_tier || 'standard')}')">${escHtml(bakeButtonLabel(a))}</button>` : ''}
+          </div>
+        </div>
+
+        <div class="stage-strip">
+          ${stages.map(s => `
+            <div class="stage-node ${escHtml(s.status)}">
+              <div class="stage-code"><span>${escHtml(s.code)}</span><span>${s.status === 'done' ? '&#10003;' : (s.status === 'running' ? '&#9679;' : (s.status === 'warn' ? '!' : '&#9675;'))}</span></div>
+              <div class="stage-lbl">${escHtml(s.label)}</div>
+              <div class="stage-det">${escHtml(s.detail)}</div>
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="subtabs">
+          <button class="subtab-btn ${SHOWROOM_SUBTAB === 'visuals' ? 'active' : ''}" onclick="setShowroomSubtab('visuals')">Visuals &amp; Renders (${(a.images || []).length + refCount})</button>
+          <button class="subtab-btn ${SHOWROOM_SUBTAB === 'ref_intel' ? 'active' : ''}" onclick="setShowroomSubtab('ref_intel')">Stage 0 Ref Intel (${intelCount})</button>
+          <button class="subtab-btn ${SHOWROOM_SUBTAB === 'qa_topo' ? 'active' : ''}" onclick="setShowroomSubtab('qa_topo')">Topology &amp; QA Audit</button>
+          <button class="subtab-btn ${SHOWROOM_SUBTAB === 'pbr' ? 'active' : ''}" onclick="setShowroomSubtab('pbr')">PBR Maps (${pbrCount})</button>
+          <button class="subtab-btn ${SHOWROOM_SUBTAB === 'review' ? 'active' : ''}" onclick="setShowroomSubtab('review')">Critic &amp; Reviews (${iterCount})</button>
+        </div>
+
+        ${tabBody}
+      `;
+    }
+
+    function renderReviewPanelHtml(a) {
+      const cfg = a.review_loop || { enabled: false, target_score: 10.0 };
+      const hist = a.review_history || { iterations: [], status: 'NOT_STARTED' };
+      const iters = hist.iterations || [];
+      const ss = a.session_status || { session_id: 1, iterations_used: 0, budget: 10, iterations_remaining: 10 };
+      const target = 10.0;
+
+      const formHtml = REVIEW_FORM_OPEN ? `
+        <div class="iter-card" style="border-color:var(--cyan);">
+          <h4 style="font-size:13px;color:var(--cyan);margin-bottom:8px;">Log Honest Iteration Review</h4>
+          <div class="row-3">
+            <div class="field"><label>Honest Rating (0.0 – 10.0)</label><input id="rv-score" type="number" step="0.1" min="0" max="10" value="7.5" /></div>
+            <div class="field"><label>Silhouette / Ref Match</label><input id="rv-ref" type="number" step="0.5" min="0" max="10" placeholder="Optional" /></div>
+            <div class="field"><label>Detail Craft / Materials</label><input id="rv-craft" type="number" step="0.5" min="0" max="10" placeholder="Optional" /></div>
+          </div>
+          <div class="field"><label>Honest Summary</label><textarea id="rv-summary" placeholder="What improved and what still needs work..."></textarea></div>
+          <div class="field"><label>Strengths (one per line)</label><textarea id="rv-strengths" style="min-height:48px;"></textarea></div>
+          <div class="field"><label>Defects (Category | critical/major/minor | Description | Fix)</label><textarea id="rv-defects" style="min-height:62px;"></textarea></div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-sm btn-green" onclick="submitIterationReview('${escJs(a.id)}')">Save Review &amp; Build Progression Sheet</button>
+            <button class="btn btn-sm" onclick="REVIEW_FORM_OPEN=false; renderSelectedAssetDetail()">Cancel</button>
+          </div>
+        </div>
+      ` : '';
+
+      return `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <div class="pill-row">
+            <span class="pill cyan">Session #${ss.session_id || 1}: ${ss.iterations_used ?? 0} / ${ss.budget ?? 10} iters</span>
+            <span class="pill ${hist.status === 'PASSED' || hist.status?.startsWith('HARD_PASS') ? 'ok' : 'warn'}">${escHtml(hist.status || 'NOT_STARTED')}</span>
+            ${ss.plateau_detected ? `<span class="pill warn" title="${escHtml(ss.plateau_detail || '')}">3-Iter Plateau Detected</span>` : ''}
+          </div>
+          <div style="display:flex;gap:7px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-green" onclick="startNewReviewSession('${escJs(a.dir)}')">+ New Session (+10 Budget)</button>
+            <button class="btn btn-sm" onclick="snapshotAssetIteration('${escJs(a.dir)}')">Snapshot Renders</button>
+            <button class="btn btn-sm btn-gold" onclick="REVIEW_FORM_OPEN=!REVIEW_FORM_OPEN; renderSelectedAssetDetail()">+ Log Review</button>
+            <button class="btn btn-sm btn-ai" onclick="dispatchAssetToVelum('${escJs(a.id)}', true)">Send Next-Iter Fix to Agent</button>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:9px 11px;margin-bottom:12px;border-radius:9px;background:rgba(10,16,29,0.8);border:1px solid var(--border);font-size:11.5px;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" ${cfg.enabled ? 'checked' : ''} onchange="updateAssetReviewConfig('${escJs(a.dir)}', { enabled: this.checked })" />
+            Critic Loop
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;">
+            Tier:
+            <select class="inline-select" onchange="updateAssetReviewConfig('${escJs(a.dir)}', { detail_tier: this.value })">
+              <option value="low" ${(a.detail_tier || 'standard') === 'low' ? 'selected' : ''}>Low</option>
+              <option value="standard" ${(a.detail_tier || 'standard') === 'standard' ? 'selected' : ''}>Standard</option>
+              <option value="high" ${(a.detail_tier || 'standard') === 'high' ? 'selected' : ''}>High</option>
+              <option value="ultra" ${(a.detail_tier || 'standard') === 'ultra' ? 'selected' : ''}>Ultra</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" ${a.high_poly_uncapped ? 'checked' : ''} onchange="updateAssetReviewConfig('${escJs(a.dir)}', { high_poly_uncapped: this.checked })" /> High-Poly</label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" ${a.include_botanics ? 'checked' : ''} onchange="updateAssetReviewConfig('${escJs(a.dir)}', { include_botanics: this.checked })" /> Botanics</label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" ${a.include_roads ? 'checked' : ''} onchange="updateAssetReviewConfig('${escJs(a.dir)}', { include_roads: this.checked })" /> Roads</label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--gold);"><input type="checkbox" ${a.generate_lods ? 'checked' : ''} onchange="updateAssetReviewConfig('${escJs(a.dir)}', { generate_lods: this.checked })" /> LODs</label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--gold);"><input type="checkbox" ${a.generate_variants ? 'checked' : ''} onchange="updateAssetReviewConfig('${escJs(a.dir)}', { generate_variants: this.checked })" /> Variants</label>
+        </div>
+
+        ${buildRatingSparkline(iters)}
+        ${formHtml}
+
+        ${iters.length ? [...iters].reverse().map(it => {
+          const qa = it.qa_snapshot || {};
+          const defects = it.defects || [];
+          const strengths = it.strengths || [];
+          const rating = Number(it.honest_rating || 0);
+          return `
+            <div class="iter-card">
+              <div class="iter-card-top">
+                <strong>Iteration ${it.iteration} Review</strong>
+                <div style="display:flex;gap:7px;align-items:center;">
+                  ${qa.available ? `<span class="pill ${qa.pass ? 'ok' : 'err'}">QA ${qa.pass ? 'PASS' : 'FAIL'} (${qa.errors_count}E/${qa.warnings_count}W)</span>` : ''}
+                  <span class="rating-badge ${rating >= target ? 'high' : (rating >= 7 ? 'mid' : 'low')}">${rating.toFixed(1)} / 10</span>
+                </div>
+              </div>
+              ${it.summary ? `<p style="font-size:12px;color:var(--text-soft);margin-bottom:6px;">${escHtml(it.summary)}</p>` : ''}
+              ${it.cap_reason ? `<p style="font-size:11px;color:var(--gold);margin-bottom:6px;">&#9888; ${escHtml(it.cap_reason)}</p>` : ''}
+              ${strengths.length ? `<div style="font-size:11.5px;color:#86efac;margin-bottom:5px;"><strong>Strengths:</strong> ${strengths.map(escHtml).join(' &bull; ')}</div>` : ''}
+              ${defects.length ? `<ul class="defect-list">${defects.map(d => `<li class="defect-item ${escHtml(d.severity || 'major')}"><strong>[${escHtml((d.severity || 'major').toUpperCase())}] ${escHtml(d.category || 'General')}:</strong> ${escHtml(d.description || '')}${d.fix_action ? `<br/><span style="color:var(--cyan);">Fix: ${escHtml(d.fix_action)}</span>` : ''}</li>`).join('')}</ul>` : '<div style="font-size:11.5px;color:#4ade80;">No defects flagged.</div>'}
+            </div>
+          `;
+        }).join('') : '<p style="font-size:12px;color:var(--muted);">No iteration reviews logged yet.</p>'}
+      `;
+    }
+
+    function setStageImg(p, el) {
+      const img = document.getElementById('main-stage-img');
+      if (img) {
+        img.src = fileUrl(p);
+        img.dataset.path = p;
+      }
+      document.querySelectorAll('.thumb').forEach(t => t.classList.remove('active'));
+      if (el) el.classList.add('active');
+    }
+
+    /* ---------------- JOBS TAB & LIVE CONSOLE ---------------- */
+    async function refreshJobs() {
+      const r = await fetch('/api/jobs');
+      const d = await r.json();
+      JOBS = (d.jobs || []).slice().reverse();
+      renderJobsFullList();
+      renderLiveJobsProcs();
+      if (!SELECTED_JOB_ID && JOBS.length) inspectJob(JOBS[0].id);
+    }
+
+    function renderJobsFullList() {
+      const el = document.getElementById('jobs-full-list');
+      if (!el) return;
+      if (!JOBS.length) {
+        el.innerHTML = '<div style="font-size:12px;color:var(--muted);">No pipeline jobs executed yet.</div>';
+        return;
+      }
+      el.innerHTML = JOBS.map(j => `
+        <div class="job-card ${escHtml(j.status)}" style="cursor:pointer;${j.id === SELECTED_JOB_ID ? 'box-shadow:0 0 0 1px var(--cyan);' : ''}" onclick="inspectJob('${escJs(j.id)}')">
+          <div class="job-top">
+            <strong style="font-size:12px;">${escHtml(j.title)}</strong>
+            <span class="pill ${j.status === 'running' ? 'cyan' : (j.status === 'done' ? 'ok' : 'err')}">${escHtml(j.status.toUpperCase())} · ${j.elapsed_s ?? 0}s</span>
+          </div>
+          <div class="job-steps">
+            ${(j.steps || []).map(st => `<span class="pill ${st.status === 'done' ? 'ok' : (st.status === 'running' ? 'cyan' : (st.status === 'failed' ? 'err' : ''))}">${st.index + 1}. ${escHtml(st.name)}</span>`).join('')}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function inspectJob(jid) {
+      SELECTED_JOB_ID = jid;
+      switchTab('jobs', document.getElementById('nav-jobs'));
+      renderJobsFullList();
+      await loadJobDetails(jid);
+    }
+
+    async function loadJobDetails(jid) {
+      const r = await fetch('/api/jobs?id=' + encodeURIComponent(jid));
+      const j = await r.json();
+      document.getElementById('selected-job-title').textContent = `${j.title || jid} [${(j.status || '').toUpperCase()}]`;
+      document.getElementById('btn-stop-selected-job').style.display = j.status === 'running' ? 'inline-flex' : 'none';
+      document.getElementById('selected-job-steps').innerHTML = (j.steps || []).map(st =>
+        `<span class="pill ${st.status === 'done' ? 'ok' : (st.status === 'running' ? 'cyan' : (st.status === 'failed' ? 'err' : ''))}">${st.index + 1}. ${escHtml(st.name)} (${escHtml(st.status)})</span>`
+      ).join('');
+      const box = document.getElementById('selected-job-logs');
+      box.textContent = j.logs || '';
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function cancelJob(jid) {
+      const r = await fetch('/api/jobs/cancel', { method: 'POST', body: JSON.stringify({ id: jid }) });
+      const d = await r.json();
+      toast(d.ok ? 'Stopping pipeline job...' : (d.error || 'Could not cancel job'), d.ok ? 'info' : 'err');
+    }
+    function cancelSelectedJob() { if (SELECTED_JOB_ID) cancelJob(SELECTED_JOB_ID); }
+    function cancelActiveConsoleJob() { if (ACTIVE_CONSOLE_JOB_ID) cancelJob(ACTIVE_CONSOLE_JOB_ID); }
+    async function copySelectedJobLogs() {
+      const txt = document.getElementById('selected-job-logs').textContent;
+      if (txt) { await navigator.clipboard.writeText(txt); toast('Copied job logs!', 'ok'); }
+    }
+
+    function syncConsoleHeader(j) {
+      document.getElementById('job-title').textContent = `${j.title} [${(j.status || '').toUpperCase()}]`;
+      document.getElementById('console-dot').className = j.status === 'running' ? 'dot live' : (j.status === 'done' ? 'dot ok' : 'dot err');
+      document.getElementById('console-stop-btn').style.display = j.status === 'running' ? 'inline-flex' : 'none';
+    }
+
+    async function watchJob(jid, switchSlugOnDone) {
+      ACTIVE_CONSOLE_JOB_ID = jid;
+      SELECTED_JOB_ID = jid;
+      toggleConsole(true);
+      const r = await fetch('/api/jobs?id=' + encodeURIComponent(jid));
+      const j = await r.json();
+      syncConsoleHeader(j);
+      const out = document.getElementById('console-out');
+      out.textContent = j.logs || '';
+      out.scrollTop = out.scrollHeight;
+      if (j.status !== 'running') {
+        await loadAssets(switchSlugOnDone);
+        return;
+      }
+      // Fallback poller in addition to live SSE streaming
+      const poll = setInterval(async () => {
+        const rr = await fetch('/api/jobs?id=' + encodeURIComponent(jid));
+        const jj = await rr.json();
+        syncConsoleHeader(jj);
+        if (jj.status !== 'running') {
+          clearInterval(poll);
+          out.textContent = jj.logs || '';
+          out.scrollTop = out.scrollHeight;
+          await loadAssets(switchSlugOnDone);
+        }
+      }, 1500);
+    }
+
+    /* ---------------- GENERATOR & ASSET ACTIONS ---------------- */
     function populateSubcategories() {
       const k = document.getElementById('gen-kind').value;
       const sel = document.getElementById('gen-subcategory');
@@ -771,7 +2089,7 @@
 
     function updateDefaultLength() {
       const k = document.getElementById('gen-kind').value;
-      const defaults = { fish: 1.10, organic: 1.20, building: 14.0, arch: 16.0, ugc: 0.35, boat: 7.20, vehicle: 4.60, cad: 0.22, prop: 0.85, retexture: 1.00 };
+      const defaults = { weapon: 0.68, fish: 1.10, organic: 1.20, building: 14.0, arch: 16.0, ugc: 0.35, boat: 7.20, vehicle: 4.60, cad: 0.22, prop: 0.85, retexture: 1.00 };
       document.getElementById('gen-length').value = defaults[k] || 1.0;
       const bakeEl = document.getElementById('gen-bake-res');
       if (bakeEl) bakeEl.value = (k === 'ugc' || k === 'retexture') ? '1024' : '2048';
@@ -786,12 +2104,7 @@
     function parseDetailOverrides(raw) {
       const s = String(raw || '').trim();
       if (!s) return {};
-      if (s.startsWith('{')) {
-        try {
-          const obj = JSON.parse(s);
-          if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
-        } catch (_e) {}
-      }
+      if (s.startsWith('{')) { try { const o = JSON.parse(s); if (o && typeof o === 'object') return o; } catch (_e) {} }
       const out = {};
       s.split(/[\r\n,;]+/).forEach(tok => {
         const idx = tok.indexOf('=');
@@ -804,53 +2117,34 @@
       return out;
     }
 
-    function formatDetailOverrides(obj) {
-      if (!obj || typeof obj !== 'object') return '';
-      return Object.entries(obj).map(([k, v]) => `${k}=${v}`).join(', ');
-    }
-
     function bakeButtonLabel(a) {
-      const v = !!a.generate_variants;
-      const l = !!a.generate_lods;
+      const v = !!a.generate_variants, l = !!a.generate_lods;
       if (v && l) return 'Bake 2K + Variants + LODs';
       if (v) return 'Bake 2K + Variants';
       if (l) return 'Bake 2K + LODs';
-      return 'Bake 2K PBR (Primary)';
+      return 'Bake 2K PBR';
     }
 
     function toggleHighPolyOption() {
       const on = document.getElementById('gen-high-poly').checked;
       document.getElementById('hp-toggle-row').classList.toggle('active-opt', on);
       const tierEl = document.getElementById('gen-detail-tier');
-      if (on && tierEl && tierEl.value === 'standard') {
-        tierEl.value = 'high';
-      }
+      if (on && tierEl && tierEl.value === 'standard') tierEl.value = 'high';
     }
-
     function toggleWebResearchOption() {
-      const on = document.getElementById('gen-web-research').checked;
-      document.getElementById('web-research-row').classList.toggle('active-opt', on);
+      document.getElementById('web-research-row').classList.toggle('active-opt', document.getElementById('gen-web-research').checked);
     }
-
     function onRefUrlsInput() {
       const hasUrl = document.getElementById('gen-ref-urls').value.trim().length > 0;
       const chk = document.getElementById('gen-web-research');
-      if (hasUrl && !chk.checked) {
-        chk.checked = true;
-        toggleWebResearchOption();
-      }
+      if (hasUrl && !chk.checked) { chk.checked = true; toggleWebResearchOption(); }
     }
-
     function toggleIterateOptions() {
       const on = document.getElementById('gen-iterate').checked;
       document.getElementById('iter-options-panel').style.display = on ? 'block' : 'none';
       document.getElementById('iter-toggle-row').classList.toggle('active-opt', on);
       document.getElementById('gen-target-score').value = '10.0';
       document.getElementById('gen-rate-to-10').checked = on;
-    }
-
-    function onStrictTenToggle() {
-      document.getElementById('gen-target-score').value = '10.0';
     }
 
     function updateOrthoGridEligibility() {
@@ -869,31 +2163,14 @@
       }
     }
 
-    function toggleConsole(forceOpen) {
-      const d = document.getElementById('console-drawer');
-      if (forceOpen === true) d.classList.add('open');
-      else d.classList.toggle('open');
-    }
-
-    function fileUrl(p) {
-      return '/api/file?path=' + encodeURIComponent(p) + '&t=' + Date.now();
-    }
-
-    // Drag & drop + Clipboard Paste for Reference Images
     const dz = document.getElementById('ref-dropzone');
     dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('dragover'); });
     dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
-    dz.addEventListener('drop', e => {
-      e.preventDefault();
-      dz.classList.remove('dragover');
-      if (e.dataTransfer.files.length) handleFileSelect(e.dataTransfer.files);
-    });
+    dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('dragover'); if (e.dataTransfer.files.length) handleFileSelect(e.dataTransfer.files); });
     window.addEventListener('paste', e => {
       const items = e.clipboardData?.items || [];
       const files = [];
-      for (const it of items) {
-        if (it.type.startsWith('image/')) files.push(it.getAsFile());
-      }
+      for (const it of items) if (it.type.startsWith('image/')) files.push(it.getAsFile());
       if (files.length) handleFileSelect(files);
     });
 
@@ -907,7 +2184,6 @@
         if (low.includes('top') || low.includes('plan')) return 'ortho_top';
         return 'ortho_side';
       }
-      // Real photos & pasted captures default cleanly to Perspective Hero/Street View!
       const kind = document.getElementById('gen-kind')?.value;
       return (kind === 'arch' || kind === 'building') ? 'street_view' : 'hero';
     }
@@ -935,6 +2211,7 @@
       else if (!STAGED_REFS[i].lens_mm) STAGED_REFS[i].lens_mm = vw === 'street_view' ? '28' : '35';
       renderStagedRefs();
     }
+    function removeRef(i) { STAGED_REFS.splice(i, 1); renderStagedRefs(); }
 
     function renderStagedRefs() {
       const box = document.getElementById('ref-preview-list');
@@ -946,55 +2223,35 @@
             <button class="ref-remove" onclick="removeRef(${i})">&times;</button>
             <img src="${r.data_url}" alt="${escHtml(r.filename)}" />
             <select onchange="setStagedRefView(${i}, this.value)">
-              <optgroup label="Perspective Photos (Matched Camera)">
+              <optgroup label="Perspective Photos">
                 <option value="hero" ${r.view === 'hero' ? 'selected' : ''}>Hero 3/4 Photo</option>
                 <option value="street_view" ${r.view === 'street_view' ? 'selected' : ''}>Street View / Eye-Level</option>
-                <option value="quarter_left" ${r.view === 'quarter_left' ? 'selected' : ''}>Quarter Left Photo</option>
-                <option value="quarter_right" ${r.view === 'quarter_right' ? 'selected' : ''}>Quarter Right Photo</option>
+                <option value="quarter_left" ${r.view === 'quarter_left' ? 'selected' : ''}>Quarter Left</option>
+                <option value="quarter_right" ${r.view === 'quarter_right' ? 'selected' : ''}>Quarter Right</option>
                 <option value="closeup" ${r.view === 'closeup' ? 'selected' : ''}>Close-Up / Detail</option>
-                <option value="aerial" ${r.view === 'aerial' ? 'selected' : ''}>Aerial / Drone Photo</option>
-                <option value="interior" ${r.view === 'interior' ? 'selected' : ''}>Interior Photo</option>
+                <option value="aerial" ${r.view === 'aerial' ? 'selected' : ''}>Aerial / Drone</option>
               </optgroup>
-              <optgroup label="Orthographic Blueprints (Flat Ortho)">
+              <optgroup label="Orthographic Blueprints">
                 <option value="ortho_side" ${r.view === 'ortho_side' ? 'selected' : ''}>Side Ortho Blueprint</option>
                 <option value="ortho_front" ${r.view === 'ortho_front' ? 'selected' : ''}>Front Ortho Blueprint</option>
                 <option value="ortho_back" ${r.view === 'ortho_back' ? 'selected' : ''}>Back Ortho Blueprint</option>
                 <option value="ortho_top" ${r.view === 'ortho_top' ? 'selected' : ''}>Top Plan Blueprint</option>
               </optgroup>
             </select>
-            ${!isOrtho ? `
-              <select onchange="STAGED_REFS[${i}].lens_mm = this.value">
-                <option value="24" ${r.lens_mm === '24' ? 'selected' : ''}>Lens: 24mm Wide</option>
-                <option value="28" ${r.lens_mm === '28' ? 'selected' : ''}>Lens: 28mm Street View</option>
-                <option value="35" ${r.lens_mm === '35' ? 'selected' : ''}>Lens: 35mm Arch / 3/4</option>
-                <option value="50" ${r.lens_mm === '50' ? 'selected' : ''}>Lens: 50mm Standard</option>
-                <option value="85" ${r.lens_mm === '85' ? 'selected' : ''}>Lens: 85mm Telephoto</option>
-              </select>
-            ` : ''}
           </div>
         `;
       }).join('');
       updateOrthoGridEligibility();
     }
 
-    function removeRef(i) {
-      STAGED_REFS.splice(i, 1);
-      renderStagedRefs();
-    }
-
     async function runGenerate(engine) {
       const name = document.getElementById('gen-name').value.trim();
-      if (!name) {
-        alert('Enter an Asset Name first (e.g. 800 Ocean Dr News Cafe or Red Snapper)!');
-        document.getElementById('gen-name').focus();
-        return;
-      }
+      if (!name) { toast('Enter an Asset Name first!', 'err'); document.getElementById('gen-name').focus(); return; }
       const kind = document.getElementById('gen-kind').value;
-      const subEl = document.getElementById('gen-subcategory');
-      const subcategory = subEl ? subEl.value : 'auto';
+      const subcategory = document.getElementById('gen-subcategory')?.value || 'auto';
       const profile = document.getElementById('gen-profile').value;
       const bake_res = parseInt(document.getElementById('gen-bake-res').value, 10) || 2048;
-      const length_m = parseFloat(document.getElementById('gen-length').value) || 1.1;
+      const length_m = parseFloat(document.getElementById('gen-length').value) || 0.85;
       const prompt = document.getElementById('gen-prompt').value.trim() || name;
       const ortho_blueprint_grid = document.getElementById('gen-ortho-grid').checked;
       const high_poly_uncapped = document.getElementById('gen-high-poly').checked;
@@ -1004,24 +2261,17 @@
       const generate_variants = document.getElementById('gen-variants').checked;
       const detail_tier = document.getElementById('gen-detail-tier').value || 'standard';
       const detail_overrides = parseDetailOverrides(document.getElementById('gen-detail-overrides').value);
-      const reference_urls = document.getElementById('gen-ref-urls').value
-        .split(/\r?\n/)
-        .map(s => s.trim())
-        .filter(Boolean);
+      const reference_urls = document.getElementById('gen-ref-urls').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       const allow_web_research = document.getElementById('gen-web-research').checked || reference_urls.length > 0;
       const iterEnabled = document.getElementById('gen-iterate').checked;
-      const rate_to_ten = iterEnabled;
       const maxItersRaw = parseInt(document.getElementById('gen-max-iters').value, 10);
       const review_loop = {
-        enabled: iterEnabled,
-        strict_ten: true,
-        target_score: 10.0,
+        enabled: iterEnabled, strict_ten: true, target_score: 10.0,
         max_iterations: isNaN(maxItersRaw) ? 0 : maxItersRaw,
         require_zero_qa_errors: true,
         require_zero_qa_warnings: document.getElementById('gen-qa-strict').value === 'strict',
         focus_notes: document.getElementById('gen-focus-notes').value.trim()
       };
-
       const source_blend = (document.getElementById('gen-source-blend')?.value || '').trim();
       const target_object = (document.getElementById('gen-target-object')?.value || '').trim();
       const textures_out_dir = (document.getElementById('gen-textures-dir')?.value || '').trim();
@@ -1033,378 +2283,98 @@
           name, title: name, kind, subcategory, profile, bake_res, high_poly_uncapped,
           include_botanics, include_roads, generate_lods, generate_variants,
           detail_tier, detail_overrides, allow_web_research, reference_urls,
-          rate_to_ten, length_m, prompt, engine, ortho_blueprint_grid, review_loop, references: STAGED_REFS,
+          rate_to_ten: iterEnabled, length_m, prompt, engine, ortho_blueprint_grid, review_loop, references: STAGED_REFS,
           source_blend, target_object, textures_out_dir, in_place
         })
       });
       const data = await res.json();
-
       if (data.handoff_prompt) {
+        LAST_HANDOFF_ASSET_DIR = data.asset_dir || '';
         document.getElementById('handoff-box').style.display = 'block';
         document.getElementById('handoff-text').textContent = data.handoff_prompt;
       }
+      if (!data.ok) { toast(data.error || 'Generation failed', 'err'); return; }
 
-      if (!data.ok) {
-        alert(data.error || 'Generation could not start');
+      if (engine === 'velum_agent') {
+        await loadAssets(data.slug);
+        await sendPromptToVelumAgent(`Build 3D Asset: ${name}`, data.handoff_prompt, data.asset_dir);
+        switchTab('dashboard', document.getElementById('nav-dashboard'));
         return;
       }
-
       if (engine === 'handoff') {
-        await navigator.clipboard.writeText(data.handoff_prompt);
-        await loadAssets(data.created?.slug);
-        alert('Staged references & asset_spec.json and copied the AI Handoff Prompt to your clipboard!');
+        try { await navigator.clipboard.writeText(data.handoff_prompt); } catch (_e) {}
+        await loadAssets(data.slug);
+        toast('Staged references & copied AI Handoff Prompt!', 'ok');
         return;
       }
-
-      toggleConsole(true);
       if (data.job_id) watchJob(data.job_id, data.slug);
     }
 
     async function copyHandoffText() {
       const txt = document.getElementById('handoff-text').textContent;
-      if (txt) {
-        await navigator.clipboard.writeText(txt);
-        alert('Copied AI Handoff Prompt to clipboard!');
-      }
+      if (txt) { await navigator.clipboard.writeText(txt); toast('Copied AI Handoff Prompt!', 'ok'); }
     }
-
-    async function loadDoctor() {
-      const res = await fetch('/api/doctor');
-      const data = await res.json();
-      const badge = document.getElementById('doc-badge');
-      badge.textContent = data.ok ? 'PASS' : 'SETUP';
-      badge.className = 'pill ' + (data.ok ? 'ok' : '');
-
-      const aiClis = (data.ai_clis || []).filter(c => c.installed);
-      const aiBtn = document.getElementById('btn-ai-cli');
-      if (aiClis.length > 0) {
-        aiBtn.textContent = `Generate Bespoke via ${aiClis[0].id.toUpperCase()} CLI`;
-      }
-
-      const cliCards = (data.ai_clis || []).map(c => `
-        <div class="check-card">
-          <div class="dot ${c.installed ? 'ok' : 'warn'}"></div>
-          <div>
-            <strong style="font-size:14px;display:block;margin-bottom:4px;">${escHtml(c.label)}</strong>
-            <span style="font-size:12px;color:var(--muted);">${escHtml(c.exe || 'Optional — use Antigravity/Cursor handoff or Instant Generator')}</span>
-          </div>
-        </div>
-      `).join('');
-
-      const grid = document.getElementById('doctor-grid');
-      grid.innerHTML = data.checks.map(c => `
-        <div class="check-card">
-          <div class="dot ${c.ok ? 'ok' : 'warn'}"></div>
-          <div>
-            <strong style="font-size:14px;display:block;margin-bottom:4px;">${escHtml(c.label)}</strong>
-            <span style="font-size:12px;color:var(--muted);word-break:break-all;">${escHtml(c.detail)}</span>
-          </div>
-        </div>
-      `).join('') + cliCards;
+    function dispatchHandoffToVelum() {
+      const txt = document.getElementById('handoff-text').textContent;
+      sendPromptToVelumAgent('Velum Forge Build', txt, LAST_HANDOFF_ASSET_DIR);
     }
-
-    async function loadAssets(selectSlug) {
-      const res = await fetch('/api/assets');
-      const data = await res.json();
-      ASSETS = data.assets || [];
-      document.getElementById('asset-count').textContent = ASSETS.length;
-      if (selectSlug) {
-        const foundIdx = ASSETS.findIndex(a => a.name === selectSlug);
-        if (foundIdx >= 0) SELECTED_IDX = foundIdx;
-      }
-      renderAssetList();
-      if (ASSETS.length > 0) selectAsset(Math.min(SELECTED_IDX, ASSETS.length - 1));
-    }
-
-    function renderAssetList() {
-      const el = document.getElementById('asset-list');
-      el.innerHTML = ASSETS.map((a, i) => {
-        const lod0 = a.report?.lods?.LOD0?.tris;
-        const refCount = (a.references || []).length;
-        const qa = a.qa_summary || {};
-        const rh = a.review_history || {};
-        const latestR = rh.latest_rating;
-        const revOn = a.review_loop?.enabled;
-        return `
-          <div class="asset-item ${i === SELECTED_IDX ? 'selected' : ''}" onclick="selectAsset(${i})">
-            <h3>${escHtml(a.title)}</h3>
-            <span style="font-size:11.5px;color:var(--muted);">${escHtml(a.source)} &bull; ${escHtml(a.kind)}</span>
-            <div class="pill-row">
-              ${qa.available ? `<span class="pill ${qa.pass ? 'ok' : 'err'}">QA ${qa.pass ? 'PASS' : 'FAIL'} (${qa.errors_count}E/${qa.warnings_count}W)</span>` : ''}
-              ${a.qa_profile ? `<span class="pill">${escHtml(a.qa_profile)}</span>` : ''}
-              ${a.detail_tier ? `<span class="pill">Tier: ${escHtml(a.detail_tier)}</span>` : ''}
-              ${a.high_poly_uncapped ? `<span class="pill cyan">High-Poly Uncapped</span>` : ''}
-              ${a.include_botanics ? `<span class="pill ok">Botanics</span>` : ''}
-              ${a.include_roads ? `<span class="pill ok">Roads</span>` : ''}
-              ${a.generate_lods ? `<span class="pill warn">LODs</span>` : ''}
-              ${a.generate_variants ? `<span class="pill warn">Variants</span>` : ''}
-              ${a.allow_web_research ? `<span class="pill cyan">Web Research</span>` : ''}
-              ${latestR != null ? `<span class="pill ${latestR >= 10.0 ? 'ok' : 'warn'}">${Number(latestR).toFixed(1)} / 10</span>` : (revOn ? `<span class="pill warn">Critic ON (10/10)</span>` : '')}
-              ${lod0 ? `<span class="pill cyan">${lod0.toLocaleString()} tris</span>` : ''}
-              ${refCount ? `<span class="pill">${refCount} Ref(s)</span>` : ''}
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-
-    function ratingClass(score, target) {
-      if (score >= target) return 'high';
-      if (score >= 7.0) return 'mid';
-      return 'low';
-    }
-
-    function renderReviewPanel(a, idx) {
-      const cfg = a.review_loop || { enabled: false, target_score: 10.0, max_iterations: 0, require_zero_qa_warnings: true, focus_notes: '' };
-      const hist = a.review_history || { iterations: [], status: 'NOT_STARTED' };
-      const iters = hist.iterations || [];
-      const target = 10.0;
-
-      const trajHtml = iters.length ? `
-        <div class="trajectory-bar">
-          ${iters.map(it => `
-            <span class="pill ${it.honest_rating >= target ? 'ok' : (it.honest_rating >= 7 ? 'warn' : 'err')}">
-              Iter ${it.iteration}: ${Number(it.honest_rating).toFixed(1)}/10
-            </span>
-          `).join('<span style="color:var(--muted);font-size:12px;">&rarr;</span>')}
-          <span class="pill cyan">Target: ${target.toFixed(1)}/10 (${escHtml(hist.status)})</span>
-        </div>
-      ` : `<p style="font-size:12px;color:var(--muted);margin-bottom:12px;">No iteration reviews logged yet. Run QA, inspect renders against references, and click <strong>+ Log Honest Review</strong> (or let your AI agent run <code>vforge review log</code>).</p>`;
-
-      const cardsHtml = [...iters].reverse().map(it => {
-        const deltaTxt = typeof it.delta_from_previous === 'number'
-          ? ` (${it.delta_from_previous >= 0 ? '+' : ''}${it.delta_from_previous.toFixed(1)} vs Iter ${it.iteration - 1})`
-          : '';
-        const qa = it.qa_snapshot || {};
-        const defects = it.defects || [];
-        const strengths = it.strengths || [];
-        return `
-          <div class="iter-card">
-            <div class="iter-card-top">
-              <div>
-                <strong style="font-size:14.5px;">Iteration ${it.iteration} Review</strong>
-                <span style="font-size:12px;color:var(--muted);margin-left:8px;">${escHtml(deltaTxt)}</span>
-              </div>
-              <div style="display:flex;gap:8px;align-items:center;">
-                ${qa.available ? `<span class="pill ${qa.pass ? 'ok' : 'err'}">QA ${qa.pass ? 'PASS' : 'FAIL'} (${qa.errors_count}E/${qa.warnings_count}W)</span>` : ''}
-                <span class="rating-badge ${ratingClass(it.honest_rating, target)}">Honest Rating: ${Number(it.honest_rating).toFixed(1)} / 10</span>
-              </div>
-            </div>
-            ${it.summary ? `<p style="font-size:12.5px;color:#cbd5e1;margin-bottom:8px;line-height:1.5;">${escHtml(it.summary)}</p>` : ''}
-            ${it.cap_reason ? `<p style="font-size:11.5px;color:var(--gold);margin-bottom:8px;">&#9888; ${escHtml(it.cap_reason)}</p>` : ''}
-            ${strengths.length ? `<div style="font-size:12px;color:#86efac;margin-bottom:6px;"><strong>Strengths:</strong> ${strengths.map(escHtml).join(' &bull; ')}</div>` : ''}
-            ${defects.length ? `
-              <ul class="defect-list">
-                ${defects.map(d => `
-                  <li class="defect-item ${escHtml(d.severity || 'major')}">
-                    <strong>[${escHtml((d.severity || 'major').toUpperCase())}] ${escHtml(d.category || 'General')}:</strong>
-                    ${escHtml(d.description || '')}
-                    ${d.fix_action ? `<br/><span style="color:var(--cyan);">Fix: ${escHtml(d.fix_action)}</span>` : ''}
-                  </li>
-                `).join('')}
-              </ul>
-            ` : `<div style="font-size:12px;color:#4ade80;">No defects flagged on this iteration.</div>`}
-          </div>
-        `;
-      }).join('');
-
-      const formHtml = REVIEW_FORM_OPEN ? `
-        <div class="review-form">
-          <h4 style="font-size:13.5px;color:var(--cyan);margin-bottom:10px;">Log Honest Iteration Review</h4>
-          <div class="row-3">
-            <div class="field">
-              <label>Honest Rating (0.0 – 10.0)</label>
-              <input id="rv-score" type="number" step="0.1" min="0" max="10" value="7.5" />
-            </div>
-            <div class="field">
-              <label>Silhouette / Ref Match</label>
-              <input id="rv-ref" type="number" step="0.5" min="0" max="10" placeholder="Optional" />
-            </div>
-            <div class="field">
-              <label>Detail Craft / Materials</label>
-              <input id="rv-craft" type="number" step="0.5" min="0" max="10" placeholder="Optional" />
-            </div>
-          </div>
-          <div class="field">
-            <label>Honest Summary</label>
-            <textarea id="rv-summary" placeholder="e.g. Iteration 2 fixed upper window glazing and awning readability, but shade tree branches still look too straight..."></textarea>
-          </div>
-          <div class="field">
-            <label>Strengths (one per line)</label>
-            <textarea id="rv-strengths" style="min-height:54px;" placeholder="100% outward blue face orientation&#10;Crisp awning script above umbrellas"></textarea>
-          </div>
-          <div class="field">
-            <label>Defects (one per line as: Category | critical/major/minor | Description | Exact Fix)</label>
-            <textarea id="rv-defects" style="min-height:72px;" placeholder="Botanicals | major | Shade tree branches radiate like straight cylinders | Replace with gnarled branching boughs + full broad-leaf canopy&#10;Geometric QA | critical | Floating breeze blocks due to 6mm gap | Bridge masonry mortar joints cleanly"></textarea>
-          </div>
-          <div style="display:flex;gap:8px;">
-            <button class="btn btn-green" onclick="submitIterationReview(${idx})">Save Review &amp; Build Progression Sheet</button>
-            <button class="btn" onclick="REVIEW_FORM_OPEN=false; selectAsset(${idx})">Cancel</button>
-          </div>
-        </div>
-      ` : '';
-
-      return `
-        <div class="review-panel">
-          <div class="review-header">
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-              <strong style="font-size:14.5px;color:var(--gold);">Iterative Critic &amp; Honest Rating Reviews</strong>
-              <span class="pill ${cfg.enabled ? 'warn' : ''}">${cfg.enabled ? 'ENABLED (OPTIONAL)' : 'OFF (SINGLE-PASS)'}</span>
-              <label class="switch" title="Toggle Optional Iterative Review Loop for this asset">
-                <input type="checkbox" ${cfg.enabled ? 'checked' : ''} onchange="updateAssetReviewConfig(${idx}, { enabled: this.checked })" />
-                <span class="slider"></span>
-              </label>
-            </div>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-              <span class="pill cyan" title="Always 10.0 / 10 Strict — never stop or proceed on a lower score">Target: 10.0 / 10 (Strict)</span>
-              <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--cyan);cursor:pointer;">
-                <input type="checkbox" ${a.high_poly_uncapped ? 'checked' : ''} style="width:auto;accent-color:var(--cyan);"
-                       onchange="updateAssetReviewConfig(${idx}, { high_poly_uncapped: this.checked })" />
-                High-Poly Uncapped (No 300k Cap)
-              </label>
-              <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--cyan);cursor:pointer;">
-                <input type="checkbox" ${a.allow_web_research ? 'checked' : ''} style="width:auto;accent-color:var(--cyan);"
-                       onchange="updateAssetReviewConfig(${idx}, { allow_web_research: this.checked })" />
-                Web &amp; Maps Research
-              </label>
-              <button class="btn" onclick="snapshotAssetIteration(${idx})">Snapshot Renders</button>
-              <button class="btn btn-gold" onclick="REVIEW_FORM_OPEN=!REVIEW_FORM_OPEN; selectAsset(${idx})">+ Log Honest Review</button>
-              <button class="btn btn-ai" onclick="copyNextIterPrompt(${idx})">Copy Next-Iter Fix Prompt</button>
-            </div>
-          </div>
-          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding:10px 12px;margin-bottom:14px;border-radius:10px;background:rgba(15,23,42,0.72);border:1px solid var(--border);">
-            <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);">
-              Detail Tier:
-              <select class="inline-select" onchange="updateAssetReviewConfig(${idx}, { detail_tier: this.value })">
-                <option value="low" ${(a.detail_tier || 'standard') === 'low' ? 'selected' : ''}>Low &middot; 8 segs &middot; 1 bevel</option>
-                <option value="standard" ${(a.detail_tier || 'standard') === 'standard' ? 'selected' : ''}>Standard &middot; 16 segs &middot; 2 bevels</option>
-                <option value="high" ${(a.detail_tier || 'standard') === 'high' ? 'selected' : ''}>High &middot; 24 segs &middot; 3 bevels</option>
-                <option value="ultra" ${(a.detail_tier || 'standard') === 'ultra' ? 'selected' : ''}>Ultra &middot; 32 segs &middot; 4 bevels</option>
-              </select>
-            </label>
-            <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);">
-              Overrides:
-              <input class="inline-input" type="text" value="${escHtml(formatDetailOverrides(a.detail_overrides))}"
-                     placeholder="hero_prop=32, ..."
-                     onchange="updateAssetReviewConfig(${idx}, { detail_overrides: parseDetailOverrides(this.value) })" />
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text);cursor:pointer;">
-              <input type="checkbox" ${a.include_botanics ? 'checked' : ''} style="width:auto;accent-color:var(--cyan);"
-                     onchange="updateAssetReviewConfig(${idx}, { include_botanics: this.checked })" />
-              Botanics
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text);cursor:pointer;" title="OFF = building walls flush at Z=0.000 m with zero apron/curbs">
-              <input type="checkbox" ${a.include_roads ? 'checked' : ''} style="width:auto;accent-color:var(--cyan);"
-                     onchange="updateAssetReviewConfig(${idx}, { include_roads: this.checked })" />
-              Roads
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--gold);cursor:pointer;" title="Compute-heavy: generate LOD1-LOD3 and lod_comparison_sheet.png">
-              <input type="checkbox" ${a.generate_lods ? 'checked' : ''} style="width:auto;accent-color:var(--gold);"
-                     onchange="updateAssetReviewConfig(${idx}, { generate_lods: this.checked })" />
-              LODs <span class="badge-heavy">Compute-heavy</span>
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--gold);cursor:pointer;" title="Token/Compute-heavy: bake 4 palettes and variants_lineup.png">
-              <input type="checkbox" ${a.generate_variants ? 'checked' : ''} style="width:auto;accent-color:var(--gold);"
-                     onchange="updateAssetReviewConfig(${idx}, { generate_variants: this.checked })" />
-              Variants <span class="badge-heavy">Token/Compute-heavy</span>
-            </label>
-          </div>
-          ${trajHtml}
-          ${formHtml}
-          ${cardsHtml}
-        </div>
-      `;
-    }
-
-    function selectAsset(idx) {
-      SELECTED_IDX = idx;
-      renderAssetList();
-      const a = ASSETS[idx];
-      const box = document.getElementById('asset-detail');
+    async function dispatchAssetToVelum(assetId, nextIter) {
+      const a = ASSETS.find(x => x.id === assetId);
       if (!a) return;
-
-      const allThumbs = [
-        ...a.images.map(im => ({ label: im.label, path: im.path })),
-        ...(a.references || []).map(rf => ({ label: rf.label, path: rf.path })),
-        ...a.pbr_maps.map(mp => ({ label: '2K PBR: ' + mp.label, path: mp.path }))
-      ];
-      const initialImg = a.hero_image || (allThumbs[0] && allThumbs[0].path) || '';
-      const lods = a.report?.lods || {};
-      const lodHtml = Object.entries(lods).map(([k, v]) => `
-        <div class="metric-box">
-          <label>${escHtml(k)} (screen ${v.screen_size ?? 1.0})</label>
-          <strong>${(v.tris || 0).toLocaleString()} tris &bull; ${v.parts || '-'} parts</strong>
-        </div>
-      `).join('');
-
-      const escPath = p => (p || '').replace(/\\/g, '\\\\');
-      const qaProfile = a.qa_profile || 'roblox';
-      const snapFlag = a.review_loop?.enabled ? 'true' : 'false';
-      const gridFlag = a.ortho_blueprint_grid ? 'true' : 'false';
-      const hpFlag = a.high_poly_uncapped ? 'true' : 'false';
-      const detailTier = a.detail_tier || 'standard';
-      const lodsFlag = a.generate_lods ? 'true' : 'false';
-      const variantsFlag = a.generate_variants ? 'true' : 'false';
-      const maxTrisArg = (a.qa_max_tris !== null && a.qa_max_tris !== undefined) ? a.qa_max_tris : (a.high_poly_uncapped ? 0 : 300000);
-      const bakeBtnText = bakeButtonLabel(a);
-
-      box.innerHTML = `
-        <div class="detail-top">
-          <div>
-            <h2 style="font-size:20px;margin-bottom:4px;">${escHtml(a.title)}</h2>
-            <span style="font-size:12px;color:var(--muted);word-break:break-all;">${escHtml(a.dir)}</span>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn" onclick="document.getElementById('add-existing-ref-input').click()">+ Add Reference Photo</button>
-            <button class="btn" onclick="copyAssetBrief(${idx})">Copy AI Handoff Prompt</button>
-            ${a.blend_file ? `<button class="btn btn-gold" onclick="openBlender('${escPath(a.blend_file)}')">Open in Blender</button>` : ''}
-            ${a.build_script ? `<button class="btn" onclick="runQa('${escPath(a.build_script)}', ${gridFlag}, ${snapFlag}, '${escHtml(qaProfile)}', ${maxTrisArg}, ${hpFlag}, '${escHtml(detailTier)}')">Run QA + Ref Compare</button>` : ''}
-            ${a.bake_script ? `<button class="btn btn-primary" onclick="runBake('${escPath(a.bake_script)}', ${lodsFlag}, ${variantsFlag}, '${escHtml(detailTier)}')">${escHtml(bakeBtnText)}</button>` : ''}
-          </div>
-        </div>
-        ${initialImg ? `
-          <div class="hero-stage"><img id="main-stage-img" src="${fileUrl(initialImg)}" alt="Render" /></div>
-          <div class="thumb-strip">
-            ${allThumbs.map((t, ti) => `
-              <div class="thumb ${ti === 0 ? 'active' : ''}" onclick="setStageImg('${escPath(t.path)}', this)">
-                <img src="${fileUrl(t.path)}" />
-                <span>${escHtml(t.label)}</span>
-              </div>
-            `).join('')}
-          </div>
-        ` : `<div class="hero-stage"><span style="color:var(--muted);">Click "Run QA + Ref Compare" or "Bake 2K" above to render</span></div>`}
-        ${lodHtml ? `<h4 style="font-size:13px;color:var(--cyan);margin-bottom:4px;">Verified 4-Tier Game LOD Chain</h4><div class="metrics-grid">${lodHtml}</div>` : ''}
-        ${renderReviewPanel(a, idx)}
-      `;
+      let prompt = a.handoff_prompt;
+      if (nextIter) {
+        const r = await fetch('/api/review/prompt?asset_dir=' + encodeURIComponent(a.dir));
+        const d = await r.json();
+        prompt = d.prompt || a.next_iteration_prompt || prompt;
+      }
+      await sendPromptToVelumAgent(`${nextIter ? 'Iterate' : 'Build'}: ${a.title}`, prompt, a.dir);
     }
 
-    async function updateAssetReviewConfig(idx, updates) {
-      const a = ASSETS[idx];
-      if (!a) return;
-      const r = await fetch('/api/review/config', {
+    async function runAnalyzeRef(assetDir, kind, useNanobanana) {
+      const r = await fetch('/api/analyze-ref', {
         method: 'POST',
-        body: JSON.stringify({ asset_dir: a.dir, ...updates })
+        body: JSON.stringify({ asset_dir: assetDir, kind, use_nanobanana: !!useNanobanana, async: true })
       });
       const d = await r.json();
-      if (d.ok) await loadAssets(a.name);
+      if (d.job_id) {
+        toast('Started Stage 0 Ref Analyzer...', 'ok');
+        watchJob(d.job_id);
+      } else {
+        toast(d.error || 'Ref analysis failed', 'err');
+      }
     }
 
-    async function snapshotAssetIteration(idx) {
-      const a = ASSETS[idx];
-      if (!a) return;
-      const r = await fetch('/api/review/snapshot', {
+    async function startNewReviewSession(assetDir) {
+      const r = await fetch('/api/review/new-session', {
         method: 'POST',
-        body: JSON.stringify({ asset_dir: a.dir })
+        body: JSON.stringify({ asset_dir: assetDir, budget: 10, reason: 'dashboard_new_session' })
       });
       const d = await r.json();
       if (d.ok) {
-        alert(`Archived ${d.snapshot.images.length} render(s) into Iteration ${d.snapshot.iteration} snapshot:\n${d.snapshot.snapshot_dir}`);
-        await loadAssets(a.name);
+        toast(`Started Review Session #${d.session.session_id} (+${d.session.budget} iterations)!`, 'ok');
+        await refreshDashboard(false);
+      } else {
+        toast(d.error || 'Could not start new session', 'err');
       }
     }
 
-    async function submitIterationReview(idx) {
-      const a = ASSETS[idx];
+    async function updateAssetReviewConfig(assetDir, updates) {
+      const r = await fetch('/api/review/config', { method: 'POST', body: JSON.stringify({ asset_dir: assetDir, ...updates }) });
+      const d = await r.json();
+      if (d.ok) { toast('Saved asset configuration.', 'ok'); await refreshDashboard(false); }
+    }
+
+    async function snapshotAssetIteration(assetDir) {
+      const r = await fetch('/api/review/snapshot', { method: 'POST', body: JSON.stringify({ asset_dir: assetDir }) });
+      const d = await r.json();
+      if (d.ok) {
+        toast(`Archived ${d.snapshot.images.length} render(s) into Iteration ${d.snapshot.iteration}`, 'ok');
+        await refreshDashboard(false);
+      }
+    }
+
+    async function submitIterationReview(assetId) {
+      const a = ASSETS.find(x => x.id === assetId);
       if (!a) return;
       const scoreVal = parseFloat(document.getElementById('rv-score').value);
       const refVal = document.getElementById('rv-ref').value;
@@ -1412,11 +2382,9 @@
       const rubric_scores = {};
       if (refVal !== '') rubric_scores.reference_fidelity = parseFloat(refVal);
       if (craftVal !== '') rubric_scores.detail_craft = parseFloat(craftVal);
-
       const summary = document.getElementById('rv-summary').value.trim();
       const strengths = document.getElementById('rv-strengths').value.split('\n').map(s => s.trim()).filter(Boolean);
       const defects = document.getElementById('rv-defects').value.split('\n').map(s => s.trim()).filter(Boolean);
-
       const r = await fetch('/api/review/log', {
         method: 'POST',
         body: JSON.stringify({
@@ -1429,33 +2397,15 @@
       const d = await r.json();
       if (d.ok) {
         REVIEW_FORM_OPEN = false;
-        await loadAssets(a.name);
+        toast('Logged iteration review!', 'ok');
+        await refreshDashboard(false);
       } else {
-        alert(d.error || 'Failed to save review');
-      }
-    }
-
-    async function copyAssetBrief(idx) {
-      const a = ASSETS[idx];
-      if (a && a.handoff_prompt) {
-        await navigator.clipboard.writeText(a.handoff_prompt);
-        alert('Copied AI Handoff Prompt (with matched reference cameras & review settings) to clipboard!');
-      }
-    }
-
-    async function copyNextIterPrompt(idx) {
-      const a = ASSETS[idx];
-      if (!a) return;
-      const r = await fetch('/api/review/prompt?asset_dir=' + encodeURIComponent(a.dir));
-      const d = await r.json();
-      if (d.ok && d.prompt) {
-        await navigator.clipboard.writeText(d.prompt);
-        alert('Copied Next-Iteration Critique & Defect-Fix Prompt to clipboard!\nPaste it into Antigravity, Cursor, or Claude Code.');
+        toast(d.error || 'Failed to save review', 'err');
       }
     }
 
     function uploadRefToSelectedAsset(fileList) {
-      const a = ASSETS[SELECTED_IDX];
+      const a = ASSETS.find(x => x.id === SELECTED_ASSET_ID);
       if (!a || !fileList.length) return;
       const uploads = [];
       let rem = fileList.length;
@@ -1463,111 +2413,163 @@
         const rd = new FileReader();
         rd.onload = async ev => {
           const vw = inferDefaultView(f.name);
-          const proj = ORTHO_VIEWS.has(vw) ? 'ortho_blueprint' : 'perspective';
-          uploads.push({ filename: f.name, view: vw, projection: proj, data_url: ev.target.result });
-          rem -= 1;
-          if (rem === 0) {
+          uploads.push({ filename: f.name, view: vw, projection: ORTHO_VIEWS.has(vw) ? 'ortho_blueprint' : 'perspective', data_url: ev.target.result });
+          if (--rem === 0) {
             await fetch('/api/upload-reference', { method: 'POST', body: JSON.stringify({ asset_dir: a.dir, references: uploads }) });
-            await loadAssets(a.name);
-            if (a.build_script) {
-              const mt = (a.qa_max_tris !== null && a.qa_max_tris !== undefined) ? a.qa_max_tris : (a.high_poly_uncapped ? 0 : 300000);
-              runQa(a.build_script, !!a.ortho_blueprint_grid, !!a.review_loop?.enabled, a.qa_profile || 'roblox', mt, !!a.high_poly_uncapped, a.detail_tier || 'standard');
-            }
+            toast(`Uploaded ${uploads.length} reference photo(s).`, 'ok');
+            await refreshDashboard(false);
           }
         };
         rd.readAsDataURL(f);
       });
     }
 
-    function setStageImg(p, el) {
-      document.getElementById('main-stage-img').src = fileUrl(p);
-      document.querySelectorAll('.thumb').forEach(t => t.classList.remove('active'));
-      el.classList.add('active');
-    }
-
     async function openBlender(path) {
       const r = await fetch('/api/open-blender', { method: 'POST', body: JSON.stringify({ path }) });
       const d = await r.json();
-      if (!d.ok) alert(d.error || 'Could not launch Blender');
+      toast(d.ok ? 'Launched Blender!' : (d.error || 'Could not launch Blender'), d.ok ? 'ok' : 'err');
     }
 
     async function runQa(path, ortho_grid = false, snapshot_iteration = false, profile = 'roblox', max_tris = 300000, high_poly = false, detail_tier = 'standard') {
-      toggleConsole(true);
-      const mt = (max_tris !== null && max_tris !== undefined) ? max_tris : (high_poly ? 0 : 300000);
       const r = await fetch('/api/run-qa', {
         method: 'POST',
-        body: JSON.stringify({ path, profile: profile || 'roblox', forward_axis: '+Y', max_tris: mt, high_poly: !!high_poly, detail_tier: detail_tier || 'standard', ortho_grid, snapshot_iteration })
+        body: JSON.stringify({ path, profile, forward_axis: '+Y', max_tris, high_poly: !!high_poly, detail_tier, ortho_grid, snapshot_iteration })
       });
       const d = await r.json();
       if (d.job_id) watchJob(d.job_id);
     }
 
     async function runBake(path, generate_lods = false, generate_variants = false, detail_tier = 'standard') {
-      toggleConsole(true);
       const r = await fetch('/api/run-bake', {
         method: 'POST',
-        body: JSON.stringify({ path, generate_lods: !!generate_lods, generate_variants: !!generate_variants, detail_tier: detail_tier || 'standard' })
+        body: JSON.stringify({ path, generate_lods: !!generate_lods, generate_variants: !!generate_variants, detail_tier })
       });
       const d = await r.json();
       if (d.job_id) watchJob(d.job_id);
     }
 
-    function watchJob(jid, switchSlugOnDone) {
-      const poll = setInterval(async () => {
-        const r = await fetch('/api/jobs?id=' + jid);
-        const j = await r.json();
-        document.getElementById('job-title').textContent = `${j.title} [${j.status.toUpperCase()}]`;
-        const out = document.getElementById('console-out');
-        out.textContent = j.logs || '';
-        out.scrollTop = out.scrollHeight;
-        if (j.status !== 'running') {
-          clearInterval(poll);
-          await loadAssets(switchSlugOnDone);
-          if (switchSlugOnDone && j.status === 'done') {
-            switchTab('assets', document.getElementById('nav-assets'));
-          }
+    /* ---------------- DOCTOR, GITHUB SYNC & SKILLS ---------------- */
+    function renderGitStatusUI() {
+      const g = GIT_STATUS;
+      if (!g) return;
+      const updBadge = document.getElementById('header-update-badge');
+      updBadge.style.display = g.update_available ? 'inline-flex' : 'none';
+      const side = document.getElementById('sidebar-git-info');
+      if (side) {
+        side.textContent = g.local_short
+          ? `velum-forge @ ${g.local_short}${g.update_available ? ' (Update ready)' : ''}`
+          : `velum-forge v${g.version || '2.2'}`;
+      }
+      const det = document.getElementById('git-sync-details');
+      if (det) {
+        det.innerHTML = `
+          <div class="metric-box"><label>Local Commit (${escHtml(g.branch || 'detached')})</label><strong>${escHtml(g.local_short || 'N/A')} ${g.dirty ? '(dirty)' : ''}</strong></div>
+          <div class="metric-box"><label>GitHub main HEAD</label><strong>${escHtml(g.remote_short || 'Click Check')}</strong></div>
+          <div class="metric-box"><label>Sync Status</label><strong style="color:${g.update_available ? 'var(--gold)' : '#4ade80'}">${g.update_available ? 'Update Available' : 'Up to Date'}</strong></div>
+          <div class="metric-box"><label>Latest Commit</label><strong style="font-size:11.5px;">${escHtml(g.remote_subject || g.local_subject || '—')}</strong></div>
+        `;
+      }
+    }
+
+    async function checkGitRemote() {
+      toast('Checking GitHub velumix/velum-forge...', 'info');
+      const r = await fetch('/api/git/status?remote=1');
+      const d = await r.json();
+      if (d.git) {
+        GIT_STATUS = d.git;
+        renderGitStatusUI();
+        renderKPIs();
+        toast(d.git.update_available ? `Update available: @${d.git.remote_short}` : 'Velum Forge is up to date with GitHub!', d.git.update_available ? 'info' : 'ok');
+      }
+    }
+
+    async function pullGitUpdate() {
+      if (sendToVelumHost({ type: 'pull_forge_update' })) {
+        toast('Requested Velum Code 2 host to pull & reload Velum Forge from GitHub...', 'info');
+        return;
+      }
+      const btn = document.getElementById('btn-git-pull');
+      if (btn) btn.disabled = true;
+      try {
+        const r = await fetch('/api/git/update', { method: 'POST', body: '{}' });
+        const d = await r.json();
+        if (d.ok) {
+          GIT_STATUS = d.git;
+          renderGitStatusUI();
+          renderKPIs();
+          toast('Pulled latest Velum Forge from GitHub! Reloading UI...', 'ok');
+          setTimeout(() => window.location.reload(), 1200);
+        } else {
+          toast(d.error || 'Git pull failed', 'err');
         }
-      }, 850);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function loadDoctor() {
+      const res = await fetch('/api/doctor');
+      const data = await res.json();
+      DOCTOR = data;
+      const badge = document.getElementById('doc-badge');
+      badge.textContent = data.ok ? 'PASS' : 'SETUP';
+      badge.className = 'pill ' + (data.ok ? 'ok' : 'warn');
+      const aiClis = (data.ai_clis || []).filter(c => c.installed);
+      const aiBtn = document.getElementById('btn-ai-cli');
+      if (aiClis.length > 0 && aiBtn) aiBtn.textContent = `Run ${aiClis[0].id.toUpperCase()} CLI`;
+
+      const cliCards = (data.ai_clis || []).map(c => `
+        <div class="check-card">
+          <div class="dot ${c.installed ? 'ok' : 'warn'}" style="margin-top:4px;"></div>
+          <div>
+            <strong style="font-size:13px;display:block;margin-bottom:3px;">${escHtml(c.label)}</strong>
+            <span style="font-size:11.5px;color:var(--muted);">${escHtml(c.exe || 'Optional — use Velum Code Agent Dock or Instant Generator')}</span>
+          </div>
+        </div>
+      `).join('');
+
+      document.getElementById('doctor-grid').innerHTML = (data.checks || []).map(c => `
+        <div class="check-card">
+          <div class="dot ${c.ok ? 'ok' : 'warn'}" style="margin-top:4px;"></div>
+          <div>
+            <strong style="font-size:13px;display:block;margin-bottom:3px;">${escHtml(c.label)}</strong>
+            <span style="font-size:11.5px;color:var(--muted);word-break:break-all;">${escHtml(c.detail)}</span>
+          </div>
+        </div>
+      `).join('') + cliCards;
+      renderKPIs();
     }
 
     async function syncAiSkills() {
       const r = await fetch('/api/install-ai', { method: 'POST', body: JSON.stringify({ antigravity: true, claude_code: true }) });
       const d = await r.json();
-      if (d.ok) {
-        await loadDoctor();
-        alert('Synced Velum Forge v1.3 plugin & skills to Antigravity and Claude Code!');
-      }
+      if (d.ok) { await loadDoctor(); toast('Synced Velum Forge v2.2 skills & rules!', 'ok'); }
     }
 
     async function browseBlender() {
       const r = await fetch('/api/browse-blender', { method: 'POST', body: '{}' });
       const d = await r.json();
       if (d.cancelled) return;
-      if (d.ok) {
-        await loadDoctor();
-        alert('Saved Blender executable: ' + d.version + '\n' + d.blender_exe);
-      }
+      if (d.ok) { await loadDoctor(); toast('Saved Blender: ' + d.version, 'ok'); }
     }
 
     async function loadSkills() {
       const r = await fetch('/api/skills');
       const d = await r.json();
       SKILLS = d.skills || [];
-      const scEl = document.getElementById('skills-count');
-      if (scEl) scEl.textContent = SKILLS.length;
-      const bar = document.getElementById('skill-tabs');
-      bar.innerHTML = SKILLS.map((s, i) => `<button class="btn" onclick="showSkill(${i})">${escHtml(s.name)}</button>`).join('');
+      document.getElementById('skills-count').textContent = SKILLS.length;
+      document.getElementById('skill-tabs').innerHTML = SKILLS.map((s, i) => `<button class="btn btn-sm" onclick="showSkill(${i})">${escHtml(s.name)}</button>`).join('');
       if (SKILLS.length) showSkill(0);
     }
+    function showSkill(i) { document.getElementById('skill-content').textContent = SKILLS[i]?.content || ''; }
 
-    function showSkill(i) {
-      document.getElementById('skill-content').textContent = SKILLS[i]?.content || '';
-    }
-
+    /* ---------------- BOOT ---------------- */
     populateSubcategories();
+    connectSSE();
+    refreshDashboard(false);
     loadDoctor();
-    loadAssets();
     loadSkills();
+    setInterval(() => refreshDashboard(false), 6000);
   </script>
 </body>
 </html>
