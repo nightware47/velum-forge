@@ -2242,6 +2242,34 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 m_res["ref_path"] = os.path.abspath(ref_img_p)
                 bg_c = (255, 255, 255) if m_res.get("segmentation_mode") == "studio_backdrop" else (210, 217, 227)
                 _composite_rgba_over_bg(out_alpha_p, out_rgb_p, bg_c)
+
+                # 3D Asset Camera-Space Normal Map Verification (actual 3D mesh normal vs Reference NB3 Normal!)
+                ref_nrm_p = _vf_ref_audit.find_reference_normal_map(ref_img_p)
+                if ref_nrm_p is not None and ref_nrm_p.is_file():
+                    out_nrm_p = out_alpha_p.replace("_alpha.png", "_normal.png")
+                    _vf_ref_audit.render_model_camera_normal_map(sc, cam_obj, out_nrm_p, samples=4)
+                    c_shift = tuple(m_res.get("core_shift_px") or (0, 0))
+                    n_aud = _vf_ref_audit.compute_normal_verification_metrics(
+                        str(ref_nrm_p),
+                        out_nrm_p,
+                        core_shift_px=(int(c_shift[0]), int(c_shift[1])),
+                        kind=str(spec.get("kind") or "prop"),
+                        facing_right=facing_right,
+                    )
+                    m_res["normal_audit"] = n_aud
+                    m_res["ref_normal_path"] = str(ref_nrm_p.resolve())
+                    m_res["model_normal_path"] = os.path.abspath(out_nrm_p)
+                    if n_aud.get("available"):
+                        diff_nrm_p = out_alpha_p.replace("_alpha.png", "_normal_diff.png")
+                        _vf_ref_audit._compose_normal_4panel_via_venv_or_local(
+                            str(ref_nrm_p),
+                            out_nrm_p,
+                            n_aud,
+                            diff_nrm_p,
+                            core_shift_px=(int(c_shift[0]), int(c_shift[1])),
+                            title=f"3D ASSET NORMAL AUDIT — {os.path.basename(ref_img_p)} [{view_tag.upper()}]",
+                        )
+                        m_res["normal_diff_path"] = os.path.abspath(diff_nrm_p)
                 return m_res
             finally:
                 sc.camera = prev_cam
@@ -2425,6 +2453,46 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 "brief_ratio_err_pct": round(max(float(v) for v in b_errs), 3) if b_errs else None,
                 "per_ref": ref_audit_per_ref,
             }
+
+            # Aggregate 3D Asset Normal Surface Audit & compose stacked `contact_sheet_normal_audit.png`
+            nrm_entries = [
+                r for r in ref_audit_per_ref
+                if isinstance(r.get("normal_audit"), dict) and r["normal_audit"].get("available")
+            ]
+            if nrm_entries:
+                nrm_sheet_p = os.path.join(args.out_dir, "contact_sheet_normal_audit.png")
+                diff_imgs = [r["normal_diff_path"] for r in nrm_entries if r.get("normal_diff_path") and os.path.isfile(r["normal_diff_path"])]
+                if len(diff_imgs) == 1:
+                    import shutil as _sh_n
+                    _sh_n.copy2(diff_imgs[0], nrm_sheet_p)
+                elif len(diff_imgs) > 1:
+                    arrs_s = [_vf_ref_audit._load_image_rgba(p)[..., :3] for p in diff_imgs]
+                    max_w_s = max(a.shape[1] for a in arrs_s)
+                    tot_h_s = sum(a.shape[0] for a in arrs_s) + 10 * (len(arrs_s) - 1)
+                    stacked = np.full((tot_h_s, max_w_s, 3), (14, 19, 30), dtype=np.uint8)
+                    cy_s = 0
+                    for a in arrs_s:
+                        stacked[cy_s : cy_s + a.shape[0], : a.shape[1]] = a
+                        cy_s += a.shape[0] + 10
+                    _vf_ref_audit._save_png_rgba(stacked, nrm_sheet_p)
+
+                n_errs = [float(r["normal_audit"]["normal_mean_angular_err_deg"]) for r in nrm_entries]
+                n_coss = [float(r["normal_audit"]["normal_cosine_sim"]) for r in nrm_entries]
+                n_crats = [float(r["normal_audit"]["curved_coverage_ratio"]) for r in nrm_entries]
+                all_hints: list[str] = []
+                for r in nrm_entries:
+                    all_hints.extend(list(r["normal_audit"].get("mismatch_hints") or []))
+                qa["reference_audit"]["normal_surface_audit"] = {
+                    "count": len(nrm_entries),
+                    "mean_angular_err_deg": round(float(np.mean(n_errs)), 2),
+                    "max_angular_err_deg": round(max(n_errs), 2),
+                    "mean_cosine_sim": round(float(np.mean(n_coss)), 4),
+                    "min_curved_coverage_ratio": round(min(n_crats), 3),
+                    "any_flat_box_defect": any(bool(r["normal_audit"].get("flat_box_defect")) for r in nrm_entries),
+                    "pass_all_3d_form": all(bool(r["normal_audit"].get("pass_3d_form")) for r in nrm_entries),
+                    "normal_audit_sheet": os.path.abspath(nrm_sheet_p) if os.path.isfile(nrm_sheet_p) else None,
+                    "mismatch_hints": all_hints[:12],
+                }
 
         # Underbody / Bottom in same material look
         bottom_dir = _oriented_dir((0.35, -0.35, -0.92), args.forward_axis)

@@ -672,6 +672,87 @@ class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase)
             self.assertIn("FieldOfView", txt)
             self.assertIn("CFrame.lookAt", txt)
 
+    def test_3d_asset_normal_verification_catches_flat_box_and_caps_review(self) -> None:
+        # Synthesize a curved cylindrical weapon barrel/body OpenGL normal map (reference NB3 target)
+        h, w = 220, 480
+        ref_nrm = np.full((h, w, 3), [128, 128, 255], dtype=np.uint8)
+        y0, y1, x0, x1 = 60, 140, 60, 420
+        yy = np.linspace(0.82, -0.82, y1 - y0, dtype=np.float32)[:, None]
+        ny_c = np.broadcast_to(yy, (y1 - y0, x1 - x0))
+        nz_c = np.sqrt(np.clip(1.0 - ny_c * ny_c, 0.01, 1.0))
+        ref_nrm[y0:y1, x0:x1, 0] = 128
+        ref_nrm[y0:y1, x0:x1, 1] = np.clip((ny_c * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+        ref_nrm[y0:y1, x0:x1, 2] = np.clip((nz_c * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+
+        # Case A: True 3D curved mesh camera-space normal RGBA (matches cylindrical curvature)
+        mod_good = np.zeros((h, w, 4), dtype=np.uint8)
+        mod_good[y0:y1, x0:x1, :3] = ref_nrm[y0:y1, x0:x1]
+        mod_good[y0:y1, x0:x1, 3] = 255
+
+        # Case B: Flat-box 3D mesh with 100% IDENTICAL 2D silhouette, but flat #8080FF normal!
+        mod_box = np.zeros((h, w, 4), dtype=np.uint8)
+        mod_box[y0:y1, x0:x1, :3] = [128, 128, 255]
+        mod_box[y0:y1, x0:x1, 3] = 255
+
+        res_good = ref_audit.compute_normal_verification_metrics(ref_nrm, mod_good, kind="weapon", facing_right=True)
+        self.assertTrue(res_good["available"])
+        self.assertTrue(res_good["pass_3d_form"])
+        self.assertFalse(res_good["flat_box_defect"])
+        self.assertLess(res_good["normal_mean_angular_err_deg"], 5.0)
+        self.assertGreater(res_good["normal_cosine_sim"], 0.98)
+
+        res_box = ref_audit.compute_normal_verification_metrics(ref_nrm, mod_box, kind="weapon", facing_right=True)
+        self.assertTrue(res_box["available"])
+        self.assertFalse(res_box["pass_3d_form"])
+        self.assertTrue(res_box["flat_box_defect"])
+        self.assertEqual(res_box["curved_coverage_ratio"], 0.0)
+        self.assertGreater(res_box["normal_mean_angular_err_deg"], 25.0)
+        self.assertTrue(any("flat_planar" in h_txt for h_txt in res_box["mismatch_hints"]))
+
+        # Verify 4-panel 3D Asset Normal Comparison strip composes cleanly
+        sheet = ref_audit.compose_4panel_normal_diff(ref_nrm, mod_box, res_box, title="TEST FLAT BOX")
+        self.assertIsNotNone(sheet)
+
+        # Verify `review._evaluate_reference_fidelity_cap` caps a flat-box 3D asset <= 7.0 EVEN WHEN 2D silhouette IoU=0.98!
+        spec_doc = {"kind": "weapon", "references": [{"path": "ref_01.png", "role": "canonical_studio"}]}
+        qa_flat = {
+            "ref_comparison_4panel": True,
+            "reference_audit": {
+                "silhouette_iou": 0.98,
+                "slice_10_width_err_pct": 1.5,
+                "plumb_line_overhang_err_pct": 0.5,
+                "normal_surface_audit": {
+                    "count": 1,
+                    "mean_angular_err_deg": res_box["normal_mean_angular_err_deg"],
+                    "mean_cosine_sim": res_box["normal_cosine_sim"],
+                    "min_curved_coverage_ratio": 0.0,
+                    "any_flat_box_defect": True,
+                },
+            },
+        }
+        cap_flat, reason_flat, _ = review._evaluate_reference_fidelity_cap(qa_flat, spec_doc)
+        self.assertLessEqual(cap_flat, 7.0)
+        self.assertIn("flat_box_defect=True", reason_flat)
+
+        qa_good = {
+            "ref_comparison_4panel": True,
+            "reference_audit": {
+                "silhouette_iou": 0.98,
+                "slice_10_width_err_pct": 1.5,
+                "plumb_line_overhang_err_pct": 0.5,
+                "normal_surface_audit": {
+                    "count": 1,
+                    "mean_angular_err_deg": res_good["normal_mean_angular_err_deg"],
+                    "mean_cosine_sim": res_good["normal_cosine_sim"],
+                    "min_curved_coverage_ratio": 1.0,
+                    "any_flat_box_defect": False,
+                },
+            },
+        }
+        cap_good, reason_good, _ = review._evaluate_reference_fidelity_cap(qa_good, spec_doc)
+        self.assertEqual(cap_good, 10.0)
+        self.assertEqual(reason_good, "")
+
 
 if __name__ == "__main__":
     unittest.main()

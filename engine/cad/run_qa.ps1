@@ -208,6 +208,7 @@ $OutTopology = Join-Path $OutDir "contact_sheet_topology.png"
 $OutArchAudit = Join-Path $OutDir "contact_sheet_arch_audit.png"
 $OutUgcAudit = Join-Path $OutDir "contact_sheet_ugc_audit.png"
 $OutSurfaceAudit = Join-Path $OutDir "contact_sheet_surface_audit.png"
+$OutNormalAudit = Join-Path $OutDir "contact_sheet_normal_audit.png"
 $OutRef = Join-Path $OutDir "ref_comparison.png"
 
 if ((-not $Fast) -and (Test-Path -LiteralPath $ManifestJson)) {
@@ -247,6 +248,7 @@ if (Test-Path -LiteralPath $AssetParentDir) {
     if (Test-Path -LiteralPath $OutArchAudit) { Copy-Item -LiteralPath $OutArchAudit -Destination (Join-Path $AssetRendersDir "contact_sheet_arch_audit.png") -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $OutUgcAudit) { Copy-Item -LiteralPath $OutUgcAudit -Destination (Join-Path $AssetRendersDir "contact_sheet_ugc_audit.png") -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $OutSurfaceAudit) { Copy-Item -LiteralPath $OutSurfaceAudit -Destination (Join-Path $AssetRendersDir "contact_sheet_surface_audit.png") -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $OutNormalAudit) { Copy-Item -LiteralPath $OutNormalAudit -Destination (Join-Path $AssetRendersDir "qa_contact_normal_audit.png") -Force -ErrorAction SilentlyContinue }
     Copy-Item -LiteralPath $QaJson -Destination (Join-Path $AssetRendersDir "qa_report.json") -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $OutRef) {
         Copy-Item -LiteralPath $OutRef -Destination (Join-Path $AssetRendersDir "ref_comparison.png") -Force -ErrorAction SilentlyContinue

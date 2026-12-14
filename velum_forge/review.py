@@ -353,6 +353,47 @@ def find_latest_qa_report(asset_dir: str | Path) -> Path | None:
     return candidates[0]
 
 
+def _apply_normal_surface_cap(
+    cap_val: float,
+    reason_txt: str,
+    sub_val: float | None,
+    ref_audit: dict[str, Any] | None,
+) -> tuple[float, str, float | None]:
+    """Enforce 3D Asset Normal Surface Audit caps (catches flat-box/wrong-curvature meshes even when 2D IoU passes!)."""
+    if not isinstance(ref_audit, dict):
+        return cap_val, reason_txt, sub_val
+    nsa = ref_audit.get("normal_surface_audit")
+    if not isinstance(nsa, dict) or not int(nsa.get("count") or 0):
+        return cap_val, reason_txt, sub_val
+
+    mean_ang = float(nsa.get("mean_angular_err_deg", 0.0))
+    mean_cos = float(nsa.get("mean_cosine_sim", 1.0))
+    flat_box = bool(nsa.get("any_flat_box_defect", False))
+    min_cr = float(nsa.get("min_curved_coverage_ratio", 1.0))
+    extra_reason = ""
+
+    if flat_box or mean_ang > 30.0 or mean_cos < 0.80:
+        cap_val = min(cap_val, 7.0)
+        sub_val = min(sub_val if sub_val is not None else 10.0, 6.5)
+        extra_reason = (
+            f"3D asset normal/curvature mismatch (mean_ang_err={mean_ang:.1f}deg, cos_sim={mean_cos:.3f}, "
+            f"curved_ratio={min_cr:.2f}, flat_box_defect={flat_box})"
+        )
+    elif mean_ang > 24.0 or mean_cos < 0.87:
+        cap_val = min(cap_val, 9.5)
+        sub_val = min(sub_val if sub_val is not None else 10.0, 9.2)
+        extra_reason = (
+            f"3D asset normal/bevel refinement needed (mean_ang_err={mean_ang:.1f}deg, cos_sim={mean_cos:.3f})"
+        )
+
+    if extra_reason:
+        if reason_txt:
+            reason_txt = f"{reason_txt} Also: {extra_reason}."
+        else:
+            reason_txt = f"Capped at {cap_val:.1f}/10 due to {extra_reason}."
+    return cap_val, reason_txt, sub_val
+
+
 def _evaluate_reference_fidelity_cap(
     qa: dict[str, Any] | None,
     spec_doc: dict[str, Any] | None,
@@ -535,7 +576,7 @@ def _evaluate_reference_fidelity_cap(
                 if cap_val < 10.0 and cap_reasons
                 else ""
             )
-            return cap_val, reason_txt, sub_val
+            return _apply_normal_surface_cap(cap_val, reason_txt, sub_val, ref_audit)
 
     # Isolated / product / UGC / monument / ortho reference thresholds (legacy single-summary or all-canonical)
     if (iou is not None and iou < 0.88) or (slice10 is not None and slice10 > 10.0):
@@ -544,10 +585,11 @@ def _evaluate_reference_fidelity_cap(
             reasons.append(f"silhouette_iou={iou:.3f} < 0.88")
         if slice10 is not None and slice10 > 10.0:
             reasons.append(f"slice_10_width_err_pct={slice10:.1f}% > 10.0%")
-        return (
+        return _apply_normal_surface_cap(
             7.0,
             f"Capped at 7.0/10 due to reference silhouette mismatch ({', '.join(reasons)}).",
             6.5,
+            ref_audit,
         )
     if (
         (iou is not None and iou < 0.93)
@@ -561,12 +603,13 @@ def _evaluate_reference_fidelity_cap(
             reasons.append(f"slice_10_width_err_pct={slice10:.1f}% > 6.0%")
         if plumb is not None and plumb > 3.0:
             reasons.append(f"plumb_line_overhang_err_pct={plumb:.1f}% > 3.0%")
-        return (
+        return _apply_normal_surface_cap(
             9.5,
             f"Capped at 9.5/10 because reference fidelity is below 10/10 gate ({', '.join(reasons)}).",
             9.2,
+            ref_audit,
         )
-    return 10.0, "", 10.0
+    return _apply_normal_surface_cap(10.0, "", 10.0, ref_audit)
 
 
 def score_qa_report(
@@ -685,6 +728,7 @@ _QA_SHEET_COPIES: tuple[tuple[str, str], ...] = (
     ("contact_sheet_arch_audit.png", "contact_sheet_arch_audit.png"),
     ("contact_sheet_ugc_audit.png", "contact_sheet_ugc_audit.png"),
     ("contact_sheet_surface_audit.png", "contact_sheet_surface_audit.png"),
+    ("contact_sheet_normal_audit.png", "qa_contact_normal_audit.png"),
     ("crop_audit.png", "crop_audit.png"),
     ("ref_comparison.png", "ref_comparison.png"),
 )

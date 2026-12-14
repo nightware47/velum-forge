@@ -220,6 +220,7 @@ def _run_qa_cli(
         ("contact_sheet_arch_audit.png", "contact_sheet_arch_audit.png"),
         ("contact_sheet_ugc_audit.png", "contact_sheet_ugc_audit.png"),
         ("contact_sheet_surface_audit.png", "contact_sheet_surface_audit.png"),
+        ("contact_sheet_normal_audit.png", "qa_contact_normal_audit.png"),
         ("ref_comparison.png", "ref_comparison.png"),
         ("qa_report.json", "qa_report.json"),
     ):
