@@ -1678,6 +1678,7 @@
     let LIVE_3D_LAST_ASSET_DIR = '';
     let LIVE_3D_LAST_LOADED_KEY = '';
     let LIVE_3D_LAST_ERROR = '';
+    let LIVE_3D_DISMISSED_ERROR = '';
     let LIVE_3D_NEW_PARTS = new Set();
     let LIVE_3D_ENGINE = null;
 
@@ -2469,7 +2470,9 @@
     }
 
     function showLive3dError(text) {
-      LIVE_3D_LAST_ERROR = text || '';
+      const msg = text || '';
+      if (msg && msg === LIVE_3D_DISMISSED_ERROR) return;
+      LIVE_3D_LAST_ERROR = msg;
       const box = document.getElementById('live-3d-error');
       const pre = document.getElementById('live-3d-error-text');
       if (box && pre) {
@@ -2479,6 +2482,7 @@
     }
 
     function dismissLive3dError() {
+      if (LIVE_3D_LAST_ERROR) LIVE_3D_DISMISSED_ERROR = LIVE_3D_LAST_ERROR;
       LIVE_3D_LAST_ERROR = '';
       const box = document.getElementById('live-3d-error');
       if (box) box.style.display = 'none';
@@ -2660,8 +2664,12 @@
         }
       }
 
-      if (lp.error && !lp.building) showLive3dError(lp.error);
-      else dismissLive3dError();
+      const suppressMissingBlender = !!(targetPath && lp.error && /blender executable not found/i.test(lp.error));
+      if (lp.error && !lp.building && !suppressMissingBlender) showLive3dError(lp.error);
+      else {
+        const errBox = document.getElementById('live-3d-error');
+        if (errBox) errBox.style.display = 'none';
+      }
 
       if (!targetPath) {
         canvas.style.display = 'none';
@@ -2802,7 +2810,7 @@
             ? `<span class="pill cyan">Vision Sign-Off Ready</span>`
             : `<span class="pill ok">0 Vision Tokens</span>`)
         : '';
-      const oidTop = (v && Array.isArray(v.attributed_parts) && v.attributed_parts.length)
+      const oidTop = (v && !v.gate_pass && Array.isArray(v.attributed_parts) && v.attributed_parts.length && Number(v.attributed_parts[0].mean_error || 0) >= 0.08)
         ? v.attributed_parts[0]
         : null;
       const oidBadge = oidTop

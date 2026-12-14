@@ -175,12 +175,12 @@ def compose_hybrid_signoff_card(asset_dir: Path, render_path: Path | None, ref_p
             canvas.paste(rgb, (ox, oy))
 
     if ref_path and ref_path.is_file():
-        _paste_fit(render_path, (12, 46, 504, 560))
-        _paste_fit(ref_path, (520, 46, 1012, 560))
-        draw.text((16, 48), "MODEL RENDER", fill=(56, 189, 248))
-        draw.text((524, 48), "REFERENCE", fill=(250, 204, 21))
+        draw.text((16, 42), "MODEL RENDER", fill=(56, 189, 248))
+        draw.text((524, 42), "REFERENCE", fill=(250, 204, 21))
+        _paste_fit(render_path, (12, 62, 504, 564))
+        _paste_fit(ref_path, (520, 62, 1012, 564))
     else:
-        _paste_fit(render_path, (12, 46, 1012, 560))
+        _paste_fit(render_path, (12, 52, 1012, 564))
 
     canvas.save(out_path, format="JPEG", quality=82, optimize=True)
     return out_path
