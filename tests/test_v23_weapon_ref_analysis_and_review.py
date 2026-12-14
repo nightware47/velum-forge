@@ -236,11 +236,101 @@ class TestStage0DepthNormalPerPartAndCrossRefReconciliation(unittest.TestCase):
                 self.assertIsNotNone(res["nanobanana"])
                 self.assertFalse(res["nanobanana"]["available"])
                 self.assertIn("GEMINI_API_KEY", res["nanobanana"]["reason"])
+                self.assertEqual(res["nanobanana"]["image_model"], "gemini-3-pro-image")
+                self.assertEqual(res["nanobanana"]["vision_model"], "gemini-4-hydrogen")
+
+                # Prompt manifest for Antigravity `image-generator` (Nano Banana) MUST be written offline
+                prompts_p = ad / "references" / "nanobanana" / "nanobanana_prompts.json"
+                self.assertTrue(prompts_p.is_file())
+                manifest = json.loads(prompts_p.read_text(encoding="utf-8"))
+                self.assertIn("ref_01", manifest)
+                self.assertIn("DEPTH MAP", manifest["ref_01"]["depth_prompt"])
+                self.assertIn("TANGENT-SPACE NORMAL MAP", manifest["ref_01"]["normal_prompt"])
+
+                # Guardrail: zero deprecated Gemini 2.5 / preview model strings in `brief.py`
+                brief_src = (REPO_ROOT / "velum_forge" / "brief.py").read_text(encoding="utf-8")
+                self.assertNotIn("gemini-2.5", brief_src)
+                self.assertNotIn("gemini-3-pro-image-preview", brief_src)
+                self.assertIn("/v1/interactions", brief_src)
             finally:
                 if old_g is not None:
                     os.environ["GEMINI_API_KEY"] = old_g
                 if old_k is not None:
                     os.environ["GOOGLE_API_KEY"] = old_k
+
+    def test_nanobanana_external_depth_normal_registration_and_import(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            ad = td_p / "nb_import_smg"
+            ref_p = _make_weapon_studio_profile(ad / "references" / "cmp9_left.png", size=(640, 320), with_stock=True, with_optic=True)
+
+            # Segment source ref to derive exact ground-truth silhouette, then place it into a 16:9 Nano Banana canvas
+            seg = brief.segment_foreground_mask(ref_p)
+            x0, y0, x1, y1 = seg["bbox"]
+            fg_crop = seg["mask"][y0:y1, x0:x1]
+
+            ext_w, ext_h = 1280, 720  # 16:9 Nano Banana aspect vs 2:1 source ref
+            tw, th = 960, int(round(960 * (fg_crop.shape[0] / max(fg_crop.shape[1], 1))))
+            ox, oy = (ext_w - tw) // 2, (ext_h - th) // 2
+            rs_fg = np.asarray(
+                Image.fromarray((fg_crop.astype(np.uint8) * 255), mode="L").resize((tw, th), Image.Resampling.NEAREST),
+                dtype=np.uint8,
+            ) > 127
+
+            # Synthetic 16:9 Nano Banana Depth Map (#000000 bg + crisp machined flat planes)
+            dep_canvas = np.zeros((ext_h, ext_w), dtype=np.uint8)
+            dep_patch = np.where(rs_fg, 196, 0).astype(np.uint8)
+            dep_canvas[oy : oy + th, ox : ox + tw] = dep_patch
+            ext_depth_p = td_p / "ext_nb_depth.png"
+            Image.fromarray(dep_canvas, mode="L").save(ext_depth_p, format="PNG")
+
+            # Synthetic 16:9 Nano Banana OpenGL Normal Map (#8080FF bg + beveled surface normal)
+            nrm_canvas = np.empty((ext_h, ext_w, 3), dtype=np.uint8)
+            nrm_canvas[..., 0], nrm_canvas[..., 1], nrm_canvas[..., 2] = 128, 128, 255
+            nrm_patch = nrm_canvas[oy : oy + th, ox : ox + tw].copy()
+            nrm_patch[rs_fg] = np.array([152, 164, 240], dtype=np.uint8)
+            nrm_canvas[oy : oy + th, ox : ox + tw] = nrm_patch
+            ext_normal_p = td_p / "ext_nb_normal.png"
+            Image.fromarray(nrm_canvas, mode="RGB").save(ext_normal_p, format="PNG")
+
+            # Direct unit check on 1:1 bbox registration
+            reg_d, iou_d = brief.register_external_map_to_ref_bbox(
+                ext_depth_p, (640, 320), seg["bbox"], seg["mask"], mode="depth"
+            )
+            self.assertGreaterEqual(iou_d, 0.94)
+            self.assertEqual(int(reg_d[0, 0]), 0)
+            reg_n, iou_n = brief.register_external_map_to_ref_bbox(
+                ext_normal_p, (640, 320), seg["bbox"], seg["mask"], mode="normal"
+            )
+            self.assertGreaterEqual(iou_n, 0.94)
+            self.assertEqual(tuple(int(v) for v in reg_n[0, 0]), (128, 128, 255))
+
+            # End-to-end `analyze_references_dir` with BOTH `--import-depth` & `--import-normal`
+            res_both = brief.analyze_references_dir(
+                ad,
+                kind="weapon",
+                import_depth_maps={"cmp9_left": ext_depth_p},
+                import_normal_maps={"cmp9_left": ext_normal_p},
+            )
+            r0 = res_both["references"][0]
+            self.assertEqual(r0["depth_source"], "nanobanana")
+            self.assertEqual(r0["normal_source"], "nanobanana")
+            self.assertGreaterEqual(float(r0["depth_reg_iou"]), 0.94)
+            self.assertGreaterEqual(float(r0["normal_reg_iou"]), 0.94)
+            self.assertTrue(Path(r0["relief_sheet_path"]).is_file())
+
+            # Depth-only import MUST derive normals cleanly from the Nano Banana depth map!
+            ad2 = td_p / "nb_depth_only"
+            _make_weapon_studio_profile(ad2 / "references" / "cmp9_left.png", size=(640, 320), with_stock=True, with_optic=True)
+            res_dep = brief.analyze_references_dir(
+                ad2,
+                kind="weapon",
+                import_depth_maps={"cmp9_left": ext_depth_p},
+            )
+            r1 = res_dep["references"][0]
+            self.assertEqual(r1["depth_source"], "nanobanana")
+            self.assertEqual(r1["normal_source"], "derived_from_nanobanana_depth")
+            self.assertGreaterEqual(float(r1["depth_reg_iou"]), 0.94)
 
 
 class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase):

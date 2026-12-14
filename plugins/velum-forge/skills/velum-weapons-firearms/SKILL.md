@@ -7,12 +7,17 @@ description: Production engineering methodology for modular CAD + pure-quad fire
 
 Use this skill whenever building or refining any asset in the **`weapon`** category (`smg_pdw`, `rifle_carbine`, `pistol_handgun`, `shotgun_heavy`, `melee_blade`).
 
-## 1. Stage 0 Per-Part Depth/Normal Forensics & Cross-Reference Reconciliation (MANDATORY)
+## 1. Stage 0 Per-Part Nano Banana 3 Depth/Normal Forensics & Cross-Reference Reconciliation (MANDATORY)
 
 Before writing a single line of geometry:
-1. Run `vforge analyze-ref "<asset_dir>" --kind weapon` (add `--nanobanana` when `GEMINI_API_KEY` is configured for optional Gemini 3 per-part breakdown + studio turnaround synthesis).
+1. Run `vforge analyze-ref "<asset_dir>" --kind weapon --nanobanana` to generate **Nano Banana 3** Depth + OpenGL Tangent-Space Normal maps (`gemini-3-pro-image` / `gemini-nano-banana-2.1` via Gemini GA `/v1/interactions` + `gemini-4-hydrogen` when `GEMINI_API_KEY` is set, OR automatic `references/nanobanana/nanobanana_prompts.json` prompt manifest when offline).
+   - **Antigravity Built-In Nano Banana (`image-generator`) Workflow (Zero API Key Required):** When `GEMINI_API_KEY` is not set in the shell, invoke the built-in `image-generator` subagent with the canonical prompts from `references/nanobanana/nanobanana_prompts.json` (or `build_nanobanana_depth_prompt` / `build_nanobanana_normal_prompt`) on the canonical studio references, then register them 1:1 onto the source reference foreground bbox (`register_external_map_to_ref_bbox`) via:
+     ```powershell
+     vforge analyze-ref "<asset_dir>" --kind weapon --import-depth <stem>=<depth_nb.jpg> --import-normal <stem>=<normal_nb.jpg>
+     ```
+     (Or place `<stem>_depth_nb.{png,jpg}` / `<stem>_normal_nb.{png,jpg}` directly in `references/depth_normal/` — `analyze-ref` auto-discovers and 1:1 registers them, and automatically derives OpenGL normals from Nano Banana depth when only depth is imported!)
 2. Inspect EVERY generated Stage 0 sheet via `read_file`:
-   - `references/depth_normal/*_relief_sheet.png` (RGB | Synthesized Depth | Tangent-Space Normal) to read true bevel widths, rail lug pitch, receiver scallops, handguard chin cutbacks, and grip contours.
+   - `references/depth_normal/*_relief_sheet.png` (RGB | Nano Banana 3 Depth | Nano Banana 3 Tangent-Space Normal, verifying `reg_iou` alignment) to read true bevel widths, rail lug pitch, flat machined receiver planes, 45° handguard bevels, recessed M-LOK slots, and grip contours.
    - `references/parts/<ref_stem>/*_card.png` — inspect **EACH component individually** (`stock_rear`, `rear_receiver_controls`, `upper_receiver_ejection`, `optic_top_rail`, `pistol_grip_trigger`, `magazine_magwell`, `handguard_mlok`, `foregrip_underbarrel`, `muzzle_barrel`) so NO attachment (scope, stock, grip, suppressor, magazine) is improvised or poorly shaped!
 3. **Reconcile Cross-Reference Variant & Position Differences (`cross_ref_reconciliation`):**
    - Real weapon reference packs almost always mix configurations (e.g., Ref 1 has folding skeleton stock, Ref 2 has telescoping PDW stock + suppressor + foregrip, Ref 3 has no stock, Ref 4 has a different optic or the same optic slid forward along the top Picatinny rail).

@@ -371,11 +371,14 @@ def main(argv: list[str] | None = None) -> int:
     p_ref.add_argument("--projection", default="auto", choices=["auto", "perspective", "ortho_blueprint"])
     p_ref.add_argument("--lens", type=float, default=None, help="Optional focal length in mm for perspective photos (e.g. 28, 35, 50)")
 
-    p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px grids, depth/normal maps, per-part feature cards & cross-ref reconciliation")
+    p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px grids, Nano Banana 3 depth/normal maps, per-part feature cards & cross-ref reconciliation")
     p_anref.add_argument("asset_dir", help="Target asset directory")
     p_anref.add_argument("--kind", default=None, choices=list(VALID_KINDS), help="Optional category override for per-part feature decomposition")
-    p_anref.add_argument("--nanobanana", action="store_true", help="Opt-in Nano Banana 3 / Gemini vision per-part analysis (requires GEMINI_API_KEY)")
+    p_anref.add_argument("--nanobanana", action="store_true", help="Generate Nano Banana 3 Depth & Normal maps + Gemini 4 per-part analysis (uses GEMINI_API_KEY, or writes prompts for IDE image-generator)")
+    p_anref.add_argument("--nanobanana-model", default="gemini-3-pro-image", help="Nano Banana image model (default: gemini-3-pro-image; also supports gemini-nano-banana-2.1, gemini-3.1-flash-lite-image)")
     p_anref.add_argument("--turnaround", action="store_true", help="With --nanobanana, also synthesize a clean studio orthographic turnaround sheet")
+    p_anref.add_argument("--import-depth", action="append", default=[], help="Import an externally generated Nano Banana depth map as 'ref_stem=/path/to/depth.png' (repeatable)")
+    p_anref.add_argument("--import-normal", action="append", default=[], help="Import an externally generated Nano Banana normal map as 'ref_stem=/path/to/normal.png' (repeatable)")
 
     p_brf = sub.add_parser("brief", help="Print AI Agent Handoff Prompt or build Stage 0 asset_brief.json + PROPORTION_SHEET.md")
     p_brf.add_argument("asset_dir", help="Target asset directory")
@@ -736,11 +739,24 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "analyze-ref":
         ad = Path(args.asset_dir).resolve()
+
+        def _parse_map_kv(items: list[str]) -> dict[str, str]:
+            out_m: dict[str, str] = {}
+            for raw in items or []:
+                if "=" in raw:
+                    k, v = raw.split("=", 1)
+                    if k.strip() and v.strip():
+                        out_m[k.strip()] = v.strip()
+            return out_m
+
         summary = analyze_references_dir(
             ad,
             kind=args.kind,
             use_nanobanana=bool(args.nanobanana),
+            nanobanana_model=args.nanobanana_model,
             generate_turnaround=bool(args.turnaround),
+            import_depth_maps=_parse_map_kv(args.import_depth) or None,
+            import_normal_maps=_parse_map_kv(args.import_normal) or None,
         )
         ref_dir = ad / "references"
         if (ad / "asset_spec.json").is_file() and ref_dir.is_dir():

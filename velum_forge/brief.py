@@ -17,6 +17,7 @@ import base64
 import json
 import math
 import os
+import shutil
 import urllib.error
 import urllib.request
 from collections import deque
@@ -30,6 +31,10 @@ from .genres.registry import canonical_kind, resolve_methodology
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 _GENERATED_REF_PREFIXES = ("grid_", "annotated_", "crop_", "depth_", "normal_", "relief_")
+DEFAULT_NANOBANANA_IMAGE_MODEL = "gemini-3-pro-image"
+DEFAULT_GEMINI_VISION_MODEL = "gemini-4-hydrogen"
+GEMINI_INTERACTIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1/interactions"
+GEMINI_API_REVISION = "2026-05-20"
 
 # Category-aware per-part / per-feature inspection zones in normalized tight-bbox coordinates:
 # `(part_id, label, x0_frac, y0_frac, x1_frac, y1_frac, check_presence)`
@@ -410,6 +415,185 @@ def _distance_transform_fg(mask: np.ndarray) -> np.ndarray:
     return dist
 
 
+def build_nanobanana_depth_prompt(
+    ref_path: str | Path,
+    *,
+    kind: str = "prop",
+    subject_title: str = "",
+) -> str:
+    """Build the standardized Nano Banana 3 (Gemini 3 Pro Image / 2.1) 1:1 grayscale 3D Depth Map prompt."""
+    subj = subject_title.strip() or Path(ref_path).stem.replace("_", " ")
+    c_kind = canonical_kind(kind)
+    detail_hint = (
+        "sharp machined flat receiver & handguard planes, 45-degree bevel transitions, recessed M-LOK keyhole slots with inner barrel behind them, proud side controls, Picatinny rail lugs/valleys, cylindrical optic tube/muzzle shading, curved magazine rib, and recessed stock lightening pockets"
+        if c_kind == "weapon"
+        else "sharp flat structural planes, crisp chamfered bevel transitions, recessed cavities/openings, cylindrical/curved sub-part volume, and fine surface relief"
+    )
+    return (
+        f"Edit this reference photograph of the {subj} ({c_kind}) to produce a photorealistic, razor-sharp, "
+        "1:1 pixel-aligned 3D grayscale DEPTH MAP for 3D CAD modeling reference.\n"
+        "STRICT REQUIREMENTS:\n"
+        "1. Keep the EXACT same silhouette, camera angle, framing, and alignment as the source photo — "
+        "do NOT rotate, crop, move, add, or remove any part.\n"
+        "2. Solid pure black (#000000) background everywhere outside the subject silhouette (including inside holes, cutouts, and loops).\n"
+        "3. Grayscale depth encoding where closer surfaces nearest the camera are brighter white/light-gray, and farther/recessed surfaces are darker mid-gray to dark-gray.\n"
+        f"4. Preserve {detail_hint} — NO blurry/puffy airbrushed radial glow.\n"
+        "5. Output ONLY the clean grayscale depth map with zero text labels, borders, or watermarks."
+    )
+
+
+def build_nanobanana_normal_prompt(
+    ref_path: str | Path,
+    *,
+    kind: str = "prop",
+    subject_title: str = "",
+) -> str:
+    """Build the standardized Nano Banana 3 OpenGL Tangent-Space Normal Map prompt."""
+    subj = subject_title.strip() or Path(ref_path).stem.replace("_", " ")
+    c_kind = canonical_kind(kind)
+    return (
+        f"Edit this reference photograph of the {subj} ({c_kind}) to produce a razor-sharp, "
+        "1:1 pixel-aligned 3D TANGENT-SPACE NORMAL MAP (OpenGL RGB encoding) for 3D CAD modeling reference.\n"
+        "STRICT REQUIREMENTS:\n"
+        "1. Keep the EXACT same silhouette, camera angle, framing, and alignment as the source photo — "
+        "do NOT rotate, move, add, or remove any part.\n"
+        "2. Solid neutral flat normal violet-blue (#8080FF, RGB 128, 128, 255) everywhere outside the silhouette (including inside holes and cutouts).\n"
+        "3. Standard OpenGL tangent-space normal encoding: flat camera-facing planes = #8080FF; "
+        "upward bevels/top curves = green-cyan (+Y); downward bevels/undersides = magenta-purple (-Y); "
+        "right-facing edges = pink-red (+X); left-facing edges = cyan-blue (-X).\n"
+        "4. Output ONLY the clean RGB normal map with zero text labels, borders, or watermarks."
+    )
+
+
+def _dilate_mask_1px(mask: np.ndarray) -> np.ndarray:
+    p = np.pad(mask, ((1, 1), (1, 1)), mode="constant", constant_values=False)
+    return (
+        p[:-2, :-2] | p[:-2, 1:-1] | p[:-2, 2:]
+        | p[1:-1, :-2] | p[1:-1, 1:-1] | p[1:-1, 2:]
+        | p[2:, :-2] | p[2:, 1:-1] | p[2:, 2:]
+    )
+
+
+def _derive_opengl_normal_from_depth(
+    depth_u8: np.ndarray,
+    fg_mask: np.ndarray,
+    *,
+    strength: float = 4.2,
+) -> tuple[np.ndarray, float]:
+    """Derive a clean OpenGL (+Y up) tangent-space RGB normal map from a uint8 depth map."""
+    depth_f = depth_u8.astype(np.float32) / 255.0
+    p = np.pad(depth_f, ((1, 1), (1, 1)), mode="edge")
+    gx = (3.0 * p[:-2, 2:] + 10.0 * p[1:-1, 2:] + 3.0 * p[2:, 2:] - (3.0 * p[:-2, :-2] + 10.0 * p[1:-1, :-2] + 3.0 * p[2:, :-2])) / 32.0
+    gy = (3.0 * p[2:, :-2] + 10.0 * p[2:, 1:-1] + 3.0 * p[2:, 2:] - (3.0 * p[:-2, :-2] + 10.0 * p[:-2, 1:-1] + 3.0 * p[:-2, 2:])) / 32.0
+    nx = -gx * float(strength)
+    ny = gy * float(strength)
+    nz = np.ones_like(nx, dtype=np.float32)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    nx *= inv_len
+    ny *= inv_len
+    nz *= inv_len
+    h, w = depth_u8.shape
+    nrm_rgb = np.empty((h, w, 3), dtype=np.uint8)
+    nrm_rgb[..., 0] = np.where(fg_mask, np.clip((nx * 0.5 + 0.5) * 255.0 + 0.5, 0, 255), 128).astype(np.uint8)
+    nrm_rgb[..., 1] = np.where(fg_mask, np.clip((ny * 0.5 + 0.5) * 255.0 + 0.5, 0, 255), 128).astype(np.uint8)
+    nrm_rgb[..., 2] = np.where(fg_mask, np.clip((nz * 0.5 + 0.5) * 255.0 + 0.5, 0, 255), 255).astype(np.uint8)
+    energy = float(np.mean(np.hypot(gx[fg_mask], gy[fg_mask]))) if np.any(fg_mask) else 0.0
+    return nrm_rgb, energy
+
+
+def register_external_map_to_ref_bbox(
+    ext_img_or_path: str | Path | Image.Image,
+    ref_size: tuple[int, int],
+    ref_bbox: tuple[int, int, int, int],
+    ref_mask: np.ndarray,
+    *,
+    mode: str = "depth",
+) -> tuple[np.ndarray, float]:
+    """Register an external Nano Banana Depth or Normal map 1:1 onto the source reference's tight foreground bbox.
+
+    Handles aspect ratio differences (e.g. 16:9 generated map -> 1.92:1 source photo) cleanly by cropping
+    the external map's tight subject bbox and mapping it directly into `ref_bbox`, masking background
+    pixels strictly to `#000000` (depth) or `#8080FF` (normal).
+
+    Returns `(registered_array, registration_iou)`.
+    """
+    if isinstance(ext_img_or_path, Image.Image):
+        im = ext_img_or_path.convert("RGB")
+    else:
+        with Image.open(ext_img_or_path) as raw:
+            im = raw.convert("RGB")
+
+    ext_rgb = np.asarray(im, dtype=np.uint8)
+    eh, ew = ext_rgb.shape[:2]
+    if mode == "depth":
+        ext_gray = np.asarray(im.convert("L"), dtype=np.uint8)
+        ext_fg = ext_gray > 10
+    else:
+        border = np.concatenate(
+            [
+                ext_rgb[:4, :, :].reshape(-1, 3),
+                ext_rgb[-4:, :, :].reshape(-1, 3),
+                ext_rgb[:, :4, :].reshape(-1, 3),
+                ext_rgb[:, -4:, :].reshape(-1, 3),
+            ],
+            axis=0,
+        ).astype(np.float32)
+        bg_med = np.median(border, axis=0)
+        dist = np.linalg.norm(ext_rgb.astype(np.float32) - bg_med[None, None, :], axis=2)
+        ext_fg = dist > 14.0
+
+    ys, xs = np.where(ext_fg)
+    if xs.size == 0 or ys.size == 0:
+        ex0, ey0, ex1, ey1 = 0, 0, ew, eh
+    else:
+        ex0, ey0, ex1, ey1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+
+    ref_w, ref_h = int(ref_size[0]), int(ref_size[1])
+    rx0, ry0, rx1, ry1 = [int(v) for v in ref_bbox]
+    rw = max(1, rx1 - rx0)
+    rh = max(1, ry1 - ry0)
+
+    # Crop external tight bbox & fit cleanly into `ref_bbox`
+    crop_fg_im = Image.fromarray((ext_fg[ey0:ey1, ex0:ex1].astype(np.uint8) * 255), mode="L")
+    rs_fg = np.asarray(crop_fg_im.resize((rw, rh), Image.Resampling.NEAREST), dtype=np.uint8) > 127
+    reg_fg = np.zeros((ref_h, ref_w), dtype=bool)
+    reg_fg[ry0:ry1, rx0:rx1] = rs_fg
+
+    inter = int(np.logical_and(ref_mask, reg_fg).sum())
+    union = int(np.logical_or(ref_mask, reg_fg).sum())
+    reg_iou = round(float(inter) / float(max(union, 1)), 4)
+
+    keep_mask = _dilate_mask_1px(ref_mask) if np.any(ref_mask) else reg_fg
+
+    if mode == "depth":
+        crop_d = im.convert("L").crop((ex0, ey0, ex1, ey1)).resize((rw, rh), Image.Resampling.LANCZOS)
+        canvas = np.zeros((ref_h, ref_w), dtype=np.uint8)
+        canvas[ry0:ry1, rx0:rx1] = np.asarray(crop_d, dtype=np.uint8)
+        canvas = np.where(keep_mask, canvas, 0).astype(np.uint8)
+        return canvas, reg_iou
+
+    crop_n = im.crop((ex0, ey0, ex1, ey1)).resize((rw, rh), Image.Resampling.LANCZOS)
+    canvas_n = np.empty((ref_h, ref_w, 3), dtype=np.uint8)
+    canvas_n[..., 0] = 128
+    canvas_n[..., 1] = 128
+    canvas_n[..., 2] = 255
+    canvas_n[ry0:ry1, rx0:rx1] = np.asarray(crop_n, dtype=np.uint8)
+    canvas_n[..., 0] = np.where(keep_mask, canvas_n[..., 0], 128).astype(np.uint8)
+    canvas_n[..., 1] = np.where(keep_mask, canvas_n[..., 1], 128).astype(np.uint8)
+    canvas_n[..., 2] = np.where(keep_mask, canvas_n[..., 2], 255).astype(np.uint8)
+    return canvas_n, reg_iou
+
+
+def _find_nanobanana_external_map(relief_dir: Path, stem: str, kind_tag: str) -> Path | None:
+    """Locate a pre-generated Nano Banana depth/normal map inside `references/depth_normal/`."""
+    for suffix in (f"_{kind_tag}_nb", f"_{kind_tag}_nanobanana"):
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            cand = relief_dir / f"{stem}{suffix}{ext}"
+            if cand.is_file():
+                return cand
+    return None
+
+
 def synthesize_depth_and_normal_maps(
     pil_img: Image.Image,
     mask: np.ndarray,
@@ -419,12 +603,14 @@ def synthesize_depth_and_normal_maps(
     out_relief_sheet_path: str | Path | None = None,
     bbox: tuple[int, int, int, int] | None = None,
     seg_mode: str = "",
+    external_depth_path: str | Path | None = None,
+    external_normal_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Synthesize multi-cue Depth (`*_depth.png`) & OpenGL Tangent-Space Normal (`*_normal.png`) maps.
+    """Produce high-fidelity Depth (`*_depth.png`) & OpenGL Tangent-Space Normal (`*_normal.png`) maps.
 
-    Fuses silhouette Euclidean volume thickness (`dist^0.55`) with multi-scale Shape-from-Shading
-    luminance relief so 3D surface curvature, bevels, slots, rails, and recessed pockets are
-    explicitly visible before modeling.
+    Automatically prefers registered **Nano Banana 3** maps (passed explicitly or discovered at
+    `<stem>_depth_nb.{png,jpg}` / `<stem>_normal_nb.{png,jpg}`). Falls back to a flat-plane-safe
+    edge-bevel + multi-scale Shape-from-Shading solver when offline.
     """
     rgb_full = np.asarray(pil_img.convert("RGB"), dtype=np.float32)
     h, w = rgb_full.shape[:2]
@@ -434,81 +620,108 @@ def synthesize_depth_and_normal_maps(
             Image.fromarray((fg.astype(np.uint8) * 255)).resize((w, h), Image.Resampling.NEAREST)
         ) > 127
 
-    work_scale = min(1.0, 960.0 / float(max(h, w, 1)))
-    if work_scale < 0.99:
-        wh = max(16, int(round(h * work_scale)))
-        ww = max(16, int(round(w * work_scale)))
-        rgb_w = np.asarray(pil_img.convert("RGB").resize((ww, wh), Image.Resampling.BILINEAR), dtype=np.float32)
-        fg_w = np.asarray(
-            Image.fromarray((fg.astype(np.uint8) * 255)).resize((ww, wh), Image.Resampling.NEAREST)
-        ) > 127
+    if bbox is None:
+        ys_m, xs_m = np.where(fg)
+        if xs_m.size and ys_m.size:
+            eff_bbox = (int(xs_m.min()), int(ys_m.min()), int(xs_m.max()) + 1, int(ys_m.max()) + 1)
+        else:
+            eff_bbox = (0, 0, w, h)
     else:
-        ww, wh = w, h
-        rgb_w = rgb_full
-        fg_w = fg
-
-    gray = (0.299 * rgb_w[..., 0] + 0.587 * rgb_w[..., 1] + 0.114 * rgb_w[..., 2]) / 255.0
-
-    # 1. Silhouette distance-transform dome volume
-    dt = _distance_transform_fg(fg_w)
-    dt_max = float(np.percentile(dt[fg_w], 98)) if np.any(fg_w) else 1.0
-    dt_norm = np.clip(dt / max(dt_max, 1.0), 0.0, 1.0)
-    vol_dome = np.power(dt_norm, 0.55)
-    vol_smooth = _box_blur_f32(vol_dome, radius=max(2, min(ww, wh) // 160))
-
-    # 2. Multi-scale Shape-from-Shading local relief (bevels, rail lugs, receiver scallops, slots)
-    fg_vals = gray[fg_w] if np.any(fg_w) else gray.ravel()
-    lo_g = float(np.percentile(fg_vals, 5))
-    hi_g = float(np.percentile(fg_vals, 95))
-    gray_n = np.clip((gray - lo_g) / max(hi_g - lo_g, 0.08), 0.0, 1.0)
-    fg_med = float(np.median(gray_n[fg_w])) if np.any(fg_w) else 0.5
-    gray_filled = np.where(fg_w, gray_n, fg_med)
-    med_blur = _box_blur_f32(gray_filled, radius=max(3, min(ww, wh) // 48))
-    fine_blur = _box_blur_f32(gray_filled, radius=max(1, min(ww, wh) // 240))
-    local_relief = np.clip(0.5 + 0.65 * (fine_blur - med_blur) + 0.35 * (med_blur - fg_med), 0.0, 1.0)
-
-    # 3. Fused depth map `[0, 1]` inside mask, `0` outside
-    depth_f = np.where(fg_w, 0.62 * vol_smooth + 0.38 * local_relief, 0.0).astype(np.float32)
-    if np.any(fg_w):
-        d_lo = float(np.percentile(depth_f[fg_w], 2))
-        d_hi = float(np.percentile(depth_f[fg_w], 99))
-        depth_f = np.where(fg_w, np.clip((depth_f - d_lo) / max(d_hi - d_lo, 1e-4), 0.05, 1.0), 0.0)
-    depth_u8_w = np.clip(depth_f * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
-
-    # 4. Tangent-space OpenGL normal map via Scharr gradient on fused height + micro-relief
-    height_n = np.where(fg_w, 0.72 * depth_f + 0.28 * fine_blur, 0.0).astype(np.float32)
-    p = np.pad(height_n, ((1, 1), (1, 1)), mode="edge")
-    gx = (3.0 * p[:-2, 2:] + 10.0 * p[1:-1, 2:] + 3.0 * p[2:, 2:] - (3.0 * p[:-2, :-2] + 10.0 * p[1:-1, :-2] + 3.0 * p[2:, :-2])) / 32.0
-    gy = (3.0 * p[2:, :-2] + 10.0 * p[2:, 1:-1] + 3.0 * p[2:, 2:] - (3.0 * p[:-2, :-2] + 10.0 * p[:-2, 1:-1] + 3.0 * p[:-2, 2:])) / 32.0
-    strength = 4.2
-    nx = -gx * strength
-    ny = gy * strength
-    nz = np.ones_like(nx, dtype=np.float32)
-    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
-    nx *= inv_len
-    ny *= inv_len
-    nz *= inv_len
-
-    nrm_rgb_w = np.empty((wh, ww, 3), dtype=np.uint8)
-    nrm_rgb_w[..., 0] = np.where(fg_w, np.clip((nx * 0.5 + 0.5) * 255.0 + 0.5, 0, 255), 128).astype(np.uint8)
-    nrm_rgb_w[..., 1] = np.where(fg_w, np.clip((ny * 0.5 + 0.5) * 255.0 + 0.5, 0, 255), 128).astype(np.uint8)
-    nrm_rgb_w[..., 2] = np.where(fg_w, np.clip((nz * 0.5 + 0.5) * 255.0 + 0.5, 0, 255), 255).astype(np.uint8)
-
-    relief_energy = float(np.mean(np.hypot(gx[fg_w], gy[fg_w]))) if np.any(fg_w) else 0.0
-
-    if (ww, wh) != (w, h):
-        depth_im = Image.fromarray(depth_u8_w, mode="L").resize((w, h), Image.Resampling.BILINEAR)
-        normal_im = Image.fromarray(nrm_rgb_w, mode="RGB").resize((w, h), Image.Resampling.BILINEAR)
-        depth_u8 = np.asarray(depth_im, dtype=np.uint8)
-        normal_rgb = np.asarray(normal_im, dtype=np.uint8)
-    else:
-        depth_u8 = depth_u8_w
-        normal_rgb = nrm_rgb_w
-        depth_im = Image.fromarray(depth_u8, mode="L")
-        normal_im = Image.fromarray(normal_rgb, mode="RGB")
+        eff_bbox = (int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3]))
 
     dp = Path(out_depth_path)
     np_p = Path(out_normal_path)
+    stem_base = dp.stem[:-6] if dp.stem.endswith("_depth") else dp.stem
+
+    ext_d = Path(external_depth_path) if external_depth_path else _find_nanobanana_external_map(dp.parent, stem_base, "depth")
+    ext_n = Path(external_normal_path) if external_normal_path else _find_nanobanana_external_map(np_p.parent, stem_base, "normal")
+
+    depth_source = "local_fallback"
+    normal_source = "local_fallback"
+    depth_reg_iou: float | None = None
+    normal_reg_iou: float | None = None
+    depth_u8: np.ndarray | None = None
+    normal_rgb: np.ndarray | None = None
+    relief_energy = 0.0
+
+    # 1. Ingest & 1:1 register Nano Banana 3 Depth Map when available
+    if ext_d is not None and ext_d.is_file():
+        depth_u8, depth_reg_iou = register_external_map_to_ref_bbox(
+            ext_d, (w, h), eff_bbox, fg, mode="depth"
+        )
+        depth_source = "nanobanana"
+
+    # 2. Ingest & 1:1 register Nano Banana 3 Normal Map when available
+    if ext_n is not None and ext_n.is_file():
+        normal_rgb, normal_reg_iou = register_external_map_to_ref_bbox(
+            ext_n, (w, h), eff_bbox, fg, mode="normal"
+        )
+        normal_source = "nanobanana"
+
+    # 3. If Nano Banana Depth is present without separate Normal, derive razor-sharp OpenGL Normal from Nano Banana Depth!
+    if depth_u8 is not None and normal_rgb is None:
+        normal_rgb, relief_energy = _derive_opengl_normal_from_depth(depth_u8, fg, strength=5.0)
+        normal_source = "derived_from_nanobanana_depth"
+
+    # 4. Flat-plane-safe offline fallback ONLY for whichever map wasn't supplied by Nano Banana
+    if depth_u8 is None or normal_rgb is None:
+        work_scale = min(1.0, 960.0 / float(max(h, w, 1)))
+        if work_scale < 0.99:
+            wh = max(16, int(round(h * work_scale)))
+            ww = max(16, int(round(w * work_scale)))
+            rgb_w = np.asarray(pil_img.convert("RGB").resize((ww, wh), Image.Resampling.BILINEAR), dtype=np.float32)
+            fg_w = np.asarray(
+                Image.fromarray((fg.astype(np.uint8) * 255)).resize((ww, wh), Image.Resampling.NEAREST)
+            ) > 127
+        else:
+            ww, wh = w, h
+            rgb_w = rgb_full
+            fg_w = fg
+
+        gray = (0.299 * rgb_w[..., 0] + 0.587 * rgb_w[..., 1] + 0.114 * rgb_w[..., 2]) / 255.0
+
+        # Edge-capped silhouette bevel (NO puffy center-blob glow on flat machined receivers!)
+        dt = _distance_transform_fg(fg_w)
+        edge_r = max(4.0, min(ww, wh) * 0.028)
+        bevel_rim = np.power(np.clip(dt / edge_r, 0.0, 1.0), 0.65)
+        bevel_smooth = _box_blur_f32(bevel_rim, radius=max(1, min(ww, wh) // 240))
+
+        # Multi-scale Shape-from-Shading local relief (bevels, rail lugs, receiver scallops, slots)
+        fg_vals = gray[fg_w] if np.any(fg_w) else gray.ravel()
+        lo_g = float(np.percentile(fg_vals, 5))
+        hi_g = float(np.percentile(fg_vals, 95))
+        gray_n = np.clip((gray - lo_g) / max(hi_g - lo_g, 0.08), 0.0, 1.0)
+        fg_med = float(np.median(gray_n[fg_w])) if np.any(fg_w) else 0.5
+        gray_filled = np.where(fg_w, gray_n, fg_med)
+        med_blur = _box_blur_f32(gray_filled, radius=max(3, min(ww, wh) // 48))
+        fine_blur = _box_blur_f32(gray_filled, radius=max(1, min(ww, wh) // 240))
+        local_relief = np.clip(0.55 + 0.70 * (fine_blur - med_blur) + 0.30 * (med_blur - fg_med), 0.0, 1.0)
+
+        depth_f = np.where(fg_w, 0.42 * bevel_smooth + 0.58 * local_relief, 0.0).astype(np.float32)
+        if np.any(fg_w):
+            d_lo = float(np.percentile(depth_f[fg_w], 2))
+            d_hi = float(np.percentile(depth_f[fg_w], 99))
+            depth_f = np.where(fg_w, np.clip((depth_f - d_lo) / max(d_hi - d_lo, 1e-4), 0.06, 1.0), 0.0)
+        depth_u8_w = np.clip(depth_f * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+
+        nrm_rgb_w, relief_energy = _derive_opengl_normal_from_depth(depth_u8_w, fg_w, strength=4.2)
+        if depth_u8 is None:
+            if (ww, wh) != (w, h):
+                depth_u8 = np.asarray(Image.fromarray(depth_u8_w, mode="L").resize((w, h), Image.Resampling.BILINEAR), dtype=np.uint8)
+            else:
+                depth_u8 = depth_u8_w
+        if normal_rgb is None:
+            if (ww, wh) != (w, h):
+                normal_rgb = np.asarray(Image.fromarray(nrm_rgb_w, mode="RGB").resize((w, h), Image.Resampling.BILINEAR), dtype=np.uint8)
+            else:
+                normal_rgb = nrm_rgb_w
+
+    if relief_energy <= 0.0 and depth_u8 is not None and np.any(fg):
+        _, relief_energy = _derive_opengl_normal_from_depth(depth_u8, fg, strength=4.2)
+
+    depth_im = Image.fromarray(depth_u8, mode="L")
+    normal_im = Image.fromarray(normal_rgb, mode="RGB")
+
     dp.parent.mkdir(parents=True, exist_ok=True)
     np_p.parent.mkdir(parents=True, exist_ok=True)
     depth_im.save(dp, format="PNG")
@@ -518,7 +731,7 @@ def synthesize_depth_and_normal_maps(
     if out_relief_sheet_path is not None:
         sp = Path(out_relief_sheet_path)
         sp.parent.mkdir(parents=True, exist_ok=True)
-        tw = 420
+        tw = 440
         th = max(180, min(460, int(round(tw * (h / max(w, 1))))))
         gap = 12
         hdr_h = 50
@@ -531,16 +744,19 @@ def synthesize_depth_and_normal_maps(
         f_hdr = _load_font(15)
         f_lbl = _load_font(12)
         draw.rectangle([0, 0, cw, hdr_h], fill=(24, 33, 49))
+        d_tag = "NANO BANANA 3" if depth_source == "nanobanana" else "LOCAL FALLBACK"
+        n_tag = "NANO BANANA 3" if normal_source == "nanobanana" else ("FROM NB DEPTH" if normal_source == "derived_from_nanobanana_depth" else "LOCAL FALLBACK")
+        iou_tag = f" | reg_iou={depth_reg_iou:.3f}" if depth_reg_iou is not None else ""
         draw.text(
             (pad, 14),
-            f"STAGE 0 RELIEF ANALYSIS | mode={seg_mode or 'auto'} | relief_grad={relief_energy:.4f} | OpenGL +Y Normal",
+            f"STAGE 0 RELIEF ANALYSIS | DEPTH: {d_tag} | NORMAL: {n_tag}{iou_tag} | mode={seg_mode or 'auto'}",
             fill=(241, 245, 249),
             font=f_hdr,
         )
         panels = [
             ("1. REFERENCE RGB", pil_img.convert("RGB")),
-            ("2. SYNTHESIZED DEPTH MAP (VOLUME + SFS)", depth_im.convert("RGB")),
-            ("3. TANGENT-SPACE NORMAL MAP (BEVELS & SLOTS)", normal_im),
+            (f"2. DEPTH MAP ({d_tag})", depth_im.convert("RGB")),
+            (f"3. TANGENT-SPACE NORMAL ({n_tag})", normal_im),
         ]
         for idx, (lbl, im_p) in enumerate(panels):
             x0 = pad + idx * (tw + gap)
@@ -562,6 +778,10 @@ def synthesize_depth_and_normal_maps(
         "depth_path": str(dp.resolve()),
         "normal_path": str(np_p.resolve()),
         "relief_sheet_path": sheet_str,
+        "depth_source": depth_source,
+        "normal_source": normal_source,
+        "depth_reg_iou": depth_reg_iou,
+        "normal_reg_iou": normal_reg_iou,
         "relief_gradient_mean": round(relief_energy, 5),
         "depth_array": depth_u8,
         "normal_array": normal_rgb,
@@ -915,33 +1135,214 @@ def reconcile_cross_reference_variants(
     }
 
 
+def _extract_interaction_outputs(raw: dict[str, Any]) -> tuple[str, bytes | None]:
+    """Extract `(text, image_bytes)` from a Gemini Interactions API response (or legacy candidates fallback)."""
+    text_chunks: list[str] = []
+    img_bytes: bytes | None = None
+    for step in raw.get("steps") or []:
+        if step.get("type") != "model_output":
+            continue
+        for blk in step.get("content") or []:
+            btype = blk.get("type")
+            if btype == "text" and blk.get("text"):
+                text_chunks.append(str(blk["text"]))
+            elif btype == "image" and blk.get("data") and img_bytes is None:
+                try:
+                    img_bytes = base64.b64decode(blk["data"])
+                except Exception:
+                    pass
+    if not text_chunks and img_bytes is None:
+        # Fallback if a proxy returns legacy candidates schema
+        for cand in raw.get("candidates") or []:
+            for part in (cand.get("content") or {}).get("parts") or []:
+                if part.get("text"):
+                    text_chunks.append(str(part["text"]))
+                inline = part.get("inlineData") or part.get("inline_data")
+                if inline and inline.get("data") and img_bytes is None:
+                    try:
+                        img_bytes = base64.b64decode(inline["data"])
+                    except Exception:
+                        pass
+    return "\n".join(text_chunks).strip(), img_bytes
+
+
+def _call_gemini_interactions(
+    api_key: str,
+    *,
+    model: str,
+    input_blocks: list[dict[str, Any]],
+    response_format: dict[str, Any] | None = None,
+    timeout: int = 90,
+) -> tuple[str, bytes | None]:
+    """Call Google's GA Gemini Interactions API (`POST /v1/interactions`) cleanly without deprecated SDKs."""
+    payload: dict[str, Any] = {
+        "model": model,
+        "input": input_blocks,
+        "store": False,
+    }
+    if response_format is not None:
+        payload["response_format"] = response_format
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        GEMINI_INTERACTIONS_ENDPOINT,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+            "Api-Revision": GEMINI_API_REVISION,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+    return _extract_interaction_outputs(raw)
+
+
+def _image_file_to_data_url(path: Path) -> tuple[str, str]:
+    mime = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+    b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+    return mime, f"data:{mime};base64,{b64}"
+
+
+def generate_nanobanana_depth_and_normal_maps_api(
+    ref_files: list[Path],
+    relief_dir: Path,
+    *,
+    kind: str = "prop",
+    subject_title: str = "",
+    image_model: str = DEFAULT_NANOBANANA_IMAGE_MODEL,
+    generate_normal: bool = True,
+    max_refs: int = 6,
+) -> dict[str, Any]:
+    """Call Nano Banana 3 (`gemini-3-pro-image` / `gemini-nano-banana-2.1`) via Interactions API for Depth & Normal maps.
+
+    When `GEMINI_API_KEY` is absent, writes ready-to-run `nanobanana_prompts.json` so IDE agents
+    (e.g. Antigravity's built-in `image-generator` powered by Nano Banana) can generate the maps
+    and import them via `--import-depth` / `--import-normal` (or `<stem>_depth_nb.png`).
+    """
+    relief_dir.mkdir(parents=True, exist_ok=True)
+    nb_dir = relief_dir.parent / "nanobanana"
+    nb_dir.mkdir(parents=True, exist_ok=True)
+
+    prompts_manifest: dict[str, dict[str, str]] = {}
+    for rf in ref_files[:max_refs]:
+        prompts_manifest[rf.stem] = {
+            "source": str(rf.resolve()),
+            "depth_out": str((relief_dir / f"{rf.stem}_depth_nb.png").resolve()),
+            "normal_out": str((relief_dir / f"{rf.stem}_normal_nb.png").resolve()),
+            "depth_prompt": build_nanobanana_depth_prompt(rf, kind=kind, subject_title=subject_title),
+            "normal_prompt": build_nanobanana_normal_prompt(rf, kind=kind, subject_title=subject_title),
+        }
+    prompts_json = nb_dir / "nanobanana_prompts.json"
+    prompts_json.write_text(json.dumps(prompts_manifest, indent=2), encoding="utf-8")
+
+    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+    if not api_key:
+        return {
+            "enabled": True,
+            "available": False,
+            "image_model": image_model,
+            "prompts_manifest": str(prompts_json.resolve()),
+            "generated_depth": {},
+            "generated_normal": {},
+            "reason": (
+                "GEMINI_API_KEY / GOOGLE_API_KEY not set — wrote Nano Banana 3 depth/normal prompts to "
+                f"`{prompts_json.name}`. Use Antigravity's built-in `image-generator` (Nano Banana) or set "
+                "`GEMINI_API_KEY` and re-run `vforge analyze-ref --nanobanana` (or `--import-depth STEM=PATH`)."
+            ),
+        }
+
+    generated_depth: dict[str, str] = {}
+    generated_normal: dict[str, str] = {}
+    errors: dict[str, str] = {}
+
+    for rf in ref_files[:max_refs]:
+        info = prompts_manifest[rf.stem]
+        depth_dst = Path(info["depth_out"])
+        normal_dst = Path(info["normal_out"])
+        mime, data_url = _image_file_to_data_url(rf)
+
+        if not depth_dst.is_file():
+            try:
+                _txt, d_bytes = _call_gemini_interactions(
+                    api_key,
+                    model=image_model,
+                    input_blocks=[
+                        {"type": "text", "text": info["depth_prompt"]},
+                        {"type": "image", "image_url": data_url, "mime_type": mime},
+                    ],
+                    response_format={"type": "image", "image_size": "2K"},
+                    timeout=90,
+                )
+                if d_bytes:
+                    depth_dst.write_bytes(d_bytes)
+                    generated_depth[rf.stem] = str(depth_dst.resolve())
+            except Exception as exc:
+                errors[f"{rf.stem}_depth"] = str(exc)
+        else:
+            generated_depth[rf.stem] = str(depth_dst.resolve())
+
+        if generate_normal:
+            if not normal_dst.is_file():
+                try:
+                    _txt, n_bytes = _call_gemini_interactions(
+                        api_key,
+                        model=image_model,
+                        input_blocks=[
+                            {"type": "text", "text": info["normal_prompt"]},
+                            {"type": "image", "image_url": data_url, "mime_type": mime},
+                        ],
+                        response_format={"type": "image", "image_size": "2K"},
+                        timeout=90,
+                    )
+                    if n_bytes:
+                        normal_dst.write_bytes(n_bytes)
+                        generated_normal[rf.stem] = str(normal_dst.resolve())
+                except Exception as exc:
+                    errors[f"{rf.stem}_normal"] = str(exc)
+            else:
+                generated_normal[rf.stem] = str(normal_dst.resolve())
+
+    return {
+        "enabled": True,
+        "available": True,
+        "image_model": image_model,
+        "prompts_manifest": str(prompts_json.resolve()),
+        "generated_depth": generated_depth,
+        "generated_normal": generated_normal,
+        "errors": errors,
+    }
+
+
 def enrich_references_with_nanobanana(
     asset_dir: str | Path,
     ref_results: list[dict[str, Any]],
     *,
     kind: str = "prop",
     prompt: str = "",
-    vision_model: str = "gemini-2.5-flash",
-    image_model: str = "gemini-3-pro-image-preview",
+    vision_model: str = DEFAULT_GEMINI_VISION_MODEL,
+    image_model: str = DEFAULT_NANOBANANA_IMAGE_MODEL,
     generate_turnaround: bool = False,
 ) -> dict[str, Any]:
-    """Optional Gemini / Nano Banana 3 reference enrichment (structured per-part breakdown + optional turnaround)."""
+    """Optional Gemini 4 + Nano Banana 3 reference enrichment via GA Interactions API (`/v1/interactions`)."""
+    ad = Path(asset_dir).resolve()
+    out_dir = ad / "references" / "nanobanana"
+    out_dir.mkdir(parents=True, exist_ok=True)
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
     if not api_key:
         return {
             "enabled": True,
             "available": False,
-            "reason": "GEMINI_API_KEY / GOOGLE_API_KEY not set — skipped remote Nano Banana 3 / Gemini enrichment (local depth/normal/feature-card analysis completed offline).",
+            "vision_model": vision_model,
+            "image_model": image_model,
+            "reason": "GEMINI_API_KEY / GOOGLE_API_KEY not set — skipped remote Gemini/Nano Banana API call (use Antigravity built-in `image-generator` + `--import-depth`/`--import-normal`, or export `GEMINI_API_KEY`).",
         }
     if not ref_results:
         return {"enabled": True, "available": False, "reason": "No reference images staged."}
 
-    ad = Path(asset_dir).resolve()
-    out_dir = ad / "references" / "nanobanana"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    parts_payload: list[dict[str, Any]] = [
+    input_blocks: list[dict[str, Any]] = [
         {
+            "type": "text",
             "text": (
                 f"You are a senior 3D CAD & hard-surface reference forensics engineer analyzing `{kind}` references "
                 f"for: {prompt or ad.name}.\n"
@@ -951,17 +1352,16 @@ def enrich_references_with_nanobanana(
                 '  "cross_ref_differences": list of attachment/stock/optic/position offset differences between photos.\n'
                 "Be concrete on cross-sections (octagonal, superellipse, fluted cylinder, 45-deg cutback), "
                 "fastener/slot counts, and relative rail offsets."
-            )
+            ),
         }
     ]
     for item in ref_results[:4]:
         src_p = Path(str(item.get("source") or ""))
         if not src_p.is_file():
             continue
-        mime = "image/png" if src_p.suffix.lower() == ".png" else "image/jpeg"
-        b64 = base64.b64encode(src_p.read_bytes()).decode("ascii")
-        parts_payload.append({"text": f"Reference file: {src_p.name}"})
-        parts_payload.append({"inline_data": {"mime_type": mime, "data": b64}})
+        mime, data_url = _image_file_to_data_url(src_p)
+        input_blocks.append({"type": "text", "text": f"Reference file: {src_p.name}"})
+        input_blocks.append({"type": "image", "image_url": data_url, "mime_type": mime})
 
     result: dict[str, Any] = {
         "enabled": True,
@@ -972,56 +1372,47 @@ def enrich_references_with_nanobanana(
         "synthesized_turnaround_path": None,
     }
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{vision_model}:generateContent?key={api_key}"
-    body = json.dumps({
-        "contents": [{"parts": parts_payload}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
-    }).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-        txt = raw["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(txt)
-        result["analysis"] = parsed
-        (out_dir / "nanobanana_part_analysis.json").write_text(json.dumps(parsed, indent=2), encoding="utf-8")
+        txt, _ = _call_gemini_interactions(
+            api_key,
+            model=vision_model,
+            input_blocks=input_blocks,
+            response_format={"type": "text", "mime_type": "application/json"},
+            timeout=60,
+        )
+        if txt:
+            parsed = json.loads(txt)
+            result["analysis"] = parsed
+            (out_dir / "nanobanana_part_analysis.json").write_text(json.dumps(parsed, indent=2), encoding="utf-8")
     except Exception as exc:
         result["vision_error"] = str(exc)
 
     if generate_turnaround and ref_results:
-        img_url = f"https://generativelanguage.googleapis.com/v1beta/models/{image_model}:generateContent?key={api_key}"
         hero_src = Path(str(ref_results[0].get("source") or ""))
         if hero_src.is_file():
-            mime = "image/png" if hero_src.suffix.lower() == ".png" else "image/jpeg"
-            b64 = base64.b64encode(hero_src.read_bytes()).decode("ascii")
-            img_body = json.dumps({
-                "contents": [
-                    {
-                        "parts": [
-                            {
-                                "text": (
-                                    f"Generate a clean neutral-gray studio technical orthographic turnaround sheet "
-                                    f"(left side, right side, top, front) of this exact {kind} ({prompt or ad.name}) "
-                                    "on a solid flat white background with crisp silhouette and accurate mechanical details."
-                                )
-                            },
-                            {"inline_data": {"mime_type": mime, "data": b64}},
-                        ]
-                    }
-                ],
-                "generationConfig": {"responseModalities": ["IMAGE"]},
-            }).encode("utf-8")
-            ireq = urllib.request.Request(img_url, data=img_body, headers={"Content-Type": "application/json"}, method="POST")
+            mime, data_url = _image_file_to_data_url(hero_src)
             try:
-                with urllib.request.urlopen(ireq, timeout=60) as iresp:
-                    iraw = json.loads(iresp.read().decode("utf-8"))
-                for part in iraw.get("candidates", [{}])[0].get("content", {}).get("parts", []):
-                    inline = part.get("inlineData") or part.get("inline_data")
-                    if inline and inline.get("data"):
-                        out_img = out_dir / "nanobanana_turnaround.png"
-                        out_img.write_bytes(base64.b64decode(inline["data"]))
-                        result["synthesized_turnaround_path"] = str(out_img.resolve())
-                        break
+                _, img_bytes = _call_gemini_interactions(
+                    api_key,
+                    model=image_model,
+                    input_blocks=[
+                        {
+                            "type": "text",
+                            "text": (
+                                f"Generate a clean neutral-gray studio technical orthographic turnaround sheet "
+                                f"(left side, right side, top, front) of this exact {kind} ({prompt or ad.name}) "
+                                "on a solid flat white background with crisp silhouette and accurate mechanical details."
+                            ),
+                        },
+                        {"type": "image", "image_url": data_url, "mime_type": mime},
+                    ],
+                    response_format={"type": "image", "image_size": "2K"},
+                    timeout=90,
+                )
+                if img_bytes:
+                    out_img = out_dir / "nanobanana_turnaround.png"
+                    out_img.write_bytes(img_bytes)
+                    result["synthesized_turnaround_path"] = str(out_img.resolve())
             except Exception as exc:
                 result["image_error"] = str(exc)
 
@@ -1036,6 +1427,8 @@ def generate_ref_measurement_sheet(
     relief_dir: str | Path | None = None,
     parts_dir: str | Path | None = None,
     kind: str = "prop",
+    external_depth_path: str | Path | None = None,
+    external_normal_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Generate 2x upscaled annotated measurement sheet (`20 px` + `10%` rulers), depth/normal maps, `3x` crops & per-part feature cards."""
     src = Path(img_path)
@@ -1162,6 +1555,8 @@ def generate_ref_measurement_sheet(
                 out_relief_sheet_path=rdir / f"{src.stem}_relief_sheet.png",
                 bbox=seg["bbox"],
                 seg_mode=seg["segmentation_mode"],
+                external_depth_path=external_depth_path,
+                external_normal_path=external_normal_path,
             )
             if parts_dir is not None:
                 part_cards, profile_sig = extract_per_part_feature_cards(
@@ -1181,6 +1576,10 @@ def generate_ref_measurement_sheet(
         "depth_path": relief_info.get("depth_path"),
         "normal_path": relief_info.get("normal_path"),
         "relief_sheet_path": relief_info.get("relief_sheet_path"),
+        "depth_source": relief_info.get("depth_source"),
+        "normal_source": relief_info.get("normal_source"),
+        "depth_reg_iou": relief_info.get("depth_reg_iou"),
+        "normal_reg_iou": relief_info.get("normal_reg_iou"),
         "relief_gradient_mean": relief_info.get("relief_gradient_mean"),
         "crops": crop_paths,
         "part_breakdown": part_cards,
@@ -1201,10 +1600,13 @@ def analyze_references_dir(
     *,
     kind: str | None = None,
     use_nanobanana: bool = False,
+    nanobanana_model: str = DEFAULT_NANOBANANA_IMAGE_MODEL,
     generate_turnaround: bool = False,
     prompt: str = "",
+    import_depth_maps: dict[str, str | Path] | None = None,
+    import_normal_maps: dict[str, str | Path] | None = None,
 ) -> dict[str, Any]:
-    """Run Stage 0 foreground segmentation, 20px grids, depth/normal maps, per-part feature cards & cross-ref reconciliation."""
+    """Run Stage 0 foreground segmentation, 20px grids, Nano Banana 3 depth/normal maps, per-part feature cards & cross-ref reconciliation."""
     ad = Path(asset_dir).resolve()
     ref_dir = ad / "references"
     crops_dir = ref_dir / "crops"
@@ -1220,25 +1622,59 @@ def analyze_references_dir(
             spec = {}
     resolved_kind = str(kind or spec.get("kind") or "prop").strip().lower()
     resolved_prompt = str(prompt or spec.get("prompt") or ad.name.replace("_", " ").title()).strip()
+    subject_title = str(spec.get("title") or ad.name.replace("_", " ").title()).strip()
 
-    results: list[dict[str, Any]] = []
+    # Stage any explicitly imported Nano Banana depth/normal maps cleanly into `references/depth_normal/<stem>_*_nb.*`
+    if import_depth_maps or import_normal_maps:
+        relief_dir.mkdir(parents=True, exist_ok=True)
+        for stem_k, src_p in (import_depth_maps or {}).items():
+            sp = Path(src_p)
+            if sp.is_file():
+                dst = relief_dir / f"{Path(stem_k).stem}_depth_nb{sp.suffix.lower() or '.png'}"
+                if sp.resolve() != dst.resolve():
+                    shutil.copy2(sp, dst)
+        for stem_k, src_p in (import_normal_maps or {}).items():
+            sp = Path(src_p)
+            if sp.is_file():
+                dst = relief_dir / f"{Path(stem_k).stem}_normal_nb{sp.suffix.lower() or '.png'}"
+                if sp.resolve() != dst.resolve():
+                    shutil.copy2(sp, dst)
+
+    ref_files: list[Path] = []
     if ref_dir.is_dir():
         for rf in sorted(ref_dir.iterdir()):
             if not rf.is_file() or rf.suffix.lower() not in IMAGE_EXTS:
                 continue
             if rf.stem.startswith(_GENERATED_REF_PREFIXES) or rf.stem.endswith("_mask"):
                 continue
-            grid_out = ref_dir / f"grid_{rf.stem}.png"
-            results.append(
-                generate_ref_measurement_sheet(
-                    rf,
-                    grid_out,
-                    crops_dir=crops_dir,
-                    relief_dir=relief_dir,
-                    parts_dir=parts_dir,
-                    kind=resolved_kind,
-                )
+            ref_files.append(rf)
+
+    # When `--nanobanana` is requested, generate Nano Banana 3 Depth + Normal maps FIRST so every Relief Sheet
+    # AND every Per-Part Feature Card uses the crisp Nano Banana 3 maps automatically!
+    nb_maps_info: dict[str, Any] | None = None
+    if use_nanobanana and ref_files:
+        nb_maps_info = generate_nanobanana_depth_and_normal_maps_api(
+            ref_files,
+            relief_dir,
+            kind=resolved_kind,
+            subject_title=subject_title,
+            image_model=nanobanana_model,
+            generate_normal=True,
+        )
+
+    results: list[dict[str, Any]] = []
+    for rf in ref_files:
+        grid_out = ref_dir / f"grid_{rf.stem}.png"
+        results.append(
+            generate_ref_measurement_sheet(
+                rf,
+                grid_out,
+                crops_dir=crops_dir,
+                relief_dir=relief_dir,
+                parts_dir=parts_dir,
+                kind=resolved_kind,
             )
+        )
 
     reconciliation = reconcile_cross_reference_variants(results, kind=resolved_kind)
 
@@ -1249,8 +1685,11 @@ def analyze_references_dir(
             results,
             kind=resolved_kind,
             prompt=resolved_prompt,
+            image_model=nanobanana_model,
             generate_turnaround=generate_turnaround,
         )
+        if nb_maps_info:
+            nanobanana_info["depth_normal_maps"] = nb_maps_info
 
     merged_palette: list[str] = []
     for item in results:
