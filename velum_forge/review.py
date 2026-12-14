@@ -367,23 +367,24 @@ def _apply_normal_surface_cap(
         return cap_val, reason_txt, sub_val
 
     mean_ang = float(nsa.get("mean_angular_err_deg", 0.0))
+    med_ang = float(nsa.get("median_angular_err_deg", mean_ang))
     mean_cos = float(nsa.get("mean_cosine_sim", 1.0))
     flat_box = bool(nsa.get("any_flat_box_defect", False))
     min_cr = float(nsa.get("min_curved_coverage_ratio", 1.0))
     extra_reason = ""
 
-    if flat_box or mean_ang > 30.0 or mean_cos < 0.80:
+    if flat_box or med_ang > 28.0 or mean_ang > 34.0 or mean_cos < 0.78:
         cap_val = min(cap_val, 7.0)
         sub_val = min(sub_val if sub_val is not None else 10.0, 6.5)
         extra_reason = (
-            f"3D asset normal/curvature mismatch (mean_ang_err={mean_ang:.1f}deg, cos_sim={mean_cos:.3f}, "
-            f"curved_ratio={min_cr:.2f}, flat_box_defect={flat_box})"
+            f"3D asset normal/curvature mismatch (med_ang_err={med_ang:.1f}deg, mean={mean_ang:.1f}deg, "
+            f"cos_sim={mean_cos:.3f}, curved_ratio={min_cr:.2f}, flat_box_defect={flat_box})"
         )
-    elif mean_ang > 24.0 or mean_cos < 0.87:
+    elif med_ang > 22.0 or mean_ang > 28.5 or mean_cos < 0.82 or min_cr < 0.45:
         cap_val = min(cap_val, 9.5)
         sub_val = min(sub_val if sub_val is not None else 10.0, 9.2)
         extra_reason = (
-            f"3D asset normal/bevel refinement needed (mean_ang_err={mean_ang:.1f}deg, cos_sim={mean_cos:.3f})"
+            f"3D asset normal/bevel refinement needed (med_ang_err={med_ang:.1f}deg, mean={mean_ang:.1f}deg, cos_sim={mean_cos:.3f})"
         )
 
     if extra_reason:

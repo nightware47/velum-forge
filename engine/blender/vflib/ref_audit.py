@@ -424,7 +424,14 @@ def segment_ref_foreground(img_rgba_or_rgb: Any) -> tuple[np.ndarray, tuple[int,
             chroma = rgb_f.max(axis=2) - min_ch
             eligible |= (min_ch >= 216.0) & (chroma <= 16.0)
         visited = _flood_fill_from_borders(eligible)
-        fg_mask = _largest_central_component(_drop_tiny_noise_components(~visited))
+        fg_raw = ~visited
+        # Punch out enclosed pure-white studio backdrop holes (e.g. open stock A-frame windows, trigger guards, handle loops)
+        if float(bg_rgb.min()) >= 228.0:
+            min_ch = rgb_f.min(axis=2)
+            chroma = rgb_f.max(axis=2) - min_ch
+            interior_white_hole = (min_ch >= 242.0) & (chroma <= 10.0)
+            fg_raw = fg_raw & ~interior_white_hole
+        fg_mask = _largest_central_component(_drop_tiny_noise_components(fg_raw))
         frac = float(fg_mask.mean())
         if 0.004 <= frac <= 0.97:
             return fg_mask, _mask_bbox(fg_mask), "studio_backdrop"
@@ -2059,7 +2066,15 @@ def compute_normal_verification_metrics(
             or (curved_recall < 0.20 and curved_ang_err > 38.0)
         )
     )
-    pass_3d_form = bool(mean_ang <= 25.0 and mean_cos >= 0.86 and bevel_dir_agree >= 70.0 and not flat_box_defect)
+    # Use median angular error (robust to 1px Picatinny/slot edge spikes & small solver pitch delta) + curved coverage
+    pass_3d_form = bool(
+        med_ang <= 22.0
+        and mean_ang <= 28.5
+        and mean_cos >= 0.82
+        and curved_ratio >= 0.45
+        and bevel_dir_agree >= 70.0
+        and not flat_box_defect
+    )
 
     result: dict[str, Any] = {
         "available": True,

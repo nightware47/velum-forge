@@ -2477,6 +2477,7 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     _vf_ref_audit._save_png_rgba(stacked, nrm_sheet_p)
 
                 n_errs = [float(r["normal_audit"]["normal_mean_angular_err_deg"]) for r in nrm_entries]
+                n_meds = [float(r["normal_audit"].get("normal_median_angular_err_deg", r["normal_audit"]["normal_mean_angular_err_deg"])) for r in nrm_entries]
                 n_coss = [float(r["normal_audit"]["normal_cosine_sim"]) for r in nrm_entries]
                 n_crats = [float(r["normal_audit"]["curved_coverage_ratio"]) for r in nrm_entries]
                 all_hints: list[str] = []
@@ -2485,6 +2486,7 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 qa["reference_audit"]["normal_surface_audit"] = {
                     "count": len(nrm_entries),
                     "mean_angular_err_deg": round(float(np.mean(n_errs)), 2),
+                    "median_angular_err_deg": round(float(np.mean(n_meds)), 2),
                     "max_angular_err_deg": round(max(n_errs), 2),
                     "mean_cosine_sim": round(float(np.mean(n_coss)), 4),
                     "min_curved_coverage_ratio": round(min(n_crats), 3),
