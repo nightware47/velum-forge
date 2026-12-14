@@ -365,6 +365,97 @@ class TestMissionControlDashboard(unittest.TestCase):
             self.assertTrue(res_sw["gate_pass"])
             self.assertFalse(res_sw["vision_required"])
 
+    def test_phase4_5_6_pbr_audit_autofit_and_object_id_attribution(self) -> None:
+        import numpy as np
+        from PIL import Image
+        from velum_forge.autofit import compute_silhouette_loss, run_zero_token_autofit
+        from velum_forge.pbr_audit import audit_asset_pbr
+        from velum_forge.perceptual_onnx import attribute_error_map_to_parts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asset_dir = Path(tmp) / "hero_rifle"
+            tex_dir = asset_dir / "textures"
+            tex_dir.mkdir(parents=True)
+
+            # 1. Phase 4 PBR Physics Validator: catches flat plastic roughness + illegal black albedo + midtone metallic
+            Image.new("RGB", (64, 64), (4, 4, 4)).save(tex_dir / "rifle_albedo.png")
+            Image.new("L", (64, 64), 128).save(tex_dir / "rifle_roughness.png")
+            Image.new("L", (64, 64), 120).save(tex_dir / "rifle_metallic.png")
+            pbr_bad = audit_asset_pbr(asset_dir)
+            self.assertTrue(pbr_bad["available"])
+            kinds = {iss["kind"] for iss in pbr_bad["issues"]}
+            self.assertIn("pbr_albedo_dark", kinds)
+            self.assertIn("pbr_roughness_flat", kinds)
+            self.assertIn("pbr_metallic", kinds)
+            self.assertLess(pbr_bad["score"], 7.5)
+
+            # Now write physically valid PBR maps with micro-grain roughness + clean bimodal metallic + AO contrast
+            rng = np.random.default_rng(7)
+            Image.fromarray(np.full((64, 64, 3), 115, dtype=np.uint8), mode="RGB").save(tex_dir / "rifle_albedo.png")
+            rough_grain = np.clip(140 + rng.normal(0, 22, (64, 64)), 60, 220).astype(np.uint8)
+            Image.fromarray(rough_grain, mode="L").save(tex_dir / "rifle_roughness.png")
+            met_bimodal = np.zeros((64, 64), dtype=np.uint8)
+            met_bimodal[:, :32] = 250
+            Image.fromarray(met_bimodal, mode="L").save(tex_dir / "rifle_metallic.png")
+            ao_grad = np.tile(np.linspace(120, 250, 64, dtype=np.uint8), (64, 1))
+            Image.fromarray(ao_grad, mode="L").save(tex_dir / "rifle_ao.png")
+            pbr_good = audit_asset_pbr(asset_dir)
+            self.assertEqual(pbr_good["issues"], [])
+            self.assertEqual(pbr_good["score"], 10.0)
+
+            # 2. Phase 5 Zero-Token Parametric Proportion Auto-Fitter
+            (asset_dir / "asset_spec.json").write_text(
+                json.dumps(
+                    {
+                        "slug": "hero_rifle",
+                        "tunable_params": {
+                            "width_scale": {"value": 0.65, "min": 0.4, "max": 1.4},
+                            "height_scale": {"value": 1.35, "min": 0.4, "max": 1.6},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (asset_dir / "hero_dims.py").write_text("width_scale = 0.65\nheight_scale = 1.35\n", encoding="utf-8")
+
+            def _make_rect_mask(w_s: float, h_s: float) -> np.ndarray:
+                m = np.zeros((128, 128), dtype=bool)
+                hw = max(6, min(58, int(30 * w_s)))
+                hh = max(6, min(58, int(30 * h_s)))
+                m[64 - hh : 64 + hh, 64 - hw : 64 + hw] = True
+                return m
+
+            target_mask = _make_rect_mask(1.0, 0.8)
+            fit_res = run_zero_token_autofit(
+                asset_dir,
+                max_evals=40,
+                apply=True,
+                custom_evaluator=lambda p: compute_silhouette_loss(
+                    _make_rect_mask(p["width_scale"], p["height_scale"]),
+                    target_mask,
+                ),
+            )
+            self.assertTrue(fit_res["ok"])
+            self.assertGreater(fit_res["final"]["iou"], fit_res["initial"]["iou"])
+            self.assertGreater(fit_res["final"]["iou"], 0.90)
+
+            # 3. Phase 6 Exact 2D-to-3D Object-ID Error Attribution
+            obj_id_rgba = np.zeros((64, 64, 4), dtype=np.uint8)
+            obj_id_rgba[:, :32] = [1, 0, 0, 255]  # id=1 -> Upper_Receiver
+            obj_id_rgba[:, 32:] = [2, 0, 0, 255]  # id=2 -> Optic_Mount_Rail
+            err_grid = np.zeros((16, 16), dtype=np.float32)
+            err_grid[:, :8] = 0.05
+            err_grid[:, 8:] = 0.72
+            attrib = attribute_error_map_to_parts(
+                err_grid,
+                obj_id_rgba,
+                {"1": "Upper_Receiver", "2": "Optic_Mount_Rail"},
+                top_k=2,
+            )
+            self.assertEqual(len(attrib), 2)
+            self.assertEqual(attrib[0]["part"], "Optic_Mount_Rail")
+            self.assertGreater(attrib[0]["mean_error"], 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

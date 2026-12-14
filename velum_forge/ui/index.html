@@ -1444,6 +1444,17 @@
             renderSpotlight();
           } catch (_err) {}
         });
+        SSE_SOURCE.addEventListener('autofit_updated', e => {
+          try {
+            const r = JSON.parse(e.data);
+            if (r.ok) {
+              toast(`Auto-Fit (0 tok): ${r.asset_name} IoU ${Number(r.initial?.iou || 0).toFixed(3)} → ${Number(r.final?.iou || 0).toFixed(3)}`, 'ok');
+            } else {
+              toast(r.error || 'Auto-Fit could not run.', 'err');
+            }
+            scheduleDashboardRefresh(400);
+          } catch (_err) {}
+        });
         SSE_SOURCE.addEventListener('git_status', e => {
           try {
             GIT_STATUS = JSON.parse(e.data);
@@ -2680,6 +2691,23 @@
       }
     }
 
+    async function runZeroTokenAutofitNow() {
+      const a = getSpotlightAsset();
+      if (!a) return;
+      toast(`Running zero-token Auto-Fit proportion solver on ${a.title}...`, 'info');
+      try {
+        const res = await fetch('/api/autofit/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ asset_dir: a.dir, max_evals: 32, apply: true })
+        });
+        const data = await res.json();
+        if (!data.ok) toast(data.error || 'Auto-Fit failed.', 'err');
+      } catch (e) {
+        toast('Auto-Fit error: ' + e.message, 'err');
+      }
+    }
+
     async function setAssetVerifyMode(mode) {
       const a = getSpotlightAsset();
       if (!a) return;
@@ -2721,9 +2749,13 @@
       box.style.display = 'flex';
       const v = a.verify_summary || null;
       const mode = a.verification_mode || (v && v.verification_mode) || 'hybrid';
+      const pbrBadge = (v && v.metrics && v.metrics.pbr_score != null)
+        ? `<span class="pill ${v.metrics.pbr_score >= 9.0 ? 'ok' : 'warn'}">PBR ${Number(v.metrics.pbr_score).toFixed(1)}/10</span>`
+        : '';
       const scoreHtml = v
         ? `<strong style="color:${v.gate_pass ? '#4ade80' : 'var(--gold)'};">SW Verify: ${Number(v.software_score || 0).toFixed(1)}/10</strong>`
           + `<span class="pill ${v.gate_pass ? 'ok' : 'warn'}">${v.gate_pass ? 'GATE PASS' : ((v.top_defects || []).length + ' DEFECTS')}</span>`
+          + pbrBadge
           + (v.estimated_tokens_saved ? `<span style="color:var(--cyan);">~${Math.round(v.estimated_tokens_saved / 1000)}k tok saved</span>` : '')
         : `<strong style="color:var(--text-soft);">Software Verify</strong><span style="color:var(--muted);">0 vision tokens</span>`;
 
@@ -2746,6 +2778,7 @@
           </select>
           <button class="btn btn-sm btn-primary" onclick="runSoftwareVerifyNow(false)">SW Verify</button>
           <button class="btn btn-sm" onclick="runSoftwareVerifyNow(true)" title="Auto-repair normals, doubles, grounding, WeightedNormal & Non-Color textures (0 LLM tokens)">Auto-Fix</button>
+          <button class="btn btn-sm" onclick="runZeroTokenAutofitNow()" title="Zero-token derivative-free proportion solver against reference silhouettes">Auto-Fit</button>
           ${v ? `<button class="btn btn-sm btn-ai" onclick="sendCompactVerifyTicketToAgent()">Fix Ticket (~220 tok)</button>` : ''}
         </div>
         ${defectsHtml}

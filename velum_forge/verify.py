@@ -26,7 +26,13 @@ from . import REPO_ROOT
 from .bake_guard import windows_creationflags
 from .brief import segment_foreground_mask
 from .doctor import find_blender_exe
-from .perceptual_onnx import compare_render_to_ref_dinov2, dinov2_status
+from .pbr_audit import audit_asset_pbr
+from .perceptual_onnx import (
+    compare_render_to_ref_depth_v2,
+    compare_render_to_ref_dinov2,
+    dinov2_status,
+    local_onnx_scorers_status,
+)
 from .review import find_latest_qa_report, get_review_config, score_qa_report
 
 
@@ -270,12 +276,14 @@ def run_software_verify(
     if not craft.get("ok") and craft_path.is_file():
         craft = _load_json(craft_path)
 
-    # Layer 3: Quantitative reference metrics + CIELAB Delta-E
+    # Layer 3: Quantitative reference metrics + CIELAB Delta-E + AAA PBR Realism Validator
     best_render, best_ref = _find_best_render_and_ref(rsub)
     color_audit = compute_cielab_material_delta_e(best_render, best_ref) if (best_render and best_ref) else {"available": False}
+    pbr = audit_asset_pbr(rsub)
 
-    # Layer 4: Optional local ONNX DINOv2 perceptual score (0 LLM tokens)
+    # Layer 4: Optional local ONNX DINOv2 + Depth Anything V2 perceptual scorers (0 LLM tokens)
     dino = compare_render_to_ref_dinov2(best_render, best_ref) if (best_render and best_ref) else {"available": False}
+    depth_v2 = compare_render_to_ref_depth_v2(best_render, best_ref) if (best_render and best_ref) else {"available": False}
 
     # Synthesize prioritized compact defect ticket (at most 8 actionable items, ~220 tokens total!)
     defects: list[dict[str, Any]] = []
@@ -339,6 +347,32 @@ def run_software_verify(
                     "fix": "Normalize UV island scale to match asset median texel density",
                 }
             )
+        if int(craft.get("curvature_poles") or 0) >= 8 and craft.get("pole_parts"):
+            top_p = craft["pole_parts"][0]
+            defects.append(
+                {
+                    "severity": "minor",
+                    "part": top_p["part"],
+                    "kind": "curvature_poles",
+                    "detail": f"{top_p['curvature_poles']} high-valence poles on curved surfaces (pinching risk)",
+                    "fix": "Reroute quad edge loops so extraordinary poles sit on flat rest regions",
+                }
+            )
+        if int(craft.get("curvature_spikes") or 0) >= 8 and craft.get("spike_parts"):
+            top_sp = craft["spike_parts"][0]
+            defects.append(
+                {
+                    "severity": "minor",
+                    "part": top_sp["part"],
+                    "kind": "curvature_spike",
+                    "detail": f"{top_sp['curvature_spikes']} smooth-shaded edges >52deg (lumpy shading/boolean pinch)",
+                    "fix": "Add bevel/support loop or mark sharp + WeightedNormal",
+                }
+            )
+
+    if pbr.get("available") and pbr.get("issues"):
+        for piss in pbr["issues"][:3]:
+            defects.append(piss)
 
     ref_iou = qa_scored.get("ref_iou")
     if ref_iou is not None and float(ref_iou) < 0.86:
@@ -372,6 +406,16 @@ def run_software_verify(
             }
         )
 
+    if depth_v2.get("available") and (depth_v2.get("flat_extrusion_warning") or float(depth_v2.get("depth_l1") or 0.0) > 0.24):
+        defects.append(
+            {
+                "severity": "major",
+                "kind": "depth_relief",
+                "detail": f"Depth V2 L1={depth_v2['depth_l1']} relief_ratio={depth_v2['relief_ratio']} (flat extrusion or shallow sculpted depth)",
+                "fix": "Deepen 3D cross-section sculpting and recess/protrusion relief",
+            }
+        )
+
     # Deterministic 0.0-10.0 software quality score
     score = 10.0
     score -= int(qa_scored.get("errors_count") or 0) * 1.8
@@ -387,6 +431,10 @@ def run_software_verify(
         score -= min(1.2, (float(color_audit["delta_e"]) - 10.0) * 0.06)
     if dino.get("available") and float(dino.get("similarity") or 1.0) < 0.90:
         score -= (0.90 - float(dino["similarity"])) * 6.0
+    if pbr.get("available") and float(pbr.get("score") or 10.0) < 10.0:
+        score -= (10.0 - float(pbr["score"])) * 0.45
+    if depth_v2.get("available") and depth_v2.get("flat_extrusion_warning"):
+        score -= 1.0
     score = round(max(1.0, min(10.0, score)), 2)
 
     hard_fail = any(d["severity"] == "error" for d in defects) or int(qa_scored.get("errors_count") or 0) > 0
@@ -412,9 +460,14 @@ def run_software_verify(
         "warped_quads": craft.get("warped_quads"),
         "sharp_unseamed_edges": craft.get("sharp_unseamed_edges"),
         "texel_density_spread": craft.get("texel_density_spread"),
+        "curvature_poles": craft.get("curvature_poles"),
+        "curvature_spikes": craft.get("curvature_spikes"),
+        "detail_balance_70_20_10": craft.get("detail_balance_70_20_10"),
+        "pbr_score": pbr.get("score") if pbr.get("available") else None,
         "silhouette_iou": ref_iou,
         "material_delta_e": color_audit.get("delta_e") if color_audit.get("available") else None,
         "dinov2_sim": dino.get("similarity") if dino.get("available") else None,
+        "depth_v2_l1": depth_v2.get("depth_l1") if depth_v2.get("available") else None,
     }
 
     summary: dict[str, Any] = {
@@ -427,9 +480,11 @@ def run_software_verify(
         "vision_required": vision_required,
         "estimated_tokens_saved": est_tokens_saved,
         "metrics": metrics,
+        "pbr_audit": pbr,
         "top_defects": defects[:8],
         "repairs_applied": list(craft.get("repairs_applied") or []),
         "dinov2_status": dinov2_status(),
+        "onnx_scorers": local_onnx_scorers_status(),
         "signoff_card_path": None,
         "elapsed_ms": int((time.time() - started) * 1000),
         "updated_at": time.time(),

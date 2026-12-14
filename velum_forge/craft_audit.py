@@ -207,12 +207,19 @@ def _audit_scene_craft(bpy: Any, bmesh: Any, bake_res: int = 2048) -> dict[str, 
     total_warped_quads = 0
     total_sharp_unseamed_edges = 0
     total_sharp_checked = 0
+    total_curvature_poles = 0
+    total_curvature_spikes = 0
+    rest_edges_total = 0
+    secondary_edges_total = 0
+    tertiary_edges_total = 0
 
     part_texel_densities: list[tuple[str, float]] = []
     unbeveled_parts: list[dict[str, Any]] = []
     sliver_parts: list[dict[str, Any]] = []
     warped_parts: list[dict[str, Any]] = []
     seam_parts: list[dict[str, Any]] = []
+    pole_parts: list[dict[str, Any]] = []
+    spike_parts: list[dict[str, Any]] = []
     missing_wn_parts: list[str] = []
 
     for ob in mesh_objs:
@@ -342,6 +349,42 @@ def _audit_scene_craft(bpy: Any, bmesh: Any, bake_res: int = 2048) -> dict[str, 
             # 4. Weighted normal presence on hard-surface objects
             if obj_hard >= 8 and not any(m.type == "WEIGHTED_NORMAL" for m in ob.modifiers):
                 missing_wn_parts.append(ob.name)
+
+            # 5. No-Reference Pole-on-Curvature, Curvature Smoothness & 70/20/10 Detail Balance
+            obj_poles = 0
+            for v in bm.verts:
+                val = len(v.link_edges)
+                if val >= 6 and not v.is_boundary and len(v.link_faces) >= 4:
+                    # Discrete angle deficit |2*pi - sum(corner_angles)| = Gaussian curvature proxy
+                    ang_sum = 0.0
+                    for lp in v.link_loops:
+                        try:
+                            ang_sum += lp.calc_angle()
+                        except Exception:
+                            pass
+                    if abs((2.0 * math.pi) - ang_sum) > 0.45:
+                        obj_poles += 1
+            total_curvature_poles += obj_poles
+            if obj_poles >= 6:
+                pole_parts.append({"part": ob.name, "curvature_poles": obj_poles})
+
+            obj_spikes = 0
+            for e in bm.edges:
+                if len(e.link_faces) != 2:
+                    continue
+                deg = math.degrees(e.calc_face_angle(0.0))
+                if deg < 8.0:
+                    rest_edges_total += 1
+                elif deg <= 40.0:
+                    secondary_edges_total += 1
+                else:
+                    tertiary_edges_total += 1
+                # Detect localized curvature spikes on smooth-shaded edges (lumpy boolean/pinch)
+                if e.smooth and deg > 52.0 and e.calc_length() > 0.008:
+                    obj_spikes += 1
+            total_curvature_spikes += obj_spikes
+            if obj_spikes >= 6:
+                spike_parts.append({"part": ob.name, "curvature_spikes": obj_spikes})
         finally:
             bm.free()
 
@@ -349,6 +392,15 @@ def _audit_scene_craft(bpy: Any, bmesh: Any, bake_res: int = 2048) -> dict[str, 
     sliver_parts.sort(key=lambda x: -x["sliver_tris"])
     warped_parts.sort(key=lambda x: -x["warped_quads"])
     seam_parts.sort(key=lambda x: -x["unseamed_sharp_edges"])
+    pole_parts.sort(key=lambda x: -x["curvature_poles"])
+    spike_parts.sort(key=lambda x: -x["curvature_spikes"])
+
+    total_classified_edges = max(1, rest_edges_total + secondary_edges_total + tertiary_edges_total)
+    detail_balance = {
+        "rest_pct": round(100.0 * rest_edges_total / total_classified_edges, 1),
+        "secondary_pct": round(100.0 * secondary_edges_total / total_classified_edges, 1),
+        "tertiary_pct": round(100.0 * tertiary_edges_total / total_classified_edges, 1),
+    }
 
     bevel_coverage = 1.0
     if total_hard_exterior_edges > 0:
@@ -389,6 +441,11 @@ def _audit_scene_craft(bpy: Any, bmesh: Any, bake_res: int = 2048) -> dict[str, 
         "texel_density_spread": td_spread,
         "texel_density_outliers": td_outliers[:6],
         "missing_weighted_normals": missing_wn_parts[:6],
+        "curvature_poles": total_curvature_poles,
+        "pole_parts": pole_parts[:6],
+        "curvature_spikes": total_curvature_spikes,
+        "spike_parts": spike_parts[:6],
+        "detail_balance_70_20_10": detail_balance,
     }
 
 

@@ -65,11 +65,13 @@ from .review import (
     snapshot_iteration_renders,
     start_new_review_session,
 )
+from .autofit import run_zero_token_autofit
 from .scaffold import scaffold_asset
 from .verify import (
     dinov2_status,
     format_compact_defect_ticket,
     load_verify_summary,
+    local_onnx_scorers_status,
     normalize_verification_mode,
     run_software_verify,
 )
@@ -2378,6 +2380,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "verify_summary": v_sum,
                     "compact_ticket": format_compact_defect_ticket(v_sum) if v_sum else None,
                     "dinov2": dinov2_status(),
+                    "onnx_scorers": local_onnx_scorers_status(),
                 }
             )
             return
@@ -2521,6 +2524,38 @@ class StudioHandler(BaseHTTPRequestHandler):
                 _broadcast_event("assets_changed", {"ts": time.time(), "asset_dir": str(p_ad)})
 
             threading.Thread(target=_run_bg, name=f"velum-verify-{p_ad.name}", daemon=True).start()
+            self._send_json({"ok": True, "running": True, "asset_dir": str(p_ad)})
+            return
+
+        if route == "/api/autofit/run":
+            ad = str(body.get("asset_dir") or "").strip()
+            if not ad or not Path(ad).is_dir():
+                self._send_json({"ok": False, "error": "Asset directory not found"}, status=400)
+                return
+            p_ad = Path(ad).resolve()
+            max_evals = max(4, min(120, int(body.get("max_evals") or 32)))
+            apply_flag = bool(body.get("apply", True))
+            sync = bool(body.get("sync", False))
+            if sync:
+                res = run_zero_token_autofit(p_ad, max_evals=max_evals, apply=apply_flag)
+                _broadcast_event("autofit_updated", res)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+
+            def _fit_bg() -> None:
+                res = run_zero_token_autofit(p_ad, max_evals=max_evals, apply=apply_flag)
+                if res.get("ok"):
+                    _record_activity(
+                        "mesh",
+                        f"Auto-Fit (0 tok): {p_ad.name} IoU {res['initial']['iou']:.3f} -> {res['final']['iou']:.3f} ({res['evaluations']} evals)",
+                        asset_name=p_ad.name,
+                        asset_dir=str(p_ad),
+                        action="autofit",
+                    )
+                _broadcast_event("autofit_updated", res)
+                _broadcast_event("assets_changed", {"ts": time.time(), "asset_dir": str(p_ad)})
+
+            threading.Thread(target=_fit_bg, name=f"velum-autofit-{p_ad.name}", daemon=True).start()
             self._send_json({"ok": True, "running": True, "asset_dir": str(p_ad)})
             return
 

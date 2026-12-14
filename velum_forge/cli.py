@@ -647,6 +647,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_fix.add_argument("asset_dir", help="Asset folder path")
 
+    p_fit = sub.add_parser(
+        "autofit",
+        help="Run zero-token derivative-free parametric proportion solver against reference silhouettes",
+    )
+    p_fit.add_argument("asset_dir", help="Asset folder path")
+    p_fit.add_argument("--max-evals", type=int, default=32, help="Max headless Blender evaluations (default: 32)")
+    p_fit.add_argument("--apply", action="store_true", help="Write solved parameters back into asset_spec.json & *_dims.py")
+
     args = parser.parse_args(parse_argv)
 
     if args.cmd in (None, "studio"):
@@ -1256,6 +1264,17 @@ def main(argv: list[str] | None = None) -> int:
         from .verify import run_software_verify
 
         res = run_software_verify(args.asset_dir, mode="software", autofix=True, run_craft=True)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.cmd == "autofit":
+        from .autofit import run_zero_token_autofit
+
+        res = run_zero_token_autofit(
+            args.asset_dir,
+            max_evals=max(4, int(args.max_evals)),
+            apply=bool(args.apply),
+        )
         print(json.dumps(res, indent=2))
         return 0 if res.get("ok") else 1
 
