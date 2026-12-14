@@ -128,7 +128,7 @@
         "CMP9_Stock_PDW_TwinRail"
       ],
       "part_offsets": {},
-      "suggested_role": "hero_perspective",
+      "suggested_role": "alternate_variant",
       "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\02_hero_left_suppressed_sand_depth.png",
       "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\02_hero_left_suppressed_sand_normal.png",
       "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\02_hero_left_suppressed_sand_relief_sheet.png",
@@ -194,12 +194,12 @@
       "part_offsets": {
         "CMP9_Optic_RedDot_Body": [
           0,
-          -0.042,
+          -0.032,
           0
         ],
         "CMP9_Optic_RedDot_Glass": [
           0,
-          -0.042,
+          -0.032,
           0
         ],
         "CMP9_Muzzle_FlashHider": [
@@ -270,7 +270,7 @@
         "CMP9_Stock_MinimalistBrace"
       ],
       "part_offsets": {},
-      "suggested_role": "alternate_variant",
+      "suggested_role": "canonical_studio",
       "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\05_ortho_side_right_brace_buis_depth.png",
       "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\05_ortho_side_right_brace_buis_normal.png",
       "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\05_ortho_side_right_brace_buis_relief_sheet.png",
@@ -495,215 +495,10 @@
           0
         ]
       },
-      "suggested_role": "canonical_studio",
+      "suggested_role": "hero_perspective",
       "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\01_hero_left_folding_stock_depth.png",
       "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\01_hero_left_folding_stock_normal.png",
       "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\01_hero_left_folding_stock_relief_sheet.png",
-      "role": "canonical_studio"
-    },
-    {
-      "filename": "07_quarter_left_high_no_mag.jpg",
-      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\07_quarter_left_high_no_mag.jpg",
-      "view": "hero",
-      "projection": "perspective",
-      "camera": {
-        "lens_mm": 50.0,
-        "azimuth_deg": 40.0,
-        "elevation_deg": 20.0,
-        "distance_scale": 1.15,
-        "type": "PERSP"
-      },
-      "width_px": 640,
-      "height_px": 364,
-      "segmentation_mode": "studio_backdrop",
-      "foreground_bbox": [
-        0,
-        20,
-        640,
-        342
-      ],
-      "subject_aspect_w_over_h": 1.988,
-      "raw_bbox_aspect_w_over_h": 1.988,
-      "palette_swatches": {
-        "mean": "#383839",
-        "p25": "#151516",
-        "p75": "#3F3F41"
-      },
-      "dominant_palette": [
-        "#030304",
-        "#0B0C0D",
-        "#2F3031",
-        "#38393A",
-        "#1A1A1B"
-      ],
-      "suggested_role": "canonical_studio",
-      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\07_quarter_left_high_no_mag_depth.png",
-      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\07_quarter_left_high_no_mag_normal.png",
-      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\07_quarter_left_high_no_mag_relief_sheet.png",
-      "role": "canonical_studio"
-    },
-    {
-      "filename": "08_detail_field_strip_bcg.jpg",
-      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\08_detail_field_strip_bcg.jpg",
-      "view": "closeup",
-      "projection": "perspective",
-      "camera": {
-        "lens_mm": 55.0,
-        "azimuth_deg": 18.0,
-        "elevation_deg": 10.0,
-        "distance_scale": 0.72,
-        "type": "PERSP"
-      },
-      "width_px": 563,
-      "height_px": 545,
-      "segmentation_mode": "outdoor_perspective",
-      "foreground_bbox": [
-        45,
-        44,
-        518,
-        501
-      ],
-      "subject_aspect_w_over_h": null,
-      "raw_bbox_aspect_w_over_h": 1.035,
-      "palette_swatches": {
-        "mean": "#615F5D",
-        "p25": "#292724",
-        "p75": "#9F9B98"
-      },
-      "dominant_palette": [
-        "#1F1C1A",
-        "#302E2C",
-        "#0A0909",
-        "#565554",
-        "#4C4A4A"
-      ],
-      "suggested_role": "hero_perspective",
-      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\08_detail_field_strip_bcg_depth.png",
-      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\08_detail_field_strip_bcg_normal.png",
-      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\08_detail_field_strip_bcg_relief_sheet.png",
-      "role": "hero_perspective"
-    },
-    {
-      "filename": "09_closeup_lower_receiver_uae.jpg",
-      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\09_closeup_lower_receiver_uae.jpg",
-      "view": "closeup",
-      "projection": "perspective",
-      "camera": {
-        "lens_mm": 55.0,
-        "azimuth_deg": 18.0,
-        "elevation_deg": 10.0,
-        "distance_scale": 0.72,
-        "type": "PERSP"
-      },
-      "width_px": 1024,
-      "height_px": 1024,
-      "segmentation_mode": "studio_backdrop",
-      "foreground_bbox": [
-        23,
-        259,
-        989,
-        903
-      ],
-      "subject_aspect_w_over_h": 1.5,
-      "raw_bbox_aspect_w_over_h": 1.5,
-      "palette_swatches": {
-        "mean": "#595959",
-        "p25": "#434343",
-        "p75": "#717171"
-      },
-      "dominant_palette": [
-        "#6D6D6D",
-        "#656565",
-        "#121212",
-        "#858585",
-        "#565656"
-      ],
-      "suggested_role": "canonical_studio",
-      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\09_closeup_lower_receiver_uae_depth.png",
-      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\09_closeup_lower_receiver_uae_normal.png",
-      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\09_closeup_lower_receiver_uae_relief_sheet.png",
-      "role": "canonical_studio"
-    },
-    {
-      "filename": "10_quarter_left_front_handguard_mro.png",
-      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\10_quarter_left_front_handguard_mro.png",
-      "view": "front_persp",
-      "projection": "perspective",
-      "camera": {
-        "lens_mm": 65.0,
-        "azimuth_deg": 0.0,
-        "elevation_deg": 4.0,
-        "distance_scale": 1.15,
-        "type": "PERSP"
-      },
-      "width_px": 373,
-      "height_px": 199,
-      "segmentation_mode": "outdoor_perspective",
-      "foreground_bbox": [
-        30,
-        16,
-        343,
-        183
-      ],
-      "subject_aspect_w_over_h": null,
-      "raw_bbox_aspect_w_over_h": 1.874,
-      "palette_swatches": {
-        "mean": "#393E3E",
-        "p25": "#10181C",
-        "p75": "#505452"
-      },
-      "dominant_palette": [
-        "#010407",
-        "#081015",
-        "#131D20",
-        "#272E30",
-        "#1F2324"
-      ],
-      "suggested_role": "hero_perspective",
-      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\10_quarter_left_front_handguard_mro_depth.png",
-      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\10_quarter_left_front_handguard_mro_normal.png",
-      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\10_quarter_left_front_handguard_mro_relief_sheet.png",
-      "role": "hero_perspective"
-    },
-    {
-      "filename": "11_closeup_right_controls_grip.jpg",
-      "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\11_closeup_right_controls_grip.jpg",
-      "view": "closeup",
-      "projection": "perspective",
-      "camera": {
-        "lens_mm": 55.0,
-        "azimuth_deg": 18.0,
-        "elevation_deg": 10.0,
-        "distance_scale": 0.72,
-        "type": "PERSP"
-      },
-      "width_px": 600,
-      "height_px": 600,
-      "segmentation_mode": "outdoor_perspective",
-      "foreground_bbox": [
-        48,
-        48,
-        552,
-        552
-      ],
-      "subject_aspect_w_over_h": null,
-      "raw_bbox_aspect_w_over_h": 1.0,
-      "palette_swatches": {
-        "mean": "#7B7B7B",
-        "p25": "#3E3E3E",
-        "p75": "#8D8D8D"
-      },
-      "dominant_palette": [
-        "#FFFFFF",
-        "#141414",
-        "#888888",
-        "#4D4D4D",
-        "#363636"
-      ],
-      "suggested_role": "hero_perspective",
-      "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\11_closeup_right_controls_grip_depth.png",
-      "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\11_closeup_right_controls_grip_normal.png",
-      "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\11_closeup_right_controls_grip_relief_sheet.png",
       "role": "hero_perspective"
     }
   ],

@@ -311,11 +311,11 @@ def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict
         flush=True,
     )
 
-    vf_core.frame_all_viewports(sc, objs=hero_obs)
-
     if save_blend:
-        bpy.ops.wm.save_as_mainfile(filepath=str(BLEND_OUT))
-        print(f"[CMP9] Saved {BLEND_OUT}", flush=True)
+        vf_core.save_blend_framed(str(BLEND_OUT), sc, objs=hero_obs)
+        print(f"[CMP9] Saved framed {BLEND_OUT}", flush=True)
+    else:
+        vf_core.frame_all_viewports(sc, objs=hero_obs)
 
     return {
         "hero_count": len(hero_obs),
