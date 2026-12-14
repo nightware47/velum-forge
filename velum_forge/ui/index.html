@@ -2794,18 +2794,39 @@
       const pbrBadge = (v && v.metrics && v.metrics.pbr_score != null)
         ? `<span class="pill ${v.metrics.pbr_score >= 9.0 ? 'ok' : 'warn'}">PBR ${Number(v.metrics.pbr_score).toFixed(1)}/10</span>`
         : '';
+      const iouBadge = (v && v.metrics && v.metrics.silhouette_iou != null)
+        ? `<span class="pill ${v.metrics.silhouette_iou >= 0.86 ? 'ok' : 'warn'}">IoU ${Number(v.metrics.silhouette_iou).toFixed(3)}</span>`
+        : '';
+      const visionBadge = v
+        ? (v.vision_required
+            ? `<span class="pill cyan">Vision Sign-Off Ready</span>`
+            : `<span class="pill ok">0 Vision Tokens</span>`)
+        : '';
+      const oidTop = (v && Array.isArray(v.attributed_parts) && v.attributed_parts.length)
+        ? v.attributed_parts[0]
+        : null;
+      const oidBadge = oidTop
+        ? `<span class="pill warn" title="Flat Object-ID 2D-to-3D error attribution (mean=${oidTop.mean_error}, peak=${oidTop.peak_error})">Object-ID: ${escHtml(oidTop.part)}</span>`
+        : '';
       const scoreHtml = v
-        ? `<strong style="color:${v.gate_pass ? '#4ade80' : 'var(--gold)'};">SW Verify: ${Number(v.software_score || 0).toFixed(1)}/10</strong>`
+        ? `<strong style="color:${v.gate_pass ? '#4ade80' : 'var(--gold)'};">SW Verify: ${Number(v.software_score || 0).toFixed(2)}/10</strong>`
           + `<span class="pill ${v.gate_pass ? 'ok' : 'warn'}">${v.gate_pass ? 'GATE PASS' : ((v.top_defects || []).length + ' DEFECTS')}</span>`
+          + visionBadge
+          + iouBadge
           + pbrBadge
+          + oidBadge
           + (v.estimated_tokens_saved ? `<span style="color:var(--cyan);">~${Math.round(v.estimated_tokens_saved / 1000)}k tok saved</span>` : '')
         : `<strong style="color:var(--text-soft);">Software Verify</strong><span style="color:var(--muted);">0 vision tokens</span>`;
 
       const defectsHtml = (v && Array.isArray(v.top_defects) && v.top_defects.length)
         ? `<div style="width:100%;display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;">` +
-          v.top_defects.slice(0, 4).map(d =>
-            `<span class="part-chip" title="${escHtml(d.fix || '')}"><strong style="color:${d.severity === 'error' ? '#f87171' : 'var(--gold)'};">${escHtml(d.part || d.kind)}</strong>: ${escHtml(d.detail)}</span>`
-          ).join('') + `</div>`
+          v.top_defects.slice(0, 6).map(d => {
+            const sevColor = (d.severity === 'error' || d.severity === 'major') ? '#f87171' : 'var(--gold)';
+            const clickAttr = d.part
+              ? ` style="cursor:pointer;" onclick="fixPartDefectInAgent('${escJs(d.part)}', '${escJs(d.kind || '')}', '${escJs(d.detail || '')}', '${escJs(d.fix || '')}')"`
+              : '';
+            return `<span class="part-chip"${clickAttr} title="${escHtml(d.fix || '')}"><strong style="color:${sevColor};">${escHtml(d.part || d.kind)}</strong>: ${escHtml(d.detail)}</span>`;
+          }).join('') + `</div>`
         : '';
 
       box.innerHTML = `

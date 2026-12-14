@@ -563,6 +563,9 @@ def run_software_verify(
         "depth_v2_l1": depth_v2.get("depth_l1") if depth_v2.get("available") else None,
     }
 
+    _sev_rank = {"error": 0, "major": 1, "minor": 2}
+    defects.sort(key=lambda d: _sev_rank.get(str(d.get("severity") or "minor"), 3))
+
     summary: dict[str, Any] = {
         "ok": True,
         "asset_dir": str(rsub),
