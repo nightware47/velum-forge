@@ -850,6 +850,119 @@ class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase)
         a_plug = (REPO_ROOT / "plugins" / "velum-forge" / "rules" / "AGENTS.md").read_bytes()
         self.assertEqual(a_root, a_plug, "AGENTS.md and plugins/velum-forge/rules/AGENTS.md must stay byte-identical")
 
+    def test_weapon_part_presets_non_copy_paste_and_first_try_guardrails(self) -> None:
+        import ast
+        import inspect
+        from velum_forge import cli, generator
+        from velum_forge.genres import weapon_part_presets as wpp
+
+        # 1. All 12 non-copy-paste Weapon Part Presets validate cleanly against MATERIAL_SHARP_DEG (< 38 deg)
+        self.assertEqual(len(wpp.WEAPON_PART_PRESETS), 12)
+        self.assertIn("NEVER copy-paste", wpp.NON_COPY_PASTE_DIRECTIVE)
+        for pid, preset in wpp.WEAPON_PART_PRESETS.items():
+            self.assertEqual(preset.part_id, pid)
+            self.assertIn(preset.material_class, weapons.MATERIAL_SHARP_DEG)
+            self.assertEqual(preset.sharp_deg, weapons.MATERIAL_SHARP_DEG[preset.material_class])
+            self.assertLess(preset.sharp_deg, 38.0)
+            self.assertTrue(preset.reference_reading_rules)
+            self.assertTrue(preset.topology_strategy)
+            self.assertTrue(preset.recommended_primitives)
+            self.assertTrue(preset.clearance_rules)
+            self.assertTrue(preset.anti_pitfalls)
+
+        # 2. All 5 weapon subcategories resolve cleanly to tailored preset subsets
+        expected_subs = ("smg_pdw", "rifle_carbine", "pistol_handgun", "shotgun_heavy", "melee_blade")
+        for sub in expected_subs:
+            sub_map = wpp.get_weapon_part_presets(sub)
+            self.assertTrue(sub_map, msg=f"Subcategory {sub} returned empty presets")
+        self.assertEqual(list(wpp.get_weapon_part_presets("melee_blade").keys()), ["melee_blade_and_hilt"])
+        pistol_keys = set(wpp.get_weapon_part_presets("pistol_handgun").keys())
+        self.assertIn("upper_receiver", pistol_keys)
+        self.assertNotIn("stock_and_brace", pistol_keys)
+        self.assertNotIn("handguard_forend", pistol_keys)
+
+        md_compact = wpp.render_weapon_part_guides_markdown("rifle_carbine", compact=True)
+        md_full = wpp.render_weapon_part_guides_markdown("rifle_carbine", compact=False)
+        self.assertIn("NEVER copy-paste", md_compact)
+        self.assertIn("upper_receiver", md_compact)
+        self.assertIn("stock_and_brace", md_full)
+
+        # Reference playbook doc covers all 12 part families
+        ref_md = (
+            REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-weapons-firearms" / "references" / "weapon-part-presets.md"
+        )
+        self.assertTrue(ref_md.is_file(), "Missing weapon-part-presets.md reference playbook")
+        ref_txt = ref_md.read_text(encoding="utf-8")
+        for pid in wpp.WEAPON_PART_PRESETS:
+            self.assertIn(pid, ref_txt)
+
+        # 3. Stage 0 brief & AI handoff prompt auto-wire weapon part presets + save_blend_framed
+        with tempfile.TemporaryDirectory() as td:
+            ad = Path(td) / "test_carbine"
+            ad.mkdir(parents=True)
+            (ad / "asset_spec.json").write_text(
+                json.dumps({"slug": "test_carbine", "title": "Test Carbine", "kind": "weapon", "subcategory": "rifle_carbine"}),
+                encoding="utf-8",
+            )
+            brf = brief.build_asset_brief(ad, kind="weapon", subcategory="rifle_carbine", run_ref_analysis=False)
+            self.assertIn("weapon_part_presets", brf)
+            self.assertEqual(brf["weapon_part_presets"]["subcategory"], "rifle_carbine")
+            self.assertIn("upper_receiver", brf["weapon_part_presets"]["presets"])
+            prop_txt = (ad / "PROPORTION_SHEET.md").read_text(encoding="utf-8")
+            self.assertIn("Weapon Part Engineering Presets", prop_txt)
+            self.assertIn("NEVER copy-paste", prop_txt)
+
+            handoff = generator.build_agent_handoff_prompt(ad)
+            self.assertIn("NON-COPY-PASTE PLAYBOOK", handoff)
+            self.assertIn("save_blend_framed", handoff)
+            self.assertIn("weapons", handoff)
+
+        # 4. First-try clearance contract + tier-bound segment helpers + buttpad corner_segs=5
+        self.assertGreaterEqual(weapons.CLEARANCE_CONTRACT_M["same_facing_min_m"], 0.0012)
+        self.assertGreaterEqual(weapons.CLEARANCE_CONTRACT_M["anti_parallel_min_m"], 0.0007)
+        self.assertGreaterEqual(weapons.CLEARANCE_CONTRACT_M["pictogram_margin_m"], 0.0040)
+
+        for t_name, exp_segs, exp_c in (("low", 8, 1), ("standard", 16, 3), ("high", 24, 5), ("ultra", 32, 7)):
+            self.assertEqual(weapons.tier_segs(tier_name=t_name), exp_segs)
+            self.assertEqual(weapons.tier_corner_segs(tier_name=t_name), exp_c)
+            self.assertEqual(4 * (exp_c + 1), exp_segs)
+        # Hardcoding segs=28 on `high` tier MUST clamp down cleanly to hero_segs=24!
+        self.assertEqual(weapons.tier_segs(28, tier_name="high"), 24)
+        self.assertEqual(weapons.tier_segs(8, tier_name="high"), 16)
+
+        butt_sig = inspect.signature(weapons.add_quad_buttpad_fluted)
+        self.assertEqual(butt_sig.parameters["corner_segs"].default, 5)
+
+        # 5. `vflib.core.save_blend_framed` exists cleanly (AST check since core.py imports bpy)
+        core_ast = ast.parse((REPO_ROOT / "engine" / "blender" / "vflib" / "core.py").read_text(encoding="utf-8"))
+        core_defs = {n.name for n in core_ast.body if isinstance(n, ast.FunctionDef)}
+        self.assertIn("save_blend_framed", core_defs)
+        self.assertIn("frame_all_viewports", core_defs)
+
+        # 6. CLI `vforge qa <dir>` directory auto-resolution
+        with tempfile.TemporaryDirectory() as td:
+            d1 = Path(td) / "my_smg"
+            d1.mkdir()
+            (d1 / "asset_spec.json").write_text(json.dumps({"slug": "my_smg"}), encoding="utf-8")
+            (d1 / "my_smg_baked.blend").write_bytes(b"BLENDER")
+            (d1 / "my_smg.blend").write_bytes(b"BLENDER")
+            self.assertEqual(cli._resolve_qa_input_path(d1), (d1 / "my_smg.blend").resolve())
+
+            d2 = Path(td) / "script_only"
+            d2.mkdir()
+            (d2 / "build_script_only.py").write_text("# test\n", encoding="utf-8")
+            self.assertEqual(cli._resolve_qa_input_path(d2), (d2 / "build_script_only.py").resolve())
+
+            d_empty = Path(td) / "empty_dir"
+            d_empty.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                cli._resolve_qa_input_path(d_empty)
+
+        # 7. Standalone showcase script guards against missing `--blend`
+        showcase_src = (REPO_ROOT / "examples" / "cmp9_smg" / "render_modular_showcase.py").read_text(encoding="utf-8")
+        self.assertIn("Auto-opened", showcase_src)
+        self.assertIn("return 0 if all_ok else 1", showcase_src)
+
 
 if __name__ == "__main__":
     unittest.main()

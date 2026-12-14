@@ -154,6 +154,16 @@ def _compose_sheet_via_venv(tiles: list[tuple[str, Path]], out_path: Path) -> No
 
 
 def main() -> int:
+    # Auto-open primary `cmp9_smg.blend` if invoked without `--blend` so we NEVER silently render blank gray frames!
+    if bpy.data.objects.get("CMP9_UpperReceiver") is None:
+        default_blend = ASSET_DIR / "cmp9_smg.blend"
+        if default_blend.is_file():
+            bpy.ops.wm.open_mainfile(filepath=str(default_blend))
+            print(f"[CMP9 Showcase] Auto-opened {default_blend}", flush=True)
+    if bpy.data.objects.get("CMP9_UpperReceiver") is None:
+        print("ERROR: CMP9_UpperReceiver not found in active scene or cmp9_smg.blend.", file=sys.stderr)
+        return 2
+
     sc = bpy.context.scene
     RENDERS_DIR.mkdir(parents=True, exist_ok=True)
     vf_bake.enable_cycles_gpu(sc)
@@ -324,7 +334,7 @@ def main() -> int:
             all_ok = False
             print(f"[AUDIT FAIL] {pname}: tris={tris} open={open_e} nonm={nonm_e} ngons={ngons} vol={vol:.2e} uv={uv_ok}")
     print(f"[CMP9 31-Part Full Kit Audit] ALL_OK={all_ok} (31/31 checked)", flush=True)
-    return 0
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":

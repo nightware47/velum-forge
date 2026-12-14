@@ -24,6 +24,7 @@ from typing import Any
 from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, EXAMPLES_DIR, REPO_ROOT
 from .brief import build_asset_brief
 from .genres.registry import canonical_kind, resolve_methodology
+from .genres.weapon_part_presets import render_weapon_part_guides_markdown
 from .references import (
     DEFAULT_KIND_LENGTHS,
     DETAIL_TIER_PRESETS,
@@ -338,6 +339,8 @@ def build_agent_handoff_prompt(
         f"     - **Construction Rules:**\n{methodology_rules_txt}\n"
         f"     - **Anti-Pattern Banlist:**\n{methodology_bans_txt}"
     )
+    if is_weapon:
+        methodology_section += "\n" + render_weapon_part_guides_markdown(methodology.subcategory, compact=True)
 
     qa_flags = f"--profile {qa_profile}"
     if hp_on:
@@ -437,7 +440,8 @@ def build_agent_handoff_prompt(
         f"{web_section}\n\n"
         f"2. **Read Velum Forge Skills & Guardrails (`{REPO_ROOT}`):**\n"
         f"   - Activate `velum-3d-workflow`, {extra_skill}`velum-cad-brep`, `velum-organic-species`, and `velum-pbr-bake-lods`.\n"
-        f"   - Engine imports: `sys.path.insert(0, r\"{BLENDER_ENGINE_DIR}\")` -> `from vflib import arch, bake, core, detail, doors, export, gameready, integrity, lod, mats, props, quadflow, ref_audit, refs, ugc`.\n\n"
+        f"   - Engine imports: `sys.path.insert(0, r\"{BLENDER_ENGINE_DIR}\")` -> `from vflib import arch, bake, core, detail, doors, export, gameready, integrity, lod, mats, props, quadflow, ref_audit, refs, ugc, weapons`.\n"
+        f"   - Always save `.blend` scenes via `vflib.core.save_blend_framed(...)` so every 3D viewport frames the asset cleanly on open (never off-screen in Project Americas workspaces).\n\n"
         f"3. **Author Bespoke Geometry & Shaders (`build_{slug}.py` + `bake_lod_variants.py`):**\n"
         f"   - {budget_rule}{methodology_section}{detail_cohesion_section}{arch_craft_rules}\n\n"
         f"4. **Stage 2.5 & Stage 4 — Blockout `verify-ref` + Fast QA + All-Sides Macro Audit (`PASS` 0 Errors, 0 Warnings):**\n"

@@ -32,6 +32,79 @@ MATERIAL_SHARP_DEG: dict[str, float] = {
     "rubber_pad": 37.5,       # Curved/fluted rubber buttpads & cheek pads (< 38deg smooth-kink limit!)
 }
 
+# First-try anti-Z-fighting & mechanical clearance contract (meters).
+# Empirically calibrated above `qa_check` `zf_eps = 1.0 mm` and `anti_eps = 0.5 mm`.
+CLEARANCE_CONTRACT_M: dict[str, float] = {
+    "same_facing_min_m": 0.0012,    # >= 1.2 mm co-directional outer skins/roofs/skirts/BCG
+    "anti_parallel_min_m": 0.0007,  # >= 0.7 mm opposite-facing internal overlap seams
+    "pocket_reveal_min_m": 0.0012,  # >= 1.2 mm perimeter reveal for recessed controls
+    "pictogram_margin_m": 0.0040,   # >= 4.0 mm flat margin around Safe/Semi/Auto icons & rollmarks
+    "optic_hinge_gap_m": 0.0012,    # >= 1.2 mm flip-cap hinge / rail clamp gap from tube
+    "trigger_fcg_gap_m": 0.0020,    # >= 2.0 mm internal trigger / hammer / BCG wall clearance
+}
+
+
+def _resolve_active_detail_tier(tier_name: str | None = None) -> dict[str, Any]:
+    """Read active Velum Forge Detail Tier safely in both Blender and pure-Python contexts."""
+    try:
+        from . import detail as _vf_detail  # type: ignore
+
+        if tier_name is not None:
+            return dict(_vf_detail.resolve_detail_tier(tier_name))
+        return dict(_vf_detail.get_active_tier())
+    except Exception:
+        fallback = {
+            "low": {"hero_segs": 8, "min_n_eff": 6},
+            "standard": {"hero_segs": 16, "min_n_eff": 12},
+            "high": {"hero_segs": 24, "min_n_eff": 16},
+            "ultra": {"hero_segs": 32, "min_n_eff": 24},
+        }
+        return fallback.get(str(tier_name or "standard").strip().lower(), fallback["standard"])
+
+
+def tier_segs(
+    requested: int | None = None,
+    *,
+    tier_name: str | None = None,
+    min_segs: int | None = None,
+) -> int:
+    """Return an even radial segment count bounded by the active Velum Forge Detail Tier.
+
+    Prevents Iteration-1 `detail-consistency` failures from hardcoding `segs=28` on `high` tier
+    (`hero_segs=24`) or too-coarse rings below `min_n_eff`.
+    """
+    t = _resolve_active_detail_tier(tier_name)
+    hero = max(8, int(t.get("hero_segs", 16)))
+    floor = max(6, int(min_segs if min_segs is not None else t.get("min_n_eff", 12)))
+    if floor > hero:
+        floor = hero
+    val = hero if requested is None else int(requested)
+    val = max(floor, min(hero, val))
+    if val % 2 == 1:
+        val = val + 1 if val + 1 <= hero else val - 1
+    return max(6, val)
+
+
+def tier_corner_segs(
+    requested: int | None = None,
+    *,
+    tier_name: str | None = None,
+) -> int:
+    """Return `corner_segs` for 4-corner rounded rings (`4 * (c + 1)` verts) matched to the active tier.
+
+    Yields exact `hero_segs` ring vertex counts (`low=1` -> 8v, `standard=3` -> 16v, `high=5` -> 24v,
+    `ultra=7` -> 32v) so fluted buttpads and rounded caps always pass `min_n_eff` on Iteration 1.
+    """
+    t = _resolve_active_detail_tier(tier_name)
+    hero = max(8, int(t.get("hero_segs", 16)))
+    max_c = max(1, hero // 4 - 1)
+    if requested is None:
+        return max_c
+    min_c = max(1, int(t.get("min_n_eff", 12)) // 4 - 1)
+    if min_c > max_c:
+        min_c = max_c
+    return max(min_c, min(max_c, int(requested)))
+
 
 def resolve_sharp_deg(
     material_class: str | None = None,
@@ -596,7 +669,7 @@ def add_quad_buttpad_fluted(
     n_flutes: int = 7,
     flute_depth: float = 0.0018,
     corner_r: float = 0.0045,
-    corner_segs: int = 3,
+    corner_segs: int = 5,
 ) -> list[list[Any]]:
     """Build a monolithic rounded rubber buttpad with shoulder flutes lofted directly into the quad mesh.
 

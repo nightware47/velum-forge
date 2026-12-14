@@ -47,6 +47,68 @@ from .scaffold import scaffold_asset
 from .studio_server import launch_studio
 
 
+_QA_SUPPORTED_EXTS = (".blend", ".py", ".glb", ".gltf", ".fbx", ".step", ".stp", ".obj", ".stl")
+
+
+def _resolve_qa_input_path(asset_path: str | Path) -> Path:
+    """Resolve a file OR asset directory passed to `vforge qa` into a concrete supported asset file.
+
+    Allows calling `vforge qa examples/cmp9_smg` cleanly instead of failing with
+    `Unsupported --input extension: ` when given an asset folder.
+    """
+    p = Path(asset_path).resolve()
+    if p.is_file():
+        return p
+    if not p.is_dir():
+        return p
+
+    spec_slug = ""
+    spec_p = p / "asset_spec.json"
+    if spec_p.is_file():
+        try:
+            spec_slug = str(json.loads(spec_p.read_text(encoding="utf-8-sig")).get("slug") or "").strip()
+        except Exception:
+            spec_slug = ""
+
+    # 1. Exact primary `<slug>.blend` or `<dir.name>.blend`
+    preferred_stems = [s for s in (spec_slug, p.name) if s]
+    for stem in preferred_stems:
+        cand = p / f"{stem}.blend"
+        if cand.is_file():
+            return cand
+
+    # 2. Primary non-baked, non-backup `.blend` in asset folder
+    blends = sorted(f for f in p.glob("*.blend") if f.is_file())
+    primary_blends = [
+        f
+        for f in blends
+        if not f.stem.endswith(("_baked", "_on", "_off")) and ".pre_retexture" not in f.name
+    ]
+    if primary_blends:
+        return primary_blends[0]
+    if blends:
+        return blends[0]
+
+    # 3. Builder script `build_<slug>.py` / `build_*.py`
+    for stem in preferred_stems:
+        cand_py = p / f"build_{stem}.py"
+        if cand_py.is_file():
+            return cand_py
+    build_pys = sorted(f for f in p.glob("build_*.py") if f.is_file())
+    if build_pys:
+        return build_pys[0]
+
+    # 4. Mesh/CAD exports (`.glb`, `.fbx`, `.step`, `.stp`)
+    for ext in (".glb", ".fbx", ".step", ".stp"):
+        files = sorted(f for f in p.glob(f"*{ext}") if f.is_file() and "_lod" not in f.stem.lower())
+        if files:
+            return files[0]
+
+    raise FileNotFoundError(
+        f"No QA-supported asset file ({', '.join(_QA_SUPPORTED_EXTS)}) found inside directory: {p}"
+    )
+
+
 def _run_qa_cli(
     asset_path: str,
     profile: str = "auto",
@@ -63,7 +125,11 @@ def _run_qa_cli(
     detail_tier: str | None = None,
 ) -> int:
     t_count = max(1, int(threads if threads is not None else default_safe_threads()))
-    asset_p = Path(asset_path).resolve()
+    try:
+        asset_p = _resolve_qa_input_path(asset_path)
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     asset_dir = asset_p.parent
     spec: dict = {}
     if (asset_dir / "asset_spec.json").is_file():
@@ -105,7 +171,7 @@ def _run_qa_cli(
             "-File",
             str(CAD_ENGINE_DIR / "run_qa.ps1"),
             "-Asset",
-            asset_path,
+            str(asset_p),
             "-Profile",
             resolved_profile,
             "-MaxTris",
@@ -524,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
     p_new.add_argument("--detail-override", action="append", default=[], help="Optional per-category segment override as 'category=segs'")
 
     p_qa = sub.add_parser("qa", help="Run the 10-view visual & geometric QA gate (+ matched perspective & multi-ref comparison)")
-    p_qa.add_argument("asset", help="Path to .py, .blend, .glb, .fbx, or .step asset")
+    p_qa.add_argument("asset", help="Path to asset directory or .py, .blend, .glb, .fbx, or .step file")
     p_qa.add_argument("--profile", default="auto", choices=["auto", "roblox", "roblox-ugc", "game", "render", "print"])
     p_qa.add_argument("--max-tris", type=int, default=None, help="BVH check tri threshold (default: 300000 or 0 when --high-poly; auto-reads asset_spec.json)")
     p_qa.add_argument("--high-poly", action="store_true", help="Opt-in High-Poly Uncapped Mode (no 300k BVH cap / no 20k part cap)")

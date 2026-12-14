@@ -324,6 +324,29 @@ def frame_all_viewports(scene=None, *, objs=None, dist_mult: float = 2.35):
     return ctr, dist
 
 
+def save_blend_framed(
+    filepath: str,
+    scene=None,
+    *,
+    objs=None,
+    dist_mult: float = 2.35,
+    compress: bool = False,
+):
+    """Frame all 3D viewports cleanly onto the scene meshes and save the `.blend` file.
+
+    Guarantees small `1:1 m` assets (weapons, props, UGC) never open off-screen in the
+    city-scale Project Americas 11-workspace layout.
+    """
+    sc = scene or bpy.context.scene
+    ctr, dist = frame_all_viewports(sc, objs=objs, dist_mult=dist_mult)
+    out_path = os.path.abspath(str(filepath))
+    out_dir = os.path.dirname(out_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=out_path, compress=bool(compress))
+    return out_path, ctr, dist
+
+
 def reset_scene_with_project_layout(*, clear_objects=True, scene_scale=1.0, template_path=None):
     """Reset the Blender scene to the Project Americas 11-workspace layout + `0.1/cm` units."""
     ensure_object_mode()

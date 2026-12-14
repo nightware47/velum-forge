@@ -28,6 +28,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .genres.registry import canonical_kind, resolve_methodology
+from .genres.weapon_part_presets import (
+    build_weapon_brief_presets_payload,
+    render_weapon_part_guides_markdown,
+)
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 _GENERATED_REF_PREFIXES = ("grid_", "annotated_", "crop_", "depth_", "normal_", "relief_")
@@ -2054,6 +2058,8 @@ def _render_proportion_sheet_md(brief: dict[str, Any]) -> str:
         lines.append(f"- **Macro View:** {m}")
     for v in meth["post_export_verifiers"]:
         lines.append(f"- **Post-Export:** {v}")
+    if brief.get("category") == "weapon":
+        lines.extend(["", render_weapon_part_guides_markdown(brief.get("subcategory"), compact=False).rstrip()])
     lines.append("")
     return "\n".join(lines)
 
@@ -2149,6 +2155,8 @@ def build_asset_brief(
         "methodology": methodology.to_dict(),
         "reference_analysis": ref_analysis,
     }
+    if methodology.kind == "weapon":
+        brief["weapon_part_presets"] = build_weapon_brief_presets_payload(methodology.subcategory)
 
     brief_path = ad / "asset_brief.json"
     prop_md_path = ad / "PROPORTION_SHEET.md"
