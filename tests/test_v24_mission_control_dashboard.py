@@ -511,6 +511,90 @@ class TestMissionControlDashboard(unittest.TestCase):
             self.assertIn("vforge verify", handoff)
             self.assertIn("vforge autofit", handoff)
 
+    def test_pure_python_glb_geometry_auditor_and_composite_render_filter(self) -> None:
+        import struct
+        from PIL import Image
+        import numpy as np
+        from velum_forge.glb_audit import audit_glb_geometry
+        from velum_forge.verify import _find_best_render_and_ref, run_software_verify
+
+        def _box_tris(cx: float, cy: float, cz: float, s: float):
+            h = s * 0.5
+            v = np.array([
+                [cx-h, cy-h, cz-h], [cx+h, cy-h, cz-h], [cx+h, cy+h, cz-h], [cx-h, cy+h, cz-h],
+                [cx-h, cy-h, cz+h], [cx+h, cy-h, cz+h], [cx+h, cy+h, cz+h], [cx-h, cy+h, cz+h],
+            ], dtype=np.float32)
+            t = np.array([
+                [0,2,1], [0,3,2], [4,5,6], [4,6,7],
+                [0,1,5], [0,5,4], [2,3,7], [2,7,6],
+                [1,2,6], [1,6,5], [3,0,4], [3,4,7],
+            ], dtype=np.uint16)
+            return v, t
+
+        with tempfile.TemporaryDirectory() as td:
+            ad = Path(td) / "glb_audit_asset"
+            (ad / ".velum_live").mkdir(parents=True)
+            (ad / "renders").mkdir(parents=True)
+            (ad / "references").mkdir(parents=True)
+
+            # Build a 2-part watertight GLB where Part_B floats 50mm above Part_A
+            v1, t1 = _box_tris(0.0, 0.0, 0.0, 0.10)
+            v2, t2 = _box_tris(0.0, 0.15, 0.0, 0.10)  # gap = 0.05m (50mm!)
+            bin_b = bytearray()
+            bvs, accs, meshes, nodes = [], [], [], []
+            for i, (name, vv, tt) in enumerate([("Base_Body", v1, t1), ("Floating_Cap", v2, t2)]):
+                off_v = len(bin_b); bin_b.extend(vv.tobytes())
+                while len(bin_b) % 4: bin_b.append(0)
+                off_t = len(bin_b); bin_b.extend(tt.tobytes())
+                while len(bin_b) % 4: bin_b.append(0)
+                bvs.append({"buffer": 0, "byteOffset": off_v, "byteLength": vv.nbytes, "target": 34962})
+                bvs.append({"buffer": 0, "byteOffset": off_t, "byteLength": tt.nbytes, "target": 34963})
+                accs.append({"bufferView": len(bvs)-2, "componentType": 5126, "count": len(vv), "type": "VEC3"})
+                accs.append({"bufferView": len(bvs)-1, "componentType": 5123, "count": int(tt.size), "type": "SCALAR"})
+                meshes.append({"name": name, "primitives": [{"attributes": {"POSITION": len(accs)-2}, "indices": len(accs)-1}]})
+                nodes.append({"name": name, "mesh": i})
+            gltf = {
+                "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
+                "nodes": nodes, "meshes": meshes, "accessors": accs, "bufferViews": bvs,
+                "buffers": [{"byteLength": len(bin_b)}],
+            }
+            jb = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+            while len(jb) % 4: jb += b" "
+            glb_p = ad / ".velum_live" / "live_preview.glb"
+            glb_p.write_bytes(
+                struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(jb) + 8 + len(bin_b))
+                + struct.pack("<II", len(jb), 0x4E4F534A) + jb
+                + struct.pack("<II", len(bin_b), 0x004E4942) + bytes(bin_b)
+            )
+
+            aud = audit_glb_geometry(glb_p)
+            self.assertTrue(aud["available"])
+            self.assertEqual(aud["total_tris"], 24)
+            self.assertTrue(aud["watertight"])
+            self.assertEqual(aud["non_manifold_edges"], 0)
+            self.assertEqual(len(aud["floating_parts"]), 2)
+            self.assertTrue(any(iss["kind"] == "glb_floating_part" for iss in aud["issues"]))
+
+            # Composite sheets must be skipped by _find_best_render_and_ref
+            img_clean = np.full((128, 128, 3), 240, dtype=np.uint8)
+            img_clean[30:98, 40:88] = [70, 80, 90]
+            Image.fromarray(img_clean).save(ad / "renders" / "ref_comparison.png")
+            Image.fromarray(img_clean).save(ad / "references" / "ref_front.png")
+            Image.fromarray(np.full((128, 128, 3), 15, dtype=np.uint8)).save(ad / "renders" / "evolution_comparison.png")
+
+            best_r, best_f = _find_best_render_and_ref(ad)
+            self.assertIsNotNone(best_r)
+            self.assertEqual(best_r.name, "ref_comparison.png")
+            self.assertIsNotNone(best_f)
+
+            # run_software_verify picks up glb_audit + direct silhouette IoU fallback automatically
+            sv = run_software_verify(ad, mode="hybrid", run_craft=False)
+            self.assertTrue(sv["ok"])
+            self.assertTrue(sv["glb_audit"]["available"])
+            self.assertIsNotNone(sv["metrics"]["silhouette_iou"])
+            self.assertGreater(sv["metrics"]["silhouette_iou"], 0.95)
+            self.assertTrue(any(d.get("kind") == "glb_floating_part" for d in sv["top_defects"]))
+
 
 if __name__ == "__main__":
     unittest.main()

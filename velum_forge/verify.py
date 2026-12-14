@@ -26,6 +26,7 @@ from . import REPO_ROOT
 from .bake_guard import windows_creationflags
 from .brief import segment_foreground_mask
 from .doctor import find_blender_exe
+from .glb_audit import audit_glb_geometry
 from .pbr_audit import audit_asset_pbr
 from .perceptual_onnx import (
     attribute_error_map_to_parts,
@@ -121,14 +122,30 @@ def compute_cielab_material_delta_e(render_path: Path, ref_path: Path) -> dict[s
 
 
 def _find_best_render_and_ref(asset_dir: Path) -> tuple[Path | None, Path | None]:
+    skip_tokens = (
+        "diagnostic",
+        "topology",
+        "normal_audit",
+        "progression",
+        "signoff",
+        "evolution_comparison",
+        "contact_sheet",
+        "qa_contact",
+        "arch_audit",
+        "lod_comparison",
+        "variants_lineup",
+        "comparison_sheet",
+        "ref_audit_4panel",
+        "object_id",
+    )
     render_cands: list[Path] = []
     for sub in (asset_dir / "renders", asset_dir / "previews", asset_dir):
         if not sub.is_dir():
             continue
-        for pat in ("*hero*.png", "*overview*.png", "*side*.png", "*34*.png", "qa_contact_material.png", "*.png"):
+        for pat in ("ref_comparison.png", "*hero*.png", "*front*.png", "*overview*.png", "*side*.png", "*34*.png", "*.png"):
             for p in sorted(sub.glob(pat)):
                 low = p.name.lower()
-                if any(skip in low for skip in ("diagnostic", "topology", "normal_audit", "progression", "signoff")):
+                if any(skip in low for skip in skip_tokens):
                     continue
                 if p not in render_cands:
                     render_cands.append(p)
@@ -143,6 +160,42 @@ def _find_best_render_and_ref(asset_dir: Path) -> tuple[Path | None, Path | None
                 best_ref = cands[0]
                 break
     return best_render, best_ref
+
+
+def _find_best_glb(asset_dir: Path) -> Path | None:
+    live_glb = asset_dir / ".velum_live" / "live_preview.glb"
+    if live_glb.is_file():
+        return live_glb
+    for sub in (asset_dir, asset_dir / "exports", asset_dir / "build"):
+        if not sub.is_dir():
+            continue
+        glbs = sorted(p for p in sub.glob("*.glb") if p.is_file())
+        if glbs:
+            return glbs[0]
+    return None
+
+
+def _compute_direct_silhouette_iou(render_path: Path | None, ref_path: Path | None) -> float | None:
+    if not render_path or not ref_path or not render_path.is_file() or not ref_path.is_file():
+        return None
+    try:
+        with Image.open(render_path) as im_r:
+            pil_r = im_r.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
+        with Image.open(ref_path) as im_f:
+            pil_f = im_f.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
+        mr = np.asarray(segment_foreground_mask(pil_r)["mask"], dtype=bool)
+        mf = np.asarray(segment_foreground_mask(pil_f)["mask"], dtype=bool)
+        cov_r = float(mr.mean())
+        cov_f = float(mf.mean())
+        if not (0.03 <= cov_r <= 0.88 and 0.03 <= cov_f <= 0.88):
+            return None
+        inter = int(np.logical_and(mr, mf).sum())
+        union = int(np.logical_or(mr, mf).sum())
+        if union <= 0:
+            return None
+        return round(inter / union, 4)
+    except Exception:
+        return None
 
 
 def compose_hybrid_signoff_card(asset_dir: Path, render_path: Path | None, ref_path: Path | None, summary: dict[str, Any]) -> Path | None:
@@ -358,6 +411,14 @@ def run_software_verify(
     if not craft.get("ok") and craft_path.is_file():
         craft = _load_json(craft_path)
 
+    # Layer 1C: Pure-Python Zero-Dependency GLB 3D Mesh Audit (works with or without Blender!)
+    glb_path = _find_best_glb(rsub)
+    glb_audit = (
+        audit_glb_geometry(glb_path, expected_dims_m=spec.get("dimensions_m"))
+        if glb_path
+        else {"available": False}
+    )
+
     # Layer 3: Quantitative reference metrics + CIELAB Delta-E + AAA PBR Realism Validator
     best_render, best_ref = _find_best_render_and_ref(rsub)
     color_audit = compute_cielab_material_delta_e(best_render, best_ref) if (best_render and best_ref) else {"available": False}
@@ -453,11 +514,17 @@ def run_software_verify(
                 }
             )
 
+    if glb_audit.get("available") and glb_audit.get("issues"):
+        for giss in glb_audit["issues"][:3]:
+            defects.append(giss)
+
     if pbr.get("available") and pbr.get("issues"):
         for piss in pbr["issues"][:3]:
             defects.append(piss)
 
     ref_iou = qa_scored.get("ref_iou")
+    if ref_iou is None and best_render and best_ref:
+        ref_iou = _compute_direct_silhouette_iou(best_render, best_ref)
     if ref_iou is not None and float(ref_iou) < 0.86:
         top_part = attributed_parts[0]["part"] if attributed_parts else None
         defects.append(
@@ -526,6 +593,10 @@ def run_software_verify(
         score -= (0.90 - float(dino["similarity"])) * 6.0
     if pbr.get("available") and float(pbr.get("score") or 10.0) < 10.0:
         score -= (10.0 - float(pbr["score"])) * 0.45
+    if glb_audit.get("available"):
+        score -= min(2.0, int(glb_audit.get("degenerate_tris") or 0) * 0.25)
+        score -= min(2.0, int(glb_audit.get("non_manifold_edges") or 0) * 0.15)
+        score -= min(2.5, len(glb_audit.get("floating_parts") or []) * 1.4)
     if depth_v2.get("available") and depth_v2.get("flat_extrusion_warning"):
         score -= 1.0
     score = round(max(1.0, min(10.0, score)), 2)
@@ -547,15 +618,20 @@ def run_software_verify(
     metrics = {
         "qa_errors": int(qa_scored.get("errors_count") or 0),
         "qa_warnings": int(qa_scored.get("warnings_count") or 0),
-        "total_tris": int(craft.get("total_tris") or qa_scored.get("total_tris") or 0),
+        "total_tris": int(craft.get("total_tris") or qa_scored.get("total_tris") or glb_audit.get("total_tris") or 0),
         "bevel_coverage": craft.get("bevel_coverage"),
-        "sliver_tris": craft.get("sliver_tris"),
+        "sliver_tris": craft.get("sliver_tris") if craft.get("ok") else (glb_audit.get("sliver_tris") if glb_audit.get("available") else None),
         "warped_quads": craft.get("warped_quads"),
         "sharp_unseamed_edges": craft.get("sharp_unseamed_edges"),
         "texel_density_spread": craft.get("texel_density_spread"),
         "curvature_poles": craft.get("curvature_poles"),
         "curvature_spikes": craft.get("curvature_spikes"),
         "detail_balance_70_20_10": craft.get("detail_balance_70_20_10"),
+        "glb_watertight": glb_audit.get("watertight") if glb_audit.get("available") else None,
+        "glb_non_manifold": glb_audit.get("non_manifold_edges") if glb_audit.get("available") else None,
+        "glb_degenerate_tris": glb_audit.get("degenerate_tris") if glb_audit.get("available") else None,
+        "glb_floating_parts": len(glb_audit.get("floating_parts") or []) if glb_audit.get("available") else None,
+        "glb_bbox_m": glb_audit.get("bbox_m") if glb_audit.get("available") else None,
         "pbr_score": pbr.get("score") if pbr.get("available") else None,
         "silhouette_iou": ref_iou,
         "material_delta_e": color_audit.get("delta_e") if color_audit.get("available") else None,
@@ -576,6 +652,7 @@ def run_software_verify(
         "vision_required": vision_required,
         "estimated_tokens_saved": est_tokens_saved,
         "metrics": metrics,
+        "glb_audit": glb_audit,
         "pbr_audit": pbr,
         "attributed_parts": attributed_parts,
         "top_defects": defects[:8],

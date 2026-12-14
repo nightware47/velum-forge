@@ -1689,6 +1689,9 @@
                   canvas.getContext('experimental-webgl', { antialias: true });
         this.shading = 0; // 0=Lit, 1=Clay, 2=Normals, 3=Wireframe
         this.spin = false;
+        this.hoverPart = '';
+        this.hoverIsDefect = false;
+        this.isolatedPart = '';
         this.yaw = 0.68;
         this.pitch = 0.36;
         this.distance = 3.2;
@@ -1742,16 +1745,18 @@
           uniform float uRoughness;
           uniform int uShading;
           uniform int uHasTex;
+          uniform float uHighlight;
           uniform sampler2D uTex;
           void main() {
             if (uShading == 3) {
-              gl_FragColor = vec4(0.38, 0.82, 0.98, 1.0);
+              vec3 wcol = uHighlight > 1.5 ? vec3(1.0, 0.35, 0.42) : (uHighlight > 0.5 ? vec3(0.45, 0.98, 1.0) : vec3(0.38, 0.82, 0.98));
+              gl_FragColor = vec4(wcol, uHighlight < -0.5 ? 0.16 : 1.0);
               return;
             }
             vec3 n = normalize(vNorm);
             if (!gl_FrontFacing) n = -n;
             if (uShading == 2) {
-              gl_FragColor = vec4(n * 0.5 + 0.5, 1.0);
+              gl_FragColor = vec4(n * 0.5 + 0.5, uHighlight < -0.5 ? 0.22 : 1.0);
               return;
             }
             vec3 albedo = uBaseColor.rgb;
@@ -1779,8 +1784,21 @@
             vec3 hemi = mix(vec3(0.11, 0.13, 0.18), vec3(0.32, 0.38, 0.48), n.y * 0.5 + 0.5);
             vec3 col = albedo * (1.0 - metal * 0.75) * (hemi + diff1 * vec3(1.18, 1.15, 1.10) + diff2 * vec3(0.42, 0.49, 0.62) + diff3 * vec3(0.36, 0.44, 0.58));
             col += f0 * (spec1 * vec3(1.35, 1.32, 1.28) + spec3 * vec3(0.75, 0.92, 1.25));
+            float fresnel = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 2.8);
+            float alpha = uBaseColor.a;
+            if (alpha < 0.98 && uShading == 0) {
+              col += vec3(0.55, 0.80, 0.98) * fresnel * 0.65 + vec3(0.95) * spec1 * 0.55;
+              alpha = clamp(alpha + fresnel * 0.42, 0.14, 0.88);
+            }
+            if (uHighlight > 1.5) {
+              col = mix(col, vec3(1.0, 0.24, 0.32), 0.38 + fresnel * 0.42);
+            } else if (uHighlight > 0.5) {
+              col = mix(col, vec3(0.22, 0.86, 1.0), 0.32 + fresnel * 0.45);
+            } else if (uHighlight < -0.5) {
+              alpha = min(alpha, 0.16);
+            }
             col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
-            gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+            gl_FragColor = vec4(clamp(col, 0.0, 1.0), alpha);
           }
         `;
         const gridVs = `
@@ -1808,6 +1826,7 @@
           uRoughness: gl.getUniformLocation(this.prog, 'uRoughness'),
           uShading: gl.getUniformLocation(this.prog, 'uShading'),
           uHasTex: gl.getUniformLocation(this.prog, 'uHasTex'),
+          uHighlight: gl.getUniformLocation(this.prog, 'uHighlight'),
           uTex: gl.getUniformLocation(this.prog, 'uTex'),
         };
         this.gridLoc = {
@@ -2009,15 +2028,18 @@
             hasTex = 1;
           }
 
+          const bc = prim.baseColor || [0.78, 0.80, 0.84, 1.0];
           this.batches.push({
             posBuf, normBuf, uvBuf, idxBuf, wireBuf,
             idxCount: idxArr.length,
             wireCount: w,
             idxType: useU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
-            baseColor: prim.baseColor || [0.78, 0.80, 0.84, 1.0],
+            baseColor: bc,
             metallic: prim.metallic ?? 0.1,
             roughness: prim.roughness ?? 0.55,
             tex, hasTex,
+            partName: prim.partName || '',
+            isTransparent: !!prim.isTransparent || (bc.length >= 4 && bc[3] < 0.98),
           });
         }
         if (isFinite(minX)) {
@@ -2144,12 +2166,15 @@
                 const texDef = (jsonChunk.textures || [])[pbr.baseColorTexture.index];
                 if (texDef?.source != null) image = images[texDef.source] || null;
               }
+              const bcFactor = pbr.baseColorFactor || [0.78, 0.80, 0.84, 1.0];
               primitives.push({
                 positions, normals, uvs, indices,
-                baseColor: pbr.baseColorFactor || [0.78, 0.80, 0.84, 1.0],
+                baseColor: bcFactor,
                 metallic: pbr.metallicFactor ?? 0.1,
                 roughness: pbr.roughnessFactor ?? 0.55,
                 image,
+                partName: node.name || mesh?.name || '',
+                isTransparent: (mat?.alphaMode === 'BLEND') || (bcFactor.length >= 4 && bcFactor[3] < 0.98),
               });
             }
           }
@@ -2270,7 +2295,8 @@
         gl.uniform1i(this.loc.uShading, this.shading);
         gl.uniform1i(this.loc.uTex, 0);
 
-        for (const b of this.batches) {
+        const focusPart = this.hoverPart || this.isolatedPart || '';
+        const drawBatch = (b, hlVal) => {
           gl.bindBuffer(gl.ARRAY_BUFFER, b.posBuf);
           gl.enableVertexAttribArray(this.loc.aPos);
           gl.vertexAttribPointer(this.loc.aPos, 3, gl.FLOAT, false, 0, 0);
@@ -2285,6 +2311,7 @@
           gl.uniform1f(this.loc.uMetallic, b.metallic);
           gl.uniform1f(this.loc.uRoughness, b.roughness);
           gl.uniform1i(this.loc.uHasTex, b.hasTex);
+          gl.uniform1f(this.loc.uHighlight, hlVal);
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, b.tex);
 
@@ -2295,6 +2322,34 @@
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.idxBuf);
             gl.drawElements(gl.TRIANGLES, b.idxCount, b.idxType, 0);
           }
+        };
+
+        const opaquePass = [];
+        const transPass = [];
+        for (const b of this.batches) {
+          let hl = 0.0;
+          if (focusPart) {
+            if (b.partName === focusPart) {
+              hl = (this.hoverPart && this.hoverIsDefect) ? 2.0 : 1.0;
+            } else {
+              hl = -1.0;
+            }
+          }
+          if (b.isTransparent || hl < -0.5) transPass.push([b, hl]);
+          else opaquePass.push([b, hl]);
+        }
+
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+        for (const [b, hl] of opaquePass) drawBatch(b, hl);
+
+        if (transPass.length) {
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+          gl.depthMask(false);
+          for (const [b, hl] of transPass) drawBatch(b, hl);
+          gl.depthMask(true);
+          gl.disable(gl.BLEND);
         }
       }
     }
@@ -2624,26 +2679,30 @@
         if (d.part && !partDefectMap.has(d.part)) partDefectMap.set(d.part, d);
       }
       if (parts.length) {
+        const isolated = (LIVE_3D_ENGINE && LIVE_3D_ENGINE.isolatedPart) || '';
         partsBox.style.display = 'flex';
         partsBox.innerHTML = `<span style="color:var(--muted);font-weight:600;">Live Parts (${lp.object_count || parts.length}):</span>` +
           parts.slice(0, 12).map(p => {
             const def = partDefectMap.get(p.name);
+            const isIso = isolated === p.name;
             const cls = def
               ? (def.severity === 'error' || def.severity === 'major' ? 'err-part' : 'warn-part')
-              : (LIVE_3D_NEW_PARTS.has(p.name) ? 'new-part' : '');
+              : (isIso ? 'new-part' : (LIVE_3D_NEW_PARTS.has(p.name) ? 'new-part' : ''));
             const tip = def
-              ? `[${def.kind}] ${def.detail} — Click to fix in Agent (${def.fix || ''})`
-              : (p.material || 'Default material');
+              ? `[${def.kind}] ${def.detail} — Hover to x-ray in 3D, click to fix in Agent (${def.fix || ''})`
+              : `${p.material || 'Default material'} — Hover to x-ray highlight in 3D, click to isolate`;
             const clickAttr = def
               ? `onclick="fixPartDefectInAgent('${escJs(p.name)}', '${escJs(def.kind)}', '${escJs(def.detail)}', '${escJs(def.fix || '')}')"`
-              : '';
-            const badge = def ? ' ⚠' : '';
+              : `onclick="toggleIsolateLive3dPart('${escJs(p.name)}')"`;
+            const hoverAttr = `onmouseenter="hoverLive3dPart('${escJs(p.name)}', ${!!def})" onmouseleave="hoverLive3dPart('', false)"`;
+            const badge = def ? ' ⚠' : (isIso ? ' ◎' : '');
             return `
-              <span class="part-chip ${cls}" title="${escHtml(tip)}" ${clickAttr}>
+              <span class="part-chip ${cls}" style="cursor:pointer;${isIso ? 'box-shadow:0 0 0 1px var(--cyan);' : ''}" title="${escHtml(tip)}" ${hoverAttr} ${clickAttr}>
                 ${escHtml(p.name)}${badge} · ${((p.tris || 0) >= 1000 ? ((p.tris / 1000).toFixed(1) + 'k') : (p.tris || 0))}
               </span>
             `;
           }).join('') +
+          (isolated ? `<button class="rev-pill active" onclick="toggleIsolateLive3dPart('')">Show All</button>` : '') +
           (parts.length > 12 ? `<span style="color:var(--muted);">+${parts.length - 12} more</span>` : '');
       } else {
         partsBox.style.display = 'none';
@@ -2925,14 +2984,29 @@
       return String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, ' ');
     }
 
+    function hoverLive3dPart(partName, isDefect) {
+      if (LIVE_3D_ENGINE) {
+        LIVE_3D_ENGINE.hoverPart = partName || '';
+        LIVE_3D_ENGINE.hoverIsDefect = !!isDefect;
+      }
+    }
+
+    function toggleIsolateLive3dPart(partName) {
+      if (!LIVE_3D_ENGINE) return;
+      LIVE_3D_ENGINE.isolatedPart = (LIVE_3D_ENGINE.isolatedPart === partName) ? '' : (partName || '');
+      const a = getSpotlightAsset();
+      if (a) renderLive3dForAsset(a);
+    }
+
     function openSpotlightInShowroom() {
       const a = getSpotlightAsset();
-      if (a) {
-        SELECTED_ASSET_ID = a.id;
-        switchTab('assets', document.getElementById('nav-assets'));
-        renderAssetList();
-        renderSelectedAssetDetail();
-      }
+      if (!a) return;
+      SELECTED_ASSET_ID = a.id;
+      const navBtn = document.getElementById('nav-assets');
+      switchTab('assets', navBtn);
+      renderAssetList();
+      renderSelectedAssetDetail();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     function renderLiveJobsProcs() {
@@ -3220,9 +3294,45 @@
       } else if (SHOWROOM_SUBTAB === 'qa_topo') {
         const qa = a.qa_summary || {};
         const det = a.qa_details || {};
+        const v = a.verify_summary || null;
+        const vm = (v && v.metrics) || {};
+        const glb = (v && v.glb_audit) || {};
         const lods = (a.report || {}).lods || {};
         const topoImgs = (a.images || []).filter(i => i.category === 'topology' || i.category === 'qa');
+        const swBlock = v ? `
+          <div style="padding:12px;border-radius:10px;background:rgba(10,16,29,0.85);border:1px solid var(--border);margin-bottom:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong style="font-size:13px;color:${v.gate_pass ? '#4ade80' : 'var(--gold)'};">Software-First Verify: ${Number(v.software_score || 0).toFixed(2)}/10</strong>
+                <span class="pill ${v.gate_pass ? 'ok' : 'warn'}">${v.gate_pass ? 'GATE PASS' : ((v.top_defects || []).length + ' DEFECTS')}</span>
+                <span class="pill ${v.vision_required ? 'cyan' : 'ok'}">${v.vision_required ? 'Vision Sign-Off Ready' : '0 Vision Tokens'}</span>
+                ${v.estimated_tokens_saved ? `<span class="pill cyan">~${Math.round(v.estimated_tokens_saved / 1000)}k tok saved</span>` : ''}
+              </div>
+              <button class="btn btn-sm btn-primary" onclick="runAssetSoftwareVerify(false)">Re-Run SW Verify</button>
+            </div>
+            <div class="metrics-grid" style="margin-bottom:${(v.top_defects || []).length || v.signoff_card_path ? '10px' : '0'};">
+              ${vm.silhouette_iou != null ? `<div class="metric-box"><label>Silhouette IoU</label><strong>${Number(vm.silhouette_iou).toFixed(4)}</strong></div>` : ''}
+              ${vm.pbr_score != null ? `<div class="metric-box"><label>AAA PBR Physics</label><strong>${Number(vm.pbr_score).toFixed(1)} / 10</strong></div>` : ''}
+              ${vm.material_delta_e != null ? `<div class="metric-box"><label>CIELAB Delta-E</label><strong>${Number(vm.material_delta_e).toFixed(2)}</strong></div>` : ''}
+              ${glb.available ? `<div class="metric-box"><label>GLB Mesh Integrity</label><strong>${glb.watertight ? 'Watertight' : (glb.open_edges + ' open')} &bull; ${glb.non_manifold_edges || 0} NM &bull; ${glb.degenerate_tris || 0} deg</strong></div>` : ''}
+              ${glb.available && glb.bbox_m ? `<div class="metric-box"><label>GLB 3D Bounds (m)</label><strong>${glb.bbox_m.map(x => Number(x).toFixed(3)).join(' × ')}</strong></div>` : ''}
+              ${glb.available ? `<div class="metric-box"><label>Floating Parts</label><strong style="color:${(glb.floating_parts || []).length ? '#f87171' : '#4ade80'};">${(glb.floating_parts || []).length} detached</strong></div>` : ''}
+            </div>
+            ${v.signoff_card_path ? `
+              <div style="margin-top:10px;">
+                <div style="font-size:11px;color:var(--cyan);margin-bottom:5px;font-weight:600;">Hybrid Sign-Off Card (Single 1024px Visual Gate)</div>
+                <img src="${fileUrl(v.signoff_card_path)}" style="width:100%;max-width:680px;border-radius:8px;border:1px solid var(--border);cursor:pointer;" onclick="openLightbox('${escPath(v.signoff_card_path)}', 'Hybrid Sign-Off Card')" />
+              </div>
+            ` : ''}
+            ${(v.top_defects || []).length ? `
+              <ul class="defect-list" style="margin-top:8px;">
+                ${v.top_defects.map(d => `<li class="defect-item ${d.severity === 'error' || d.severity === 'major' ? 'critical' : ''}"><strong>[${escHtml((d.severity || 'minor').toUpperCase())}] ${escHtml(d.part || d.kind)}:</strong> ${escHtml(d.detail)}${d.fix ? `<br/><span style="color:var(--cyan);">Fix: ${escHtml(d.fix)}</span>` : ''}</li>`).join('')}
+              </ul>
+            ` : ''}
+          </div>
+        ` : '';
         tabBody = `
+          ${swBlock}
           <div class="pill-row" style="margin-bottom:12px;">
             <span class="pill ${qa.available ? (qa.pass ? 'ok' : 'err') : ''}">QA ${qa.available ? (qa.pass ? 'PASS' : 'FAIL') : 'NOT RUN'}</span>
             <span class="pill ${det.errors?.length ? 'err' : 'ok'}">${qa.errors_count ?? 0} Errors</span>
