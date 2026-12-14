@@ -1547,9 +1547,13 @@
         renderSpotlight();
         renderLiveJobsProcs();
         renderActivityFeed();
-        renderDashboardAssetsGrid();
-        renderAssetList();
-        if (ASSETS.length) renderSelectedAssetDetail();
+        const assetsSig = JSON.stringify(ASSETS);
+        if (assetsSig !== window._LAST_ASSETS_SIG) {
+          window._LAST_ASSETS_SIG = assetsSig;
+          renderDashboardAssetsGrid();
+          renderAssetList();
+          if (ASSETS.length) renderSelectedAssetDetail();
+        }
         renderJobsFullList();
 
         const wsRoot = document.getElementById('workspace-root-pill');
@@ -2994,8 +2998,7 @@
     function toggleIsolateLive3dPart(partName) {
       if (!LIVE_3D_ENGINE) return;
       LIVE_3D_ENGINE.isolatedPart = (LIVE_3D_ENGINE.isolatedPart === partName) ? '' : (partName || '');
-      const a = getSpotlightAsset();
-      if (a) renderLive3dForAsset(a);
+      renderSpotlight();
     }
 
     function openSpotlightInShowroom() {
