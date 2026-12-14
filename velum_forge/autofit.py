@@ -324,8 +324,8 @@ def run_zero_token_autofit(
             return {"ok": False, "error": "No `build_*.py` script found to evaluate."}
 
         with Image.open(refs[0]) as ref_im:
-            ref_rgb = np.asarray(ref_im.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR))
-        target_mask = segment_foreground_mask(ref_rgb)
+            pil_ref = ref_im.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
+        target_mask = np.asarray(segment_foreground_mask(pil_ref)["mask"], dtype=bool)
 
         def _blender_eval(params: dict[str, float]) -> dict[str, float]:
             with tempfile.TemporaryDirectory() as td:

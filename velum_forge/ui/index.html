@@ -306,6 +306,14 @@
       border-color: rgba(34, 211, 238, 0.65); color: #67e8f9;
       background: rgba(34, 211, 238, 0.14);
     }
+    .part-chip.err-part {
+      border-color: rgba(248, 113, 113, 0.72); color: #fca5a5;
+      background: rgba(248, 113, 113, 0.14); cursor: pointer;
+    }
+    .part-chip.warn-part {
+      border-color: rgba(251, 191, 36, 0.68); color: #fde68a;
+      background: rgba(251, 191, 36, 0.12); cursor: pointer;
+    }
     .rev-pill {
       padding: 2px 8px; border-radius: 99px; font-size: 10.5px; font-weight: 600;
       border: 1px solid var(--border); background: rgba(15, 23, 42, 0.78);
@@ -1120,6 +1128,16 @@
         </div>
         <div id="git-sync-details" class="metrics-grid"></div>
         <div id="git-recent-commits" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-head">
+          <div class="card-title">Zero-Token Software Verification &amp; Local ONNX Scorers</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" id="btn-install-onnx" onclick="installLocalOnnxScorers()">Install ONNX Runtime</button>
+          </div>
+        </div>
+        <div id="onnx-scorers-details" class="metrics-grid"></div>
       </div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
@@ -2595,16 +2613,33 @@
         revBox.style.display = 'none';
       }
 
-      // Live Blender scene parts breakdown
+      // Live Blender scene parts breakdown (with live defect highlighting from verify_summary)
       const parts = Array.isArray(lp.parts) ? lp.parts : [];
+      const partDefectMap = new Map();
+      for (const d of (a.verify_summary?.top_defects || [])) {
+        if (d.part && !partDefectMap.has(d.part)) partDefectMap.set(d.part, d);
+      }
       if (parts.length) {
         partsBox.style.display = 'flex';
         partsBox.innerHTML = `<span style="color:var(--muted);font-weight:600;">Live Parts (${lp.object_count || parts.length}):</span>` +
-          parts.slice(0, 12).map(p => `
-            <span class="part-chip ${LIVE_3D_NEW_PARTS.has(p.name) ? 'new-part' : ''}" title="${escHtml(p.material || 'Default material')}">
-              ${escHtml(p.name)} · ${((p.tris || 0) >= 1000 ? ((p.tris / 1000).toFixed(1) + 'k') : (p.tris || 0))}
-            </span>
-          `).join('') +
+          parts.slice(0, 12).map(p => {
+            const def = partDefectMap.get(p.name);
+            const cls = def
+              ? (def.severity === 'error' || def.severity === 'major' ? 'err-part' : 'warn-part')
+              : (LIVE_3D_NEW_PARTS.has(p.name) ? 'new-part' : '');
+            const tip = def
+              ? `[${def.kind}] ${def.detail} — Click to fix in Agent (${def.fix || ''})`
+              : (p.material || 'Default material');
+            const clickAttr = def
+              ? `onclick="fixPartDefectInAgent('${escJs(p.name)}', '${escJs(def.kind)}', '${escJs(def.detail)}', '${escJs(def.fix || '')}')"`
+              : '';
+            const badge = def ? ' ⚠' : '';
+            return `
+              <span class="part-chip ${cls}" title="${escHtml(tip)}" ${clickAttr}>
+                ${escHtml(p.name)}${badge} · ${((p.tris || 0) >= 1000 ? ((p.tris / 1000).toFixed(1) + 'k') : (p.tris || 0))}
+              </span>
+            `;
+          }).join('') +
           (parts.length > 12 ? `<span style="color:var(--muted);">+${parts.length - 12} more</span>` : '');
       } else {
         partsBox.style.display = 'none';
@@ -2722,6 +2757,13 @@
         const labels = { hybrid: 'Hybrid Eco (~92% fewer tokens)', software: 'Software Only (0 vision tokens)', full_critic: 'Full Visual Critic' };
         toast(`Verification mode set to ${labels[mode] || mode}.`, 'ok');
       } catch (_e) {}
+    }
+
+    function fixPartDefectInAgent(partName, kind, detail, fixHint) {
+      const a = getSpotlightAsset();
+      if (!a) return;
+      const prompt = `[Targeted 3D Part Fix: ${partName} in ${a.title}]\nDefect (${kind}): ${detail}\nRecommended Fix: ${fixHint}\n\nEdit ONLY \`${partName}\` in \`${a.build_script || a.dir}\`, then re-run \`forge_verify\` (do not open PNGs unless \`vision_required\` is true).`;
+      sendPromptToVelumAgent(`Fix ${partName}`, prompt, a.dir);
     }
 
     function sendCompactVerifyTicketToAgent() {
@@ -3925,6 +3967,21 @@
         </div>
       `).join('');
 
+      const ox = data.onnx_scorers || {};
+      const oxEl = document.getElementById('onnx-scorers-details');
+      if (oxEl) {
+        const d2 = ox.dinov2 || {};
+        const da = ox.depth_anything_v2 || {};
+        oxEl.innerHTML = `
+          <div class="metric"><div class="m-lbl">ONNX Runtime</div><div class="m-val" style="color:${ox.onnxruntime_installed ? '#4ade80' : 'var(--gold)'}">${ox.onnxruntime_installed ? 'INSTALLED' : 'OPTIONAL'}</div></div>
+          <div class="metric"><div class="m-lbl">DINOv2-S/14</div><div class="m-val" style="color:${d2.available ? '#4ade80' : 'var(--muted)'}">${d2.available ? 'READY' : 'Not Loaded'}</div></div>
+          <div class="metric"><div class="m-lbl">Depth Anything V2</div><div class="m-val" style="color:${da.available ? '#4ade80' : 'var(--muted)'}">${da.available ? 'READY' : 'Not Loaded'}</div></div>
+          <div class="metric"><div class="m-lbl">Pure-Python Craft &amp; PBR</div><div class="m-val" style="color:#4ade80">ALWAYS ON</div></div>
+        `;
+      }
+      const oxBtn = document.getElementById('btn-install-onnx');
+      if (oxBtn) oxBtn.textContent = ox.onnxruntime_installed ? 'ONNX Installed ✓' : 'Install ONNX Runtime';
+
       document.getElementById('doctor-grid').innerHTML = (data.checks || []).map(c => `
         <div class="check-card">
           <div class="dot ${c.ok ? 'ok' : 'warn'}" style="margin-top:4px;"></div>
@@ -3935,6 +3992,26 @@
         </div>
       `).join('') + cliCards;
       renderKPIs();
+    }
+
+    async function installLocalOnnxScorers() {
+      const btn = document.getElementById('btn-install-onnx');
+      if (btn) { btn.disabled = true; btn.textContent = 'Installing…'; }
+      toast('Installing onnxruntime into Velum Forge .venv…', 'info');
+      try {
+        const r = await fetch('/api/verify/install-onnx', { method: 'POST', body: '{}' });
+        const d = await r.json();
+        if (d.ok) {
+          toast(d.detail || 'ONNX Runtime installed!', 'ok');
+          await loadDoctor();
+        } else {
+          toast(d.detail || 'ONNX Runtime install failed.', 'err');
+        }
+      } catch (e) {
+        toast('ONNX install error: ' + e.message, 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function syncAiSkills() {

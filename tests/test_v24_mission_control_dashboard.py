@@ -456,6 +456,61 @@ class TestMissionControlDashboard(unittest.TestCase):
             self.assertEqual(attrib[0]["part"], "Optic_Mount_Rail")
             self.assertGreater(attrib[0]["mean_error"], 0.5)
 
+    def test_live_object_id_attribution_doctor_onnx_and_handoff(self) -> None:
+        import numpy as np
+        from PIL import Image
+        from velum_forge.generator import build_agent_handoff_prompt
+        from velum_forge.verify import run_software_verify
+
+        # 1. Doctor API reports ONNX scorers & check entry
+        doc = self._get_json("/api/doctor")
+        self.assertIn("onnx_scorers", doc)
+        self.assertTrue(any(c["id"] == "onnx_scorers" for c in doc["checks"]))
+
+        # 2. End-to-end Object-ID attribution inside run_software_verify
+        with tempfile.TemporaryDirectory() as tmp:
+            ad = Path(tmp) / "carbine_v2"
+            (ad / "renders").mkdir(parents=True)
+            (ad / "references").mkdir(parents=True)
+            (ad / ".velum_live").mkdir(parents=True)
+            (ad / "asset_spec.json").write_text(
+                json.dumps({"slug": "carbine_v2", "title": "Carbine V2", "kind": "weapon"}),
+                encoding="utf-8",
+            )
+            (ad / "renders" / "qa_report.json").write_text(
+                json.dumps({"pass": True, "errors": [], "warnings": [], "total_tris": 6500, "reference_audit": {"silhouette_iou": 0.75}}),
+                encoding="utf-8",
+            )
+            # Left half matches ref; right half has strong visual/silhouette diff -> attributed to Stock_Buttpad
+            ren = np.full((64, 64, 3), 240, dtype=np.uint8)
+            ren[16:48, 8:56] = (40, 44, 50)
+            ref = np.full((64, 64, 3), 240, dtype=np.uint8)
+            ref[16:48, 8:32] = (40, 44, 50)
+            Image.fromarray(ren, mode="RGB").save(ad / "renders" / "hero.png")
+            Image.fromarray(ref, mode="RGB").save(ad / "references" / "ref_side.png")
+
+            oid = np.zeros((64, 64, 4), dtype=np.uint8)
+            oid[16:48, 8:32] = [1, 0, 0, 255]  # Barrel
+            oid[16:48, 32:56] = [2, 0, 0, 255]  # Stock_Buttpad
+            Image.fromarray(oid, mode="RGBA").save(ad / ".velum_live" / "object_id.png")
+            (ad / ".velum_live" / "object_id_map.json").write_text(
+                json.dumps({"1": "Barrel", "2": "Stock_Buttpad"}),
+                encoding="utf-8",
+            )
+
+            res = run_software_verify(ad, mode="hybrid", run_craft=False)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["attributed_parts"])
+            self.assertEqual(res["attributed_parts"][0]["part"], "Stock_Buttpad")
+            self.assertTrue(
+                any(d.get("kind") == "silhouette" and d.get("part") == "Stock_Buttpad" for d in res["top_defects"])
+            )
+
+            # 3. Handoff prompt includes software-first zero-token verification directive
+            handoff = build_agent_handoff_prompt(ad)
+            self.assertIn("vforge verify", handoff)
+            self.assertIn("vforge autofit", handoff)
+
 
 if __name__ == "__main__":
     unittest.main()

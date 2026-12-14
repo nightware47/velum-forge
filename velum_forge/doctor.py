@@ -600,6 +600,16 @@ def run_doctor() -> dict[str, Any]:
     agy_installed = (agy_plugin_dir / "plugin.json").is_file() and len(agy_missing) == 0
     dmo = get_design_output_dir()
 
+    from .perceptual_onnx import local_onnx_scorers_status
+
+    onnx_st = local_onnx_scorers_status()
+    onnx_ready_n = int(bool(onnx_st["dinov2"]["available"])) + int(bool(onnx_st["depth_anything_v2"]["available"]))
+    onnx_detail = (
+        f"onnxruntime={'OK' if onnx_st['onnxruntime_installed'] else 'not installed'} | "
+        f"DINOv2={'READY' if onnx_st['dinov2']['available'] else 'optional'} | "
+        f"DepthV2={'READY' if onnx_st['depth_anything_v2']['available'] else 'optional'}"
+    )
+
     checks = [
         {
             "id": "blender",
@@ -649,6 +659,12 @@ def run_doctor() -> dict[str, Any]:
             "ok": dmo.is_dir(),
             "detail": str(dmo),
         },
+        {
+            "id": "onnx_scorers",
+            "label": "Local Zero-Token ONNX Scorers (DINOv2 + Depth V2)",
+            "ok": bool(onnx_st["onnxruntime_installed"]),
+            "detail": onnx_detail,
+        },
     ]
 
     all_core_ok = bool(blender_exe) and all(cad_mods.values())
@@ -666,8 +682,41 @@ def run_doctor() -> dict[str, Any]:
         "antigravity_plugin_installed": agy_installed,
         "claude_skills_installed": claude_installed,
         "design_output_dir": str(dmo),
+        "onnx_scorers": onnx_st,
+        "onnx_ready_count": onnx_ready_n,
         "checks": checks,
     }
+
+
+def install_onnx_runtime() -> dict[str, Any]:
+    """Install lightweight `onnxruntime` into Velum Forge's Python .venv for zero-token local ONNX scorers."""
+    from .perceptual_onnx import local_onnx_scorers_status
+
+    py = find_venv_python()
+    models_dir = REPO_ROOT / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        cp = subprocess.run(
+            [py, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", "onnxruntime"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        ok = cp.returncode == 0
+        return {
+            "ok": ok,
+            "python": py,
+            "models_dir": str(models_dir),
+            "onnx_scorers": local_onnx_scorers_status(),
+            "detail": (
+                f"Installed onnxruntime in {py}. Drop optional dinov2_vits14.onnx / depth_anything_v2_vits.onnx into {models_dir}."
+                if ok
+                else (cp.stderr or cp.stdout or f"pip exited {cp.returncode}")[-400:]
+            ),
+        }
+    except Exception as exc:
+        return {"ok": False, "detail": str(exc)}
 
 
 def install_ai_integrations(

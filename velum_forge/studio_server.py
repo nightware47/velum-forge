@@ -34,6 +34,7 @@ from .doctor import (
     find_venv_python,
     get_design_output_dir,
     install_ai_integrations,
+    install_onnx_runtime,
     run_doctor,
     set_custom_blender_exe,
 )
@@ -649,6 +650,12 @@ def _trigger_live_preview_build(
                 action="live_preview",
             )
             _broadcast_event("live_model_updated", info)
+            try:
+                v_fast = run_software_verify(rsub, run_craft=False)
+                if v_fast.get("ok"):
+                    _broadcast_event("verify_updated", v_fast)
+            except Exception:
+                pass
             _broadcast_event("assets_changed", {"ts": time.time(), "asset_dir": rsub_str})
         else:
             info["error"] = info.get("error") or err_text or "Live 3D preview failed."
@@ -2557,6 +2564,11 @@ class StudioHandler(BaseHTTPRequestHandler):
 
             threading.Thread(target=_fit_bg, name=f"velum-autofit-{p_ad.name}", daemon=True).start()
             self._send_json({"ok": True, "running": True, "asset_dir": str(p_ad)})
+            return
+
+        if route == "/api/verify/install-onnx":
+            res = install_onnx_runtime()
+            self._send_json(res, status=200 if res.get("ok") else 500)
             return
 
         if route == "/api/jobs/cancel":

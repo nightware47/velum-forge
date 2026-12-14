@@ -28,6 +28,7 @@ from .brief import segment_foreground_mask
 from .doctor import find_blender_exe
 from .pbr_audit import audit_asset_pbr
 from .perceptual_onnx import (
+    attribute_error_map_to_parts,
     compare_render_to_ref_depth_v2,
     compare_render_to_ref_dinov2,
     dinov2_status,
@@ -91,12 +92,14 @@ def compute_cielab_material_delta_e(render_path: Path, ref_path: Path) -> dict[s
         return {"available": False}
     try:
         with Image.open(render_path) as im_r:
-            arr_r = np.asarray(im_r.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR))
+            pil_r = im_r.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
+            arr_r = np.asarray(pil_r)
         with Image.open(ref_path) as im_ref:
-            arr_ref = np.asarray(im_ref.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR))
+            pil_ref = im_ref.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
+            arr_ref = np.asarray(pil_ref)
 
-        mask_r = segment_foreground_mask(arr_r)
-        mask_ref = segment_foreground_mask(arr_ref)
+        mask_r = np.asarray(segment_foreground_mask(pil_r)["mask"], dtype=bool)
+        mask_ref = np.asarray(segment_foreground_mask(pil_ref)["mask"], dtype=bool)
         fg_r = arr_r[mask_r] if int(mask_r.sum()) > 64 else arr_r.reshape(-1, 3)
         fg_ref = arr_ref[mask_ref] if int(mask_ref.sum()) > 64 else arr_ref.reshape(-1, 3)
 
@@ -245,6 +248,85 @@ def run_blender_craft_audit(
         return {"ok": False, "error": str(exc)}
 
 
+def run_object_id_attribution(
+    asset_dir: Path,
+    render_path: Path | None,
+    ref_path: Path | None,
+    *,
+    allow_blender: bool = True,
+) -> list[dict[str, Any]]:
+    """Attribute 2D silhouette/visual error hotspots directly to exact 3D Blender `obj.name` via flat Object-ID pass."""
+    if render_path is None or ref_path is None or not render_path.is_file() or not ref_path.is_file():
+        return []
+    rsub = asset_dir.resolve()
+    live_dir = rsub / ".velum_live"
+    id_png = live_dir / "object_id.png"
+    id_map_p = live_dir / "object_id_map.json"
+
+    if allow_blender and (not id_png.is_file() or not id_map_p.is_file()):
+        blender_exe = find_blender_exe()
+        blends = sorted(
+            b for b in rsub.glob("*.blend")
+            if b.is_file() and not b.name.startswith("tmp_") and ".pre_retexture" not in b.name
+        )
+        if blender_exe and blends:
+            pass_script = Path(__file__).resolve().parent / "object_id_pass.py"
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(REPO_ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+            try:
+                subprocess.run(
+                    [
+                        str(blender_exe),
+                        "--background",
+                        "--factory-startup",
+                        "--python",
+                        str(pass_script),
+                        "--",
+                        "--blend",
+                        str(blends[0].resolve()),
+                        "--out-png",
+                        str(id_png),
+                        "--out-map",
+                        str(id_map_p),
+                        "--res",
+                        "256",
+                    ],
+                    cwd=str(rsub),
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                    env=env,
+                    creationflags=windows_creationflags(),
+                )
+            except Exception:
+                pass
+
+    if not id_png.is_file() or not id_map_p.is_file():
+        return []
+    try:
+        id_to_name = _load_json(id_map_p)
+        if not id_to_name:
+            return []
+        with Image.open(id_png) as im_id:
+            obj_rgba = np.asarray(im_id.convert("RGBA"))
+        h, w = obj_rgba.shape[:2]
+        with Image.open(render_path) as im_r:
+            pil_r = im_r.convert("RGB").resize((w, h), Image.Resampling.BILINEAR)
+            arr_r = np.asarray(pil_r)
+        with Image.open(ref_path) as im_f:
+            pil_f = im_f.convert("RGB").resize((w, h), Image.Resampling.BILINEAR)
+            arr_f = np.asarray(pil_f)
+        mask_r = np.asarray(segment_foreground_mask(pil_r)["mask"], dtype=np.float32)
+        mask_f = np.asarray(segment_foreground_mask(pil_f)["mask"], dtype=np.float32)
+        sil_diff = np.abs(mask_r - mask_f)
+        lum_r = (0.299 * arr_r[..., 0] + 0.587 * arr_r[..., 1] + 0.114 * arr_r[..., 2]) / 255.0
+        lum_f = (0.299 * arr_f[..., 0] + 0.587 * arr_f[..., 1] + 0.114 * arr_f[..., 2]) / 255.0
+        err_grid = (0.70 * sil_diff + 0.30 * np.abs(lum_r - lum_f)).astype(np.float32)
+        return attribute_error_map_to_parts(err_grid, obj_rgba, id_to_name, top_k=3)
+    except Exception:
+        return []
+
+
 def run_software_verify(
     asset_dir: str | Path,
     *,
@@ -281,9 +363,10 @@ def run_software_verify(
     color_audit = compute_cielab_material_delta_e(best_render, best_ref) if (best_render and best_ref) else {"available": False}
     pbr = audit_asset_pbr(rsub)
 
-    # Layer 4: Optional local ONNX DINOv2 + Depth Anything V2 perceptual scorers (0 LLM tokens)
+    # Layer 4: Optional local ONNX DINOv2 + Depth Anything V2 perceptual scorers + Object-ID attribution
     dino = compare_render_to_ref_dinov2(best_render, best_ref) if (best_render and best_ref) else {"available": False}
     depth_v2 = compare_render_to_ref_depth_v2(best_render, best_ref) if (best_render and best_ref) else {"available": False}
+    attributed_parts = run_object_id_attribution(rsub, best_render, best_ref, allow_blender=run_craft)
 
     # Synthesize prioritized compact defect ticket (at most 8 actionable items, ~220 tokens total!)
     defects: list[dict[str, Any]] = []
@@ -376,12 +459,22 @@ def run_software_verify(
 
     ref_iou = qa_scored.get("ref_iou")
     if ref_iou is not None and float(ref_iou) < 0.86:
+        top_part = attributed_parts[0]["part"] if attributed_parts else None
         defects.append(
             {
                 "severity": "major",
+                **({"part": top_part} if top_part else {}),
                 "kind": "silhouette",
-                "detail": f"Reference silhouette IoU is {float(ref_iou):.3f} (target >= 0.860)",
-                "fix": "Adjust major profile proportions using ref_audit mm slice deltas",
+                "detail": (
+                    f"Reference silhouette IoU is {float(ref_iou):.3f} (target >= 0.860"
+                    + (f", highest error on {top_part}" if top_part else "")
+                    + ")"
+                ),
+                "fix": (
+                    f"Run `vforge autofit` or adjust `{top_part}` profile using ref_audit mm slice deltas"
+                    if top_part
+                    else "Run `vforge autofit` or adjust major profile proportions using ref_audit mm slice deltas"
+                ),
             }
         )
 
@@ -481,6 +574,7 @@ def run_software_verify(
         "estimated_tokens_saved": est_tokens_saved,
         "metrics": metrics,
         "pbr_audit": pbr,
+        "attributed_parts": attributed_parts,
         "top_defects": defects[:8],
         "repairs_applied": list(craft.get("repairs_applied") or []),
         "dinov2_status": dinov2_status(),
