@@ -984,7 +984,37 @@ def discover_assets() -> list[dict[str, Any]]:
     for source_label, rsub in _iter_asset_dirs():
         py_files = sorted(rsub.glob("*.py"))
         blends = sorted(rsub.glob("*.blend"))
-        exports = sorted(list(rsub.glob("*.glb")) + list(rsub.glob("*.fbx")) + list(rsub.glob("exports/*.glb")) + list(rsub.glob("exports/*.fbx")))
+        exports = sorted(
+            list(rsub.glob("*.glb"))
+            + list(rsub.glob("*.gltf"))
+            + list(rsub.glob("*.obj"))
+            + list(rsub.glob("*.fbx"))
+            + list(rsub.glob("exports/*.glb"))
+            + list(rsub.glob("exports/*.gltf"))
+            + list(rsub.glob("exports/*.obj"))
+            + list(rsub.glob("exports/*.fbx"))
+            + list(rsub.glob("export/*.glb"))
+            + list(rsub.glob("export/*.gltf"))
+            + list(rsub.glob("export/*.obj"))
+            + list(rsub.glob("lods/*.glb"))
+        )
+        viewport_models = [
+            p for p in exports if p.suffix.lower() in (".glb", ".gltf", ".obj")
+        ]
+        viewport_models.sort(
+            key=lambda p: (
+                0 if "lod0" in p.stem.lower() else (1 if p.suffix.lower() == ".glb" else 2),
+                p.name.lower(),
+            )
+        )
+        model_exports = [
+            {
+                "label": p.name,
+                "ext": p.suffix.lower().lstrip("."),
+                "path": str(p.resolve()),
+            }
+            for p in viewport_models[:12]
+        ]
         spec_file = rsub / "asset_spec.json"
         brief_file = rsub / "asset_brief.json"
 
@@ -1324,6 +1354,8 @@ def discover_assets() -> list[dict[str, Any]]:
                 "build_script": str(build_script.resolve()) if build_script else None,
                 "bake_script": str(bake_script.resolve()) if bake_script else None,
                 "blend_file": str(main_blend.resolve()) if main_blend else None,
+                "model_exports": model_exports,
+                "primary_model_export": model_exports[0]["path"] if model_exports else None,
                 "has_variants_report": bool(report_data),
                 "report": report_data,
                 "qa_summary": qa_summary,

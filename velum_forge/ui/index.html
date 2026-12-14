@@ -1166,6 +1166,15 @@
       }
     }
 
+    function openInNative3dViewport(path, title) {
+      if (!path) return;
+      if (sendToVelumHost({ type: 'open_3d_viewport', path, title: title || '3D Model' })) {
+        toast(`Opening ${title || '3D Model'} in Velum Code Native wgpu PBR Viewport...`, 'ok');
+      } else {
+        toast('Native DX12/Vulkan 3D Viewport is available when running inside Velum Code 2.', 'info');
+      }
+    }
+
     function switchTab(id, btn) {
       document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
       document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
@@ -1526,6 +1535,7 @@
         ${a.build_script ? `<button class="btn btn-sm btn-primary" onclick="runQa('${escPath(a.build_script)}', ${!!a.ortho_blueprint_grid}, ${!!a.review_loop?.enabled}, '${escJs(a.qa_profile || 'roblox')}', ${a.qa_max_tris ?? 300000}, ${!!a.high_poly_uncapped}, '${escJs(a.detail_tier || 'standard')}')">Run 10-View QA</button>` : ''}
         ${a.bake_script ? `<button class="btn btn-sm" onclick="runBake('${escPath(a.bake_script)}', ${!!a.generate_lods}, ${!!a.generate_variants}, '${escJs(a.detail_tier || 'standard')}')">${escHtml(bakeButtonLabel(a))}</button>` : ''}
         ${a.blend_file ? `<button class="btn btn-sm btn-gold" onclick="openBlender('${escPath(a.blend_file)}')">Open Blender</button>` : ''}
+        ${a.primary_model_export ? `<button class="btn btn-sm btn-green" onclick="openInNative3dViewport('${escPath(a.primary_model_export)}', '${escJs(a.title)}')">3D GPU Viewport</button>` : ''}
       `;
     }
 
@@ -1882,6 +1892,7 @@
             <button class="btn btn-sm" onclick="document.getElementById('add-existing-ref-input').click()">+ Add Ref</button>
             <button class="btn btn-sm btn-ai" onclick="dispatchAssetToVelum('${escJs(a.id)}', false)">Send to Velum Agent</button>
             ${a.blend_file ? `<button class="btn btn-sm btn-gold" onclick="openBlender('${escPath(a.blend_file)}')">Open Blender</button>` : ''}
+            ${a.primary_model_export ? `<button class="btn btn-sm btn-green" onclick="openInNative3dViewport('${escPath(a.primary_model_export)}', '${escJs(a.title)}')">3D GPU Viewport</button>` : ''}
             ${a.build_script ? `<button class="btn btn-sm" onclick="runQa('${escPath(a.build_script)}', ${!!a.ortho_blueprint_grid}, ${!!a.review_loop?.enabled}, '${escJs(a.qa_profile || 'roblox')}', ${a.qa_max_tris ?? 300000}, ${!!a.high_poly_uncapped}, '${escJs(a.detail_tier || 'standard')}')">Run QA</button>` : ''}
             ${a.bake_script ? `<button class="btn btn-sm btn-primary" onclick="runBake('${escPath(a.bake_script)}', ${!!a.generate_lods}, ${!!a.generate_variants}, '${escJs(a.detail_tier || 'standard')}')">${escHtml(bakeButtonLabel(a))}</button>` : ''}
           </div>
