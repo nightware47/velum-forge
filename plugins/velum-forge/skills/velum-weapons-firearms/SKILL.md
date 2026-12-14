@@ -29,13 +29,19 @@ Before writing a single line of geometry:
 
 **CRITICAL TOPOLOGY RULE:** Never export curved, ergonomic, or multi-filleted weapon meshes directly from OpenCascade B-Rep Delaunay tessellation into game-ready `.blend`/`.glb`/`.fbx` meshes! Delaunay tessellation creates Steiner starburst poles (`valence >= 9`), needle sliver fans (`< 4.5°`), and warped smooth-shading diagonal kinks (`> 38°`) — all hard-failed by `topology-hygiene-audit`!
 
-- **Game-Ready Watertight Topology (`vflib.weapons` — Pure Quads First):**
+- **Game-Ready Watertight Topology (`vflib.weapons` — Full Mechanical Detail + Sculpted Roundness on Iteration 1!):**
+  - **NEVER trade fine mechanical detail for macro curvature (or vice versa):** Author the full mechanical detail set from Iteration 1 (hollow receivers, real through-wall ejection port + visible BCG/recoil spring/hammer, checkered bolt catch, knurled selector/pins, sculpted charging-handle T-wings, framed BUIS, phase-locked Picatinny lugs, factory `GraphicUV` rollmarks) **WHILE** simultaneously applying NB3-verified rounded cross-sections and smooth fillets so nothing looks like square stacked slabs!
+  - **Per-Material Crease Thresholds (`MATERIAL_SHARP_DEG` — NEVER One Global `34°` Cutoff!):** Pass `material_class` into `weapons.finalize_quad_weapon_part(..., material_class=...)` (`"cnc_billet"` `30°`, `"forged_cast"` `38°`, `"turned_cylinder"` `42°`, `"polymer_molded"` `48°`, `"rubber_pad"` `55°`) with `FACE_AREA_WITH_ANGLE` weighted normals (`weighted_normal=True`) so billet flats stay crisp while molded polymer and multi-segment fillets wrap smoothly!
+  - **Eliminate All 5 "Squarey" Anti-Patterns on Iteration 1:**
+    1. **No zero-bevel flat slabs:** Never build receiver cheeks or magwells as `bevel_end=0.0` / `smooth_sides=False` plates — loft multi-slope NB3-calibrated hulls via `weapons.add_quad_loft_rings` / `weapons.add_quad_arch_loft_y` / `weapons.rounded_profile_ring_2d(..., segs_per_corner=2)` and carve receiver serrations *into* the loft (not separate boxes stuck on flanks).
+    2. **No `bevel_segs=1` 45° sharp breaks:** Use `bevel_segs=2` (now the default on `add_quad_box_bm` & `add_quad_picatinny_clamp`) so every edge fillet steps `<= 22.5°` (below `sharp_deg`) instead of tripping hard sharp seams at `45°`.
+    3. **No coarse 5-pt trapezoids or flat-puck caps:** Build M4/carbine cheek rests with `>= 10` profile points per half-side via `weapons.add_quad_arch_loft_y`, open flip-up optic caps with concave multi-station `weapons.add_quad_cup_revolve`, conical stock adapters / turrets / pins with `weapons.add_quad_revolve_axis(..., segs=24..28)`, and swept A-frame struts / trigger guards with `weapons.add_quad_beveled_strut_yz(..., corner_segs=2)`.
+    4. **No box-stacking on curved polymer/rubber:** Sculpt buttpad shoulder treads directly into a continuous curved loft via `weapons.add_quad_buttpad_fluted(...)` (never stick `segments=1` boxes onto a buttpad!).
+    5. **True anatomical ellipses on grips:** Keep `weapons.add_quad_ergonomic_grip(..., segs=24, superellipse_p=2.0)` (true smooth ellipse with `front_pinch`/`rear_swell`, NOT boxy `p=2.6` squircles!).
   - Top/bottom/rear MIL-STD-1913 rails & clamps: `weapons.add_quad_picatinny_rail_y`, `add_quad_rear_1913_rail_z`, `add_quad_picatinny_clamp`, phase-locked cleanly via `weapons.compute_midlug_y(...)` (`0` rail-end Z-fighting, `0.000 mm` gaps!).
-  - Perforated M-LOK handguard with optional 45° lower front chin cutback: `weapons.add_perforated_octagonal_handguard(..., front_chin_cutback=...)` (ZERO Booleans!).
+  - Perforated octagonal handguards with optional asymmetric upper/lower chamfers, `45°` countersunk slot lips & `45°` lower chin cutback: `weapons.add_perforated_octagonal_handguard(..., lower_chamfer=..., slot_countersink=..., front_chin_cutback=...)` (ZERO Booleans!).
   - Curved magazines: `weapons.add_quad_curved_magazine(...)` (pure-quad strip floorplate caps, ZERO center poles!).
-  - Pistol grips & vertical foregrips: `weapons.add_quad_ergonomic_grip(...)` (superellipse pure-quad loft + concentric strip caps).
-  - Barrels, flash hiders, suppressors & optic tubes: `weapons.add_quad_revolve_y(..., bore_r=...)` (even radial segments, hollow bore-through returns).
-  - Finalize every mesh with `weapons.finalize_quad_weapon_part(..., sharp_deg=34.0, weighted_normal=True)`.
+  - Barrels, flash hiders, suppressors & optic tubes: `weapons.add_quad_revolve_y(..., bore_r=...)` / `weapons.add_quad_revolve_axis(...)` (even radial segments, hollow bore-through returns).
 - **Archival Precision CAD Deliverables (`build123d`):**
   - When CAD `.step` / `.stl` deliverables are requested, generate matching parametric `build123d` assemblies in `cad/` with `fillet()`/`chamfer()` wrapped in `try/except`, fine tessellation (`tolerance=0.0004`, `angular_tolerance=0.08`), and ALWAYS visually verify `cad_bridge.render_cad_preview_sheet` before shipping!
 

@@ -753,6 +753,81 @@ class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase)
         self.assertEqual(cap_good, 10.0)
         self.assertEqual(reason_good, "")
 
+    def test_vflib_weapons_rounded_sculpted_primitives_and_material_sharp_presets(self) -> None:
+        import inspect
+
+        # 1. Per-material crease angle presets (`MATERIAL_SHARP_DEG` + `resolve_sharp_deg`)
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="cnc_billet"), 30.0)
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="forged_cast"), 38.0)
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="turned_cylinder"), 42.0)
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="polymer_molded"), 48.0)
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="rubber_pad"), 55.0)
+        # Explicit sharp_deg overrides material_class cleanly; omitted falls back to 34.0
+        self.assertEqual(weapons.resolve_sharp_deg(material_class="polymer_molded", sharp_deg=32.0), 32.0)
+        self.assertEqual(weapons.resolve_sharp_deg(), 34.0)
+        with self.assertRaises(ValueError):
+            weapons.resolve_sharp_deg(material_class="unknown_material")
+
+        # 2. Pure-Python 2D rounded profiles guarantee even vertex counts & smooth corner turning angles
+        rect = weapons.rounded_rect_ring_2d(0.0, 0.0, 0.040, 0.020, 0.004, corner_segs=3)
+        self.assertEqual(len(rect), 16)
+        self.assertEqual(len(rect) % 2, 0)
+
+        square = [(-0.02, -0.02), (0.02, -0.02), (0.02, 0.02), (-0.02, 0.02)]
+        filleted = weapons.rounded_profile_ring_2d(square, radius=0.004, segs_per_corner=2, ensure_even=True)
+        self.assertGreaterEqual(len(filleted), 12)
+        self.assertEqual(len(filleted) % 2, 0)
+        # Turning angle at every fillet vertex must stay well below 46 deg (so smooth normals wrap instead of breaking at 90 deg!)
+        import math
+        for i in range(len(filleted)):
+            a = filleted[(i - 1) % len(filleted)]
+            b = filleted[i]
+            c = filleted[(i + 1) % len(filleted)]
+            v1 = (b[0] - a[0], b[1] - a[1])
+            v2 = (c[0] - b[0], c[1] - b[1])
+            l1 = math.hypot(*v1)
+            l2 = math.hypot(*v2)
+            cos_t = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / max(1e-12, l1 * l2)))
+            turn_deg = math.degrees(math.acos(cos_t))
+            self.assertLessEqual(turn_deg, 46.0)
+
+        # 3. Anti-squarey defaults on existing & new pure-quad weapon primitives
+        grip_sig = inspect.signature(weapons.add_quad_ergonomic_grip)
+        self.assertEqual(grip_sig.parameters["superellipse_p"].default, 2.0)
+        self.assertGreaterEqual(grip_sig.parameters["segs"].default, 24)
+        self.assertIn("front_pinch", grip_sig.parameters)
+        self.assertIn("rear_swell", grip_sig.parameters)
+
+        box_sig = inspect.signature(weapons.add_quad_box_bm)
+        self.assertEqual(box_sig.parameters["bevel_segs"].default, 2)
+        clamp_sig = inspect.signature(weapons.add_quad_picatinny_clamp)
+        self.assertEqual(clamp_sig.parameters["bevel_segs"].default, 2)
+
+        hg_sig = inspect.signature(weapons.add_perforated_octagonal_handguard)
+        self.assertIn("lower_chamfer", hg_sig.parameters)
+        self.assertIn("slot_countersink", hg_sig.parameters)
+
+        fin_sig = inspect.signature(weapons.finalize_quad_weapon_part)
+        self.assertIn("material_class", fin_sig.parameters)
+
+        for sym in (
+            "add_quad_loft_rings",
+            "add_quad_arch_loft_y",
+            "add_quad_beveled_strut_yz",
+            "add_quad_revolve_axis",
+            "add_quad_cup_revolve",
+            "add_quad_buttpad_fluted",
+        ):
+            self.assertTrue(callable(getattr(weapons, sym, None)), msg=f"vflib.weapons missing {sym}")
+
+        # 4. Skill & AGENTS.md sync verify Dual-Quality Mandate (detail + roundness on Iter 1)
+        skill_txt = (REPO_ROOT / "plugins" / "velum-forge" / "skills" / "velum-weapons-firearms" / "SKILL.md").read_text(encoding="utf-8")
+        for tok in ("MATERIAL_SHARP_DEG", "add_quad_arch_loft_y", "add_quad_cup_revolve", "add_quad_buttpad_fluted", "bevel_segs=2"):
+            self.assertIn(tok, skill_txt)
+        a_root = (REPO_ROOT / "AGENTS.md").read_bytes()
+        a_plug = (REPO_ROOT / "plugins" / "velum-forge" / "rules" / "AGENTS.md").read_bytes()
+        self.assertEqual(a_root, a_plug, "AGENTS.md and plugins/velum-forge/rules/AGENTS.md must stay byte-identical")
+
 
 if __name__ == "__main__":
     unittest.main()

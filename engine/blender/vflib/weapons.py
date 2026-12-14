@@ -7,17 +7,156 @@ pistols, shotguns, optics, suppressors, and tactical attachments:
 - Automatic mid-lug MIL-STD-1913 Picatinny slot phase alignment (`compute_midlug_y`) so
   rail clamps never suffer rail-end Z-fighting or floating air gaps.
 - Perforated monolithic octagonal M-LOK handguard with optional 45-deg front chin cutback.
-- Pure-quad curved box magazines and superellipse ergonomic grips with concentric strip caps.
-- Smooth revolved hollow barrels, flash hiders, suppressors, and optic tubes.
+- Pure-quad curved box magazines and anatomical elliptical ergonomic grips (`superellipse_p=2.0`) with concentric strip caps.
+- Rounded/sculpted pure-quad helpers (`rounded_profile_ring_2d`, `rounded_rect_ring_2d`, `add_quad_loft_rings`,
+  `add_quad_arch_loft_y`, `add_quad_beveled_strut_yz`, `add_quad_revolve_axis`, `add_quad_cup_revolve`,
+  `add_quad_buttpad_fluted`) plus per-material sharp-edge presets (`MATERIAL_SHARP_DEG`) so detailed builds
+  have smooth molded/machined curvature instead of flat slabs or 1-segment 45-deg hard breaks.
+- Smooth revolved hollow barrels, flash hiders, suppressors, conical adapters, and optic tubes.
 - Canonical Roblox/Unreal modular attachment socket naming contract (`WEAPON_SOCKET_CONTRACT`).
 
-Pure-Python math helpers (`WEAPON_SOCKET_CONTRACT`, `compute_midlug_y`, `picatinny_lug_spans`)
+Pure-Python math helpers (`WEAPON_SOCKET_CONTRACT`, `MATERIAL_SHARP_DEG`, `resolve_sharp_deg`,
+`rounded_profile_ring_2d`, `rounded_rect_ring_2d`, `compute_midlug_y`, `picatinny_lug_spans`)
 import cleanly without `bpy`; Blender geometry builders import `bpy`/`bmesh` lazily.
 """
 from __future__ import annotations
 
 import math
 from typing import Any, Sequence
+
+MATERIAL_SHARP_DEG: dict[str, float] = {
+    "cnc_billet": 30.0,       # Machined aluminum upper/handguard/Picatinny rails (2-seg fillets stay smooth!)
+    "forged_cast": 38.0,      # Forged/cast lower receivers, magwells, clamps, stock adapters
+    "turned_cylinder": 42.0,  # Revolved barrels, suppressors, flash hiders, optic tubes, conical collars
+    "polymer_molded": 48.0,   # Injection-molded pistol grips, foregrips, stocks, optic flip-up caps
+    "rubber_pad": 55.0,       # Curved/fluted rubber buttpads and cheek pads
+}
+
+
+def resolve_sharp_deg(
+    material_class: str | None = None,
+    sharp_deg: float | None = None,
+    *,
+    default: float = 34.0,
+) -> float:
+    """Resolve crease sharp-edge angle threshold from explicit `sharp_deg` or `MATERIAL_SHARP_DEG` preset."""
+    if sharp_deg is not None:
+        return float(sharp_deg)
+    if material_class:
+        key = str(material_class).strip().lower()
+        if key not in MATERIAL_SHARP_DEG:
+            raise ValueError(
+                f"Unknown material_class {material_class!r}; expected one of {sorted(MATERIAL_SHARP_DEG)}"
+            )
+        return float(MATERIAL_SHARP_DEG[key])
+    return float(default)
+
+
+def rounded_rect_ring_2d(
+    cx: float,
+    cy: float,
+    wx: float,
+    wy: float,
+    radius: float,
+    *,
+    corner_segs: int = 3,
+) -> list[tuple[float, float]]:
+    """Return an even-vertex symmetric CCW rounded rectangle (`4 * (corner_segs + 1)` vertices)."""
+    c_segs = max(1, int(corner_segs))
+    r = min(max(1e-5, float(radius)), float(wx) * 0.46, float(wy) * 0.46)
+    hx = float(wx) * 0.5 - r
+    hy = float(wy) * 0.5 - r
+    pts: list[tuple[float, float]] = []
+    corners = [
+        (float(cx) + hx, float(cy) + hy, 0.0, math.pi * 0.5),
+        (float(cx) - hx, float(cy) + hy, math.pi * 0.5, math.pi),
+        (float(cx) - hx, float(cy) - hy, math.pi, math.pi * 1.5),
+        (float(cx) + hx, float(cy) - hy, math.pi * 1.5, math.pi * 2.0),
+    ]
+    for ox, oy, a0, a1 in corners:
+        for s in range(c_segs + 1):
+            a = a0 + (a1 - a0) * (s / float(c_segs))
+            pts.append((ox + r * math.cos(a), oy + r * math.sin(a)))
+    return pts
+
+
+def rounded_profile_ring_2d(
+    pts_2d: Sequence[tuple[float, float]],
+    radius: float = 0.0020,
+    *,
+    segs_per_corner: int = 2,
+    ensure_even: bool = True,
+) -> list[tuple[float, float]]:
+    """Replace sharp 2D polygon corners with smooth circular fillet arcs (pure-Python, pure-quad friendly).
+
+    Turns coarse polygonal cross-sections (e.g. receiver hulls, magwells, stock gussets) into smooth
+    multi-segment profiles whose adjacent dihedral angles stay below `sharp_deg` so `WeightedNormal`
+    wraps specular highlights instead of breaking into flat hard facets.
+    """
+    pts = [(float(x), float(y)) for x, y in pts_2d]
+    n = len(pts)
+    c_segs = max(1, int(segs_per_corner))
+    if n < 3 or radius <= 1e-6:
+        out = list(pts)
+    else:
+        out = []
+        for i in range(n):
+            px, py = pts[(i - 1) % n]
+            cx, cy = pts[i]
+            nx, ny = pts[(i + 1) % n]
+            v1x, v1y = px - cx, py - cy
+            v2x, v2y = nx - cx, ny - cy
+            l1 = math.hypot(v1x, v1y)
+            l2 = math.hypot(v2x, v2y)
+            if l1 < 1e-7 or l2 < 1e-7:
+                out.append((cx, cy))
+                continue
+            u1x, u1y = v1x / l1, v1y / l1
+            u2x, u2y = v2x / l2, v2y / l2
+            dot = max(-0.9995, min(0.9995, u1x * u2x + u1y * u2y))
+            ang = math.acos(dot)
+            if ang > math.radians(174.0) or ang < math.radians(6.0):
+                out.append((cx, cy))
+                continue
+            tan_half = math.tan(ang * 0.5)
+            d_req = float(radius) / max(tan_half, 1e-4)
+            d_cap = min(d_req, l1 * 0.38, l2 * 0.38)
+            r_eff = d_cap * tan_half
+            if r_eff < 6e-5:
+                out.append((cx, cy))
+                continue
+            t1x, t1y = cx + u1x * d_cap, cy + u1y * d_cap
+            t2x, t2y = cx + u2x * d_cap, cy + u2y * d_cap
+            bx, by = u1x + u2x, u1y + u2y
+            bl = math.hypot(bx, by)
+            if bl < 1e-7:
+                out.append((cx, cy))
+                continue
+            bx, by = bx / bl, by / bl
+            c_dist = r_eff / max(math.sin(ang * 0.5), 1e-4)
+            ox, oy = cx + bx * c_dist, cy + by * c_dist
+            a1 = math.atan2(t1y - oy, t1x - ox)
+            a2 = math.atan2(t2y - oy, t2x - ox)
+            da = (a2 - a1 + math.pi) % (2.0 * math.pi) - math.pi
+            for s in range(c_segs + 1):
+                a = a1 + da * (s / float(c_segs))
+                pt = (ox + r_eff * math.cos(a), oy + r_eff * math.sin(a))
+                if not out or math.hypot(pt[0] - out[-1][0], pt[1] - out[-1][1]) > 1e-7:
+                    out.append(pt)
+        if len(out) >= 2 and math.hypot(out[0][0] - out[-1][0], out[0][1] - out[-1][1]) <= 1e-7:
+            out.pop()
+    if ensure_even and len(out) >= 3 and (len(out) % 2 == 1):
+        best_i = max(
+            range(len(out)),
+            key=lambda idx: math.hypot(
+                out[(idx + 1) % len(out)][0] - out[idx][0],
+                out[(idx + 1) % len(out)][1] - out[idx][1],
+            ),
+        )
+        a = out[best_i]
+        b = out[(best_i + 1) % len(out)]
+        out.insert(best_i + 1, (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])))
+    return out
 
 WEAPON_SOCKET_CONTRACT: dict[str, dict[str, str]] = {
     "SOCKET_Optic": {"mount": "top_1913_rail", "axis": "+Y forward, +Z up", "description": "Primary red-dot / holographic / LPVO scope mount"},
@@ -167,18 +306,21 @@ def add_quad_box_bm(
     z1: float,
     *,
     bevel: float = 0.0,
-    bevel_segs: int = 1,
+    bevel_segs: int = 2,
 ) -> list[Any]:
-    """Emit a watertight pure-quad box (optionally micro-beveled cleanly with zero ngons)."""
+    """Emit a watertight pure-quad box (defaults to `bevel_segs=2` rounded fillets when `bevel > 0`)."""
     _, bmesh, _ = _require_blender()
-    v000 = bm.verts.new((x0, y0, z0))
-    v100 = bm.verts.new((x1, y0, z0))
-    v110 = bm.verts.new((x1, y1, z0))
-    v010 = bm.verts.new((x0, y1, z0))
-    v001 = bm.verts.new((x0, y0, z1))
-    v101 = bm.verts.new((x1, y0, z1))
-    v111 = bm.verts.new((x1, y1, z1))
-    v011 = bm.verts.new((x0, y1, z1))
+    x_lo, x_hi = (min(float(x0), float(x1)), max(float(x0), float(x1)))
+    y_lo, y_hi = (min(float(y0), float(y1)), max(float(y0), float(y1)))
+    z_lo, z_hi = (min(float(z0), float(z1)), max(float(z0), float(z1)))
+    v000 = bm.verts.new((x_lo, y_lo, z_lo))
+    v100 = bm.verts.new((x_hi, y_lo, z_lo))
+    v110 = bm.verts.new((x_hi, y_hi, z_lo))
+    v010 = bm.verts.new((x_lo, y_hi, z_lo))
+    v001 = bm.verts.new((x_lo, y_lo, z_hi))
+    v101 = bm.verts.new((x_hi, y_lo, z_hi))
+    v111 = bm.verts.new((x_hi, y_hi, z_hi))
+    v011 = bm.verts.new((x_lo, y_hi, z_hi))
     faces = [
         bm.faces.new((v000, v010, v110, v100)),
         bm.faces.new((v001, v101, v111, v011)),
@@ -188,12 +330,14 @@ def add_quad_box_bm(
         bm.faces.new((v010, v000, v001, v011)),
     ]
     verts = [v000, v100, v110, v010, v001, v101, v111, v011]
-    if bevel > 1e-5:
+    min_dim = min(x_hi - x_lo, y_hi - y_lo, z_hi - z_lo)
+    bv = min(float(bevel), min_dim * 0.42)
+    if bv > 1e-5:
         edges = list({e for f in faces for e in f.edges})
         bmesh.ops.bevel(
             bm,
             geom=edges,
-            offset=float(bevel),
+            offset=bv,
             offset_type="OFFSET",
             segments=max(1, int(bevel_segs)),
             profile=0.5,
@@ -201,6 +345,334 @@ def add_quad_box_bm(
             clamp_overlap=True,
         )
     return verts
+
+
+def add_quad_loft_rings(
+    bm: Any,
+    rings_pts: Sequence[Sequence[tuple[float, float, float]]],
+    *,
+    cap_start: bool = True,
+    cap_end: bool = True,
+    closed_loop: bool = False,
+    flip_caps: bool = False,
+) -> list[list[Any]]:
+    """Loft a 100% pure-quad manifold solid through aligned rings of equal vertex count."""
+    if len(rings_pts) < 2:
+        return []
+    rings = [[bm.verts.new(p) for p in rp] for rp in rings_pts]
+    n_r = len(rings)
+    n_bridge = n_r if closed_loop else (n_r - 1)
+    for i in range(n_bridge):
+        _bridge_rings_quad(bm, rings[i], rings[(i + 1) % n_r], closed=True)
+    if not closed_loop:
+        if cap_start:
+            _strip_cap_quads(bm, rings[0], flip=(not flip_caps))
+        if cap_end:
+            _strip_cap_quads(bm, rings[-1], flip=flip_caps)
+    return rings
+
+
+def add_quad_arch_loft_y(
+    bm: Any,
+    stations_y_scale_zoff: Sequence[tuple[float, float, float]],
+    half_profile_xz: Sequence[tuple[float, float]],
+    *,
+    cap_start: bool = True,
+    cap_end: bool = True,
+    flip_caps: bool = False,
+) -> list[list[Any]]:
+    """Loft a bilaterally X-symmetric multi-point curved arch along `+Y` (cheek rests, contoured receivers).
+
+    `half_profile_xz` supplies `(x >= 0, z)` points along the right (`+X`) half-contour from top to bottom
+    (use `>= 8–10` points for smooth molded cheek rests instead of coarse 5-point flat trapezoids).
+    Each entry in `stations_y_scale_zoff` is `(y_val, x_scale, z_offset)`.
+    """
+    pts_h = [(max(1e-4, abs(float(x))), float(z)) for x, z in half_profile_xz]
+    if len(pts_h) < 2 or len(stations_y_scale_zoff) < 2:
+        return []
+    rings_pts: list[list[tuple[float, float, float]]] = []
+    for yv, xs, zoff in stations_y_scale_zoff:
+        yf = float(yv)
+        sf = max(1e-3, float(xs))
+        zf = float(zoff)
+        right = [(x * sf, yf, z + zf) for x, z in pts_h]
+        left = [(-x * sf, yf, z + zf) for x, z in reversed(pts_h)]
+        rings_pts.append(right + left)
+    return add_quad_loft_rings(bm, rings_pts, cap_start=cap_start, cap_end=cap_end, flip_caps=flip_caps)
+
+
+def add_quad_beveled_strut_yz(
+    bm: Any,
+    path_yz: Sequence[tuple[float, float]],
+    *,
+    half_x: float,
+    half_thick: float,
+    chamfer_x: float = 0.0020,
+    chamfer_t: float = 0.0020,
+    corner_segs: int = 2,
+    closed: bool = False,
+) -> list[list[Any]]:
+    """Sweep a mitered pure-quad rounded-chamfer strut along a `(y, z)` spine (A-frames, trigger guards, braces).
+
+    Defaults to `corner_segs=2` smooth rounded corner fillets so struts never break into flat sharp facets.
+    """
+    _, _, Vector = _require_blender()
+    n = len(path_yz)
+    if n < 2:
+        return []
+    hx = max(1e-4, float(half_x))
+    ht = max(1e-4, float(half_thick))
+    cx = min(max(1e-5, float(chamfer_x)), hx * 0.48)
+    ct = min(max(1e-5, float(chamfer_t)), ht * 0.48)
+    c_segs = max(1, int(corner_segs))
+
+    # Build smooth CCW cross-section in local (lx, lt) using circular corner arcs (`c_segs=1` -> crisp 45-deg chamfer!)
+    local_2d: list[tuple[float, float]] = []
+    corners = [
+        (+(hx - cx), +(ht - ct), 0.0, math.pi * 0.5),
+        (-(hx - cx), +(ht - ct), math.pi * 0.5, math.pi),
+        (-(hx - cx), -(ht - ct), math.pi, math.pi * 1.5),
+        (+(hx - cx), -(ht - ct), math.pi * 1.5, math.pi * 2.0),
+    ]
+    for ox, ot, a0, a1 in corners:
+        for s in range(c_segs + 1):
+            a = a0 + (a1 - a0) * (s / float(c_segs))
+            local_2d.append((ox + cx * math.cos(a), ot + ct * math.sin(a)))
+
+    rings_pts: list[list[tuple[float, float, float]]] = []
+    for i in range(n):
+        p = Vector((0.0, float(path_yz[i][0]), float(path_yz[i][1])))
+        if closed:
+            p_prev = Vector((0.0, float(path_yz[(i - 1) % n][0]), float(path_yz[(i - 1) % n][1])))
+            p_next = Vector((0.0, float(path_yz[(i + 1) % n][0]), float(path_yz[(i + 1) % n][1])))
+            t1 = p - p_prev
+            t2 = p_next - p
+            t1 = t1.normalized() if t1.length > 1e-6 else Vector((0.0, 1.0, 0.0))
+            t2 = t2.normalized() if t2.length > 1e-6 else Vector((0.0, 1.0, 0.0))
+            tang = t1 + t2
+            tang = tang.normalized() if tang.length > 1e-6 else t1
+            n1 = Vector((0.0, -t1.z, t1.y))
+            n_avg = Vector((0.0, -tang.z, tang.y))
+            miter_scale = min(1.8, 1.0 / max(0.45, abs(n1.dot(n_avg))))
+        else:
+            if i == 0:
+                tang = Vector((0.0, float(path_yz[1][0] - path_yz[0][0]), float(path_yz[1][1] - path_yz[0][1])))
+                miter_scale = 1.0
+            elif i == n - 1:
+                tang = Vector((0.0, float(path_yz[-1][0] - path_yz[-2][0]), float(path_yz[-1][1] - path_yz[-2][1])))
+                miter_scale = 1.0
+            else:
+                t1 = Vector((0.0, float(path_yz[i][0] - path_yz[i - 1][0]), float(path_yz[i][1] - path_yz[i - 1][1])))
+                t2 = Vector((0.0, float(path_yz[i + 1][0] - path_yz[i][0]), float(path_yz[i + 1][1] - path_yz[i][1])))
+                t1 = t1.normalized() if t1.length > 1e-6 else Vector((0.0, 1.0, 0.0))
+                t2 = t2.normalized() if t2.length > 1e-6 else Vector((0.0, 1.0, 0.0))
+                tang = t1 + t2
+                tang = tang.normalized() if tang.length > 1e-6 else t1
+                n1 = Vector((0.0, -t1.z, t1.y))
+                n_avg = Vector((0.0, -tang.z, tang.y))
+                miter_scale = min(1.65, 1.0 / max(0.5, abs(n1.dot(n_avg))))
+            tang = tang.normalized() if tang.length > 1e-6 else Vector((0.0, 1.0, 0.0))
+
+        nv = Vector((0.0, -tang.z, tang.y)) * miter_scale
+        ring = []
+        for lx, lt in local_2d:
+            wp = p + nv * lt + Vector((lx, 0.0, 0.0))
+            ring.append((wp.x, wp.y, wp.z))
+        rings_pts.append(ring)
+
+    return add_quad_loft_rings(bm, rings_pts, cap_start=not closed, cap_end=not closed, closed_loop=closed)
+
+
+def add_quad_revolve_axis(
+    bm: Any,
+    profile_ar: Sequence[tuple[float, float]],
+    *,
+    axis: str = "Y",
+    center: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    segs: int = 24,
+    cap_start: bool = True,
+    cap_end: bool = True,
+    hollow_bore_r: float | None = None,
+    closed_profile: bool = False,
+) -> list[list[Any]]:
+    """Pure-quad surface of revolution around `"X"`, `"Y"`, or `"Z"` (conical adapters, turrets, pins, barrels).
+
+    Supports closed hollow toroidal profiles (`closed_profile=True` or `hollow_bore_r`) with ZERO Steiner poles.
+    """
+    n_seg = max(8, int(segs) + (int(segs) % 2))
+    ax = str(axis).strip().upper()
+    if ax not in ("X", "Y", "Z"):
+        raise ValueError(f"axis must be 'X', 'Y', or 'Z'; got {axis!r}")
+    pts = [(float(a), max(1e-5, float(r))) for a, r in profile_ar]
+    if len(pts) < 2:
+        return []
+    is_closed = bool(closed_profile)
+    if hollow_bore_r is not None and float(hollow_bore_r) > 1e-5 and not is_closed:
+        br = float(hollow_bore_r)
+        raw = pts + [(pts[-1][0], br), (pts[0][0], br)]
+        dedup: list[tuple[float, float]] = []
+        for p in raw:
+            if not dedup or math.hypot(p[0] - dedup[-1][0], p[1] - dedup[-1][1]) > 1e-5:
+                dedup.append(p)
+        if len(dedup) >= 2 and math.hypot(dedup[0][0] - dedup[-1][0], dedup[0][1] - dedup[-1][1]) <= 1e-5:
+            dedup.pop()
+        pts = dedup
+        is_closed = True
+
+    cx, cy, cz = (float(center[0]), float(center[1]), float(center[2]))
+    rings_pts: list[list[tuple[float, float, float]]] = []
+    for av, rv in pts:
+        ring: list[tuple[float, float, float]] = []
+        for k in range(n_seg):
+            ang = 2.0 * math.pi * k / float(n_seg)
+            ca, sa = rv * math.cos(ang), rv * math.sin(ang)
+            if ax == "Y":
+                ring.append((cx + ca, av, cz + sa))
+            elif ax == "X":
+                ring.append((av, cy + ca, cz + sa))
+            else:
+                ring.append((cx + ca, cy + sa, av))
+        rings_pts.append(ring)
+    return add_quad_loft_rings(
+        bm,
+        rings_pts,
+        cap_start=(cap_start and not is_closed),
+        cap_end=(cap_end and not is_closed),
+        closed_loop=is_closed,
+    )
+
+
+def add_quad_cup_revolve(
+    bm: Any,
+    center: tuple[float, float, float],
+    axis_u: tuple[float, float, float],
+    axis_v: tuple[float, float, float],
+    axis_n: tuple[float, float, float],
+    profile_rd: Sequence[tuple[float, float]],
+    *,
+    segs: int = 24,
+    oval_v_scale: float = 1.0,
+    closed_profile: bool = False,
+) -> list[list[Any]]:
+    """Build a watertight tilted pure-quad revolved cup/dome (open flip-up optic lens covers, sling sockets).
+
+    `profile_rd` is a sequence of `(radius, depth_along_axis_n)` stations tracing outer dome -> rim -> inner concave dish.
+    Eliminates flat 4-station puck caps and non-manifold open rims.
+    """
+    _, _, Vector = _require_blender()
+    n_seg = max(8, int(segs) + (int(segs) % 2))
+    if len(profile_rd) < 2:
+        return []
+    c = Vector(center)
+    eu = Vector(axis_u).normalized()
+    ev = Vector(axis_v).normalized()
+    en = Vector(axis_n).normalized()
+    v_sc = float(oval_v_scale)
+    rings_pts: list[list[tuple[float, float, float]]] = []
+    for rad, depth in profile_rd:
+        r = max(1e-5, float(rad))
+        d = float(depth)
+        ring = []
+        for k in range(n_seg):
+            ang = 2.0 * math.pi * k / float(n_seg)
+            pt = c + eu * (r * math.cos(ang)) + ev * (r * v_sc * math.sin(ang)) + en * d
+            ring.append((pt.x, pt.y, pt.z))
+        rings_pts.append(ring)
+    return add_quad_loft_rings(
+        bm,
+        rings_pts,
+        cap_start=not closed_profile,
+        cap_end=not closed_profile,
+        closed_loop=closed_profile,
+    )
+
+
+def add_quad_buttpad_fluted(
+    bm: Any,
+    spine_yz: Sequence[tuple[float, float]],
+    *,
+    width_x: float = 0.036,
+    depth_y: float = 0.015,
+    n_flutes: int = 7,
+    flute_depth: float = 0.0018,
+    corner_r: float = 0.0045,
+    corner_segs: int = 3,
+) -> list[list[Any]]:
+    """Build a monolithic rounded rubber buttpad with shoulder flutes lofted directly into the quad mesh.
+
+    Eliminates sticking `segments=1` rectangular tread boxes onto curved stock buttpads!
+    `spine_yz` traces the buttpad centerline from top heel to bottom toe in `(y, z)`.
+    """
+    if len(spine_yz) < 2:
+        return []
+    pts = [(float(y), float(z)) for y, z in spine_yz]
+    # Cumulative arc length along spine for uniform flute spacing
+    cum = [0.0]
+    for i in range(1, len(pts)):
+        cum.append(cum[-1] + math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]))
+    total_len = cum[-1]
+    if total_len < 1e-4:
+        return []
+
+    def _sample_spine(s: float) -> tuple[float, float, float, float]:
+        sq = max(0.0, min(total_len, s))
+        idx = 0
+        for i in range(len(cum) - 1):
+            if cum[i] <= sq <= cum[i + 1]:
+                idx = i
+                break
+        seg_l = max(1e-7, cum[idx + 1] - cum[idx])
+        u = (sq - cum[idx]) / seg_l
+        y0, z0 = pts[idx]
+        y1, z1 = pts[idx + 1]
+        yp = y0 + u * (y1 - y0)
+        zp = z0 + u * (z1 - z0)
+        dy, dz = (y1 - y0) / seg_l, (z1 - z0) / seg_l
+        # Outward rear (-Y) normal perpendicular to downward spine tangent (dz < 0)
+        ny, nz = dz, -dy
+        if ny > 0.0:
+            ny, nz = -ny, -nz
+        return yp, zp, ny, nz
+
+    # Build ordered (s_norm, flute_indent_frac, x_scale, d_scale) stations: rounded top cap -> N flutes -> rounded bottom cap
+    st_spec: list[tuple[float, float, float, float]] = [
+        (0.000, 0.0, 0.72, 0.68),
+        (0.018, 0.0, 0.90, 0.88),
+        (0.045, 0.0, 0.98, 0.97),
+    ]
+    nf = max(1, int(n_flutes))
+    s_lo, s_hi = 0.08, 0.92
+    pitch = (s_hi - s_lo) / float(nf)
+    for k in range(nf):
+        s_a = s_lo + k * pitch
+        st_spec.append((s_a + pitch * 0.12, 0.0, 1.00, 1.00))
+        st_spec.append((s_a + pitch * 0.36, 1.0, 0.985, 1.00))
+        st_spec.append((s_a + pitch * 0.64, 1.0, 0.985, 1.00))
+        st_spec.append((s_a + pitch * 0.88, 0.0, 1.00, 1.00))
+    st_spec.extend([
+        (0.955, 0.0, 0.96, 0.96),
+        (0.982, 0.0, 0.86, 0.86),
+        (1.000, 0.0, 0.68, 0.65),
+    ])
+
+    half_d = float(depth_y) * 0.5
+    rings_pts: list[list[tuple[float, float, float]]] = []
+    for s_norm, grv, x_sc, d_sc in st_spec:
+        yp, zp, ny, nz = _sample_spine(s_norm * total_len)
+        wx = float(width_x) * x_sc
+        dy = float(depth_y) * d_sc
+        sec = rounded_rect_ring_2d(0.0, 0.0, wx, dy, corner_r * min(x_sc, d_sc), corner_segs=corner_segs)
+        ring: list[tuple[float, float, float]] = []
+        for lx, lt in sec:
+            # lt > 0 points along rear normal (ny, nz) toward shooter shoulder; indent smoothly inside flute troughs!
+            lt_eff = lt
+            if grv > 0.0 and lt > 0.0:
+                rear_w = min(1.0, lt / max(1e-5, half_d * d_sc)) ** 1.35
+                lt_eff = lt - float(flute_depth) * grv * rear_w
+            ring.append((lx, yp + ny * lt_eff, zp + nz * lt_eff))
+        rings_pts.append(ring)
+
+    return add_quad_loft_rings(bm, rings_pts, cap_start=True, cap_end=True)
 
 
 def add_quad_picatinny_rail_y(
@@ -334,14 +806,16 @@ def add_quad_picatinny_clamp(
     recoil_lug_y: float | None = None,
     recoil_lug_len: float = 0.0042,
     upside_down: bool = False,
+    bevel: float = 0.0009,
+    bevel_segs: int = 2,
 ) -> None:
-    """Build a watertight pure-quad Picatinny rail clamp base with optional recoil cross-lug."""
+    """Build a watertight pure-quad Picatinny rail clamp base with smooth fillets & optional recoil cross-lug."""
     sgn = -1.0 if upside_down else 1.0
     z_a = z_rail_top - sgn * 0.0032
     z_b = z_rail_top + sgn * clamp_h
     z_lo, z_hi = (min(z_a, z_b), max(z_a, z_b))
     hw = 0.5 * w_outer
-    add_quad_box_bm(bm, -hw, hw, y0, y1, z_lo, z_hi, bevel=0.0008, bevel_segs=1)
+    add_quad_box_bm(bm, -hw, hw, y0, y1, z_lo, z_hi, bevel=bevel, bevel_segs=bevel_segs)
     if recoil_lug_y is not None:
         hl = 0.5 * recoil_lug_len
         z_la = z_rail_top - sgn * 0.0046
@@ -447,19 +921,25 @@ def add_quad_ergonomic_grip(
     bm: Any,
     rings_spec: Sequence[tuple[float, float, float, float, float]],
     *,
-    segs: int = 20,
-    superellipse_p: float = 2.6,
+    segs: int = 24,
+    superellipse_p: float = 2.0,
+    front_pinch: float = 1.0,
+    rear_swell: float = 1.0,
     cap_top: bool = True,
     cap_bottom: bool = True,
 ) -> None:
-    """Loft a smooth pure-quad ergonomic pistol grip or vertical foregrip from superellipse stations.
+    """Loft a smooth pure-quad ergonomic pistol grip or vertical foregrip from elliptical/superellipse stations.
 
-    Each station in `rings_spec` is `(y_center, z_level, half_width_x, half_depth_y, pitch_rad)`.
+    Defaults to `superellipse_p=2.0` (`segs=24`) for true rounded anatomical curvature (avoiding boxy
+    `p=2.6` squircle flanks). Each station in `rings_spec` is
+    `(y_center, z_level, half_width_x, half_depth_y, pitch_rad)`.
     Produces 100% aligned quad rings + concentric strip caps (ZERO Delaunay spiderwebs!).
     """
     n_seg = max(8, int(segs) + (int(segs) % 2))
     p_exp = max(1.5, float(superellipse_p))
     inv_p = 2.0 / p_exp
+    fp = float(front_pinch)
+    rs = float(rear_swell)
 
     rings: list[list[Any]] = []
     for yc, zc, hx, hy, pitch in rings_spec:
@@ -469,8 +949,12 @@ def add_quad_ergonomic_grip(
         for k in range(n_seg):
             ang = 2.0 * math.pi * k / float(n_seg)
             ca, sa = math.cos(ang), math.sin(ang)
-            lx = math.copysign(abs(ca) ** inv_p, ca) * float(hx)
-            ly = math.copysign(abs(sa) ** inv_p, sa) * float(hy)
+            sx = math.copysign(abs(ca) ** inv_p, ca)
+            sy = math.copysign(abs(sa) ** inv_p, sa)
+            t_y = 0.5 * (1.0 + sy)
+            w_scale = rs + (fp - rs) * t_y
+            lx = sx * float(hx) * w_scale
+            ly = sy * float(hy)
             wy = float(yc) + ly * cp
             wz = float(zc) + ly * sp
             ring.append(bm.verts.new((lx, wy, wz)))
@@ -493,83 +977,115 @@ def add_perforated_octagonal_handguard(
     w_half: float = 0.0205,
     h_half: float = 0.0235,
     chamfer: float = 0.0085,
+    lower_chamfer: float | None = None,
     wall_t: float = 0.0032,
     n_slots: int = 4,
     slot_len: float = 0.024,
+    slot_countersink: float = 0.0,
     front_chin_cutback: float = 0.0,
 ) -> None:
     """Build a watertight pure-quad monolithic octagonal handguard with real M-LOK side slots & optional 45-deg chin bevel.
 
-    Constructed directly via bridged inner/outer octagons with segmented side bridges (ZERO Booleans!).
+    Supports asymmetric upper (`chamfer`) vs lower (`lower_chamfer`) bevels AND optional `slot_countersink`
+    45-deg beveled slot lips (ZERO Booleans!).
     """
     y0_f, y1_f = float(y0), float(y1)
     span = y1_f - y0_f
     if span <= 0.01:
         return
+    ch_lo_req = float(chamfer) if lower_chamfer is None else float(lower_chamfer)
+    cs_req = max(0.0, min(float(slot_countersink), float(wall_t) * 0.55))
 
-    def _oct_ring(y_top: float, y_bot: float, r_inset: float = 0.0) -> list[tuple[float, float, float]]:
+    def _oct_ring(
+        y_top: float,
+        y_bot: float,
+        r_inset: float = 0.0,
+        cs_active: bool = False,
+    ) -> list[tuple[float, float, float]]:
         wh = max(0.004, w_half - r_inset)
         hh = max(0.004, h_half - r_inset)
-        ch = min(chamfer, wh * 0.7, hh * 0.7)
-        # 8 vertices CCW around +Y: top-L, top-R, side-R-hi, side-R-lo, bot-R, bot-L, side-L-lo, side-L-hi
+        ch_hi = min(float(chamfer), wh * 0.72, hh * 0.72)
+        ch_lo = min(ch_lo_req, wh * 0.78, hh * 0.78)
+        if cs_req <= 1e-5:
+            # Classic 8-vertex CCW octagon around +Y
+            return [
+                (-wh + ch_hi, y_top, z_center + hh),
+                (wh - ch_hi, y_top, z_center + hh),
+                (wh, y_top, z_center + hh - ch_hi),
+                (wh, y_bot, z_center - hh + ch_lo),
+                (wh - ch_lo, y_bot, z_center - hh),
+                (-wh + ch_lo, y_bot, z_center - hh),
+                (-wh, y_bot, z_center - hh + ch_lo),
+                (-wh, y_top, z_center + hh - ch_hi),
+            ]
+        # 12-vertex ring with 45-deg countersunk bevel shoulders above & below left/right slot flats!
+        z_hi_flat = z_center + hh - ch_hi
+        z_lo_flat = z_center - hh + ch_lo
+        z_mid = 0.5 * (z_hi_flat + z_lo_flat)
+        slot_hh = max(0.0020, 0.5 * (z_hi_flat - z_lo_flat) - cs_req)
+        w_slot = wh - (cs_req if (cs_active and r_inset == 0.0) else 0.0)
         return [
-            (-wh + ch, y_top, z_center + hh),
-            (wh - ch, y_top, z_center + hh),
-            (wh, y_top, z_center + hh - ch),
-            (wh, y_bot, z_center - hh + ch),
-            (wh - ch, y_bot, z_center - hh),
-            (-wh + ch, y_bot, z_center - hh),
-            (-wh, y_bot, z_center - hh + ch),
-            (-wh, y_top, z_center + hh - ch),
+            (-wh + ch_hi, y_top, z_center + hh),       # 0
+            (wh - ch_hi, y_top, z_center + hh),        # 1
+            (wh, y_top, z_hi_flat),                    # 2: right upper shoulder
+            (w_slot, y_top, z_mid + slot_hh),          # 3: right slot upper lip
+            (w_slot, y_bot, z_mid - slot_hh),          # 4: right slot lower lip
+            (wh, y_bot, z_lo_flat),                    # 5: right lower shoulder
+            (wh - ch_lo, y_bot, z_center - hh),        # 6
+            (-wh + ch_lo, y_bot, z_center - hh),       # 7
+            (-wh, y_bot, z_lo_flat),                   # 8: left lower shoulder
+            (-w_slot, y_bot, z_mid - slot_hh),         # 9: left slot lower lip
+            (-w_slot, y_top, z_mid + slot_hh),         # 10: left slot upper lip
+            (-wh, y_top, z_hi_flat),                   # 11: left upper shoulder
         ]
 
     # Build Y stations along handguard incorporating slot bays and rear/front collars
     cutback = max(0.0, min(float(front_chin_cutback), span * 0.35))
     usable_y1 = y1_f - cutback - 0.012
     usable_y0 = y0_f + 0.012
-    stations_y: list[tuple[float, float, bool]] = []  # (y_top, y_bot, is_slot_open)
+    stations_y: list[tuple[float, float, bool, bool]] = []  # (y_top, y_bot, is_slot_open, cs_active)
     if n_slots > 0 and (usable_y1 - usable_y0) > n_slots * 0.008:
         eff_slot = min(float(slot_len), (usable_y1 - usable_y0) / float(n_slots) * 0.68)
         bridge_len = ((usable_y1 - usable_y0) - n_slots * eff_slot) / float(n_slots + 1)
-        cur = y0_f
-        stations_y.append((y0_f, y0_f, False))
+        stations_y.append((y0_f, y0_f, False, False))
         cur = usable_y0 + bridge_len
+        cs_pad = min(cs_req * 0.85, bridge_len * 0.25) if cs_req > 1e-5 else 0.0
         for _ in range(n_slots):
-            stations_y.append((cur, cur, True))
+            if cs_pad > 1e-5:
+                stations_y.append((cur - cs_pad, cur - cs_pad, False, False))
+            stations_y.append((cur, cur, True, cs_req > 1e-5))
             cur += eff_slot
-            stations_y.append((cur, cur, False))
+            stations_y.append((cur, cur, False, cs_req > 1e-5))
+            if cs_pad > 1e-5:
+                stations_y.append((cur + cs_pad, cur + cs_pad, False, False))
             cur += bridge_len
-        stations_y.append((y1_f, y1_f - cutback, False))
+        stations_y.append((y1_f, y1_f - cutback, False, False))
     else:
-        stations_y = [(y0_f, y0_f, False), (y1_f, y1_f - cutback, False)]
+        stations_y = [(y0_f, y0_f, False, False), (y1_f, y1_f - cutback, False, False)]
 
-    outer_rings = [[bm.verts.new(p) for p in _oct_ring(yt, yb, 0.0)] for yt, yb, _ in stations_y]
-    inner_rings = [[bm.verts.new(p) for p in _oct_ring(yt, yb, wall_t)] for yt, yb, _ in stations_y]
+    outer_rings = [[bm.verts.new(p) for p in _oct_ring(yt, yb, 0.0, cs_a)] for yt, yb, _, cs_a in stations_y]
+    inner_rings = [[bm.verts.new(p) for p in _oct_ring(yt, yb, wall_t, False)] for yt, yb, _, _ in stations_y]
 
-    # Side-window face indices on our 8-vert octagon: right flat = edge (2->3), left flat = edge (6->7)
-    slot_edges = {2, 6}
+    n_ring = len(outer_rings[0])
+    slot_edges = {2, 6} if n_ring == 8 else {3, 9}
 
     for idx in range(len(stations_y) - 1):
         is_open = stations_y[idx][2]
         oa, ob = outer_rings[idx], outer_rings[idx + 1]
         ia, ib = inner_rings[idx], inner_rings[idx + 1]
-        for k in range(8):
-            kn = (k + 1) % 8
+        for k in range(n_ring):
+            kn = (k + 1) % n_ring
             if is_open and k in slot_edges:
-                # Perforate side slot cleanly by bridging outer-to-inner around the slot perimeter!
-                # Top & bottom lips of the slot window
                 bm.faces.new((oa[k], ob[k], ib[k], ia[k]))
                 bm.faces.new((ob[kn], oa[kn], ia[kn], ib[kn]))
-                # Rear & front vertical jambs of the slot window
                 bm.faces.new((oa[k], ia[k], ia[kn], oa[kn]))
                 bm.faces.new((ob[kn], ib[kn], ib[k], ob[k]))
             else:
                 bm.faces.new((oa[k], oa[kn], ob[kn], ob[k]))
                 bm.faces.new((ia[kn], ia[k], ib[k], ib[kn]))
 
-    # Close rear and front annular wall faces cleanly (100% pure quads!)
-    for k in range(8):
-        kn = (k + 1) % 8
+    for k in range(n_ring):
+        kn = (k + 1) % n_ring
         bm.faces.new((outer_rings[0][kn], outer_rings[0][k], inner_rings[0][k], inner_rings[0][kn]))
         bm.faces.new((outer_rings[-1][k], outer_rings[-1][kn], inner_rings[-1][kn], inner_rings[-1][k]))
 
@@ -580,36 +1096,70 @@ def finalize_quad_weapon_part(
     col: Any,
     mat: Any | None = None,
     *,
-    sharp_deg: float = 34.0,
+    sharp_deg: float | None = None,
+    material_class: str | None = None,
     weighted_normal: bool = True,
     weld_dist: float = 1e-5,
     asset_set: str = "",
 ) -> Any:
-    """Finalize a pure-quad weapon BMesh into a watertight, outward-normal, weighted-normal Blender object."""
+    """Finalize a pure-quad weapon BMesh into a watertight, outward-normal, weighted-normal Blender object.
+
+    Pass `material_class` (`"cnc_billet"`, `"forged_cast"`, `"turned_cylinder"`, `"polymer_molded"`,
+    or `"rubber_pad"`) to apply calibrated crease thresholds instead of one global angle across metal & polymer.
+    """
     bpy, bmesh, _ = _require_blender()
+    eff_sharp_deg = resolve_sharp_deg(material_class=material_class, sharp_deg=sharp_deg, default=34.0)
+
     if weld_dist > 0.0:
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=float(weld_dist))
+    ngons = [f for f in bm.faces if len(f.verts) > 4]
+    if ngons:
+        bmesh.ops.triangulate(bm, faces=ngons)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+    # Enforce positive signed volume per connected closed island (zero inverted lofts!)
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    visited: set[int] = set()
+    for f0 in bm.faces:
+        if f0.index in visited:
+            continue
+        island_faces = []
+        stack = [f0]
+        visited.add(f0.index)
+        while stack:
+            cf = stack.pop()
+            island_faces.append(cf)
+            for e in cf.edges:
+                for nf in e.link_faces:
+                    if nf.index not in visited:
+                        visited.add(nf.index)
+                        stack.append(nf)
+        vol6 = 0.0
+        for cf in island_faces:
+            vs = [v.co for v in cf.verts]
+            v0 = vs[0]
+            for i in range(1, len(vs) - 1):
+                vol6 += float(v0.dot(vs[i].cross(vs[i + 1])))
+        if vol6 < 0.0:
+            bmesh.ops.reverse_faces(bm, faces=island_faces)
+
+    bm.normal_update()
+    thresh = math.radians(eff_sharp_deg)
+    for f in bm.faces:
+        f.smooth = True
+    for e in bm.edges:
+        if len(e.link_faces) == 2:
+            e.smooth = float(e.calc_face_angle(0.0)) < thresh
+        else:
+            e.smooth = False
+    for f in bm.faces:
+        if all(not e.smooth for e in f.edges):
+            f.smooth = False
 
     me = bpy.data.meshes.new(f"{name}_Mesh")
     bm.to_mesh(me)
     bm.free()
-
-    # Smooth shade faces and mark sharp creases above `sharp_deg` (zero faceted stripes on curved grips/tubes!)
-    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
-    if hasattr(me, "edges"):
-        bm_s = bmesh.new()
-        bm_s.from_mesh(me)
-        bm_s.edges.ensure_lookup_table()
-        thresh = math.radians(float(sharp_deg))
-        for e in bm_s.edges:
-            if len(e.link_faces) == 2:
-                ang = e.calc_face_angle(0.0)
-                e.smooth = ang < thresh
-            else:
-                e.smooth = False
-        bm_s.to_mesh(me)
-        bm_s.free()
     me.update()
 
     ob = bpy.data.objects.new(name, me)
@@ -621,16 +1171,22 @@ def finalize_quad_weapon_part(
         me.materials.append(mat)
     if asset_set:
         ob["vf_asset_set"] = str(asset_set)
+    ob["vf_quad_flow_required"] = True
+    ob["vf_cad_sharp_angle_deg"] = float(eff_sharp_deg)
+    if material_class:
+        ob["vf_material_class"] = str(material_class).strip().lower()
 
     if weighted_normal:
         try:
             wn = ob.modifiers.new("VF_WeightedNormal", "WEIGHTED_NORMAL")
+            wn.mode = "FACE_AREA_WITH_ANGLE"
             wn.keep_sharp = True
             wn.weight = 50
             bpy.context.view_layer.objects.active = ob
             ob.select_set(True)
             bpy.ops.object.modifier_apply(modifier=wn.name)
             ob.select_set(False)
+            ob["vf_cad_weighted_normals"] = True
         except Exception:
             pass
     return ob
