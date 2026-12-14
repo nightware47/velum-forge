@@ -2646,11 +2646,96 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 q_str = f"{100.0 * nq / nf:.0f}%Q"
                 topology_audit_tiles.append({"label": f"CLAY MACRO: {pob.name} ({nf}f, {q_str})", "path": c_png, "projection": "PERSP"})
                 topology_audit_tiles.append({"label": f"WIRE MACRO: {pob.name} ({nf}f, {q_str})", "path": w_png, "projection": "PERSP"})
+
+            # 2c) Assembled Light-Gray Clay Mating-Seam Junction Macros (ALL parts visible together!)
+            # Isolated part renders hide flush-step jumps, broken continuous rails, and grip/stock/jamb seams;
+            # zooming onto assembled junctions in solid light-gray clay catches viewport defects on Iteration 1!
+            seam_pairs: list[tuple[int, bpy.types.Object, bpy.types.Object, Vector, float]] = []
+            mesh_targets = [
+                o for o in targets
+                if o.type == "MESH" and o.data and len(o.data.polygons) >= 20
+                and str(o.get("sc_role") or "").lower() not in ("glass", "neon")
+            ]
+            bboxes_t = {o.name: _world_bbox([o]) for o in mesh_targets}
+            for idx_a in range(len(mesh_targets)):
+                oa = mesh_targets[idx_a]
+                loa, hia = bboxes_t[oa.name]
+                for idx_b in range(idx_a + 1, len(mesh_targets)):
+                    ob_ = mesh_targets[idx_b]
+                    lob, hib = bboxes_t[ob_.name]
+                    # Require touching or near-touching AABBs (<= 6 mm gap)
+                    gap_x = max(0.0, loa.x - hib.x, lob.x - hia.x)
+                    gap_y = max(0.0, loa.y - hib.y, lob.y - hia.y)
+                    gap_z = max(0.0, loa.z - hib.z, lob.z - hia.z)
+                    if max(gap_x, gap_y, gap_z) > 0.006:
+                        continue
+                    # Compute 3D junction centroid from overlapping/adjacent bbox zone
+                    jx = 0.5 * (max(loa.x, lob.x) + min(hia.x, hib.x)) if gap_x == 0.0 else 0.5 * (min(hia.x, hib.x) + max(loa.x, lob.x))
+                    jy = 0.5 * (max(loa.y, lob.y) + min(hia.y, hib.y)) if gap_y == 0.0 else 0.5 * (min(hia.y, hib.y) + max(loa.y, lob.y))
+                    jz = 0.5 * (max(loa.z, lob.z) + min(hia.z, hib.z)) if gap_z == 0.0 else 0.5 * (min(hia.z, hib.z) + max(loa.z, lob.z))
+                    j_ctr = Vector((jx, jy, jz))
+                    same_grp = bool(
+                        str(oa.get("vf_continuous_seam_group") or "").strip()
+                        and str(oa.get("vf_continuous_seam_group") or "").strip() == str(ob_.get("vf_continuous_seam_group") or "").strip()
+                    )
+                    nm_pair = (oa.name + " " + ob_.name).lower()
+                    prio = 100 if same_grp else 0
+                    if any(k in nm_pair for k in ("upper", "handguard")) and ("upper" in nm_pair and "handguard" in nm_pair):
+                        prio += 80
+                    if ("lower" in nm_pair or "receiver" in nm_pair) and any(k in nm_pair for k in ("grip", "stock", "adapter", "buffer")):
+                        prio += 55
+                    if any(k in nm_pair for k in ("door", "window", "frame", "fender", "hood")):
+                        prio += 40
+                    if prio <= 0:
+                        continue
+                    j_span = max(0.032, min(0.14, 0.22 * min((hia - loa).length, (hib - lob).length)))
+                    seam_pairs.append((prio, oa, ob_, j_ctr, j_span))
+
+            seam_pairs.sort(key=lambda it: it[0], reverse=True)
+            chosen_seams: list[tuple[bpy.types.Object, bpy.types.Object, Vector, float]] = []
+            for _pr, oa, ob_, j_ctr, j_span in seam_pairs:
+                # Avoid duplicate cameras on the exact same seam location
+                if any((j_ctr - prev[2]).length < 0.045 for prev in chosen_seams):
+                    continue
+                chosen_seams.append((oa, ob_, j_ctr, j_span))
+                if len(chosen_seams) >= 3:
+                    break
+
+            seam_dir = _oriented_dir((-0.78, -0.58, 0.34), args.forward_axis)
+            ortho_side_dir = _oriented_dir((-1.0, 0.0, 0.0), args.forward_axis)
+            for si_idx, (oa, ob_, j_ctr, j_span) in enumerate(chosen_seams):
+                j_lo = j_ctr - Vector((j_span, j_span, j_span * 0.75))
+                j_hi = j_ctr + Vector((j_span, j_span, j_span * 0.75))
+                _frame_camera(cam, j_lo, j_hi, seam_dir, "PERSP", res_x, res_y)
+                s_png = os.path.join(args.out_dir, f"tile_topo_seam_{si_idx:02d}.png")
+                _render_still(sc, s_png)
+                topology_audit_tiles.append({
+                    "label": f"SEAM CLAY MACRO: {oa.name} <-> {ob_.name}",
+                    "path": s_png,
+                    "projection": "PERSP",
+                })
+                # For the primary continuous/mating seam, ALSO render a dead-on Orthographic Backlit Side Macro
+                # against pure black background so even a 0.2 mm daylight slit or rail T-hole is immediately visible!
+                if si_idx == 0:
+                    o_lo = j_ctr - Vector((j_span * 0.65, j_span * 0.65, j_span * 0.75))
+                    o_hi = j_ctr + Vector((j_span * 0.65, j_span * 0.65, j_span * 0.75))
+                    _frame_camera(cam, o_lo, o_hi, ortho_side_dir, "ORTHO", res_x, res_y)
+                    so_png = os.path.join(args.out_dir, f"tile_topo_seam_ortho_{si_idx:02d}.png")
+                    _render_still(sc, so_png)
+                    topology_audit_tiles.append({
+                        "label": f"ORTHO BACKLIT SEAM AUDIT: {oa.name} <-> {ob_.name}",
+                        "path": so_png,
+                        "projection": "ORTHO",
+                    })
+
             if topology_audit_tiles:
                 topology_audit_sheet_path = os.path.abspath(os.path.join(args.out_dir, "contact_sheet_topology.png"))
                 qa["topology_sheet"] = topology_audit_sheet_path
         except Exception as _topo_exc:
             print(f"[vforge-qa] topology macro sheet warning: {_topo_exc}", flush=True)
+
+        # Restore full-asset Hero 3/4 framing before Diagnostic Part Colors & Face Orientation!
+        _frame_camera(cam, lo, hi, hero_dir, "PERSP", res_x, res_y)
 
         # 3) Diagnostic 2: Part Colors (Hero 3/4)
         _set_workbench(sc, "RANDOM", cavity=True)

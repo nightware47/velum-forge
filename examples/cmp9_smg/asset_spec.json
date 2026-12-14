@@ -115,7 +115,7 @@
         "CMP9_Internal_Hammer",
         "CMP9_PistolGrip",
         "CMP9_Barrel_Std_9in",
-        "CMP9_Handguard_Std",
+        "CMP9_Handguard_KeyMod",
         "CMP9_Muzzle_Suppressor",
         "CMP9_UnderRail_7Slot",
         "CMP9_Foregrip_Vertical",
@@ -181,33 +181,21 @@
         "CMP9_Internal_Hammer",
         "CMP9_PistolGrip",
         "CMP9_Barrel_Std_9in",
-        "CMP9_Handguard_Std",
+        "CMP9_Handguard_KeyMod",
         "CMP9_Muzzle_FlashHider",
-        "CMP9_Optic_RedDot_Body",
-        "CMP9_Optic_RedDot_Glass",
+        "CMP9_Optic_Holosun_Body",
+        "CMP9_Optic_Holosun_Glass",
         "CMP9_BUIS_Front_Folded",
         "CMP9_BUIS_Rear_Folded",
-        "CMP9_Mag_30rd",
+        "CMP9_Mag_30rd_Ribbed",
         "CMP9_Mag_30rd_Ammo",
-        "CMP9_Stock_M4Collapsible"
+        "CMP9_M4_StockAdapter",
+        "CMP9_M4_AdapterBolts",
+        "CMP9_M4_BufferTube",
+        "CMP9_Stock_M4Collapsible",
+        "CMP9_M4_Buttpad"
       ],
-      "part_offsets": {
-        "CMP9_Optic_RedDot_Body": [
-          0,
-          -0.016,
-          0
-        ],
-        "CMP9_Optic_RedDot_Glass": [
-          0,
-          -0.016,
-          0
-        ],
-        "CMP9_Muzzle_FlashHider": [
-          0,
-          -0.004,
-          0
-        ]
-      },
+      "part_offsets": {},
       "suggested_role": "canonical_studio",
       "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\04_ortho_side_left_m4_stock_reddot_depth.png",
       "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\cmp9_smg\\references\\depth_normal\\04_ortho_side_left_m4_stock_reddot_normal.png",
@@ -388,7 +376,7 @@
         "CMP9_Internal_Hammer",
         "CMP9_PistolGrip",
         "CMP9_Barrel_Std_9in",
-        "CMP9_Handguard_Std",
+        "CMP9_Handguard_KeyMod",
         "CMP9_Muzzle_FlashHider",
         "CMP9_UnderRail_7Slot",
         "CMP9_Foregrip_AFG2",

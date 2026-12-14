@@ -449,6 +449,15 @@ def build_cmp9_materials(tex_dir: Path, mix_rgba_fn) -> dict[str, bpy.types.Mate
         noise_scale=720.0,
         bump_str=0.018,
     )
+    mats["steel_bright"] = _make_anodized(
+        "MAT_CMP9_Steel_Bright",
+        (0.30, 0.32, 0.35, 1.0),
+        (0.42, 0.44, 0.48, 1.0),
+        metallic=0.94,
+        rough_base=0.22,
+        noise_scale=780.0,
+        bump_str=0.014,
+    )
     mats["bcg_steel"] = _make_anodized(
         "MAT_CMP9_BCG_Steel",
         (0.082, 0.088, 0.096, 1.0),
@@ -561,6 +570,7 @@ def build_cmp9_materials(tex_dir: Path, mix_rgba_fn) -> dict[str, bpy.types.Mate
 
     mats["polymer_stippled"] = _make_polymer("MAT_CMP9_Polymer_Stippled", stipple_scale=1150.0, bump_strength=0.38, rough=0.64)
     mats["polymer_stock"] = _make_polymer("MAT_CMP9_Polymer_Stock", stipple_scale=620.0, bump_strength=0.14, rough=0.56)
+    mats["rubber_pad"] = _make_polymer("MAT_CMP9_Rubber_Buttpad", stipple_scale=900.0, bump_strength=0.18, rough=0.78)
 
     # 3. Brass 9x19mm Cartridge
     mat_br, nt_br, bsdf_br = _new_mat("MAT_CMP9_Brass_9mm")

@@ -2342,3 +2342,37 @@ def ground_objects_safe(objs, target_z=0.0):
                 o.data.update()
     bpy.context.view_layer.update()
     return dz
+
+
+def compute_flush_split_seam_bounds(
+    split_coord: float,
+    *,
+    parting_gap_m: float = 0.0,
+    parting_chamfer_m: float = 0.0,
+    recessed_cap_m: float = 0.0020,
+    interlock_overlap_m: float = 0.0040,
+) -> dict[str, float]:
+    """Return exact ZERO-DAYLIGHT, zero-ZF, zero-B2B flush split-seam bounds for two adjacent modular shells.
+
+    Across ALL categories (firearm Upper->Handguard, vehicle door->fender, CAD split housings,
+    architectural cladding panels), NEVER leave a `0.6 mm` see-through air gap between mating outer shells!
+    Instead, meet BOTH outer perimeters at EXACT `0.0000 mm` (`neg_end == pos_start == split_coord`) while:
+      1. Recessing each part's internal end-cap inner perimeter by `recessed_cap_m` (default `2.0 mm` conical
+         taper -> normals tilted >= 25 deg away from anti-parallel -> ZERO B2B warnings, ZERO Z-fighting!), and
+      2. Extending an internal interlocking backing flange/spigot across `split_coord` by `interlock_overlap_m`
+         (default `4.0 mm`, inset >= 1.2 mm inside the mating bore) -> ZERO see-through daylight holes from ANY angle!
+    """
+    half_gap = max(0.0, 0.5 * float(parting_gap_m))
+    ch = max(0.0, float(parting_chamfer_m))
+    rc = max(0.0010, float(recessed_cap_m))
+    ov = max(0.0020, float(interlock_overlap_m))
+    sc = float(split_coord)
+    return {
+        "split_coord": round(sc, 6),
+        "neg_end": round(sc - half_gap, 6),
+        "pos_start": round(sc + half_gap, 6),
+        "parting_gap_m": round(2.0 * half_gap, 6),
+        "parting_chamfer_m": round(ch, 6),
+        "recessed_cap_m": round(rc, 6),
+        "interlock_overlap_m": round(ov, 6),
+    }

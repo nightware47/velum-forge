@@ -901,6 +901,18 @@ def compute_pixel_verification_metrics(
         facing_right=facing_right,
     )
 
+    # 9. Unmapped-variant distortion guardrail hint (prevents squishing a part to fit a different variant photo!)
+    variant_mismatch_hint = ""
+    max_part_mm = 0.0
+    if isinstance(core_diff.get("part_diffs_mm"), dict):
+        max_part_mm = max((abs(float(v)) for v in core_diff["part_diffs_mm"].values()), default=0.0)
+    if aspect_err_pct > 5.0 or max_part_mm > 15.0:
+        variant_mismatch_hint = (
+            f"Large extremity/aspect delta (aspect_err={aspect_err_pct:.1f}%, max_part_diff={max_part_mm:.1f} mm) — "
+            "verify whether this reference photo depicts a DIFFERENT modular attachment/variant option (bind per-ref "
+            "`loadout_parts` / `part_offsets` in `asset_spec.json` — NEVER squish a part horizontally to fit the wrong variant!)."
+        )
+
     return {
         "segmentation_mode": seg_mode,
         "role": str(ref_role or "").strip().lower(),
@@ -918,6 +930,7 @@ def compute_pixel_verification_metrics(
         "slice_10_width_err_pct": round(slice_mean, 3),
         "slice_10_max_err_pct": round(slice_max, 3),
         "slice_10_errors_pct": slice_errs,
+        "variant_mismatch_hint": variant_mismatch_hint,
         "plumb_line_overhang_err_pct": round(plumb_err_pct, 3),
         "center_of_mass_err_pct": round(com_err_pct, 3),
         "edge_chamfer_px": round(chamfer_px, 3),

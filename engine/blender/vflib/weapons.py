@@ -257,15 +257,40 @@ def picatinny_lug_spans(
     *,
     pitch: float = 0.010,
     lug_len: float = 0.00475,
+    phase_origin_y: float | None = None,
+    end_margin: float = 0.0,
 ) -> list[tuple[float, float]]:
-    """Return exact `(lug_y_start, lug_y_end)` intervals along `[y0, y1]` for MIL-STD-1913 lugs."""
+    """Return exact `(lug_y_start, lug_y_end)` intervals along `[y0, y1]` for MIL-STD-1913 lugs.
+
+    When `phase_origin_y` is supplied, lugs are placed strictly on the global lattice
+    `phase_origin_y + k * pitch` clipped inside `[y0 + end_margin, y1 - end_margin]` — guaranteeing
+    exact cross-seam phase-locked pitch continuity across split modular rails (e.g. Upper + Handguard)
+    with ZERO gap or spacing drift!
+    """
     span = float(y1) - float(y0)
     if span <= 1e-6 or pitch <= 1e-6:
         return []
+    lo = float(y0) + max(0.0, float(end_margin))
+    hi = float(y1) - max(0.0, float(end_margin))
+    if hi - lo < float(lug_len) - 1e-6:
+        return []
+
+    if phase_origin_y is not None:
+        orig = float(phase_origin_y)
+        k_start = int(math.floor((lo - orig) / float(pitch))) - 1
+        k_end = int(math.ceil((hi - orig) / float(pitch))) + 1
+        out: list[tuple[float, float]] = []
+        for k in range(k_start, k_end + 1):
+            a = orig + k * float(pitch)
+            b = a + float(lug_len)
+            if a >= lo - 1e-6 and b <= hi + 1e-6:
+                out.append((round(a, 6), round(b, 6)))
+        return out
+
     n_lugs = max(1, int(math.floor((span + (pitch - lug_len)) / pitch)))
     total_used = (n_lugs - 1) * pitch + lug_len
     start = float(y0) + 0.5 * (span - total_used)
-    out: list[tuple[float, float]] = []
+    out = []
     for i in range(n_lugs):
         a = start + i * pitch
         b = a + lug_len
@@ -282,13 +307,20 @@ def compute_midlug_y(
     pitch: float = 0.010,
     lug_len: float = 0.00475,
     snap_to_valley: bool = True,
+    phase_origin_y: float | None = None,
 ) -> float:
     """Snap a desired Y coordinate cleanly to the center of the nearest Picatinny slot valley (or lug).
 
     Prevents optic/foregrip/BUIS clamp recoil lugs from intersecting Picatinny teeth or causing
     coplanar Z-fighting at rail ends (`0.000 mm` slot alignment).
     """
-    lugs = picatinny_lug_spans(rail_y0, rail_y1, pitch=pitch, lug_len=lug_len)
+    lugs = picatinny_lug_spans(
+        rail_y0,
+        rail_y1,
+        pitch=pitch,
+        lug_len=lug_len,
+        phase_origin_y=phase_origin_y,
+    )
     if not lugs:
         return float(target_y)
     if snap_to_valley and len(lugs) >= 2:
@@ -297,6 +329,24 @@ def compute_midlug_y(
         centers = [0.5 * (a + b) for a, b in lugs]
     best = min(centers, key=lambda c: abs(c - float(target_y)))
     return round(float(best), 6)
+
+
+def compute_split_rail_phase_origin(
+    split_y: float,
+    *,
+    pitch: float = 0.010,
+    lug_len: float = 0.00475,
+) -> float:
+    """Compute a global `phase_origin_y` placing `split_y` at the EXACT midpoint of a recoil-slot valley.
+
+    Guarantees that split assemblies meeting at `split_y` (e.g. Upper Receiver -> Handguard) maintain
+    an exact uninterrupted `10.000 mm` MIL-STD-1913 lug pitch across the parting seam with zero broken
+    lug or gap!
+    """
+    half_valley = 0.5 * (float(pitch) - float(lug_len))
+    first_front_lug = float(split_y) + half_valley
+    k_ref = round(first_front_lug / float(pitch))
+    return round(first_front_lug - k_ref * float(pitch), 6)
 
 
 def _require_blender():
@@ -761,9 +811,17 @@ def add_quad_picatinny_rail_y(
     h_neck: float = 0.0022,
     h_total: float = 0.0056,
     upside_down: bool = False,
+    phase_origin_y: float | None = None,
+    end_margin: float = 0.0,
+    end_parting_chamfer: tuple[float, float] = (0.0, 0.0),
+    recessed_seam_caps: tuple[float, float] = (0.0, 0.0),
 ) -> list[tuple[float, float]]:
     """Build a 100% pure-quad MIL-STD-1913 Picatinny rail along +Y (top or inverted bottom rail).
 
+    Pass `phase_origin_y` (from `compute_split_rail_phase_origin`) so split Upper + Handguard rails
+    maintain exact `10.000 mm` lug-to-lug continuity across the mating plane with zero drift or gap!
+    Pass `recessed_seam_caps=(rc_start, rc_end)` (e.g. `(0.0018, 0.0)` on Handguard and `(0.0, 0.0018)` on Upper)
+    so flush `0.0000 mm` meeting rail ends recess their internal end-caps inward -> ZERO daylight slit, ZERO B2B, ZERO ZF!
     Returns the list of `(lug_y0, lug_y1)` spans so clamps/attachments can phase-lock cleanly.
     """
     sgn = -1.0 if upside_down else 1.0
@@ -774,39 +832,68 @@ def add_quad_picatinny_rail_y(
     hw_t = 0.5 * w_top
     hw_cap = 0.5 * (w_top - 0.0024)
 
-    # Continuous dovetail base spine (pure quad loft)
-    def _rail_ring(y_val: float, with_lug: bool) -> list[Any]:
-        if with_lug:
-            pts = [
-                (-hw_n, y_val, z_base),
-                (hw_n, y_val, z_base),
-                (hw_n, y_val, z_mid),
-                (hw_t, y_val, z_peak),
-                (hw_cap, y_val, z_top),
-                (-hw_cap, y_val, z_top),
-                (-hw_t, y_val, z_peak),
-                (-hw_n, y_val, z_mid),
-            ]
-        else:
-            pts = [
-                (-hw_n, y_val, z_base),
-                (hw_n, y_val, z_base),
-                (hw_n, y_val, z_mid),
-                (hw_n, y_val, z_mid + sgn * 0.0005),
-                (-hw_n, y_val, z_mid + sgn * 0.0005),
-                (-hw_n, y_val, z_mid),
-            ]
+    # Continuous dovetail base spine (pure quad loft with optional machined parting bevel on split ends)
+    def _rail_ring(y_val: float, inset: float = 0.0) -> list[Any]:
+        ins = max(0.0, min(float(inset), hw_n * 0.25, h_neck * 0.45))
+        hn = hw_n - ins
+        zm = z_mid - sgn * ins * 0.5
+        zt_s = z_mid + sgn * (0.0005 - ins * 0.5)
+        pts = [
+            (-hn, y_val, z_base),
+            (hn, y_val, z_base),
+            (hn, y_val, zm),
+            (hn, y_val, zt_s),
+            (-hn, y_val, zt_s),
+            (-hn, y_val, zm),
+        ]
         return [bm.verts.new(p) for p in pts]
 
-    # Spine core spanning `[y0, y1]`
-    s_a = _rail_ring(y0, with_lug=False)
-    s_b = _rail_ring(y1, with_lug=False)
-    _bridge_rings_quad(bm, s_a, s_b, closed=True)
-    _strip_cap_quads(bm, s_a, flip=not upside_down)
-    _strip_cap_quads(bm, s_b, flip=upside_down)
+    ch_s = max(0.0, min(float(end_parting_chamfer[0]), (float(y1) - float(y0)) * 0.15))
+    ch_e = max(0.0, min(float(end_parting_chamfer[1]), (float(y1) - float(y0)) * 0.15))
+    spine_rings: list[list[Any]] = []
+    if ch_s > 1e-5:
+        spine_rings.append(_rail_ring(y0, inset=ch_s))
+        spine_rings.append(_rail_ring(y0 + ch_s, inset=0.0))
+    else:
+        spine_rings.append(_rail_ring(y0, inset=0.0))
+    if ch_e > 1e-5:
+        spine_rings.append(_rail_ring(y1 - ch_e, inset=0.0))
+        spine_rings.append(_rail_ring(y1, inset=ch_e))
+    else:
+        spine_rings.append(_rail_ring(y1, inset=0.0))
+
+    rc_s = max(0.0, min(float(recessed_seam_caps[0]), (float(y1) - float(y0)) * 0.25))
+    rc_e = max(0.0, min(float(recessed_seam_caps[1]), (float(y1) - float(y0)) * 0.25))
+    for r_a, r_b in zip(spine_rings[:-1], spine_rings[1:]):
+        _bridge_rings_quad(bm, r_a, r_b, closed=True)
+    if rc_s > 1e-5:
+        r0 = spine_rings[0]
+        cx0 = sum(v.co.x for v in r0) / len(r0)
+        cz0 = sum(v.co.z for v in r0) / len(r0)
+        r0_in = [bm.verts.new((cx0 + (v.co.x - cx0) * 0.55, y0 + rc_s, cz0 + (v.co.z - cz0) * 0.55)) for v in r0]
+        _bridge_rings_quad(bm, r0_in, r0, closed=True)
+        _strip_cap_quads(bm, r0_in, flip=not upside_down)
+    else:
+        _strip_cap_quads(bm, spine_rings[0], flip=not upside_down)
+    if rc_e > 1e-5:
+        rn = spine_rings[-1]
+        cxn = sum(v.co.x for v in rn) / len(rn)
+        czn = sum(v.co.z for v in rn) / len(rn)
+        rn_in = [bm.verts.new((cxn + (v.co.x - cxn) * 0.55, y1 - rc_e, czn + (v.co.z - czn) * 0.55)) for v in rn]
+        _bridge_rings_quad(bm, rn, rn_in, closed=True)
+        _strip_cap_quads(bm, rn_in, flip=upside_down)
+    else:
+        _strip_cap_quads(bm, spine_rings[-1], flip=upside_down)
 
     # Individual pure-quad dovetail lugs inset cleanly above spine (0 coplanar Z-fighting!)
-    lugs = picatinny_lug_spans(y0, y1, pitch=pitch, lug_len=lug_len)
+    lugs = picatinny_lug_spans(
+        y0,
+        y1,
+        pitch=pitch,
+        lug_len=lug_len,
+        phase_origin_y=phase_origin_y,
+        end_margin=max(float(end_margin), ch_s, ch_e),
+    )
     z_lug_base = z_mid + sgn * 0.00035
     for ly0, ly1 in lugs:
         pts_a = [
@@ -1256,7 +1343,9 @@ def add_quad_milled_wall_yz(
     u_extra: Sequence[float] = (),
     v_extra: Sequence[float] = (),
     keep_cell_fn=None,
-) -> None:
+    emit_perimeter_caps: tuple[bool, bool, bool, bool] = (True, True, True, True),
+    return_grid_axes: bool = False,
+) -> tuple[list[float], list[float]] | None:
     """Build a monolithic 100% pure-quad billet wall on the YZ plane (`u=Y`, `v=Z`) with real milled CNC pockets!
 
     Supports arbitrary non-overlapping blind rounded pockets, trapezoidal lightening pockets, stepped-bezel
@@ -1491,20 +1580,21 @@ def add_quad_milled_wall_yz(
                     _gv(iu, iv, 0), _gv(iu + 1, iv, 0), _gv(iu + 1, iv + 1, 0), _gv(iu, iv + 1, 0),
                     outward_plus_x=(sgn < 0),
                 )
+            cap_ny, cap_py, cap_nz, cap_pz = emit_perimeter_caps
             # Perimeter side walls along boundaries between solid and empty cells
-            if iu == 0 or not solid[iu - 1][iv]:
+            if (iu == 0 and cap_ny) or (iu > 0 and not solid[iu - 1][iv]):
                 # -Y facing wall
                 verts = [_gv(iu, iv, 0), _gv(iu, iv, 1), _gv(iu, iv + 1, 1), _gv(iu, iv + 1, 0)]
                 _add_face(verts if sgn > 0 else list(reversed(verts)))
-            if iu == nu - 1 or not solid[iu + 1][iv]:
+            if (iu == nu - 1 and cap_py) or (iu < nu - 1 and not solid[iu + 1][iv]):
                 # +Y facing wall
                 verts = [_gv(iu + 1, iv, 1), _gv(iu + 1, iv, 0), _gv(iu + 1, iv + 1, 0), _gv(iu + 1, iv + 1, 1)]
                 _add_face(verts if sgn > 0 else list(reversed(verts)))
-            if iv == 0 or not solid[iu][iv - 1]:
+            if (iv == 0 and cap_nz) or (iv > 0 and not solid[iu][iv - 1]):
                 # -Z facing wall
                 verts = [_gv(iu, iv, 1), _gv(iu, iv, 0), _gv(iu + 1, iv, 0), _gv(iu + 1, iv, 1)]
                 _add_face(verts if sgn > 0 else list(reversed(verts)))
-            if iv == nv - 1 or not solid[iu][iv + 1]:
+            if (iv == nv - 1 and cap_pz) or (iv < nv - 1 and not solid[iu][iv + 1]):
                 # +Z facing wall
                 verts = [_gv(iu, iv + 1, 0), _gv(iu, iv + 1, 1), _gv(iu + 1, iv + 1, 1), _gv(iu + 1, iv + 1, 0)]
                 _add_face(verts if sgn > 0 else list(reversed(verts)))
@@ -1661,6 +1751,309 @@ def add_quad_milled_wall_yz(
                 _bridge_uv_rings(bay_outer, r_top, flip_normal=flip_dir)
                 _bridge_uv_rings(r_top, r_floor, flip_normal=flip_dir)
             _strip_cap_quads(bm, r_floor, flip=flip_dir)
+
+    if return_grid_axes:
+        return (list(us), list(vs))
+    return None
+
+
+def add_quad_sculpted_milled_shell_y(
+    bm: Any,
+    y_bounds: tuple[float, float],
+    *,
+    upper_crown_xz: Sequence[tuple[float, float]],
+    side_z_bounds: tuple[float, float],
+    lower_skirt_xz: Sequence[tuple[float, float]],
+    x_inner: float,
+    inner_crown_xz: Sequence[tuple[float, float]] | None = None,
+    left_pockets: Sequence[dict[str, Any]] = (),
+    right_pockets: Sequence[dict[str, Any]] = (),
+    u_extra: Sequence[float] = (),
+    v_extra: Sequence[float] = (),
+    close_rear: bool = True,
+    close_front: bool = True,
+    front_parting_chamfer: float = 0.0,
+    recessed_front_cap_m: float = 0.0,
+    recessed_rear_cap_m: float = 0.0,
+) -> tuple[list[float], list[float]]:
+    """Build ONE monolithic, watertight, 100% pure-quad sculpted continuous chamfered billet shell along +Y
+    with REAL integrated CNC milled side pockets, recessed chevrons, and stepped-bezel through-cutouts!
+
+    Solves the classic stacked-slab anti-pattern: instead of stacking disconnected roof + flat milled wall
+    + lower skirt prisms (which create hard specular seam lines and Z-fighting), `upper_crown_xz`, the left/right
+    milled side walls, `lower_skirt_xz`, and the hollow inner ceiling share EVERY SINGLE EDGE VERTEX along `Y`
+    so `WeightedNormal` flows continuously across the entire sculpted cross-section in ONE watertight island!
+
+    Geometry contract:
+    - `upper_crown_xz`: ordered `(x >= 0, z)` right-half stations starting at top deck `(x_top, z_top)` and
+      ending at the side wall's top shoulder `(hw_wall, side_z_bounds[1])`.
+    - `side_z_bounds`: `(z_wall_lo, z_wall_hi)` vertical span of the CNC milled flanks at `x = ±hw_wall`.
+    - `lower_skirt_xz`: ordered `(x >= 0, z)` right-half stations starting at `(hw_wall, side_z_bounds[0])`
+      and ending at the lower waist bevel lip `(x_inner, z_skirt_bot)` (`z_skirt_bot <= side_z_bounds[0]`).
+    - `x_inner`: half-width of the hollow internal cavity (`0 < x_inner < hw_wall - 0.0015`).
+    """
+    _, bmesh, _ = _require_blender()
+    y0, y1 = sorted((float(y_bounds[0]), float(y_bounds[1])))
+    z_lo, z_hi = sorted((float(side_z_bounds[0]), float(side_z_bounds[1])))
+    xi = abs(float(x_inner))
+    crown = [(abs(float(x)), float(z)) for x, z in upper_crown_xz]
+    skirt = [(abs(float(x)), float(z)) for x, z in lower_skirt_xz]
+    if len(crown) < 2 or len(skirt) < 2:
+        raise ValueError("upper_crown_xz and lower_skirt_xz must each have >= 2 (x, z) stations.")
+    hw = crown[-1][0]
+    if hw <= xi + 0.0010:
+        raise ValueError(f"Outer wall half-width {hw:.4f} must exceed x_inner {xi:.4f} by >= 1.0 mm.")
+
+    # Ensure exact endpoint anchoring to (hw, z_hi) and (hw, z_lo)
+    crown[-1] = (hw, z_hi)
+    skirt[0] = (hw, z_lo)
+    if abs(skirt[-1][0] - xi) > 1e-6:
+        skirt.append((xi, skirt[-1][1]))
+    z_skirt_bot = skirt[-1][1]
+
+    # Collect union of all Y breakpoints from BOTH left & right pockets so left/right/crown/skirt share exact Y grid!
+    def _collect_pocket_axes(p_list: Sequence[dict[str, Any]]) -> tuple[list[float], list[float]]:
+        ru: list[float] = [y0, y1]
+        rv: list[float] = [z_lo, z_hi]
+        for spec in p_list:
+            kl = str(spec.get("kind", "rect_rounded")).strip().lower()
+            if kl == "chevron_band":
+                ycs = sorted(float(c) for c in spec["y_centers"])
+                gw = float(spec.get("groove_w", 0.0032))
+                hw_g = gw * 0.5
+                d_c = min((hw - xi) - 0.0005, max(0.0002, float(spec.get("depth", 0.0016))))
+                lc_c = min(d_c * 0.35, gw * 0.22, max(0.0, float(spec.get("lip_chamfer", 0.00035))))
+                kink_dy = float(spec.get("kink_dy", -0.0052))
+                zb, zk, zt = float(spec["z_bot"]), float(spec["z_kink"]), float(spec["z_top"])
+                bay = spec.get("bay")
+                if bay is not None:
+                    bu0, bu1, bv0, bv1 = [float(v) for v in bay]
+                else:
+                    bu0 = max(y0, min(ycs[0], ycs[0] + kink_dy) - hw_g - 0.0030)
+                    bu1 = min(y1, max(ycs[-1], ycs[-1] + kink_dy) + hw_g + 0.0030)
+                    bv0 = max(z_lo, zb - 0.0025)
+                    bv1 = min(z_hi, zt + 0.0025)
+                ru.extend([bu0, bu1])
+                for yc in ycs:
+                    for gu in (yc - hw_g - lc_c, yc - hw_g + lc_c, yc + hw_g - lc_c, yc + hw_g + lc_c):
+                        if bu0 + 0.0003 < gu < bu1 - 0.0003:
+                            ru.append(gu)
+                for gv in (bv0, zb - lc_c, zb + lc_c * 0.5, zk, zt - lc_c * 0.5, zt + lc_c, bv1):
+                    if z_lo <= gv <= z_hi:
+                        rv.append(gv)
+            else:
+                _poly, (_cu, _cv), (p_u0, p_u1, p_v0, p_v1) = _pocket_contour_2d(spec)
+                bezel = spec.get("bezel_step")
+                exp_m = float(bezel[0]) if bezel else 0.0
+                eff_u0, eff_u1 = p_u0 - exp_m, p_u1 + exp_m
+                eff_v0, eff_v1 = p_v0 - exp_m, p_v1 + exp_m
+                margin = float(spec.get("bay_margin", 0.0014))
+                bay = spec.get("bay")
+                if bay is not None:
+                    bu0, bu1, bv0, bv1 = [float(v) for v in bay]
+                else:
+                    bu0, bu1 = max(y0, eff_u0 - margin), min(y1, eff_u1 + margin)
+                    bv0, bv1 = max(z_lo, eff_v0 - margin), min(z_hi, eff_v1 + margin)
+                bu0, bu1 = max(y0, min(bu0, eff_u0 - 0.0004)), min(y1, max(bu1, eff_u1 + 0.0004))
+                bv0, bv1 = max(z_lo, min(bv0, eff_v0 - 0.0004)), min(z_hi, max(bv1, eff_v1 + 0.0004))
+                rh = max(0.0008, min(float(spec.get("radius", min(p_u1 - p_u0, p_v1 - p_v0) * 0.25)), 0.42 * (p_u1 - p_u0), 0.42 * (p_v1 - p_v0)))
+                for gu in (bu0, eff_u0 + 0.35 * rh, eff_u0 + rh, 0.5 * (eff_u0 + eff_u1), eff_u1 - rh, eff_u1 - 0.35 * rh, bu1):
+                    if y0 <= gu <= y1:
+                        ru.append(gu)
+                for gv in (bv0, eff_v0 + 0.35 * rh, eff_v0 + rh, 0.5 * (eff_v0 + eff_v1), eff_v1 - rh, eff_v1 - 0.35 * rh, bv1):
+                    if z_lo <= gv <= z_hi:
+                        rv.append(gv)
+        return ru, rv
+
+    ru_l, rv_l = _collect_pocket_axes(left_pockets)
+    ru_r, rv_r = _collect_pocket_axes(right_pockets)
+    ch_f = max(0.0, min(float(front_parting_chamfer), (y1 - y0) * 0.05))
+    u_all_extra = list(u_extra) + ru_l + ru_r + ([y1 - ch_f] if ch_f > 1e-5 else [])
+    v_all_extra = list(v_extra) + rv_l + rv_r
+
+    # 1. Emit Right (+X) and Left (-X) monolithic milled side walls WITHOUT perimeter caps (they weld directly to crown & skirt!)
+    ax_r = add_quad_milled_wall_yz(
+        bm, (y0, y1), (z_lo, z_hi), +hw, +xi,
+        pockets=right_pockets,
+        u_extra=u_all_extra,
+        v_extra=v_all_extra,
+        emit_perimeter_caps=(close_rear, close_front, False, False),
+        return_grid_axes=True,
+    )
+    ax_l = add_quad_milled_wall_yz(
+        bm, (y0, y1), (z_lo, z_hi), -hw, -xi,
+        pockets=left_pockets,
+        u_extra=u_all_extra,
+        v_extra=v_all_extra,
+        emit_perimeter_caps=(close_rear, close_front, False, False),
+        return_grid_axes=True,
+    )
+    us = ax_r[0] if ax_r else [y0, y1]
+    vs = ax_r[1] if ax_r else [z_lo, z_hi]
+
+    # 2. Build continuous bilaterally symmetric Upper Crown outer shell welded 1:1 to (-hw, us[i], z_hi) .. (+hw, us[i], z_hi)
+    # Full open cross-section from Left top shoulder (-hw, z_hi) -> Left crown -> Top flat -> Right crown -> (+hw, z_hi)
+    crown_full: list[tuple[float, float]] = [(-x, z) for x, z in reversed(crown)] + list(crown)
+    # Deduplicate center point if crown[0][0] == 0
+    crown_clean: list[tuple[float, float]] = []
+    for px, pz in crown_full:
+        if not crown_clean or math.hypot(px - crown_clean[-1][0], pz - crown_clean[-1][1]) > 1e-6:
+            crown_clean.append((px, pz))
+
+    crown_rings: list[list[Any]] = []
+    for yv in us:
+        crown_rings.append([bm.verts.new((px, yv, pz)) for px, pz in crown_clean])
+    for r_a, r_b in zip(crown_rings[:-1], crown_rings[1:]):
+        # Outer crown normals point upward (+Z / outward)
+        for k in range(len(r_a) - 1):
+            bm.faces.new((r_a[k], r_b[k], r_b[k + 1], r_a[k + 1]))
+
+    # 3. Inner ceiling bridging (-xi, us[i], z_hi) -> (+xi, us[i], z_hi) (flat or vaulted hollow inner arch!)
+    inner_rings: list[list[Any]] | None = None
+    ceil_l: list[Any] = []
+    ceil_r: list[Any] = []
+    if inner_crown_xz is not None and len(inner_crown_xz) >= 2:
+        ic_right = [(abs(float(x)), float(z)) for x, z in inner_crown_xz]
+        ic_right[-1] = (xi, z_hi)
+        ic_full: list[tuple[float, float]] = [(-x, z) for x, z in reversed(ic_right)] + list(ic_right)
+        ic_clean: list[tuple[float, float]] = []
+        for px, pz in ic_full:
+            if not ic_clean or math.hypot(px - ic_clean[-1][0], pz - ic_clean[-1][1]) > 1e-6:
+                ic_clean.append((px, pz))
+        if len(ic_clean) == len(crown_clean):
+            inner_rings = [[bm.verts.new((px, yv, pz)) for px, pz in ic_clean] for yv in us]
+            for r_a, r_b in zip(inner_rings[:-1], inner_rings[1:]):
+                for k in range(len(r_a) - 1):
+                    # Normal points inward (-Z / into hollow cavity)
+                    bm.faces.new((r_a[k + 1], r_b[k + 1], r_b[k], r_a[k]))
+        else:
+            # Fallback if vertex counts differ: still build vaulted inner rings & strip-cap ends
+            inner_rings = [[bm.verts.new((px, yv, pz)) for px, pz in ic_clean] for yv in us]
+            for r_a, r_b in zip(inner_rings[:-1], inner_rings[1:]):
+                for k in range(len(r_a) - 1):
+                    bm.faces.new((r_a[k + 1], r_b[k + 1], r_b[k], r_a[k]))
+    if inner_rings is None:
+        ceil_l = [bm.verts.new((-xi, yv, z_hi)) for yv in us]
+        ceil_r = [bm.verts.new((+xi, yv, z_hi)) for yv in us]
+        for i in range(len(us) - 1):
+            bm.faces.new((ceil_l[i], ceil_r[i], ceil_r[i + 1], ceil_l[i + 1]))
+
+    # 4. Left & Right Lower Skirts: closed U-bevel from outer (±hw, z_lo) around waist bevel -> (±xi, z_skirt_bot) -> (±xi, z_lo)
+    # Closed profile around right skirt (CCW looking from +Y? Check normal: outward on bevel, inward on inner lip!)
+    r_skirt_prof = list(skirt)
+    if abs(z_skirt_bot - z_lo) > 1e-6:
+        r_skirt_prof.append((xi, z_lo))
+    l_skirt_prof = [(-x, z) for x, z in r_skirt_prof]
+
+    r_sk_rings = [[bm.verts.new((px, yv, pz)) for px, pz in r_skirt_prof] for yv in us]
+    l_sk_rings = [[bm.verts.new((px, yv, pz)) for px, pz in l_skirt_prof] for yv in us]
+    for i in range(len(us) - 1):
+        for k in range(len(r_skirt_prof) - 1):
+            bm.faces.new((r_sk_rings[i][k], r_sk_rings[i + 1][k], r_sk_rings[i + 1][k + 1], r_sk_rings[i][k + 1]))
+            bm.faces.new((l_sk_rings[i][k + 1], l_sk_rings[i + 1][k + 1], l_sk_rings[i + 1][k], l_sk_rings[i][k]))
+
+    # 5. Watertight horizontal-strip end caps for the Upper Crown arch & Lower Skirt wedges at y0 (rear) and y1 (front)!
+    def _cap_arch_end(c_ring: list[Any], v_ceil_l: Any, v_ceil_r: Any, flip: bool) -> None:
+        nc = len(c_ring)
+        def _emit(vs: list[Any]) -> None:
+            if len(set(vs)) < 3:
+                return
+            try:
+                bm.faces.new(list(reversed(vs)) if flip else vs)
+            except ValueError:
+                pass
+        if nc < 3:
+            return
+        if nc == 3:
+            _emit([c_ring[0], c_ring[1], v_ceil_l])
+            _emit([v_ceil_l, c_ring[1], v_ceil_r])
+            _emit([v_ceil_r, c_ring[1], c_ring[2]])
+            return
+        _emit([c_ring[0], c_ring[1], v_ceil_l])
+        _emit([v_ceil_l, c_ring[1], c_ring[-2], v_ceil_r])
+        _emit([v_ceil_r, c_ring[-2], c_ring[-1]])
+        lo_i = 1
+        hi_i = nc - 2
+        while hi_i - lo_i >= 3:
+            _emit([c_ring[lo_i], c_ring[lo_i + 1], c_ring[hi_i - 1], c_ring[hi_i]])
+            lo_i += 1
+            hi_i -= 1
+        if hi_i - lo_i == 2:
+            _emit([c_ring[lo_i], c_ring[lo_i + 1], c_ring[hi_i]])
+
+    def _cap_hollow_arch_end(c_ring: list[Any], i_ring: list[Any], flip: bool) -> None:
+        if len(c_ring) == len(i_ring):
+            for k in range(len(c_ring) - 1):
+                vs = [c_ring[k], c_ring[k + 1], i_ring[k + 1], i_ring[k]]
+                if flip:
+                    vs.reverse()
+                try:
+                    bm.faces.new(vs)
+                except ValueError:
+                    pass
+        else:
+            loop = list(c_ring) + list(reversed(i_ring))
+            if flip:
+                loop.reverse()
+            try:
+                f = bm.faces.new(loop)
+                bmesh.ops.triangulate(bm, faces=[f], quad_method="BEAUTY", ngon_method="BEAUTY")
+            except ValueError:
+                pass
+
+    def _cap_skirt_end(sk_ring: list[Any], flip: bool) -> None:
+        _strip_cap_quads(bm, list(sk_ring), flip=flip)
+
+    if close_rear:
+        if inner_rings is not None:
+            _cap_hollow_arch_end(crown_rings[0], inner_rings[0], flip=True)
+        else:
+            _cap_arch_end(crown_rings[0], ceil_l[0], ceil_r[0], flip=False)
+        _cap_skirt_end(r_sk_rings[0], flip=False)
+        _cap_skirt_end(l_sk_rings[0], flip=True)
+    if close_front:
+        if inner_rings is not None:
+            _cap_hollow_arch_end(crown_rings[-1], inner_rings[-1], flip=False)
+        else:
+            _cap_arch_end(crown_rings[-1], ceil_l[-1], ceil_r[-1], flip=True)
+        _cap_skirt_end(r_sk_rings[-1], flip=True)
+        _cap_skirt_end(l_sk_rings[-1], flip=False)
+
+    # 6. Weld all shared boundary vertices along z_hi / z_lo / crown / skirt into ONE monolithic continuous watertight shell!
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+
+    # Optional zero-daylight recessed conical end-caps: keeps outer hull rim at EXACT y0/y1 (`0.0000 mm` contact!)
+    # while sloping inner-cavity rim vertices cleanly inward by `recessed_*_cap_m` -> ZERO B2B, ZERO ZF, ZERO holes!
+    rc_front = max(0.0, float(recessed_front_cap_m))
+    if rc_front > 1e-5 and len(us) >= 2:
+        max_safe_f = max(0.0, 0.45 * (us[-1] - us[-2]))
+        rc_f = min(rc_front, max_safe_f)
+        if rc_f > 1e-5:
+            # Shift ONLY inner-cavity perimeter verts at y == y1 (strictly inward of outer crown/wall/skirt!)
+            top_x_outer = min(p[0] for p in crown)
+            top_z_outer = crown[0][1]
+            for v in bm.verts:
+                if abs(v.co.y - y1) <= 1.5e-5:
+                    is_inner_wall = abs(v.co.x) <= xi + 0.0004 and v.co.z <= z_hi + 0.0004
+                    is_inner_arch = (inner_rings is not None) and (v.co.z < top_z_outer - 0.0015 and abs(v.co.x) <= xi + 0.0004)
+                    if is_inner_wall or is_inner_arch:
+                        v.co.y -= rc_f
+
+    rc_rear = max(0.0, float(recessed_rear_cap_m))
+    if rc_rear > 1e-5 and len(us) >= 2:
+        max_safe_r = max(0.0, 0.45 * (us[1] - us[0]))
+        rc_r = min(rc_rear, max_safe_r)
+        if rc_r > 1e-5:
+            top_z_outer = crown[0][1]
+            for v in bm.verts:
+                if abs(v.co.y - y0) <= 1.5e-5:
+                    is_inner_wall = abs(v.co.x) <= xi + 0.0004 and v.co.z <= z_hi + 0.0004
+                    is_inner_arch = (inner_rings is not None) and (v.co.z < top_z_outer - 0.0015 and abs(v.co.x) <= xi + 0.0004)
+                    if is_inner_wall or is_inner_arch:
+                        v.co.y += rc_r
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return (us, vs)
 
 
 def add_quad_recessed_chevron_grooves_yz(
