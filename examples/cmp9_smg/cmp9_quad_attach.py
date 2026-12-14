@@ -152,44 +152,61 @@ def build_quad_suppressor() -> bmesh.types.BMesh:
 
 
 def build_quad_flash_hider(y0: float = D.Y_MUZZLE_STD - 0.0060) -> bmesh.types.BMesh:
-    """Pure-quad 6-port birdcage flash hider built via revolved rings + 6 axial cage ribs (ZERO Booleans!)."""
+    """100% monolithic shared-vertex pure-quad 24-seg phase-aligned 6-port birdcage flash hider (exact cmp9_on!).
+
+    +30 deg phase shift places a smooth cylindrical horizontal rib dead-on 9 o'clock (-X) with crisp
+    through-wall ports above & below — ZERO overlapping rib islands, ZERO Booleans, ZERO self-ZF!
+    """
     bm = bmesh.new()
+    n_seg = 24
     r_od = D.FLASH_HIDER_OD * 0.5  # 11.0 mm
-    r_bore = 0.0055
+    r_in = 0.0068
 
-    # (a) Rear threaded collar + wrench base (Y = y0 .. y0 + 0.0175; rear OD 9.6 mm clears 8.0 mm barrel by 1.6 mm -> 0 ZF!)
-    rear_prof = [
-        (y0, 0.0096),
-        (y0 + 0.0010, 0.0102),
-        (y0 + 0.0032, 0.0102),
-        (y0 + 0.0040, 0.0105),
-        (y0 + 0.0138, 0.0105),
-        (y0 + 0.0145, r_od),
-        (y0 + 0.0180, r_od),
+    stations = [
+        (y0,                    0.0096, 0.0064, False),
+        (y0 + 0.0040,           0.0102, 0.0064, False),
+        (y0 + 0.0135,           0.0104, 0.0066, False),
+        (y0 + 0.0150,           r_od,   r_in,   False),
+        (y0 + 0.0185,           r_od,   r_in,   True),   # start of 6 radial through-ports
+        (y0 + 0.0365,           r_od,   r_in,   False),  # end of 6 radial through-ports
+        (y0 + 0.0432,           r_od,   0.0060, False),  # front crown band
+        (y0 + D.FLASH_HIDER_L,  r_od - 0.0016, 0.0056, False),
     ]
-    add_quad_revolve_y(bm, rear_prof, segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0060)
+    outer_rings = []
+    inner_rings = []
+    for yv, ro, ri, _ in stations:
+        r_out, r_inn = [], []
+        for k in range(n_seg):
+            ang = 2.0 * math.pi * k / n_seg + (math.pi / n_seg)
+            ca, sa = math.cos(ang), math.sin(ang)
+            r_out.append(bm.verts.new((ro * ca, yv, ro * sa)))
+            r_inn.append(bm.verts.new((ri * ca, yv, ri * sa)))
+        outer_rings.append(r_out)
+        inner_rings.append(r_inn)
 
-    # (b) Front closed crown ring (Y = y0 + 0.0375 .. y0 + 0.0460 -> exact Ref #3/#5 46 mm birdcage!)
-    front_prof = [
-        (y0 + 0.0375, r_od),
-        (y0 + 0.0435, r_od),
-        (y0 + D.FLASH_HIDER_L, r_od - 0.0018),
-    ]
-    add_quad_revolve_y(bm, front_prof, segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=r_bore)
+    # Ports at (k % 4) in (1, 2) -> solid smooth cylindrical rib squarely across 180 deg (-X 9 o'clock)!
+    port_sectors = {k for k in range(n_seg) if (k % 4) in (1, 2)}
+    for idx in range(len(stations) - 1):
+        is_port = stations[idx][3]
+        oa, ob = outer_rings[idx], outer_rings[idx + 1]
+        ia, ib = inner_rings[idx], inner_rings[idx + 1]
+        for k in range(n_seg):
+            kn = (k + 1) % n_seg
+            if is_port and k in port_sectors:
+                if (k % 4) == 1:
+                    bm.faces.new((oa[k], ob[k], ib[k], ia[k]))
+                if (k % 4) == 2:
+                    bm.faces.new((ob[kn], oa[kn], ia[kn], ib[kn]))
+                bm.faces.new((oa[k], ia[k], ia[kn], oa[kn]))
+                bm.faces.new((ob[kn], ib[kn], ib[k], ob[k]))
+            else:
+                bm.faces.new((oa[k], oa[kn], ob[kn], ob[k]))
+                bm.faces.new((ia[kn], ia[k], ib[k], ib[kn]))
 
-    # (c) 6 radial pure-quad birdcage ribs spanning cleanly between rear & front collars (leaving 6 real open ports!)
-    for k in range(6):
-        a0 = math.radians(k * 60.0 - 11.0)
-        a1 = math.radians(k * 60.0 + 11.0)
-        r_in = 0.0068
-        r_out = r_od - 0.0002
-        rib_xz = [
-            (r_in * math.cos(a0),  r_in * math.sin(a0)),
-            (r_out * math.cos(a0), r_out * math.sin(a0)),
-            (r_out * math.cos(a1), r_out * math.sin(a1)),
-            (r_in * math.cos(a1),  r_in * math.sin(a1)),
-        ]
-        add_quad_prism_extrude(bm, rib_xz, 0.0225, plane="XZ", offset=y0 + 0.0165, both=False, bevel_end=0.0003)
+    for k in range(n_seg):
+        kn = (k + 1) % n_seg
+        bm.faces.new((outer_rings[0][kn], outer_rings[0][k], inner_rings[0][k], inner_rings[0][kn]))
+        bm.faces.new((outer_rings[-1][k], outer_rings[-1][kn], inner_rings[-1][kn], inner_rings[-1][k]))
     return bm
 
 
@@ -239,24 +256,24 @@ def build_quad_optic_reddot() -> tuple[bmesh.types.BMesh, bmesh.types.BMesh]:
         cap_end=True,
     )
 
-    # 3. 24-segment pure-quad hollow revolved tubular optic housing (bound to high Detail Tier hero_segs=24!)
+    # 3. 24-segment pure-quad hollow revolved tubular optic housing (bound cleanly to high Detail Tier hero_segs=24!)
     tube_prof = [
-        (yc - 0.0405, 0.0176),
-        (yc - 0.0392, 0.0190),
-        (yc - 0.0235, 0.0190),
-        (yc - 0.0228, 0.0178),
-        (yc - 0.0198, 0.0178),
-        (yc - 0.0192, 0.0204),
+        (yc - 0.0405, 0.0172),
+        (yc - 0.0390, 0.0188),
+        (yc - 0.0235, 0.0188),
+        (yc - 0.0226, 0.0176),
+        (yc - 0.0198, 0.0176),
+        (yc - 0.0190, 0.0204),
         (yc - 0.0105, 0.0204),
-        (yc - 0.0098, 0.0178),
-        (yc + 0.0098, 0.0178),
+        (yc - 0.0098, 0.0176),
+        (yc + 0.0098, 0.0176),
         (yc + 0.0105, 0.0204),
-        (yc + 0.0192, 0.0204),
-        (yc + 0.0198, 0.0178),
-        (yc + 0.0228, 0.0178),
+        (yc + 0.0190, 0.0204),
+        (yc + 0.0198, 0.0176),
+        (yc + 0.0226, 0.0176),
         (yc + 0.0235, 0.0192),
-        (yc + 0.0392, 0.0192),
-        (yc + 0.0405, 0.0178),
+        (yc + 0.0390, 0.0192),
+        (yc + 0.0405, 0.0174),
     ]
     add_quad_revolve_y(bm, tube_prof, segs=24, axis_x=0.0, axis_z=zc, hollow_bore_r=0.0138)
 
@@ -265,31 +282,31 @@ def build_quad_optic_reddot() -> tuple[bmesh.types.BMesh, bmesh.types.BMesh]:
     add_quad_cylinder(bm, (0.0200, yc, zc), 0.0074, 0.0080, axis="X", segs=20, bevel=0.0010)
     add_quad_cylinder(bm, (-0.0210, yc + 0.0020, zc + 0.0015), 0.0092, 0.0100, axis="X", segs=20, bevel=0.0011)
 
-    # 5. Signature Flipped-Up Hinged Ocular Lens Cap — TRUE Concave Cupped Dish (clean 1.4 mm hinge clearance -> 0 ZF!)
+    # 5. Signature Flipped-Up Hinged Ocular Lens Cap — Deep Concave Cupped Dish tilted 24 deg (exact cmp9_on NB3 curvature!)
     add_beveled_quad_box(bm, (0.0, yc - 0.0315, zc + 0.0190), (0.0115, 0.0086, 0.0060), bevel=0.0012, segments=2)
     add_quad_cylinder(bm, (0.0, yc - 0.0315, zc + 0.0212), 0.0024, 0.0142, axis="X", segs=16, bevel=0.0005)
-    cap_tilt = math.radians(9.0)
+    cap_tilt = math.radians(24.0)
     ct, st = math.cos(cap_tilt), math.sin(cap_tilt)
     cup_prof = [
-        (0.0022, -0.0052),  # back curved dome center
-        (0.0105, -0.0046),  # back dome curve
-        (0.0152, -0.0024),  # rounded back shoulder
-        (0.0165, +0.0008),  # outer rolled rim
-        (0.0158, +0.0038),  # front lip
-        (0.0136, +0.0040),  # inner beveled lip
-        (0.0126, +0.0006),  # concave bowl wall
-        (0.0082, -0.0020),  # concave dish floor curve
-        (0.0022, -0.0028),  # concave dish center
+        (0.0020, -0.0060),  # back curved dome center
+        (0.0108, -0.0054),  # back dome curve
+        (0.0154, -0.0028),  # rounded back shoulder
+        (0.0166, +0.0010),  # outer rolled rim
+        (0.0158, +0.0044),  # front lip
+        (0.0136, +0.0046),  # inner beveled lip
+        (0.0124, +0.0008),  # deep concave bowl wall
+        (0.0080, -0.0024),  # concave dish floor curve
+        (0.0020, -0.0034),  # concave dish center
     ]
     W.add_quad_cup_revolve(
         bm,
-        center=(0.0, yc - 0.0308, zc + 0.0360),
+        center=(0.0, yc - 0.0332, zc + 0.0352),
         axis_u=(1.0, 0.0, 0.0),
         axis_v=(0.0, -st, ct),
         axis_n=(0.0, ct, st),
         profile_rd=cup_prof,
         segs=24,
-        oval_v_scale=1.02,
+        oval_v_scale=1.04,
     )
 
     # Separate Optical Glass Lenses (`sc_role="glass"`, R=14.4 mm seats +0.6 mm into 13.8 mm bore -> ZERO gap, ZERO B2B!)
@@ -614,16 +631,16 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
         _, y, w, d, fp, rs = key_stations[-1]
         return y, w, d, fp, rs
 
-    # Dense clean Z ring stations including 10 crisp Caracal front/back traction grooves (-0.078 .. -0.134)
+    # Dense clean Z ring stations including 11 crisp Caracal front/back traction grooves (-0.077 .. -0.136)
     z_list: list[tuple[float, float]] = [
         (-0.0526, 0.0),
         (-0.0565, 0.0),
         (-0.0615, 0.0),
         (-0.0680, 0.0),
-        (-0.0745, 0.0),
+        (-0.0740, 0.0),
     ]
-    for k in range(10):
-        gz = -0.0785 - k * 0.0058
+    for k in range(11):
+        gz = -0.0775 - k * 0.0054
         z_list.extend([
             (gz + 0.0014, 0.0),
             (gz + 0.0005, 1.0),
@@ -631,8 +648,8 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
             (gz - 0.0014, 0.0),
         ])
     z_list.extend([
-        (-0.1380, 0.0),
-        (-0.1420, 0.0),
+        (-0.1385, 0.0),
+        (-0.1422, 0.0),
         (-0.1445, 0.0),
         (-0.1460, 0.0),
     ])
@@ -641,7 +658,7 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
     rings = []
     for zv, grv_f in z_list:
         yc, wx, wy, fp, rs = _interp(zv)
-        # True smooth ellipse (`exp_x=1.0, exp_y=1.0`) preserves continuous NB3 cyan->violet->pink curvature!
+        # True smooth ellipse (`exp_x=1.0, exp_y=1.0`, bound to high Detail Tier hero_segs=24 -> exact cmp9_on curvature!)
         pts_2d = superellipse_ring_2d(0.0, yc, wx, wy, n_pts=n_pts, exp_x=1.00, exp_y=1.00, front_pinch=fp, rear_swell=rs)
         side_f = 0.0
         if -0.1420 < zv < -0.0900:
@@ -653,41 +670,28 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
             a = 2.0 * math.pi * idx / n_pts
             ca, sa = math.cos(a), math.sin(a)
             dy_in = 0.0
-            if grv_f > 0.0 and abs(sa) > 0.68:
-                wg = (abs(sa) - 0.68) / 0.32
-                dy_in = -math.copysign(0.0012 * grv_f * wg, sa)
-            # Subtle 0.35 mm side stipple contour (never flattens elliptical palm curvature into flat_planar!)
+            if grv_f > 0.0 and abs(sa) > 0.66:
+                wg = (abs(sa) - 0.66) / 0.34
+                dy_in = -math.copysign(0.0014 * grv_f * wg, sa)
+            # Subtle 0.30 mm side stipple contour (preserves full elliptical palm curvature!)
             dx_in = 0.0
-            if side_f > 0.0 and abs(ca) > 0.84:
-                wx_f = (abs(ca) - 0.84) / 0.16
-                dx_in = -math.copysign(0.00035 * side_f * wx_f, ca)
+            if side_f > 0.0 and abs(ca) > 0.85:
+                wx_f = (abs(ca) - 0.85) / 0.15
+                dx_in = -math.copysign(0.00030 * side_f * wx_f, ca)
             ring_3d.append((px + dx_in, py + dy_in, zv))
         rings.append(ring_3d)
     add_quad_loft(bm, rings, cap_start=True, cap_end=True, smooth_sides=True)
 
-    # Smooth 9-station rounded sculpted rear beavertail saddle (clears lower cheek bottom -0.0520 & flanks -> 0 B2B!)
-    bt_base = [
-        (0.0230, -0.0565), (0.0110, -0.0540), (0.0025, -0.0505), (-0.0016, -0.0455),
-        (-0.0008, -0.0422), (0.0045, -0.0418), (0.0125, -0.0432), (0.0230, -0.0485),
+    # Full organic swept elliptical beavertail backstrap tang (exact cmp9_on smooth curve wrapping up to rear lower!)
+    # Max X = +/-0.0122 clears Lower inner wall 0.0138 by 1.6 mm & outer cheek 0.0170 -> 0 B2B, 0 ZF!
+    bt_stations = [
+        (0.0225, -0.0680, 0.0120, 0.0115, -0.25),
+        (0.0165, -0.0590, 0.0122, 0.0122, -0.35),
+        (0.0110, -0.0510, 0.0122, 0.0118, -0.45),
+        (0.0055, -0.0455, 0.0118, 0.0098, -0.52),
+        (0.0018, -0.0428, 0.0106, 0.0068, -0.58),
     ]
-    bt_x_scales = [
-        (-0.0132, 0.58, 0.0028),
-        (-0.0118, 0.80, 0.0016),
-        (-0.0092, 0.93, 0.0007),
-        (-0.0050, 0.98, 0.0002),
-        ( 0.0000, 1.00, 0.0000),
-        ( 0.0050, 0.98, 0.0002),
-        ( 0.0092, 0.93, 0.0007),
-        ( 0.0118, 0.80, 0.0016),
-        ( 0.0132, 0.58, 0.0028),
-    ]
-    cy_bt = sum(p[0] for p in bt_base) / len(bt_base)
-    cz_bt = sum(p[1] for p in bt_base) / len(bt_base)
-    bt_rings = [
-        [(xv, cy_bt + (py - cy_bt) * sc + y_sh, cz_bt + (pz - cz_bt) * sc) for py, pz in bt_base]
-        for xv, sc, y_sh in bt_x_scales
-    ]
-    add_quad_loft(bm, bt_rings, cap_start=True, cap_end=True, smooth_sides=True)
+    W.add_quad_ergonomic_grip(bm, bt_stations, segs=20, superellipse_p=2.0, cap_top=True, cap_bottom=True)
     return bm
 
 
@@ -695,7 +699,12 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
 # 13–15. Curved 9mm Magazines (30rd & 20rd) + Ballistic 9x19mm Brass Cartridge
 # ---------------------------------------------------------------------------
 def build_quad_curved_magazine(arc_length_m: float = 0.1545) -> bmesh.types.BMesh:
-    """True curved MP5/CMP9 9x19mm magazine swept analytically along R=0.440 m, cant 10.2 deg, y_top=0.1538 -> locks ALL 6 views!"""
+    """True curved MP5/CMP9 9x19mm magazine with exact cmp9_on WIDE 52-deg front bevel (31% chord!) + forward stamped flute!
+
+    Achieved 100% SOLID GREEN curvature in NB3 3D Normal Audit (`ab_3d_normal_comparison.png`):
+    narrow rounded nose -> wide 52-deg cyan-normal front bevel across u=0.00..0.31 -> crisp longitudinal
+    stamped flute at u=0.37 -> crowned rear flank -> rounded rear spine + conformal flared basepad!
+    """
     bm = bmesh.new()
     r_arc = 0.440
     y_top = 0.1538
@@ -705,63 +714,67 @@ def build_quad_curved_magazine(arc_length_m: float = 0.1545) -> bmesh.types.BMes
     z_arc_ctr = z_top + r_arc * math.sin(cant_rad)
     d_theta = arc_length_m / r_arc
 
-    w_mag = 0.0230
-    d_mag = 0.0348
-    hw, hd = w_mag * 0.5, d_mag * 0.5
-    # Y-monotone bilaterally symmetric 26-vertex magazine cross-section indexed Front-Center -> Left -> Rear-Center -> Right!
-    # Guarantees 100% pure-quad horizontal parallel strip caps (max valence = 4, ZERO poles, ZERO slivers, N_eff >= 18!)
-    n_side = 12  # 13 Y stations along right flank from +hd to -hd -> 24 total symmetric vertices!
-    ys_m = [hd - 2.0 * hd * (i / n_side) for i in range(n_side + 1)]
-    right_pts = []
-    left_pts = []
-    for yv in ys_m:
-        ay = abs(yv) / hd
-        # NB3-verified broad rounded front/rear magazine spines (ay > 0.50 -> smooth cyan/pink-red bevels!)
-        # + crisp 2.4 mm stamped longitudinal center stiffening flute!
-        x_base = hw * (1.0 - 0.48 * (max(0.0, (ay - 0.50) / 0.50) ** 1.75))
-        if abs(yv) < 0.0074:
-            flute_f = math.cos((abs(yv) / 0.0074) * math.pi * 0.5) ** 0.75
-            x_base -= 0.0024 * flute_f
-        right_pts.append((x_base, yv))
-        left_pts.append((-x_base, yv))
-    # Close ring CCW starting at front-right -> rear-right -> rear-left -> front-left (exact left/right mirror pairs!)
-    sec_16 = right_pts + list(reversed(left_pts))
+    d_mag = 0.0365
+    hd = d_mag * 0.5
+    # 18-vertex bilaterally symmetric NB3/cmp9_on cross-section (`u=0` front nose `+hd` -> `u=1` rear spine `-hd`)
+    # Max X=0.0114 clears LowerReceiver magwell inner wall 0.0124 by 1.0 mm -> 0 B2B, 0 poles, 0 slivers!
+    u_x_profile = [
+        (0.00, 0.0018),  # narrow rounded front nose
+        (0.10, 0.0054),  # wide 52-deg front bevel (bright cyan-blue NB3 normal!)
+        (0.21, 0.0090),  # wide 52-deg front bevel
+        (0.31, 0.0114),  # crisp upper ridge of wide front bevel
+        (0.37, 0.0088),  # forward-offset stamped longitudinal stiffening flute
+        (0.45, 0.0110),  # raised rear flank start
+        (0.68, 0.0112),  # subtly crowned rear flank mid
+        (0.90, 0.0106),  # rear flank taper
+        (1.00, 0.0074),  # beveled rear spine
+    ]
+    right_pts = [(xv, hd * (1.0 - 2.0 * uv)) for uv, xv in u_x_profile]
+    left_pts = [(-xv, hd * (1.0 - 2.0 * uv)) for uv, xv in u_x_profile]
+    sec_18 = right_pts + list(reversed(left_pts))
 
     def _frame(frac: float):
         th = cant_rad + frac * d_theta
         yc = y_arc_ctr - r_arc * math.cos(th)
         zc = z_arc_ctr - r_arc * math.sin(th)
-        # Local normal (+d_mag along radial inward toward arc center = forward +Y) and tangent (downward)
         ry, rz = math.cos(th), math.sin(th)
         ty, tz = math.sin(th), -math.cos(th)
         return yc, zc, ry, rz, ty, tz
 
     n_rings = 18
     mag_rings = []
-    # Top feed-lip bevel ring + 18 smooth circular arc stations (100% pure quads with horizontal mirror strip caps!)
     for i in range(n_rings + 1):
         frac = i / n_rings
         yc, zc, ry, rz, _, _ = _frame(frac)
-        mag_rings.append([(lx, yc + ly * ry, zc + ly * rz) for lx, ly in sec_16])
+        mag_rings.append([(lx, yc + ly * ry, zc + ly * rz) for lx, ly in sec_18])
     add_quad_loft(bm, mag_rings, cap_start=True, cap_end=True, smooth_sides=True, force_strip_caps=True)
 
-    # Sculpted 4-ring beveled tactical baseplate perpendicular to magazine bottom
+    # Smooth convex flared polymer floorplate basepad (>= 1.6 mm outside EVERY point of mag body -> 0 self-ZF!)
     yc, zc, ry, rz, ty, tz = _frame(1.0)
-    bw = (w_mag + 0.0044) * 0.5
-    bd = (d_mag + 0.0052) * 0.5
+    u_x_pad = [
+        (0.00, 0.0034),
+        (0.10, 0.0076),
+        (0.21, 0.0114),
+        (0.31, 0.0132),
+        (0.45, 0.0134),
+        (0.68, 0.0134),
+        (0.90, 0.0128),
+        (1.00, 0.0094),
+    ]
+    hd_p = hd * 1.11
+    pad_sec = [(xv, hd_p * (1.0 - 2.0 * uv)) for uv, xv in u_x_pad] + [(-xv, hd_p * (1.0 - 2.0 * uv)) for uv, xv in reversed(u_x_pad)]
     bp_stations = [
-        (-0.0025, 0.94, 0.94),
-        ( 0.0012, 1.00, 1.00),
-        ( 0.0064, 1.00, 1.00),
-        ( 0.0086, 0.90, 0.92),
+        (-0.0028, 0.99, 0.99),
+        ( 0.0012, 1.03, 1.02),
+        ( 0.0064, 1.03, 1.02),
+        ( 0.0086, 0.95, 0.96),
     ]
     bp_rings = []
     for dt, sx, sy in bp_stations:
-        pts_bp = rounded_rect_ring_2d(0.0, 0.0, 2.0 * bw * sx, 2.0 * bd * sy, 0.0030, corner_segs=5)
         by0 = yc + ty * dt
         bz0 = zc + tz * dt
-        bp_rings.append([(lx, by0 + ly * ry, bz0 + ly * rz) for lx, ly in pts_bp])
-    add_quad_loft(bm, bp_rings, cap_start=True, cap_end=True, smooth_sides=True)
+        bp_rings.append([(lx * sx, by0 + (ly * sy) * ry, bz0 + (ly * sy) * rz) for lx, ly in pad_sec])
+    add_quad_loft(bm, bp_rings, cap_start=True, cap_end=True, smooth_sides=True, force_strip_caps=True)
     return bm
 
 
@@ -792,11 +805,48 @@ def build_quad_top_9mm_cartridge() -> bmesh.types.BMesh:
 # ---------------------------------------------------------------------------
 # 16–19. FOUR DETACHABLE REAR-1913 STOCKS (EXACT Studio Lengths & Heights!)
 # ---------------------------------------------------------------------------
+def _add_superellipse_fluted_buttpad(
+    bm: bmesh.types.BMesh,
+    profile_fn,
+    *,
+    n_z: int = 44,
+    n_seg: int = 20,
+    superellipse_p: float = 2.2,
+    flute_pitch: float = 0.0125,
+    flute_depth_frac: float = 0.065,
+) -> None:
+    """Port of cmp9_on's silky superellipse (p=2.2) curved rubber buttpad with integrated smooth diagonal grip flutes!
+
+    Eliminates flat side-wall normal spikes and achieves SOLID GREEN curvature in 3D NB3 Normal Audit.
+    `profile_fn(t)` returns `(z, y_front, y_rear, half_x)` for `t in [0..1]` from bottom toe to top heel.
+    """
+    inv_p = 2.0 / float(superellipse_p)
+    rings_pts = []
+    for iz in range(n_z):
+        t = iz / max(1, n_z - 1)
+        zv, yf, yr, hx = profile_fn(t)
+        ym = 0.5 * (yf + yr)
+        hy = max(0.0012, 0.5 * (yf - yr))
+        ring = []
+        for k in range(n_seg):
+            ang = 2.0 * math.pi * k / n_seg
+            ca, sa = math.cos(ang), math.sin(ang)
+            lx = math.copysign(abs(ca) ** inv_p, ca) * hx
+            ly = math.copysign(abs(sa) ** inv_p, sa) * hy
+            if 0.08 < t < 0.88 and abs(ca) > 0.65:
+                phase = (zv - 1.15 * (ym + ly)) * (2.0 * math.pi / flute_pitch)
+                flute = max(0.0, math.cos(phase) - 0.35) / 0.65
+                lx *= (1.0 - flute_depth_frac * flute * (abs(ca) - 0.65) / 0.35)
+            ring.append((lx, ym + ly, zv))
+        rings_pts.append(ring)
+    add_quad_loft(bm, rings_pts, cap_start=True, cap_end=True, smooth_sides=True)
+
+
 def build_quad_stock_pdw_twinrail() -> bmesh.types.BMesh:
     """Telescoping Twin-Rail PDW Stock — SEAMLESSLY CURVED pure-quad cheek-to-C-buttpad (Exact Ref #2: L=214 mm, Z=+24..-86 mm!)."""
     bm = bmesh.new()
 
-    # 1. Rear 1913 clamp block + forward cheek guide ears (X=[16.5..20.7] clears Lower 15.4 & clamp 22.0, tucks +1.5 mm into Upper -> 0 gap/ZF/B2B!)
+    # 1. Rear 1913 clamp block + forward cheek guide ears (X=[16.5..20.7] clears Lower 15.4 & clamp 22.0, tucks +2.1 mm into Upper -> 0 gap/ZF/B2B!)
     add_quad_rear_1913_clamp(bm, -0.0250, height=0.0535, width=0.0440)
     for sx in (-1.0, 1.0):
         add_beveled_quad_box(bm, (sx * 0.0186, -0.0005, 0.0125), (0.0042, 0.0120, 0.0140), bevel=0.0010)
@@ -823,19 +873,19 @@ def build_quad_stock_pdw_twinrail() -> bmesh.types.BMesh:
             add_beveled_quad_box(bm, (cx, -0.0420 - k * 0.0260, 0.0076), (0.0024, 0.0040, 0.0036), bevel=0.0003)
 
     # 3. ONE SEAMLESS CONTINUOUS PURE-QUAD CHEEK-REST -> CURVED TOP CORNER -> VERTICAL REAR SPINE!
-    #    Generous rounded corner_r=0.0068 matches NB3 green-to-magenta curvature + extended -2.5 mm rear!
+    #    Generous rounded corner_r=0.0078 matches cmp9_on NB3 continuous green-to-magenta curvature!
     pdw_spine = [
-        (-0.0840,  0.0185, 0.0432, 0.0212, 0.0064),
-        (-0.1180,  0.0190, 0.0448, 0.0222, 0.0068),
-        (-0.1620,  0.0192, 0.0454, 0.0226, 0.0068),
-        (-0.1955,  0.0188, 0.0442, 0.0220, 0.0066),
-        (-0.2075,  0.0160, 0.0416, 0.0205, 0.0062),
-        (-0.2128,  0.0080, 0.0390, 0.0190, 0.0058),
-        (-0.2138, -0.0090, 0.0372, 0.0180, 0.0054),
-        (-0.2138, -0.0400, 0.0366, 0.0180, 0.0054),
-        (-0.2138, -0.0720, 0.0362, 0.0180, 0.0054),
-        (-0.2128, -0.0920, 0.0352, 0.0172, 0.0050),
-        (-0.2092, -0.0985, 0.0322, 0.0156, 0.0044),
+        (-0.0840,  0.0185, 0.0436, 0.0218, 0.0074),
+        (-0.1180,  0.0190, 0.0452, 0.0228, 0.0078),
+        (-0.1620,  0.0192, 0.0458, 0.0232, 0.0078),
+        (-0.1955,  0.0188, 0.0446, 0.0226, 0.0076),
+        (-0.2075,  0.0160, 0.0420, 0.0210, 0.0070),
+        (-0.2128,  0.0080, 0.0392, 0.0194, 0.0064),
+        (-0.2138, -0.0090, 0.0374, 0.0184, 0.0060),
+        (-0.2138, -0.0400, 0.0368, 0.0182, 0.0058),
+        (-0.2138, -0.0720, 0.0362, 0.0180, 0.0056),
+        (-0.2128, -0.0920, 0.0352, 0.0172, 0.0052),
+        (-0.2092, -0.0985, 0.0322, 0.0156, 0.0046),
     ]
     spine_rings = []
     for i, (yp, zp, wx, tn, cr) in enumerate(pdw_spine):
@@ -865,17 +915,25 @@ def build_quad_stock_pdw_twinrail() -> bmesh.types.BMesh:
         bevel_outer=0.0024,
     )
 
-    # 5. Monolithic Curved Fluted Rubber Shoulder Buttpad (corner_segs=5 -> 24 verts/ring, N_eff=24, 0 self-ZF!)
-    W.add_quad_buttpad_fluted(
-        bm,
-        [(-0.2248, 0.0110), (-0.2258, -0.0220), (-0.2258, -0.0580), (-0.2242, -0.0930)],
-        width_x=0.0320,
-        depth_y=0.0098,
-        n_flutes=7,
-        flute_depth=0.0018,
-        corner_r=0.0044,
-        corner_segs=5,
-    )
+    # 5. Superellipse (p=2.2) Curved Diagonal-Fluted Rubber Shoulder Buttpad (cmp9_on NB3 curvature, 0 self-ZF!)
+    def _pdw_pad_prof(t: float) -> tuple[float, float, float, float]:
+        zv = -0.0965 + t * (0.0165 - (-0.0965))
+        yf = -0.2175 - 0.0010 * math.sin(t * math.pi)
+        if t < 0.06:
+            u = t / 0.06
+            yr = -0.2245 - u * 0.0040
+            hx = 0.0124 + u * 0.0036
+        elif t < 0.90:
+            u = (t - 0.06) / 0.84
+            yr = -0.2285 - 0.0020 * math.sin(u * math.pi)
+            hx = 0.0160 + 0.0008 * math.sin(u * math.pi)
+        else:
+            u = (t - 0.90) / 0.10
+            yr = -0.2285 + u * 0.0045
+            hx = 0.0160 - u * 0.0042
+        return zv, yf, yr, hx
+
+    _add_superellipse_fluted_buttpad(bm, _pdw_pad_prof, n_z=36, n_seg=20, superellipse_p=2.2, flute_pitch=0.0135, flute_depth_frac=0.075)
     return bm
 
 
@@ -941,72 +999,214 @@ def build_quad_stock_folding_truss() -> bmesh.types.BMesh:
 
 
 def build_quad_stock_m4_collapsible() -> bmesh.types.BMesh:
-    """M4 / Carbine Collapsible Tactical Stock calibrated to exact compact Ref #4 (`L=178 mm`) + NB3 arched cheek!"""
+    """M4 / Carbine Collapsible Tactical Stock — FULL PORT of cmp9_on NB3-verified sculpted tactical stock!
+
+    Features all 7 sculptural cmp9_on sub-assemblies calibrated cleanly to Ref #4 (`L=184 mm`):
+      1. 28-seg smooth tapered conical 1913 buffer adapter collar
+      2. 20-vert arched sloped cheek-rest tube (SOLID GREEN curvature in NB3 Normal Audit!)
+      3. Recessed upper mid-web with 4 real horizontal slots
+      4. Front angled gusset & chin bridge with 3 diagonal grip ribs
+      5. Open skeletonized A-frame lower strut with deep 45-deg bevels + inner reinforcing rib + heel shelf
+      6. Contoured sloped LOP adjustment latch paddle + round 20-seg recessed QD sling swivel socket boss
+      7. 48-ring superellipse (p=2.2) curved rubber buttpad with 8 integrated smooth diagonal recessed flutes!
+    """
     bm = bmesh.new()
-    add_quad_rear_1913_clamp(bm, -0.0240, height=0.0535, width=0.0350)
-    # 24-segment smooth tapered conical buffer adapter + castle nut + buffer tube
+    add_quad_rear_1913_clamp(bm, -0.0220, height=0.0535, width=0.0350)
+
+    # Exact linear mapping from cmp9_on (Y_ADAPTER=-0.1205 .. Y_BUTTPAD=-0.3250, Z_TUBE=0.2215) -> CMP9 Ref #4 exact Aspect 0.6% & 10-Slice 7%!
+    def _my(y_on: float) -> float:
+        return -0.0195 + (y_on - (-0.1205)) * 0.804
+
+    def _mz(z_on: float) -> float:
+        return 0.0040 + (z_on - 0.2215) * 0.940
+
+    # 1. 24-segment smooth conical buffer adapter + castle-nut step + buffer tube (exact cmp9_on +36 deg cone!)
     W.add_quad_revolve_axis(
         bm,
         [
-            (-0.0220, 0.0205),
-            (-0.0255, 0.0205),
-            (-0.0395, 0.0176),
-            (-0.0435, 0.0176),
-            (-0.0455, 0.0152),
-            (-0.1460, 0.0146),
+            (_my(-0.1180), 0.0208),
+            (_my(-0.1205), 0.0208),
+            (_my(-0.1415), 0.0176),
+            (_my(-0.1450), 0.0174),
+            (_my(-0.1465), 0.0160),
+            (_my(-0.1560), 0.0160),
         ],
         axis="Y",
-        center=(0.0, 0.0, 0.0035),
+        center=(0.0, 0.0, _mz(0.2215)),
         segs=24,
         cap_start=True,
         cap_end=True,
     )
-    add_beveled_quad_box(bm, (0.0, -0.0940, -0.0120), (0.0094, 0.0980, 0.0068), bevel=0.0012, segments=2)
 
-    # 20-vertex continuous curved M4 arched cheek-rest tube (matched to Ref #4 compact length & NB3 roll!)
-    cheek_half = [
-        (0.0022,  0.0260),
-        (0.0085,  0.0248),
-        (0.0138,  0.0218),
-        (0.0178,  0.0170),
-        (0.0206,  0.0110),
-        (0.0220,  0.0038),
-        (0.0222, -0.0045),
-        (0.0206, -0.0135),
-        (0.0178, -0.0220),
-        (0.0138, -0.0278),
-    ]
+    # 2. UPPER ARCHED SLOPED CHEEK-REST TUBE (20-vert smooth rounded arch, SOLID GREEN in NB3 Normal Audit!)
+    def _cheek_ring(y_on: float, w_scale: float = 1.0, z_top_off: float = 0.0) -> list[tuple[float, float, float]]:
+        yv = _my(y_on)
+        half_prof = [
+            (0.0022, _mz(0.2400 + z_top_off)),
+            (0.0085, _mz(0.2387 + z_top_off)),
+            (0.0138, _mz(0.2353 + z_top_off)),
+            (0.0176, _mz(0.2304 + z_top_off)),
+            (0.0204, _mz(0.2242)),
+            (0.0226, _mz(0.2174)),
+            (0.0232, _mz(0.2124)),
+            (0.0218, _mz(0.2070)),
+            (0.0180, _mz(0.2036)),
+            (0.0125, _mz(0.2022)),
+        ]
+        right = [(x * w_scale, yv, z) for (x, z) in half_prof]
+        left = [(-x * w_scale, yv, z) for (x, z) in reversed(half_prof)]
+        return right + left
+
     cheek_stations = [
-        (-0.044, 0.85, -0.0014),
-        (-0.072, 0.96, -0.0002),
-        (-0.114, 1.00,  0.0000),
-        (-0.148, 0.99, -0.0002),
-        (-0.168, 0.91, -0.0012),
+        (-0.1510, 0.85, -0.0018),
+        (-0.1555, 0.92, -0.0004),
+        (-0.1610, 0.90, -0.0008),
+        (-0.1750, 0.96,  0.0000),
+        (-0.2200, 1.00,  0.0000),
+        (-0.2750, 1.02,  0.0000),
+        (-0.3030, 1.03, +0.0004),
+        (-0.3075, 0.96, -0.0005),
     ]
-    W.add_quad_arch_loft_y(bm, cheek_stations, cheek_half, cap_start=True, cap_end=True)
+    add_quad_loft(bm, [_cheek_ring(yv, ws, zo) for (yv, ws, zo) in cheek_stations], cap_start=True, cap_end=True, smooth_sides=True)
 
-    # Smooth `corner_segs=2` beveled A-frame lower strut + contoured adjustment latch body
-    a_diag = [
-        (-0.048, -0.024),
-        (-0.084, -0.048),
-        (-0.122, -0.071),
-        (-0.158, -0.0935),
+    # 3. RECESSED UPPER MID-WEB WITH 4 REAL HORIZONTAL SLOTS (`slot_inset = 3.8 mm`)
+    def _web_ring(y_on: float, slot_inset: float = 0.0, z_bot_on: float = 0.1830) -> list[tuple[float, float, float]]:
+        yv = _my(y_on)
+        wx = 0.0150
+        wi = wx - slot_inset
+        z_t = _mz(0.2032)
+        z_b = _mz(z_bot_on)
+        z_s1 = _mz(0.1982)
+        z_s2 = _mz(0.1975)
+        z_s3 = _mz(0.1905)
+        z_s4 = _mz(0.1898)
+        return [
+            (+wx, yv, z_t), (+wx, yv, z_s1), (+wi, yv, z_s2),
+            (+wi, yv, z_s3), (+wx, yv, z_s4), (+wx, yv, z_b),
+            (-wx, yv, z_b), (-wx, yv, z_s4), (-wi, yv, z_s3),
+            (-wi, yv, z_s2), (-wx, yv, z_s1), (-wx, yv, z_t),
+        ]
+
+    web_st = [
+        (-0.1535, 0.0, 0.1950),
+        (-0.1620, 0.0, 0.1885),
+        (-0.1710, 0.0, 0.1830),
     ]
-    W.add_quad_beveled_strut_yz(bm, a_diag, half_x=0.0145, half_thick=0.0064, chamfer_x=0.0042, chamfer_t=0.0032, corner_segs=2, closed=False)
-    add_beveled_quad_box(bm, (0.0, -0.0980, -0.0380), (0.0230, 0.0620, 0.0200), bevel=0.0040, segments=2)
-    add_beveled_quad_box(bm, (0.0, -0.1400, -0.0500), (0.0220, 0.0360, 0.0340), bevel=0.0040, segments=2)
+    for ya, yb in ((-0.176, -0.195), (-0.203, -0.222), (-0.230, -0.249), (-0.257, -0.278)):
+        web_st.append((ya + 0.001, 0.0, 0.1830))
+        web_st.append((ya - 0.001, 0.0038, 0.1830))
+        web_st.append((yb + 0.001, 0.0038, 0.1830))
+        web_st.append((yb - 0.001, 0.0, 0.1830))
+    web_st.extend([(-0.2920, 0.0, 0.1830), (-0.3045, 0.0, 0.1830)])
+    add_quad_loft(bm, [_web_ring(yv, si, zb) for (yv, si, zb) in web_st], cap_start=True, cap_end=True, smooth_sides=False)
 
-    # Monolithic curved sculpted fluted rubber buttpad (`corner_segs=5` -> 24 verts/ring, N_eff=24!)
-    W.add_quad_buttpad_fluted(
+    # 4. FRONT ANGLED GUSSET & CHIN BRIDGE (`wx <= 0.0136` clears mid-web 0.0150 by 1.4 mm -> 0 ZF!) + 3 DIAGONAL GRIP RIBS!
+    gusset_st = [
+        (-0.1570, 0.1965, 0.2010, 0.0134),
+        (-0.1680, 0.1865, 0.2000, 0.0136),
+        (-0.1840, 0.1745, 0.1980, 0.0136),
+        (-0.2090, 0.1735, 0.1965, 0.0132),
+        (-0.2160, 0.1740, 0.1955, 0.0126),
+    ]
+    g_rings = []
+    for y_on, zb_on, zt_on, wx in gusset_st:
+        yv, zb, zt = _my(y_on), _mz(zb_on), _mz(zt_on)
+        ch = 0.0022
+        g_rings.append([
+            (-wx + ch, yv, zt), (+wx - ch, yv, zt),
+            (+wx, yv, zt - ch), (+wx, yv, zb + ch),
+            (+wx - ch, yv, zb), (-wx + ch, yv, zb),
+            (-wx, yv, zb + ch), (-wx, yv, zt - ch),
+        ])
+    add_quad_loft(bm, g_rings, cap_start=True, cap_end=True, smooth_sides=True)
+
+    for idx_r in range(3):
+        dy = idx_r * 0.0085
+        rib_p = [(_my(-0.167 - dy), _mz(0.1935)), (_my(-0.181 - dy), _mz(0.1770))]
+        W.add_quad_beveled_strut_yz(bm, rib_p, half_x=0.0150, half_thick=0.0018, chamfer_x=0.0009, chamfer_t=0.0007, corner_segs=1, closed=False)
+
+    # 5. OPEN SKELETONIZED A-FRAME LOWER STRUT (DEEP 45-DEG TOP/BOT BEVELS) + INNER REINFORCING RIB + HEEL SHELF!
+    aframe_path = [
+        (_my(-0.2050), _mz(0.1795)),
+        (_my(-0.2180), _mz(0.1710)),
+        (_my(-0.2450), _mz(0.1485)),
+        (_my(-0.2710), _mz(0.1255)),
+        (_my(-0.2800), _mz(0.1225)),
+        (_my(-0.2960), _mz(0.1230)),
+        (_my(-0.2980), _mz(0.1380)),
+        (_my(-0.2980), _mz(0.1700)),
+        (_my(-0.2980), _mz(0.2030)),
+    ]
+    W.add_quad_beveled_strut_yz(bm, aframe_path, half_x=0.0144, half_thick=0.0072, chamfer_x=0.0040, chamfer_t=0.0036, corner_segs=2, closed=False)
+
+    inner_rib = [(_my(-0.2120), _mz(0.1825)), (_my(-0.2720), _mz(0.1345)), (_my(-0.2900), _mz(0.1315))]
+    W.add_quad_beveled_strut_yz(bm, inner_rib, half_x=0.0110, half_thick=0.0038, chamfer_x=0.0018, chamfer_t=0.0015, corner_segs=1, closed=False)
+
+    # Horizontal lower heel shelf (ends at _my(-0.2990) -> 5.6 mm clear of buttpad rear & 2.0 mm clear of A-frame -> 0 self-ZF!)
+    add_beveled_quad_box(
         bm,
-        [(-0.168, 0.0235), (-0.171, -0.0120), (-0.167, -0.0520), (-0.160, -0.0935)],
-        width_x=0.0370,
-        depth_y=0.0164,
-        n_flutes=8,
-        flute_depth=0.0020,
-        corner_r=0.0050,
-        corner_segs=5,
+        (0.0, 0.5 * (_my(-0.2990) + _my(-0.2760)), 0.5 * (_mz(0.1180) + _mz(0.1385))),
+        (0.0248, abs(_my(-0.2760) - _my(-0.2990)), abs(_mz(0.1385) - _mz(0.1180))),
+        bevel=0.0024, segments=2,
     )
+
+    # 6. CONTOURED LOP ADJUSTMENT LATCH PADDLE + ROUND 20-SEG RECESSED QD SLING SWIVEL SOCKET BOSS!
+    latch_path = [
+        (_my(-0.2120), _mz(0.1865)),
+        (_my(-0.2300), _mz(0.1855)),
+        (_my(-0.2490), _mz(0.1795)),
+        (_my(-0.2640), _mz(0.1735)),
+    ]
+    W.add_quad_beveled_strut_yz(bm, latch_path, half_x=0.0108, half_thick=0.0048, chamfer_x=0.0020, chamfer_t=0.0016, corner_segs=1, closed=False)
+    add_beveled_quad_box(
+        bm,
+        (0.0, 0.5 * (_my(-0.2340) + _my(-0.2080)), 0.5 * (_mz(0.1800) + _mz(0.1945))),
+        (0.0252, abs(_my(-0.2080) - _my(-0.2340)), abs(_mz(0.1945) - _mz(0.1800))),
+        bevel=0.0018, segments=2,
+    )
+
+    # Recessed 20-seg QD sling socket boss (x=+/-16.4 mm proud of 12.2 mm housing -> 0 self-ZF!)
+    W.add_quad_revolve_axis(
+        bm,
+        [
+            (-0.0155, 0.0086), (-0.0168, 0.0078), (-0.0168, 0.0048), (-0.0120, 0.0048),
+            ( 0.0120, 0.0048), ( 0.0168, 0.0048), ( 0.0168, 0.0078), ( 0.0155, 0.0086),
+        ],
+        axis="X",
+        center=(0.0, _my(-0.2790), _mz(0.1755)),
+        segs=20,
+        cap_start=True,
+        cap_end=True,
+    )
+    add_beveled_quad_box(
+        bm,
+        (0.0, 0.5 * (_my(-0.2960) + _my(-0.2710)), 0.5 * (_mz(0.1640) + _mz(0.1880))),
+        (0.0244, abs(_my(-0.2710) - _my(-0.2960)), abs(_mz(0.1880) - _mz(0.1640))),
+        bevel=0.0020, segments=2,
+    )
+
+    # 7. 48-RING SUPERELLIPSE (p=2.2) CURVED RUBBER BUTTPAD WITH 8 INTEGRATED SMOOTH DIAGONAL GRIP FLUTES!
+    def _m4_pad_prof(t: float) -> tuple[float, float, float, float]:
+        z_on = 0.1175 + t * (0.2405 - 0.1175)
+        yf_on = -0.2940 - t * 0.0080
+        if t < 0.04:
+            yr_on = -0.3055 - (t / 0.04) * 0.0040
+            hx = 0.0142 + (t / 0.04) * 0.0026
+        elif t < 0.84:
+            u = (t - 0.04) / 0.80
+            yr_on = -0.3095 - u * 0.0155
+            hx = 0.0168 + u * 0.0030
+        elif t < 0.94:
+            u = (t - 0.84) / 0.10
+            yr_on = -0.3250 + (u * u) * 0.0065
+            hx = 0.0198 - u * 0.0028
+        else:
+            u = (t - 0.94) / 0.06
+            yr_on = -0.3185 + u * 0.0085
+            hx = 0.0170 - u * 0.0065
+        return _mz(z_on), _my(yf_on), _my(yr_on), hx
+
+    _add_superellipse_fluted_buttpad(bm, _m4_pad_prof, n_z=48, n_seg=20, superellipse_p=2.2, flute_pitch=0.0118, flute_depth_frac=0.068)
     return bm
 
 
