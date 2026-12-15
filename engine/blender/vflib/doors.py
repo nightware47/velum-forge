@@ -264,7 +264,7 @@ def build_hinged_door_assembly(
                 if solid:
                     fr_cells[(ix, iy, iz)] = 0
 
-    arch._emit_cell_grid_bmesh(bm_fr, fr_xs, fr_ys, fr_zs, fr_cells)
+    arch._emit_cell_grid_bmesh(bm_fr, fr_xs, fr_ys, fr_zs, fr_cells, clean_coplanar_loops=True)
 
     bmesh.ops.transform(bm_fr, matrix=xf_opening, verts=list(bm_fr.verts))
     quadflow.ensure_all_islands_outward(bm_fr)
@@ -854,6 +854,7 @@ def build_sectional_bay_door(
     z_torsion = track.z_overhead_local + 0.14
     z_op = track.z_overhead_local + 0.28
     y_op_end = y_end - 0.22
+    kerf = 0.00020  # 0.20 mm flush mechanical clearance (ZERO intra-mesh BVH overlaps!)
 
     for sx in (-1.0, 1.0):
         tx = sx * (hw + 0.036)
@@ -861,21 +862,21 @@ def build_sectional_bay_door(
         arch.sweep_profile_along_path(
             bm_tr, pts3, j_prof, closed_path=False, closed_profile=True, up_lock=None, mat_idx=0, cap_ends=True
         )
-        # Wall mounting angle brackets: forward of roller axle (`y >= +0.014` into wall), zero roller grazing!
+        # Wall mounting angle brackets: flush behind vertical J-track (+0.022 + kerf -> wall)
         for zb in (0.45, 1.45, 2.45, max(2.6, track.L_vert - 0.15)):
             if zb < track.L_vert:
                 quadflow.add_box_bounds(
                     bm_tr,
-                    tx - 0.026, tx + 0.026,
-                    0.014, track_inset + 0.012,
+                    tx - 0.022, tx + 0.022,
+                    0.022 + kerf, track_inset + 0.012,
                     zb - 0.04, zb + 0.04,
                     mat_idx=0, bevel=0.002, bevel_segments=b_segs,
                 )
-        # Overhead horizontal track hanger drop-struts: narrower in X (±0.014), embed cleanly into track body!
+        # Overhead horizontal track hanger drop-struts: seated flush ATOP horizontal J-track & BELOW crossbar!
         for yh in (-track.r_elbow - 0.6, 0.5 * (-track.r_elbow + y_end), y_end + 0.12):
             quadflow.add_box_bounds(
                 bm_tr, tx - 0.014, tx + 0.014, yh - 0.014, yh + 0.014,
-                track.z_overhead_local + 0.002, z_op + 0.14,
+                track.z_overhead_local + 0.022 + kerf, z_op + 0.075 - kerf,
                 mat_idx=0, bevel=0.002, bevel_segments=b_segs,
             )
 
@@ -885,45 +886,64 @@ def build_sectional_bay_door(
         bm_tr, -(hw + 0.056), hw + 0.056, y_tie - 0.018, y_tie + 0.018,
         z_op + 0.075, z_op + 0.115, mat_idx=0, bevel=0.002, bevel_segments=b_segs,
     )
-    # Torsion spring shaft + twin cable drums + dual helical spring cylinders strictly ABOVE overhead door sweep!
+    # Torsion spring shaft (segmented cleanly between bearings, springs & cable drums -> ZERO overlap!),
+    # strictly ABOVE overhead door sweep!
     y_torsion = track_inset - 0.045
-    quadflow.add_cylinder(
-        bm_tr, (-hw - 0.10, y_torsion, z_torsion), (hw + 0.10, y_torsion, z_torsion),
-        0.016, 0.016, segs=cyl_segs, mat_idx=0,
-    )
-    for sx in (-1.0, 1.0):
-        dx = sx * (hw + 0.04)
-        # End-bearing wall plate tying shaft into interior header wall
-        quadflow.add_box_bounds(
-            bm_tr, dx - 0.045, dx + 0.045, y_torsion - 0.028, track_inset + 0.012,
-            z_torsion - 0.065, z_torsion + 0.065, mat_idx=0, bevel=0.003, bevel_segments=b_segs,
-        )
-        quadflow.add_cylinder(
-            bm_tr, (dx - 0.035, y_torsion, z_torsion), (dx + 0.035, y_torsion, z_torsion),
-            0.065, 0.065, segs=cyl_segs, mat_idx=0,
-        )
-        # Torsion springs flanking center bearing plate (15 mm clear of plate & drums)
-        quadflow.add_cylinder(
-            bm_tr, (sx * 0.075, y_torsion, z_torsion), (sx * 0.68, y_torsion, z_torsion),
-            0.034, 0.034, segs=cyl_segs, mat_idx=0,
-        )
     # Center bearing plate (embeds 12 mm into interior header wall -> zero WallShell back-to-back!)
     quadflow.add_box_bounds(
         bm_tr, -0.055, 0.055, y_torsion - 0.035, track_inset + 0.012, z_torsion - 0.070, z_torsion + 0.070, mat_idx=0, bevel=0.003, bevel_segments=b_segs
     )
-    # Center overhead trolley rail (ends 8 mm inside header clevis bracket -> ZERO coplanar back face!)
+    for sx in (-1.0, 1.0):
+        # Short shaft stub from center bearing plate -> torsion spring
+        quadflow.add_cylinder(
+            bm_tr, (sx * (0.055 + kerf), y_torsion, z_torsion), (sx * (0.075 - kerf), y_torsion, z_torsion),
+            0.016, 0.016, segs=cyl_segs, mat_idx=0,
+        )
+        # Torsion springs flanking center bearing plate
+        quadflow.add_cylinder(
+            bm_tr, (sx * 0.075, y_torsion, z_torsion), (sx * 0.68, y_torsion, z_torsion),
+            0.034, 0.034, segs=cyl_segs, mat_idx=0,
+        )
+        # Outer torsion shaft segment from spring -> cable drum
+        drum_in = hw - 0.040
+        drum_out = hw + 0.028
+        if drum_in - 0.68 > 0.01:
+            quadflow.add_cylinder(
+                bm_tr, (sx * (0.68 + kerf), y_torsion, z_torsion), (sx * (drum_in - kerf), y_torsion, z_torsion),
+                0.016, 0.016, segs=cyl_segs, mat_idx=0,
+            )
+        # Cable drum seated cleanly inward of end-bearing plate
+        quadflow.add_cylinder(
+            bm_tr, (sx * drum_in, y_torsion, z_torsion), (sx * drum_out, y_torsion, z_torsion),
+            0.065, 0.065, segs=cyl_segs, mat_idx=0,
+        )
+        # Short shaft coupling drum -> end-bearing plate
+        plate_in = hw + 0.036
+        plate_out = hw + 0.088
+        quadflow.add_cylinder(
+            bm_tr, (sx * (drum_out + kerf), y_torsion, z_torsion), (sx * (plate_in - kerf), y_torsion, z_torsion),
+            0.016, 0.016, segs=cyl_segs, mat_idx=0,
+        )
+        # End-bearing wall plate tying shaft into interior header wall
+        quadflow.add_box_bounds(
+            bm_tr,
+            min(sx * plate_in, sx * plate_out), max(sx * plate_in, sx * plate_out),
+            y_torsion - 0.028, track_inset + 0.012,
+            z_torsion - 0.065, z_torsion + 0.065, mat_idx=0, bevel=0.003, bevel_segments=b_segs,
+        )
+    # Center overhead trolley rail (butts flush between opener powerhead & header clevis bracket -> ZERO overlap!)
     quadflow.add_box_bounds(
-        bm_tr, -0.028, 0.028, y_op_end, track_inset + 0.004, z_op - 0.022, z_op + 0.022, mat_idx=0, bevel=0.002, bevel_segments=b_segs
+        bm_tr, -0.028, 0.028, y_op_end + 0.06 + kerf, track_inset - 0.045 - kerf, z_op - 0.022, z_op + 0.022, mat_idx=0, bevel=0.002, bevel_segments=b_segs
     )
     # Header clevis mounting bracket anchoring trolley rail to interior wall
     quadflow.add_box_bounds(
         bm_tr, -0.058, 0.058, track_inset - 0.045, track_inset + 0.012, z_op - 0.055, z_op + 0.055, mat_idx=0, bevel=0.003, bevel_segments=b_segs
     )
-    # Vertical hanger strap tying stabilizer crossbar to trolley rail
+    # Vertical hanger strap tying stabilizer crossbar to trolley rail top (flush at both ends!)
     quadflow.add_box_bounds(
-        bm_tr, -0.036, 0.036, y_tie - 0.012, y_tie + 0.012, z_op + 0.010, z_op + 0.095, mat_idx=0, bevel=0.002, bevel_segments=b_segs
+        bm_tr, -0.028, 0.028, y_tie - 0.012, y_tie + 0.012, z_op + 0.022 + kerf, z_op + 0.075 - kerf, mat_idx=0, bevel=0.002, bevel_segments=b_segs
     )
-    # Motorized opener powerhead (embeds rail cleanly inside housing)
+    # Motorized opener powerhead (flush against trolley rail rear end)
     quadflow.add_box_bounds(
         bm_tr, -0.155, 0.155, y_op_end - 0.34, y_op_end + 0.06, z_op - 0.095, z_op + 0.095, mat_idx=0, bevel=0.012, bevel_segments=b_segs
     )
@@ -937,10 +957,21 @@ def build_sectional_bay_door(
         smooth=True,
         sharp_angle=35.0,
         auto_uv=True,
+        triangulate=False,
         asset_set=asset_set,
+    )
+    arch.finalize_hard_surface(
+        track_ob,
+        bevel_width=0.0,
+        sharp_angle_deg=35.0,
+        detail_tier=detail_tier,
+        triangulate=False,
+        triangulate_ngons_only=True,
+        keep_quads=True,
     )
     track_ob["vf_opening_name"] = opening.name
     track_ob["vf_opening_id"] = opening.name
+    track_ob["vf_arch_role"] = "bay_door_track"
     track_ob["vf_detail_class"] = "hero_prop"
     track_ob["vf_bay_door_part"] = "track"
     track_ob["vf_bay_door_id"] = str(name)
@@ -1034,45 +1065,50 @@ def build_sectional_bay_door(
         bm_pf = bmesh.new()
         bm_pg = bmesh.new()
 
-        # Bottom EPDM rubber floor weather-seal on Panel 0 resting flush at z = 0.000 (inset 4 mm in X -> ZERO coplanar ends!)
+        # Bottom EPDM rubber floor weather-seal on Panel 0 resting flush at z = 0.000 (0.20 mm flush under panel -> ZERO overlap!)
         if i == 0:
             quadflow.add_box_bounds(
-                bm_pf, -(hw - 0.004), hw - 0.004, y_f0 + 0.006, y_f1 - 0.006, 0.000, zb + 0.005,
-                mat_idx=1 if m_rubber else 0, bevel=0.002, bevel_segments=b_segs,
+                bm_pf, -(hw - 0.004), hw - 0.004, y_f0 + 0.006, y_f1 - 0.006, 0.000, zb - kerf,
+                mat_idx=1 if m_rubber else 0, bevel=0.0015, bevel_segments=b_segs,
             )
 
         is_glazed = i >= int(glazed_from_panel)
         if not is_glazed:
-            # Solid insulated aluminum bottom kick panel with architectural horizontal stiffening ribs
+            # Solid insulated aluminum bottom kick panel with flush architectural horizontal stiffening ribs
             quadflow.add_box_bounds(bm_pf, -hw, hw, y_f0, y_f1, zb, zt, mat_idx=0, bevel=0.003, bevel_segments=b_segs)
             for z_rib in (zb + 0.14 * (zt - zb), zt - 0.14 * (zt - zb)):
                 quadflow.add_box_bounds(
-                    bm_pf, -hw + 0.04, hw - 0.04, y_f1 - 0.004, y_f1 + 0.006, z_rib - 0.014, z_rib + 0.014,
+                    bm_pf, -hw + 0.04, hw - 0.04, y_f1 + kerf, y_f1 + 0.007, z_rib - 0.014, z_rib + 0.014,
                     mat_idx=0, bevel=0.002, bevel_segments=b_segs,
                 )
         else:
-            # Full-view glazed aluminum sectional panel: bottom/top rails + inset stiles & muntins
-            # Vertical stiles & muntins embed 8 mm INTO rails & inset 4 mm in Y -> ZERO z-fight & ZERO back-to-back!
-            stile_y0, stile_y1 = y_f0 + 0.004, y_f1 - 0.004
-            quadflow.add_box_bounds(bm_pf, -hw, hw, y_f0, y_f1, zb, zb + rail_h, mat_idx=0, bevel=0.0025, bevel_segments=b_segs)
-            quadflow.add_box_bounds(bm_pf, -hw, hw, y_f0, y_f1, zt - rail_h, zt, mat_idx=0, bevel=0.0025, bevel_segments=b_segs)
-            quadflow.add_box_bounds(
-                bm_pf, -(hw - 0.004), -hw + stile_end, stile_y0, stile_y1, zb + rail_h - 0.008, zt - rail_h + 0.008,
-                mat_idx=0, bevel=0.002, bevel_segments=b_segs,
-            )
-            quadflow.add_box_bounds(
-                bm_pf, hw - stile_end, hw - 0.004, stile_y0, stile_y1, zb + rail_h - 0.008, zt - rail_h + 0.008,
-                mat_idx=0, bevel=0.002, bevel_segments=b_segs,
-            )
+            # Full-view glazed aluminum sectional panel: ONE monolithic shared-vertex quad manifold via `_emit_cell_grid_bmesh`!
             inner_span = door_w - 2.0 * stile_end
             cell_w = inner_span / n_wcols
+            p_xs_raw = [-hw, -hw + stile_end, hw - stile_end, hw]
+            muntin_ranges: list[tuple[float, float]] = []
             for m_i in range(1, n_wcols):
                 mx = -hw + stile_end + m_i * cell_w
-                quadflow.add_box_bounds(
-                    bm_pf, mx - 0.5 * muntin_w, mx + 0.5 * muntin_w, stile_y0, stile_y1,
-                    zb + rail_h - 0.008, zt - rail_h + 0.008,
-                    mat_idx=0, bevel=0.002, bevel_segments=b_segs,
+                muntin_ranges.append((mx - 0.5 * muntin_w, mx + 0.5 * muntin_w))
+                p_xs_raw.extend((mx - 0.5 * muntin_w, mx + 0.5 * muntin_w))
+            p_xs = arch._dedupe_sorted_ticks(p_xs_raw)
+            p_ys = [y_f0, y_f1]
+            p_zs = arch._dedupe_sorted_ticks([zb, zb + rail_h, zt - rail_h, zt])
+            p_cells: dict[tuple[int, int, int], int] = {}
+            for ix in range(len(p_xs) - 1):
+                xc = 0.5 * (p_xs[ix] + p_xs[ix + 1])
+                in_stile_or_muntin = (
+                    xc < -hw + stile_end
+                    or xc > hw - stile_end
+                    or any(xa <= xc <= xb for xa, xb in muntin_ranges)
                 )
+                for iz in range(len(p_zs) - 1):
+                    zc = 0.5 * (p_zs[iz] + p_zs[iz + 1])
+                    in_rail = (zc < zb + rail_h) or (zc > zt - rail_h)
+                    if in_rail or in_stile_or_muntin:
+                        p_cells[(ix, 0, iz)] = 0
+            arch._emit_cell_grid_bmesh(bm_pf, p_xs, p_ys, p_zs, p_cells, clean_coplanar_loops=True)
+
             # Recessed glass panes into separate skinned glass mesh (`sc_role='glass'`, centered in panel thickness)
             for c_i in range(n_wcols):
                 gx0 = -hw + stile_end + c_i * cell_w + (0.5 * muntin_w if c_i > 0 else 0.0) - 0.006
@@ -1083,7 +1119,7 @@ def build_sectional_bay_door(
 
         # Real sectional garage door rollers sit COAXIAL WITH THE PANEL HINGE PINS (`i * hp` for intermediate panels,
         # `0.011 m` for panel 0 bottom bracket, `n_panels * hp - 0.011 m` for top panel top bracket) so EVERY roller
-        # tracks the J-track spline to <= 10 mm across the entire circular elbow (0.0 mm on all intermediate hinges)!
+        # tracks the J-track spline to <= 10 mm across the entire circular elbow!
         if i == 0:
             roller_specs = [(0.011, zb + 0.014, 0.010)]
         else:
@@ -1091,6 +1127,7 @@ def build_sectional_bay_door(
         if i == n_panels - 1:
             roller_specs.append((n_panels * hp - 0.011, zt - 0.022, 0.010))
 
+        y_axle = y_f0 - 0.0065  # 6.5 mm behind panel back face -> 0.5 mm clear of panel & coaxial with J-track (< 10 mm!)
         for z_roller, z_br_mid, r_wheel in roller_specs:
             for sx in (-1.0, 1.0):
                 bx_lo = (hw - 0.085) if sx > 0 else (-hw + 0.035)
@@ -1098,24 +1135,36 @@ def build_sectional_bay_door(
                 z_b0 = min(z_roller - 0.009, z_br_mid - 0.018)
                 z_b1 = max(z_roller + 0.009, z_br_mid + 0.018)
                 quadflow.add_box_bounds(
-                    bm_pf, bx_lo, bx_hi, y_f0 - 0.018, y_f0 + 0.007, z_b0, z_b1,
+                    bm_pf, bx_lo, bx_hi, y_f0 - 0.018, y_f0 - kerf, z_b0, z_b1,
                     mat_idx=0, bevel=0.002, bevel_segments=b_segs,
                 )
-                quadflow.add_cylinder(
-                    bm_pf, (sx * (hw - 0.050), 0.0, z_roller), (sx * (hw + 0.036), 0.0, z_roller),
-                    0.006, 0.006, segs=min(cyl_segs, max(6, cyl_segs // 2)), mat_idx=0,
-                )
-                quadflow.add_cylinder(
-                    bm_pf, (sx * (hw + 0.026), 0.0, z_roller), (sx * (hw + 0.046), 0.0, z_roller),
-                    r_wheel, r_wheel, segs=cyl_segs, mat_idx=0,
+                # Monolithic revolved roller shaft + wheel starting flush outside bracket X face (ZERO overlap!)
+                x_start = sx * (hw - 0.035 + kerf)
+                x_w0 = sx * (hw + 0.026)
+                x_w1 = sx * (hw + 0.046)
+                L_ax = abs(x_w0 - x_start)
+                L_tot = abs(x_w1 - x_start)
+                roller_prof = [
+                    (0.0, 0.0),
+                    (0.006, 0.0),
+                    (0.006, L_ax),
+                    (r_wheel, L_ax),
+                    (r_wheel, L_tot),
+                    (0.0, L_tot),
+                ]
+                quadflow.add_revolved_profile(
+                    bm_pf, roller_prof, segs=cyl_segs,
+                    center=(x_start, y_axle, z_roller), axis=(sx, 0.0, 0.0),
+                    mat_idx=0, cap_poles=False,
                 )
 
         _append_panel_bmesh(bm_fr, fr_panel_lay, fr_uv_lay, bm_pf, i)
         _append_panel_bmesh(bm_gl, gl_panel_lay, gl_uv_lay, bm_pg, i)
 
     def _build_skinned_part(bm_part, panel_layer, obj_name, part_mats, role, detail_cls, aset, bay_role):
-        if any(len(f.verts) > 3 for f in bm_part.faces):
-            bmesh.ops.triangulate(bm_part, faces=list(bm_part.faces), quad_method="FIXED", ngon_method="BEAUTY")
+        ngons = [f for f in bm_part.faces if len(f.verts) > 4]
+        if ngons:
+            bmesh.ops.triangulate(bm_part, faces=ngons, quad_method="FIXED", ngon_method="BEAUTY")
         quadflow._clamp_then_nudge_uvs(bm_part)
 
         bm_part.verts.ensure_lookup_table()

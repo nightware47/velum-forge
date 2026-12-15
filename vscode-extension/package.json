@@ -1,10 +1,10 @@
 {
   "name": "velum-forge",
   "displayName": "Velum Forge — 3D Asset Studio",
-  "description": "Generate, QA, bake and review production 3D assets with Velum Forge (Blender + build123d) right inside VelumCode / VS Code: Mission Control dashboard in a webview, one-click Doctor and GitHub sync.",
-  "version": "0.1.0",
+  "description": "Generate, QA, bake and review production 3D assets with Velum Forge v2.5 (Blender 5.2+ + build123d) right inside VelumCode / VS Code: Studio dashboard in a webview, one-click Doctor and clean main-only GitHub sync.",
+  "version": "0.2.0",
   "publisher": "velumix",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -30,7 +30,7 @@
     "commands": [
       {
         "command": "velumForge.openDashboard",
-        "title": "Open Mission Control Dashboard",
+        "title": "Open Studio Dashboard",
         "category": "Velum Forge",
         "icon": "$(flame)"
       },
@@ -41,7 +41,7 @@
       },
       {
         "command": "velumForge.pullGitHub",
-        "title": "Pull Latest from GitHub",
+        "title": "Pull Latest from GitHub (Clean main Only)",
         "category": "Velum Forge"
       }
     ],
@@ -67,7 +67,7 @@
         "velumForge.home": {
           "type": "string",
           "default": "",
-          "description": "Path to the VelumForge checkout (folder containing velum_forge/cli.py). Empty = auto-detect (VELUM_FORGE_HOME, Desktop, ~/.velum-forge, %LOCALAPPDATA%)."
+          "description": "Path to the Velum Forge checkout (folder containing velum_forge/cli.py). Empty = auto-detect (VELUM_FORGE_HOME, open workspace, Desktop, ~/.velum-forge, %LOCALAPPDATA%)."
         },
         "velumForge.python": {
           "type": "string",

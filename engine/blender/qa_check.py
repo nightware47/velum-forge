@@ -99,8 +99,11 @@ def _mesh_world(ob, use_mods):
     """bmesh of the (evaluated) object in world space, triangulated copy kept separately."""
     bm = bmesh.new()
     if use_mods:
-        dg = bpy.context.evaluated_depsgraph_get()
-        bm.from_object(ob, dg)
+        try:
+            dg = bpy.context.evaluated_depsgraph_get()
+            bm.from_object(ob, dg)
+        except (RuntimeError, ValueError):
+            bm.from_mesh(ob.data)
     else:
         bm.from_mesh(ob.data)
     bm.transform(ob.matrix_world)
@@ -260,6 +263,8 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
         lo_i, hi_i = obj_aabb[i]
         for j in range(i + 1, n_obs):
             if not obj_tri_indices[j]:
+                continue
+            if _is_mutually_exclusive_modular_pair(obs[i], obs[j]):
                 continue
             lo_j, hi_j = obj_aabb[j]
             if (
@@ -511,13 +516,138 @@ def _print_sibling_table(rows):
         )
 
 
+def _is_mutually_exclusive_modular_pair(oa, ob_) -> bool:
+    """Return True when two objects are mutually exclusive modular alternates (at least one hidden
+    for render via `hide_render`, and not both active hero parts), so `--include-hidden` audits
+    every hidden alternate's own topology without false inter-slot collisions."""
+    if not (oa.hide_render or ob_.hide_render):
+        return False
+    slot_a = str(oa.get("vf_modular_slot") or "").strip()
+    slot_b = str(ob_.get("vf_modular_slot") or "").strip()
+    if slot_a and slot_b:
+        return not (slot_a == "hero" and slot_b == "hero")
+    return bool(oa.hide_render and ob_.hide_render)
+
+
+def _modular_alt_ignore_pairs(obs):
+    ign = set()
+    n = len(obs)
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _is_mutually_exclusive_modular_pair(obs[i], obs[j]):
+                ign.add((obs[i].name, obs[j].name))
+    return ign
+
+
+def _pairwise_clip_ignore_pairs(obs):
+    """Build exact exemption pairs for `audit_pairwise_inter_object_clipping` in `qa_check.run`:
+    exempts `vf_nested_fit=True`, `vf_through_axle=True`, glass/neon/bulbs, intentional nested
+    weapon barrel/BCG/hammer/mag/buffer pairs, and architectural wall-embedded opening casings,
+    while keeping real structural collisions (Upper<->Lower, Adapter<->Receiver, Grip<->Lower,
+    Handguard<->Lower, Controls<->Housing, prop/vehicle clipping) as HARD ERRORS!
+    """
+    _WALL_ROLES = {"wall_shell", "floor_slab", "ceiling_slab", "site_ground"}
+    _EMBED_ARCH_ROLES = {
+        "window_frame", "door_frame", "skylight", "wall_vent", "portal_frame",
+        "plinth", "pilaster", "parapet_coping", "baseboard", "wainscot",
+        "threshold", "rooftop_hvac",
+    }
+
+    def _is_always_nested(o) -> bool:
+        sc_role = str(o.get("sc_role") or "").strip().lower()
+        return (
+            bool(o.get("vf_nested_fit"))
+            or bool(o.get("vf_through_axle"))
+            or bool(o.get("vf_is_bulb"))
+            or sc_role in ("glass", "neon")
+        )
+
+    def _is_nested_weapon_pair(oa, ob_) -> bool:
+        la, lb = oa.name.lower(), ob_.name.lower()
+        for a, b in ((la, lb), (lb, la)):
+            # Barrel nested inside receiver / handguard / muzzle device
+            if "barrel" in a and any(k in b for k in ("receiver", "upper", "handguard", "muzzle", "flash", "suppressor")):
+                return True
+            # Internal BCG / Hammer nested inside receiver
+            if any(k in a for k in ("_bcg", "bcg_", "boltcarrier", "bolt_carrier", "hammer", "internal_")) and any(
+                k in b for k in ("receiver", "upper", "lower")
+            ):
+                return True
+            # Magazine / Ammo nested inside magwell or magazine body
+            if any(k in a for k in ("_mag", "mag_", "magazine", "ammo", "cartridge")) and any(
+                k in b for k in ("lower", "receiver", "_mag", "mag_", "magazine")
+            ):
+                return True
+            # Buffer tube telescoping inside stock / threaded into stock adapter
+            if any(k in a for k in ("buffertube", "buffer_tube", "buffer")) and any(
+                k in b for k in ("stock", "adapter", "buttpad")
+            ):
+                return True
+        return False
+
+    def _is_arch_embed_pair(oa, ob_) -> bool:
+        ra = str(oa.get("vf_arch_role") or "").strip().lower()
+        rb = str(ob_.get("vf_arch_role") or "").strip().lower()
+        a_wall = ra in _WALL_ROLES or bool(oa.get("vf_is_wall_shell"))
+        b_wall = rb in _WALL_ROLES or bool(ob_.get("vf_is_wall_shell"))
+        a_emb = ra in _EMBED_ARCH_ROLES or bool(oa.get("vf_door_leaf")) or bool(oa.get("vf_bay_door"))
+        b_emb = rb in _EMBED_ARCH_ROLES or bool(ob_.get("vf_door_leaf")) or bool(ob_.get("vf_bay_door"))
+        return (a_wall and b_emb) or (b_wall and a_emb)
+
+    ign = set()
+    n = len(obs)
+    for i in range(n):
+        oa = obs[i]
+        a_always = _is_always_nested(oa)
+        slot_a = str(oa.get("vf_modular_slot") or "").strip()
+        for j in range(i + 1, n):
+            ob_ = obs[j]
+            slot_b = str(ob_.get("vf_modular_slot") or "").strip()
+            if (
+                a_always
+                or _is_always_nested(ob_)
+                or _is_nested_weapon_pair(oa, ob_)
+                or _is_arch_embed_pair(oa, ob_)
+                or (
+                    slot_a and slot_b
+                    and (oa.hide_render or ob_.hide_render)
+                    and not (slot_a == "hero" and slot_b == "hero")
+                )
+            ):
+                ign.add((oa.name, ob_.name))
+    return ign
+
+
 def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, max_tris=300000,
-        uv=True, detail_tier="standard", detail_overrides=None, ugc_type=None, siblings=False, **_):
+        uv=True, detail_tier="standard", detail_overrides=None, ugc_type=None, siblings=False,
+        asset_kind=None, subcategory=None, include_hidden: bool = False, **_):
     bx.object_mode()
     sev = PROFILES[profile]
-    obs = [o for o in bx.objects(objects) if o.type == "MESH"]
+    if objects:
+        obs = [o for o in bx.objects(objects) if o.type == "MESH"]
+    elif include_hidden:
+        _excl_cols = set()
+        for _col in bpy.data.collections:
+            _cn = _col.name
+            if (
+                _cn in ("SC_Studio", "PreviewStudio", "QA_Studio")
+                or _cn.endswith("_ref")
+                or _cn.startswith("EXPORT_")
+                or _cn.endswith(("_LOD1", "_LOD2", "_LOD3"))
+            ):
+                _excl_cols.update(_col.all_objects)
+        obs = [
+            o for o in bpy.context.scene.objects
+            if o.type == "MESH"
+            and o not in _excl_cols
+            and not o.name.startswith("VF_")
+            and not o.name.startswith("Ref_")
+        ]
+    else:
+        obs = [o for o in bx.objects(objects) if o.type == "MESH"]
     if not obs:
         raise ValueError("no mesh objects to check")
+    has_visible_hero = any(not o.hide_render for o in obs)
     if isinstance(detail_overrides, str):
         detail_overrides = json.loads(detail_overrides) if detail_overrides.strip() else None
     errors, warnings, per = [], [], {}
@@ -548,7 +678,8 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
             xs = [v.co.x for v in bm.verts]
             ys = [v.co.y for v in bm.verts]
             zs = [v.co.z for v in bm.verts]
-            min_z = min(min_z, min(zs))
+            if not (include_hidden and has_visible_hero and ob.hide_render):
+                min_z = min(min_z, min(zs))
             obj_aabb.append((Vector((min(xs), min(ys), min(zs))), Vector((max(xs), max(ys), max(zs)))))
         else:
             obj_aabb.append((Vector((0.0, 0.0, 0.0)), Vector((0.0, 0.0, 0.0))))
@@ -737,7 +868,24 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in weld_viols:
         flag("arch", f"monolithic-weld-audit: {msg}")
 
-    seam_gap_viols = vf_integrity.audit_assembly_seam_gaps(obs)
+    intra_clip_viols = vf_integrity.audit_intra_mesh_clipping(obs)
+    for msg in intra_clip_viols:
+        flag("arch", f"intra-mesh-clipping-audit: {msg}")
+
+    elongated_viols = vf_integrity.audit_elongated_wrapped_faces(obs)
+    for msg in elongated_viols:
+        flag("arch", f"elongated-face-audit: {msg}")
+
+    starburst_viols = vf_integrity.audit_flat_starburst_fans(obs)
+    for msg in starburst_viols:
+        flag("arch", f"starburst-fan-audit: {msg}")
+
+    shell_rim_viols = vf_integrity.audit_shell_rim_alignment_and_solidify(obs)
+    for msg in shell_rim_viols:
+        flag("arch", f"shell-rim-alignment-audit: {msg}")
+
+    mod_ignore = _modular_alt_ignore_pairs(obs) if include_hidden else None
+    seam_gap_viols = vf_integrity.audit_assembly_seam_gaps(obs, ignore_pairs=mod_ignore)
     for msg in seam_gap_viols:
         flag("arch", f"seam-gap-audit: {msg}")
 
@@ -745,7 +893,8 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in mating_cont_viols:
         flag("arch", f"mating-profile-continuity: {msg}")
 
-    light_leak_viols = vf_integrity.audit_through_seam_light_leaks(obs)
+    leak_obs = [o for o in obs if not o.hide_render] if (include_hidden and has_visible_hero) else obs
+    light_leak_viols = vf_integrity.audit_through_seam_light_leaks(leak_obs)
     for msg in light_leak_viols:
         flag("arch", f"seam-light-leak-audit: {msg}")
 
@@ -806,6 +955,37 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         flag("arch", f"topology-hygiene-audit: {msg}")
     for msg in topo_hygiene_res.get("warnings") or []:
         warnings.append(f"topology-hygiene-audit: {msg}")
+
+    redundant_loop_res = vf_integrity.audit_redundant_coplanar_loops(obs)
+    redundant_loop_viols = list(redundant_loop_res.get("errors") or [])
+    for msg in redundant_loop_viols:
+        flag("arch", f"redundant-loop-audit: {msg}")
+    for msg in redundant_loop_res.get("warnings") or []:
+        warnings.append(f"redundant-loop-audit: {msg}")
+
+    corner_fillet_viols = vf_integrity.audit_corner_fillet_consistency(obs)
+    for msg in corner_fillet_viols:
+        flag("arch", f"corner-fillet-audit: {msg}")
+
+    boss_overhang_viols = vf_integrity.audit_boss_host_containment(obs)
+    for msg in boss_overhang_viols:
+        flag("arch", f"boss-overhang-audit: {msg}")
+
+    control_clip_viols = vf_integrity.audit_control_housing_clipping_and_stray_islands(obs)
+    for msg in control_clip_viols:
+        flag("arch", f"control-clipping-audit: {msg}")
+
+    weapon_rig_viols = vf_integrity.audit_weapon_riggable_control_separation(
+        obs, asset_kind=asset_kind, subcategory=subcategory
+    )
+    for msg in weapon_rig_viols:
+        flag("arch", f"weapon-rig-separation-audit: {msg}")
+
+    pairwise_clip_viols = vf_integrity.audit_pairwise_inter_object_clipping(
+        obs, ignore_pairs=_pairwise_clip_ignore_pairs(obs)
+    )
+    for msg in pairwise_clip_viols:
+        flag("arch", f"pairwise-clipping: {msg}")
 
     plumbing_viols = vf_integrity.audit_plumbing_and_fixtures(obs)
     for msg in plumbing_viols:
@@ -912,6 +1092,13 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         "door_openings": door_viols,
         "window_openings": window_viols,
         "frame_integrity": frame_viols,
+        "monolithic_welding": weld_viols,
+        "intra_mesh_clipping": intra_clip_viols,
+        "elongated_faces": elongated_viols,
+        "starburst_fans": starburst_viols,
+        "shell_rim_alignment": shell_rim_viols,
+        "assembly_seam_gaps": seam_gap_viols,
+        "datum_planarity": datum_planarity_viols,
         "sectional_doors": sect_viols,
         "trim_and_openings": trim_viols,
         "pipe_and_lamp_joints": lamp_viols,
@@ -923,6 +1110,12 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         "prop_craft": prop_craft_viols,
         "island_normals_and_uvs": island_norm_uv_viols,
         "topology_hygiene": topo_hygiene_viols,
+        "redundant_coplanar_loops": redundant_loop_viols,
+        "corner_fillet_consistency": corner_fillet_viols,
+        "boss_host_containment": boss_overhang_viols,
+        "control_housing_clipping": control_clip_viols,
+        "weapon_rig_separation": weapon_rig_viols,
+        "pairwise_clipping": pairwise_clip_viols,
         "mating_profile_continuity": mating_cont_viols,
         "seam_light_leaks": light_leak_viols,
         "plumbing_and_fixtures": plumbing_viols,
@@ -1097,11 +1290,14 @@ if __name__ == "__main__":
     p.add_argument("--detail-overrides", default=None,
                    help="optional JSON dict of per-category/threshold detail overrides")
     p.add_argument("--ugc-type", default=None, help="optional Roblox UGC accessory subcategory (hat|hair|face|neck|shoulder|front|back|waist)")
+    p.add_argument("--asset-kind", default=None, help="optional asset kind (weapon|building|prop|vehicle|organic|ugc|cad|retexture)")
+    p.add_argument("--subcategory", default=None, help="optional asset subcategory (e.g. smg_pdw|rifle_carbine|melee_blade)")
     p.add_argument("--siblings", action="store_true", help="print compact sibling-class forensic parity table")
     p.add_argument("--eps", type=float, default=0.001, help="z-fight plane distance (m)")
     p.add_argument("--tol", type=float, default=0.002, help="contact tolerance for detached parts (m)")
     p.add_argument("--no-modifiers", action="store_true")
     p.add_argument("--max-tris", type=int, default=300000)
     p.add_argument("--no-uv", dest="uv", action="store_false")
+    p.add_argument("--include-hidden", action="store_true", help="include hidden modular alternate objects in QA audit")
     bx.cli(run, p)
 

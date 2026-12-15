@@ -180,7 +180,7 @@ Unrolling a long thin perimeter rim (e.g., `4.0 m × 22 mm`) or recessed step wa
 
 ---
 
-## 22. EEVEE 8-Bit `Displacement` Staircase Teeth & Contour Rings, Isolated Material UV Boxes & Native-4K Multi-Band Noise
+## 22. EEVEE 8-Bit `Displacement` Staircase Teeth & Contour Rings, Isolated Material UV Boxes & Roblox-Native 1K (2x-SSAA) Multi-Band Noise
 Wiring an 8-bit `Displacement.png` into `ShaderNodeDisplacement -> Material Output.Displacement` alongside a `Normal Map` causes **Blender EEVEE** to compute screen-space `dFdx`/`dFdy` bump derivatives on 256 quantized height levels — producing ugly contour-ring banding AND massive 3D staircase teeth along any curved boundary where two materials/elevations touch in UV space (e.g., raised flange touching a recessed back panel, or raised medallion ring touching a recessed channel). Meanwhile, upsampling coarse noise grids via `Image.resize()` leaves visible square pixelation blocks at 1-inch macro zoom, and assigning a different `UV/m` scale or albedo to recessed channels makes them look mismatched from the main field.
 - **Fix:**
   1. Leave `wire_substance_pbr_material(..., connect_displacement=False)` (default) for EEVEE & Roblox Studio targets so pure tangent-space `NormalMap` drives all surface micro-relief (ZERO 8-bit contour rings, ZERO staircase teeth; keep `Displacement.png` & 16-bit `Height.png` on disk for Cycles/Substance).

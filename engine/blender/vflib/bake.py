@@ -17,11 +17,20 @@ import shutil
 import tempfile
 import time
 
-import bmesh
-import bpy
+try:
+    import bmesh
+    import bpy
+except ImportError:  # Pure-Python import / unit test inspection outside Blender
+    bmesh = None  # type: ignore[assignment]
+    bpy = None  # type: ignore[assignment]
+
 import numpy as np
 
-from . import core, mats
+if bpy is not None:
+    from . import core, mats
+else:
+    core = None  # type: ignore[assignment]
+    mats = None  # type: ignore[assignment]
 
 _LAST_COOLDOWN_TS = 0.0
 
@@ -277,9 +286,16 @@ def split_material_border_uv_islands(objs: list[bpy.types.Object], angle_deg: fl
 def _atomic_copy_fsync(src_path: str, dst_path: str, retries: int = 6) -> None:
     """Copy `src_path` -> sibling temp file, fsync to disk, then atomically replace `dst_path` with retry.
 
-    Prevents both OneDrive/cloud-sync `OpenImageIO` write locks and zero-filled (`0x00`) corrupted files
-    if system power is unexpectedly interrupted before the OS NTFS write cache flushes.
+    Prevents both OneDrive/cloud-sync `OpenImageIO` write locks and zero-filled (`0x00`) or 0-byte
+    corrupted files if system power is unexpectedly interrupted before the OS NTFS write cache flushes.
+    Refuses to commit any missing or 0-byte (`st_size == 0`) source/destination file.
     """
+    if not os.path.isfile(src_path):
+        raise RuntimeError(f"Missing bake/render source file before atomic swap: {src_path}")
+    src_size = os.stat(src_path).st_size
+    if src_size <= 0:
+        raise RuntimeError(f"Zero-byte (0 B) bake/render source file refused before atomic swap: {src_path}")
+
     abs_dst = os.path.abspath(dst_path)
     dst_dir = os.path.dirname(abs_dst)
     os.makedirs(dst_dir, exist_ok=True)
@@ -292,14 +308,22 @@ def _atomic_copy_fsync(src_path: str, dst_path: str, retries: int = 6) -> None:
                 os.fsync(fh.fileno())
         except OSError:
             pass
+        staged_size = os.stat(staged).st_size if os.path.isfile(staged) else 0
+        if staged_size <= 0 or staged_size != src_size:
+            raise RuntimeError(
+                f"Corrupted staged bake/render file after copy/fsync (src={src_size} B, staged={staged_size} B): {staged}"
+            )
         for attempt in range(retries):
             try:
                 os.replace(staged, abs_dst)
-                return
+                break
             except PermissionError:
                 if attempt == retries - 1:
                     raise
                 time.sleep(0.4)
+        dst_size = os.stat(abs_dst).st_size if os.path.isfile(abs_dst) else 0
+        if dst_size <= 0:
+            raise RuntimeError(f"Zero-byte (0 B) destination file detected after atomic swap: {abs_dst}")
     finally:
         if os.path.exists(staged):
             try:

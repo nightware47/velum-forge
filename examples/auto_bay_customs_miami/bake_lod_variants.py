@@ -910,9 +910,10 @@ def make_baked_pbr_material(name: str, tex_paths: dict[str, str], *, spec_ior: f
     nt.links.new(t_norm.outputs["Color"], nm.inputs["Color"])
     nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
 
-    if emit_glow > 0.0:
-        bsdf.inputs["Emission Strength"].default_value = emit_glow
-        nt.links.new(t_col.outputs["Color"], bsdf.inputs["Emission Color"])
+    # Never wire Emission Color on baked Roblox PBR materials (breaks SurfaceAppearance ColorMap import;
+    # glowing emitters live exclusively on separate <Fixture>_Bulb / sc_role="neon" objects excluded from baking).
+    if "Emission Strength" in bsdf.inputs:
+        bsdf.inputs["Emission Strength"].default_value = 0.0
 
     mat["sc_srgb"] = [0.75, 0.75, 0.72]
     mat["sc_roughness"] = 0.55
@@ -1235,12 +1236,12 @@ def main() -> int:
             else:
                 sp_ior = 0.30
 
-            emit_g = 0.10 if (vspec["lighting"] == "twilight" and aname in ("signage", "showroom_counter", "gallery_art")) else 0.0
+            # Never wire Emission Color on baked Roblox PBR materials (breaks Roblox FBX SurfaceAppearance ColorMap
+            # import; separate <Fixture>_Bulb / sc_role="neon" objects excluded from atlas_groups handle twilight glow!)
             bmat = make_baked_pbr_material(
                 f"M_AutoBay_{slug}_{aname}_Baked",
                 tpaths,
                 spec_ior=sp_ior,
-                emit_glow=emit_g,
             )
             assign_baked_preserving_glass(grp_objs, bmat)
             tex_manifest[aname] = tpaths

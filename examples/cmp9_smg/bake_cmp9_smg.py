@@ -52,7 +52,8 @@ BAKE_SETS: list[dict] = [
         "prefix": "T_CMP9_ReceiverCore",
         "mat_name": "M_CMP9_ReceiverCore_Baked",
         "parts": [
-            "CMP9_UpperReceiver", "CMP9_LowerReceiver", "CMP9_Controls",
+            "CMP9_UpperReceiver", "CMP9_LowerReceiver",
+            "CMP9_Trigger", "CMP9_SafetySelector", "CMP9_BoltCatch", "CMP9_MagRelease", "CMP9_TakedownPins",
             "CMP9_ChargingHandle", "CMP9_Internal_BCG", "CMP9_Internal_Hammer",
         ],
         "graphic_mats": {
@@ -133,7 +134,9 @@ BAKE_SETS: list[dict] = [
 GLASS_PARTS = ("CMP9_Optic_RedDot_Glass", "CMP9_Optic_EOTech_Glass")
 
 HERO_PART_NAMES = [
-    "CMP9_UpperReceiver", "CMP9_LowerReceiver", "CMP9_Controls", "CMP9_ChargingHandle",
+    "CMP9_UpperReceiver", "CMP9_LowerReceiver",
+    "CMP9_Trigger", "CMP9_SafetySelector", "CMP9_BoltCatch", "CMP9_MagRelease", "CMP9_TakedownPins",
+    "CMP9_ChargingHandle",
     "CMP9_Internal_BCG", "CMP9_Internal_Hammer",
     "CMP9_Barrel_Std_9in", "CMP9_Handguard_Std", "CMP9_Muzzle_Suppressor", "CMP9_UnderRail_7Slot",
     "CMP9_Optic_RedDot_Body", "CMP9_Optic_RedDot_Glass",
@@ -152,29 +155,36 @@ ALT_PART_NAMES = [
 
 
 def _set_all_collections_visible(vis: bool) -> None:
-    for cname in ("CMP9_SMG", "CMP9_Hero_Suppressed", "CMP9_Modular_Attachments"):
+    for cname in (
+        "CMP9_SMG", "CMP9_Hero_Suppressed", "CMP9_Hero_M4Carbine", "CMP9_Modular_Attachments",
+        "CMP9_Opt_Uppers", "CMP9_Opt_Handguards", "CMP9_Opt_Barrels_Muzzles",
+        "CMP9_Opt_Optics_Sights", "CMP9_Opt_Foregrips_Rails", "CMP9_Opt_Magazines", "CMP9_Opt_Stocks",
+    ):
         col = bpy.data.collections.get(cname)
         if col is not None:
             vf_core.set_collection_visible(col, vis)
 
 
-def _restore_hero_visibility() -> None:
-    for cname in ("CMP9_SMG", "CMP9_Hero_Suppressed", "CMP9_Modular_Attachments"):
-        col = bpy.data.collections.get(cname)
-        if col is not None:
-            vf_core.set_collection_visible(col, True)
+def _restore_hero_visibility(resting_locs: dict[str, Vector] | None = None) -> None:
+    _set_all_collections_visible(True)
     for name in HERO_PART_NAMES:
         ob = bpy.data.objects.get(name)
         if ob is not None:
             ob.hide_viewport = False
             ob.hide_render = False
-            ob.location = Vector((0.0, 0.0, 0.0))
+            if resting_locs and name in resting_locs:
+                ob.location = resting_locs[name].copy()
+            elif not bool(ob.get("vf_has_mechanical_pivot")):
+                ob.location = Vector((0.0, 0.0, 0.0))
     for name in ALT_PART_NAMES:
         ob = bpy.data.objects.get(name)
         if ob is not None:
             ob.hide_viewport = True
             ob.hide_render = True
-            ob.location = Vector((0.0, 0.0, 0.0))
+            if resting_locs and name in resting_locs:
+                ob.location = resting_locs[name].copy()
+            elif not bool(ob.get("vf_has_mechanical_pivot")):
+                ob.location = Vector((0.0, 0.0, 0.0))
     bpy.context.view_layer.update()
 
 
@@ -245,7 +255,9 @@ def _render_baked_closeup_sheet(sc: bpy.types.Scene) -> Path:
 
     hero_set = set(HERO_PART_NAMES)
     eotech_set = {
-        "CMP9_UpperReceiver", "CMP9_LowerReceiver", "CMP9_Controls", "CMP9_ChargingHandle",
+        "CMP9_UpperReceiver", "CMP9_LowerReceiver",
+        "CMP9_Trigger", "CMP9_SafetySelector", "CMP9_BoltCatch", "CMP9_MagRelease", "CMP9_TakedownPins",
+        "CMP9_ChargingHandle",
         "CMP9_Internal_BCG", "CMP9_Internal_Hammer", "CMP9_Barrel_Std_9in", "CMP9_Handguard_Std",
         "CMP9_Muzzle_FlashHider", "CMP9_UnderRail_7Slot", "CMP9_Optic_EOTech_Body", "CMP9_Optic_EOTech_Glass",
         "CMP9_BUIS_Front_Folded", "CMP9_BUIS_Rear_Folded", "CMP9_Foregrip_AFG2",
@@ -315,7 +327,8 @@ def main() -> int:
     STEP_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     STL_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Make both collections temporarily visible so UV packing & baking operate on ALL 29 opaque parts!
+    # Capture resting locations (preserving mechanical pivots!) & show all parts for UV/AO baking
+    resting_locs = {o.name: o.location.copy() for o in bpy.data.objects}
     _set_all_collections_visible(True)
     for pn in HERO_PART_NAMES + ALT_PART_NAMES:
         ob = bpy.data.objects.get(pn)
@@ -388,7 +401,7 @@ def main() -> int:
             vf_bake.reweld_and_clamp_uvs([gob])
 
     # Restore hero loadout visible / alternate kit neatly hidden in CMP9_Modular_Attachments
-    _restore_hero_visibility()
+    _restore_hero_visibility(resting_locs)
 
     # Render 2x2 baked verification close-up sheet directly from the baked PBR shaders!
     _render_baked_closeup_sheet(sc)
@@ -476,7 +489,7 @@ def main() -> int:
                 export_animations=False,
                 export_skins=False,
             )
-    _restore_hero_visibility()
+    _restore_hero_visibility(resting_locs)
 
     # Copy all 31 archival OpenCascade B-Rep .step and high-tessellation smooth .stl CAD files into exports/
     cad_src_dir = ASSET_DIR / "cad_parts"

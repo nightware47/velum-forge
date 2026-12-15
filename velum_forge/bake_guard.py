@@ -139,7 +139,7 @@ def _try_clear_stale_lock(lock_file: Path) -> bool:
     try:
         raw = json.loads(lock_file.read_text(encoding="utf-8"))
         pid = int(raw.get("pid", 0))
-        if pid > 0 and not _pid_is_alive(pid):
+        if pid > 0 and (pid == os.getpid() or not _pid_is_alive(pid)):
             lock_file.unlink(missing_ok=True)
             return True
     except Exception:

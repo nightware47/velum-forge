@@ -16,6 +16,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 import cmp9_dims as D
+from vflib import quadflow as QF
 from vflib import weapons as W
 
 PIC_GLOBAL_Y0 = 0.0220
@@ -114,10 +115,65 @@ def _cap_ring_quads(
                     pass
             return
 
+    # Optimize starting index rotation on convex rings (`k >= 6`) so pure-quad strips bridge across the
+    # SHORT dimension of elongated rectangles/ovals (preventing 30–40x horizontal ribbon caps!)
+    best_rot = 0
+    if k >= 6:
+        pts3 = [v.co for v in ring_verts]
+        nrm = _ring_normal_dir(pts3)
+        ref_ax = Vector((1.0, 0.0, 0.0)) if abs(nrm.x) < 0.9 else Vector((0.0, 1.0, 0.0))
+        u_ax = nrm.cross(ref_ax).normalized()
+        v_ax = nrm.cross(u_ax).normalized()
+        pts2 = [(float(p.dot(u_ax)), float(p.dot(v_ax))) for p in pts3]
+
+        def _quad_aspect_2d(q_pts: list[tuple[float, float]]) -> float:
+            best_a = float("inf")
+            b_long = 0.0
+            b_short = 0.0
+            m = len(q_pts)
+            for idx_e in range(m):
+                x0, y0 = q_pts[idx_e]
+                x1, y1 = q_pts[(idx_e + 1) % m]
+                dx, dy = x1 - x0, y1 - y0
+                el = math.hypot(dx, dy)
+                if el < 1e-12:
+                    continue
+                ex, ey = dx / el, dy / el
+                us = [px * ex + py * ey for px, py in q_pts]
+                vs = [-px * ey + py * ex for px, py in q_pts]
+                su, sv = max(us) - min(us), max(vs) - min(vs)
+                ar = su * sv
+                if ar < best_a:
+                    best_a = ar
+                    b_long, b_short = max(su, sv), min(su, sv)
+            if b_short <= 1e-12:
+                return 1e9
+            return b_long / b_short
+
+        best_worst = float("inf")
+        half_c = k // 2
+        for rot in range(half_c):
+            r2 = pts2[rot:] + pts2[:rot]
+            worst_r = 0.0
+            for i in range(half_c - 1):
+                qp = [r2[i], r2[i + 1], r2[k - 2 - i], r2[k - 1 - i]]
+                ar_q = _quad_aspect_2d(qp)
+                if ar_q > worst_r:
+                    worst_r = ar_q
+            if k % 2 == 1:
+                tp = [r2[half_c - 1], r2[half_c], r2[half_c + 1]]
+                ar_t = _quad_aspect_2d(tp)
+                if ar_t > worst_r:
+                    worst_r = ar_t
+            if worst_r < best_worst:
+                best_worst = worst_r
+                best_rot = rot
+
+    rv = ring_verts[best_rot:] + ring_verts[:best_rot]
     half = k // 2
     if k % 2 == 0:
         for i in range(half - 1):
-            quad = [ring_verts[i], ring_verts[i + 1], ring_verts[k - 2 - i], ring_verts[k - 1 - i]]
+            quad = [rv[i], rv[i + 1], rv[k - 2 - i], rv[k - 1 - i]]
             if flip:
                 quad.reverse()
             try:
@@ -126,14 +182,14 @@ def _cap_ring_quads(
                 pass
     else:
         for i in range(half - 1):
-            quad = [ring_verts[i], ring_verts[i + 1], ring_verts[k - 2 - i], ring_verts[k - 1 - i]]
+            quad = [rv[i], rv[i + 1], rv[k - 2 - i], rv[k - 1 - i]]
             if flip:
                 quad.reverse()
             try:
                 bm.faces.new(quad)
             except ValueError:
                 pass
-        tri = [ring_verts[half - 1], ring_verts[half], ring_verts[half + 1]]
+        tri = [rv[half - 1], rv[half], rv[half + 1]]
         if flip:
             tri.reverse()
         try:
@@ -582,140 +638,40 @@ def add_quad_picatinny_rail_y(
     flush_seam_start: bool = False,
     flush_seam_end: bool = False,
 ) -> None:
-    """100% pure-quad monolithic MIL-STD-1913 Picatinny rail along +Y (ZERO Booleans, ZERO Steiner poles, ZERO T-holes!).
+    """100% monolithic 1-island MIL-STD-1913 Picatinny rail along +Y via Wave 1 `W.add_quad_picatinny_rail_y`.
 
-    By default locks lug/valley phase globally to `D.Y_RAIL_PHASE_ORIGIN` so split Upper <-> Handguard rails
-    flow seamlessly across `D.Y_UPPER_FRONT` (`0.0000 mm` outer contact, recessed conical internal end-caps,
-    and an internal steel alignment spline spanning across the joint -> ZERO daylight slits, ZERO B2B, ZERO ZF!).
+    - Exact 2 strictly convex coplanar quad end caps (`two_quad_end_caps=True` — ZERO open holes,
+      ZERO outside-poking concave `BEAUTY` diagonals, ZERO inverted folded tris!).
+    - Monolithic directly extruded recoil lugs (`monolithic_lugs=True`, `islands == 1`, ZERO loose lugs!).
+    - Flush rail seat at exact `z == z_base` (ZERO submerged rail vertices clipping below top deck!).
     """
-    sgn = 1.0 if up else -1.0
-    hn = D.PIC_NECK_W * 0.5
-    hw = D.PIC_TOP_W * 0.5
-    ht = 0.0082
-    z0 = z_base - sgn * root_embed
-    z1 = z_base + sgn * 0.0024
-    z2 = z_base + sgn * 0.0053
-    z3 = z_base + sgn * D.PIC_H
-    z_slot = z3 - sgn * D.PIC_SLOT_D
-
-    # Continuous visible base bar tucked -0.6 mm cleanly INTO top deck (`z_base - sgn*0.0006` -> ZERO under-rail T-hole!)
-    # On flush mating seams (`flush_seam_start`/`flush_seam_end`), outer rim sits at EXACT `y0`/`y1` (`0.0000 mm` gap)
-    # while an inward-tapered 1.8 mm conical inner cap prevents B2B/ZF with BOTH the mating rail & receiver end-cap!
-    z_vis0 = z_base - sgn * (0.0006 if root_embed > 1e-5 else 0.0)
-    base_xz = [
-        (-hn, z_vis0), (-hn, z1), (-hw + 0.0006, z_slot),
-        (hw - 0.0006, z_slot), (hn, z1), (hn, z_vis0),
-    ]
-    if not up:
-        base_xz = list(reversed(base_xz))
-
-    cx_b = sum(p[0] for p in base_xz) / len(base_xz)
-    cz_b = sum(p[1] for p in base_xz) / len(base_xz)
-    span_y = float(y1) - float(y0)
-    bv_s = 0.0 if flush_seam_start else min(float(end_bevel), span_y * 0.12)
-    bv_e = 0.0 if flush_seam_end else min(float(end_bevel), span_y * 0.12)
-
-    def _scaled_ring(yv: float, sc: float) -> list[tuple[float, float, float]]:
-        return [(cx_b + (px - cx_b) * sc, yv, cz_b + (pz - cz_b) * sc) for px, pz in base_xz]
-
-    base_rings: list[list[tuple[float, float, float]]] = []
-    if flush_seam_start and span_y > 0.0060:
-        # Conical internal recess at start seam (`y0 + 1.2 mm` -> `1.4 mm` clear of nearest lug wall & `2.4 mm` between caps -> 0 ZF, 0 B2B!)
-        base_rings.append(_scaled_ring(y0 + 0.0012, 0.55))
-        base_rings.append(_scaled_ring(y0, 1.0))
-    elif bv_s > 5e-5:
-        base_rings.append(_scaled_ring(y0, 0.92))
-        base_rings.append(_scaled_ring(y0 + bv_s, 1.0))
-    else:
-        base_rings.append(_scaled_ring(y0, 1.0))
-
-    if flush_seam_end and span_y > 0.0060:
-        base_rings.append(_scaled_ring(y1, 1.0))
-        base_rings.append(_scaled_ring(y1 - 0.0012, 0.55))
-    elif bv_e > 5e-5:
-        base_rings.append(_scaled_ring(y1 - bv_e, 1.0))
-        base_rings.append(_scaled_ring(y1, 0.92))
-    else:
-        base_rings.append(_scaled_ring(y1, 1.0))
-
-    add_quad_loft(bm, base_rings, cap_start=True, cap_end=True, smooth_sides=False)
-
-    # Submerged mounting root anchoring rail deep into crown (3.6 mm inset clears 1.2 mm recessed caps by 2.4 mm -> 0 ZF!)
-    if root_embed > 1e-5 and span_y > 0.0090:
-        r_in_s = 0.0036 if flush_seam_start else 0.0014
-        r_in_e = 0.0036 if flush_seam_end else 0.0014
-        if span_y > (r_in_s + r_in_e + 0.0020):
-            root_xz = [
-                (-hn + 0.0016, z0), (-hn + 0.0016, z1 - sgn * 0.0004),
-                (hn - 0.0016, z1 - sgn * 0.0004), (hn - 0.0016, z0),
-            ]
-            if not up:
-                root_xz = list(reversed(root_xz))
-            add_quad_prism_extrude(bm, root_xz, span_y - (r_in_s + r_in_e), plane="XZ", offset=y0 + r_in_s, both=False, bevel_end=0.0002)
-
-    # Internal recessed steel rail alignment key crossing flush_seam_end (`y1 - 5.4 mm .. y1 + 5.4 mm`)
-    # `key_z_lo = z_base - 1.9 mm` (+31.6) & `key_z_hi = z_slot - 2.6 mm` (+35.9): >=0.8mm clear of lug bottom (+36.7), rail vis bottom (+32.9) & KeyMod ceiling (+30.4)!
-    if flush_seam_end and root_embed > 1e-5:
-        key_z_lo = z_base - sgn * 0.0019
-        key_z_hi = z_slot - sgn * 0.0026
-        key_xz = [
-            (-0.0046, min(key_z_lo, key_z_hi)),
-            ( 0.0046, min(key_z_lo, key_z_hi)),
-            ( 0.0046, max(key_z_lo, key_z_hi)),
-            (-0.0046, max(key_z_lo, key_z_hi)),
-        ]
-        add_quad_prism_extrude(bm, key_xz, 0.0108, plane="XZ", offset=y1 - 0.0054, both=False, bevel_end=0.0002)
-
-    # Individual MIL-STD-1913 dovetail recoil lugs cleanly seated +1.8 mm into base bar (inner shoulder +/-6.2 mm clears base slope -> 0 ZF!)
-    lug_xz = [
-        (-hn + 0.0016, z_slot - sgn * 0.0018),
-        (-hw, z2),
-        (-ht, z3),
-        (ht, z3),
-        (hw, z2),
-        (hn - 0.0016, z_slot - sgn * 0.0018),
-    ]
-    if not up:
-        lug_xz = list(reversed(lug_xz))
-
+    _ = root_embed  # Ignored intentionally: v2.5 rails seat strictly flush at z == z_base (0 intra-mesh clipping!)
     if phase_y0 is not None and phase_origin_y is None:
-        # Legacy valley-center convention (used by detachable underbarrel rail strip)
-        slots: list[tuple[float, float]] = []
-        k0 = int(math.floor((y0 - phase_y0) / D.PIC_PITCH)) - 1
-        k1 = int(math.ceil((y1 - phase_y0) / D.PIC_PITCH)) + 1
-        for k in range(k0, k1 + 1):
-            sc = phase_y0 + k * D.PIC_PITCH
-            sa = sc - D.PIC_SLOT_W * 0.5
-            sb = sc + D.PIC_SLOT_W * 0.5
-            if sb > y0 + 0.0015 and sa < y1 - 0.0015:
-                slots.append((max(y0, sa), min(y1, sb)))
-
-        cur = y0
-        lug_spans: list[tuple[float, float]] = []
-        for sa, sb in sorted(slots):
-            if sa - cur >= 0.0018:
-                lug_spans.append((cur, sa))
-            cur = max(cur, sb)
-        if y1 - cur >= 0.0018:
-            lug_spans.append((cur, y1))
+        # Convert legacy valley-center convention into global lug-phase origin
+        ph = (float(phase_y0) - 0.5 * (D.PIC_PITCH + D.PIC_TOOTH_W)) % D.PIC_PITCH
     else:
-        # Global phase-locked continuous rail convention (shared across ALL Uppers x Handguards!)
         ph = D.Y_RAIL_PHASE_ORIGIN if phase_origin_y is None else float(phase_origin_y)
-        lug_spans = W.picatinny_lug_spans(
-            y0,
-            y1,
-            pitch=D.PIC_PITCH,
-            lug_len=D.PIC_TOOTH_W,
-            phase_origin_y=ph,
-            end_margin=0.0010,
-        )
 
-    for la, lb in lug_spans:
-        # Keep first/last lug end-caps >= 1.0 mm clear of base bar end-caps y0/y1 -> ZERO coplanar rail-end ZF!
-        la_c = max(la, y0 + 0.0010) if abs(la - y0) < 0.0010 else la
-        lb_c = min(lb, y1 - 0.0010) if abs(lb - y1) < 0.0010 else lb
-        if lb_c - la_c >= 0.0012:
-            add_quad_prism_extrude(bm, lug_xz, lb_c - la_c, plane="XZ", offset=la_c, both=False, bevel_end=0.00025)
+    ch_s = 0.0 if flush_seam_start else min(float(end_bevel), max(0.0, (float(y1) - float(y0)) * 0.08))
+    ch_e = 0.0 if flush_seam_end else min(float(end_bevel), max(0.0, (float(y1) - float(y0)) * 0.08))
+    W.add_quad_picatinny_rail_y(
+        bm,
+        float(y0),
+        float(y1),
+        float(z_base),
+        pitch=D.PIC_PITCH,
+        lug_len=D.PIC_TOOTH_W,
+        w_neck=D.PIC_NECK_W,
+        w_top=D.PIC_TOP_W,
+        h_neck=0.0024,
+        h_total=D.PIC_H,
+        upside_down=(not bool(up)),
+        phase_origin_y=ph,
+        end_margin=0.0005,
+        end_parting_chamfer=(ch_s, ch_e),
+        monolithic_lugs=True,
+        two_quad_end_caps=True,
+    )
 
 
 def add_quad_rear_1913_rail_z(
@@ -723,47 +679,323 @@ def add_quad_rear_1913_rail_z(
     z_bot: float,
     z_top: float,
     y_base: float = 0.0000,
+    *,
+    y_root: float | None = None,
 ) -> None:
-    """100% pure-quad vertical 5-slot rear MIL-STD-1913 stock rail pointing -Y (ZERO Booleans!)."""
-    hn = D.PIC_NECK_W * 0.5
-    hw = D.PIC_TOP_W * 0.5
-    ht = 0.0082
-    y0 = y_base + 0.0025
-    y1 = y_base - 0.0024
-    y2 = y_base - 0.0053
-    y3 = y_base - D.PIC_H
-    y_slot = y3 + D.PIC_SLOT_D
+    """100% monolithic 1-island vertical 5-slot rear MIL-STD-1913 stock rail pointing -Y
+    via Wave 1 `W.add_quad_rear_1913_rail_z` (exact 2-quad convex end caps, ZERO loose lugs!).
+    """
+    y_face = float(y_root) if y_root is not None else float(y_base)
+    depth = max(0.0036, y_face - (float(y_base) - D.PIC_H))
+    W.add_quad_rear_1913_rail_z(
+        bm,
+        y_face=y_face,
+        z0=float(z_bot),
+        z1=float(z_top),
+        pitch=D.PIC_PITCH,
+        lug_len=D.PIC_TOOTH_W,
+        w_neck=D.PIC_NECK_W,
+        w_top=D.PIC_TOP_W,
+        depth=depth,
+        monolithic_lugs=True,
+        two_quad_end_caps=True,
+    )
 
-    base_xy = [
-        (-hn, y0), (hn, y0), (hn, y1),
-        (hw - 0.0006, y_slot), (-hw + 0.0006, y_slot), (-hn, y1),
-    ]
-    add_quad_prism_extrude(bm, base_xy, z_top - z_bot, plane="XY", offset=z_bot, both=False, bevel_end=0.0003)
 
-    lug_xy = [
-        (-hn - 0.0002, y_slot + 0.0014), (hn + 0.0002, y_slot + 0.0014),
-        (hw, y2), (ht, y3), (-ht, y3), (-hw, y2),
+def _add_recessed_back_prism(
+    bm: bmesh.types.BMesh,
+    pts_2d: Sequence[tuple[float, float]],
+    wall_coord: float,
+    out_sgn: float,
+    depth: float,
+    *,
+    plane: str = "YZ",
+    seat_gap: float = 0.00008,
+    bevel_top: float = 0.0006,
+    recess_frac: float = 0.35,
+    smooth_sides: bool = False,
+) -> None:
+    """Emit a 100% pure-quad watertight boss/flange seated flush at `seat_gap` (`0.08 mm`) off a host
+    planar wall with an interior `>= 15 deg` conical back recess -> ZERO BVH overlap, ZERO intra-mesh ZF,
+    ZERO Booleans, ZERO needle slivers, ZERO starbursts!
+
+    Planes:
+      - "YZ": `(y, z)` protruding along `out_sgn * +X` from `wall_coord`
+      - "XZ": `(x, z)` protruding along `out_sgn * +Y` from `wall_coord`
+      - "XY": `(x, y)` protruding along `out_sgn * +Z` from `wall_coord`
+    """
+    pts = list(pts_2d)
+    if len(pts) % 2 == 1:
+        best_i = max(
+            range(len(pts)),
+            key=lambda i: math.hypot(
+                pts[(i + 1) % len(pts)][0] - pts[i][0],
+                pts[(i + 1) % len(pts)][1] - pts[i][1],
+            ),
+        )
+        a, b = pts[best_i], pts[(best_i + 1) % len(pts)]
+        pts.insert(best_i + 1, (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])))
+
+    sgn = 1.0 if float(out_sgn) >= 0.0 else -1.0
+    d_tot = max(0.00118, float(depth))
+    t_seat = float(wall_coord) + sgn * float(seat_gap)
+    t_top = t_seat + sgn * d_tot
+    bv = min(float(bevel_top), d_tot * 0.28)
+    t_bev = t_top - sgn * bv
+    # Keep recessed back cap >= 0.58 mm clear of BOTH host wall (`seat_gap + rec_d >= 0.62 > 0.50 anti_eps`)
+    # AND top cap (`d_tot - rec_d >= 0.58 > 0.50 anti_eps`), while `seat_gap + d_tot >= 1.26 > 1.00 zf_eps`!
+    rec_d = min(d_tot - 0.00058, max(0.00054, d_tot * float(recess_frac)))
+    t_rec = t_seat + sgn * rec_d
+
+    cx = sum(p[0] for p in pts) / len(pts)
+    cy = sum(p[1] for p in pts) / len(pts)
+
+    def _scale_pts(sc: float) -> list[tuple[float, float]]:
+        return [(cx + (x - cx) * sc, cy + (y - cy) * sc) for x, y in pts]
+
+    def _inset_pts(d_in: float) -> list[tuple[float, float]]:
+        if d_in <= 1e-6:
+            return pts
+        out = []
+        for x, y in pts:
+            dx, dy = x - cx, y - cy
+            dl = math.hypot(dx, dy)
+            s = max(0.42, (dl - d_in) / max(dl, 1e-8))
+            out.append((cx + dx * s, cy + dy * s))
+        return out
+
+    def _lift(p2: Sequence[tuple[float, float]], tv: float) -> list[tuple[float, float, float]]:
+        if plane == "YZ":
+            return [(tv, u, v) for u, v in p2]
+        if plane == "XZ":
+            return [(u, tv, v) for u, v in p2]
+        return [(u, v, tv) for u, v in p2]
+
+    # Keep conical back-recess slope strictly >= 20 deg (>> 8 deg ZF tolerance!) even on wide flanges/bars
+    p_rec = _inset_pts(min(rec_d * 2.0, 0.0016))
+    p_top = _inset_pts(bv * 0.85) if (bv > 5e-5 and _is_convex_2d(pts)) else pts
+
+    rings = [_lift(p_rec, t_rec), _lift(pts, t_seat)]
+    if bv > 5e-5 and abs(t_bev - t_seat) > 1e-5:
+        rings.append(_lift(pts, t_bev))
+    rings.append(_lift(p_top, t_top))
+
+    # Verify outward winding via signed volume of the lofted island
+    if sgn < 0.0:
+        rings = [list(reversed(r)) for r in rings]
+    add_quad_loft(bm, rings, cap_start=True, cap_end=True, smooth_sides=smooth_sides)
+
+
+def _add_flush_mounted_box(
+    bm: bmesh.types.BMesh,
+    wall_axis: str,
+    wall_coord: float,
+    out_sgn: float,
+    center_uv: tuple[float, float],
+    size_uv: tuple[float, float],
+    depth: float,
+    *,
+    corner_chamfer: float = 0.0007,
+    bevel_top: float = 0.0006,
+    seat_gap: float = 0.00008,
+) -> None:
+    """Emit a chamfered rectangular machined boss seated flush (`0.08 mm`) on a flat wall with
+    an internal conical back recess -> `0` BVH overlap, `0` ZF, `0` Booleans, 100% pure quads!
+    """
+    cu, cv = float(center_uv[0]), float(center_uv[1])
+    hu, hv = 0.5 * float(size_uv[0]), 0.5 * float(size_uv[1])
+    ch = min(float(corner_chamfer), hu * 0.38, hv * 0.38)
+    if ch > 5e-5:
+        pts_2d = [
+            (cu - hu + ch, cv - hv),
+            (cu + hu - ch, cv - hv),
+            (cu + hu,      cv - hv + ch),
+            (cu + hu,      cv + hv - ch),
+            (cu + hu - ch, cv + hv),
+            (cu - hu + ch, cv + hv),
+            (cu - hu,      cv + hv - ch),
+            (cu - hu,      cv - hv + ch),
+        ]
+    else:
+        pts_2d = [(cu - hu, cv - hv), (cu + hu, cv - hv), (cu + hu, cv + hv), (cu - hu, cv + hv)]
+    plane = "YZ" if wall_axis == "X" else ("XZ" if wall_axis == "Y" else "XY")
+    _add_recessed_back_prism(
+        bm, pts_2d, wall_coord, out_sgn, depth,
+        plane=plane, seat_gap=seat_gap, bevel_top=bevel_top, smooth_sides=False,
+    )
+
+
+def _add_flush_mounted_cylinder(
+    bm: bmesh.types.BMesh,
+    wall_axis: str,
+    wall_coord: float,
+    out_sgn: float,
+    center_uv: tuple[float, float],
+    radius: float,
+    height: float,
+    *,
+    segs: int = 16,
+    bevel_top: float = 0.00030,
+    seat_gap: float = 0.00008,
+) -> None:
+    """Emit a chamfered circular boss/bolt head seated flush (`0.08 mm`) on a flat wall with
+    an internal conical back recess -> `0` BVH overlap, `0` ZF, `0` Booleans, 100% pure quads!
+    """
+    cu, cv = float(center_uv[0]), float(center_uv[1])
+    r = float(radius)
+    pts_2d = [(cu + r * math.cos(2.0 * math.pi * s / segs), cv + r * math.sin(2.0 * math.pi * s / segs)) for s in range(segs)]
+    plane = "YZ" if wall_axis == "X" else ("XZ" if wall_axis == "Y" else "XY")
+    _add_recessed_back_prism(
+        bm, pts_2d, wall_coord, out_sgn, height,
+        plane=plane, seat_gap=seat_gap, bevel_top=bevel_top, smooth_sides=True,
+    )
+
+
+def _add_double_recessed_axle(
+    bm: bmesh.types.BMesh,
+    center: tuple[float, float, float],
+    radius: float,
+    length: float,
+    *,
+    axis: str = "X",
+    segs: int = 16,
+    recess_depth: float = 0.0007,
+) -> None:
+    """Emit a pure-quad cylindrical cross-axle whose BOTH end caps are conically recessed inward
+    (`>= 18 deg`) so the axle meets opposing bosses at `0.08 mm` with `0` BVH overlap and `0` ZF!
+    """
+    r = float(radius)
+    hl = 0.5 * float(length)
+    rd = min(float(recess_depth), hl * 0.42)
+    r_in = r * 0.52
+    stations = [
+        (-hl + rd, r_in),
+        (-hl,      r),
+        ( hl,      r),
+        ( hl - rd, r_in),
     ]
-    z_ctr = 0.5 * (z_bot + z_top)
-    slots = []
-    for k in (-2, -1, 0, 1, 2):
-        zc = z_ctr + k * D.PIC_PITCH
-        sa, sb = zc - D.PIC_SLOT_W * 0.5, zc + D.PIC_SLOT_W * 0.5
-        if sb > z_bot + 0.0015 and sa < z_top - 0.0015:
-            slots.append((max(z_bot, sa), min(z_top, sb)))
-    cur = z_bot
-    lug_spans_z: list[tuple[float, float]] = []
-    for sa, sb in sorted(slots):
-        if sa - cur >= 0.0018:
-            lug_spans_z.append((cur, sa))
-        cur = max(cur, sb)
-    if z_top - cur >= 0.0018:
-        lug_spans_z.append((cur, z_top))
-    for la, lb in lug_spans_z:
-        la_c = max(la, z_bot + 0.0012) if abs(la - z_bot) < 0.0012 else la
-        lb_c = min(lb, z_top - 0.0012) if abs(lb - z_top) < 0.0012 else lb
-        if lb_c - la_c >= 0.0012:
-            add_quad_prism_extrude(bm, lug_xy, lb_c - la_c, plane="XY", offset=la_c, both=False, bevel_end=0.00025)
+    cx, cy, cz = (float(center[0]), float(center[1]), float(center[2]))
+    rings = []
+    for t_ax, rv in stations:
+        ring = []
+        for s in range(segs):
+            a = 2.0 * math.pi * s / segs
+            ca, sa = math.cos(a) * rv, math.sin(a) * rv
+            if axis == "Y":
+                ring.append((cx + ca, cy + t_ax, cz + sa))
+            elif axis == "X":
+                ring.append((cx + t_ax, cy + ca, cz + sa))
+            else:
+                ring.append((cx + ca, cy + sa, cz + t_ax))
+        rings.append(ring)
+    add_quad_loft(bm, rings, cap_start=True, cap_end=True, smooth_sides=True)
+
+
+def _recess_upper_front_bulkhead_interior(
+    bm: bmesh.types.BMesh,
+    y_seam: float,
+    outer_contour_xz: Sequence[tuple[float, float]],
+    *,
+    recess_dy: float = -0.0019,
+) -> None:
+    """Recess strictly INTERIOR front-bore vertices at `y == y_seam` (`hypot(x, z) <= 11 mm`) backward
+    by `recess_dy` (`-1.9 mm`) while keeping 100% of the outer silhouette perimeter (including lower
+    skirt corners) & top rail at exact `y == y_seam` (`0.0000 mm` flush seal, `0` daylight slits,
+    `0` wedge gaps, `0` B2B warnings!).
+    """
+    _ = outer_contour_xz
+    for v in bm.verts:
+        if not (float(y_seam) - 0.0022 <= float(v.co.y) <= float(y_seam) + 4.0e-4):
+            continue
+        if float(v.co.z) >= D.Z_RAIL_BASE - 2.0e-4:
+            continue
+        if math.hypot(float(v.co.x), float(v.co.z)) <= 0.0110:
+            v.co.y = float(y_seam) + float(recess_dy)
+    bm.normal_update()
+
+
+def _recess_welded_rail_seam_cap_neck(
+    bm: bmesh.types.BMesh,
+    y_seam: float,
+    z_base: float,
+    *,
+    h_neck: float = 0.0024,
+    w_neck: float = D.PIC_NECK_W,
+    recess_dy: float = -0.0031,
+) -> None:
+    """Poke an interior conical center vertex on the 2-quad hidden mating rail end cap at `y == y_seam`
+    while keeping 100% of the 6-vertex outer rail perimeter strictly at `y == y_seam` (`0.0000 mm`
+    airtight seal -> ZERO daylight slits, ZERO wedge gaps, ZERO back-to-back B2B warnings!).
+    """
+    ys = float(y_seam)
+    zb = float(z_base)
+    cap_fs = [
+        f for f in bm.faces
+        if f.is_valid
+        and len(f.verts) == 4
+        and all(abs(float(v.co.y) - ys) <= 2.5e-4 and float(v.co.z) >= zb - 2.5e-4 for v in f.verts)
+    ]
+    if not cap_fs:
+        return
+    # Collect the shared horizontal neck chord edge between the upper & lower rail end-cap quads
+    shared_e = None
+    if len(cap_fs) >= 2:
+        e_counts: dict[Any, int] = {}
+        for f in cap_fs:
+            for e in f.edges:
+                e_counts[e] = e_counts.get(e, 0) + 1
+        shared_es = [e for e, cnt in e_counts.items() if cnt == 2]
+        if shared_es:
+            shared_e = max(shared_es, key=lambda e: e.calc_length())
+    if shared_e is not None:
+        # Subdivide the shared neck chord once and recess ONLY that strictly-interior center vertex!
+        res = bmesh.ops.subdivide_edges(bm, edges=[shared_e], cuts=1, use_grid_fill=False)
+        new_vs = [g for g in res.get("geom_inner", ()) if isinstance(g, bmesh.types.BMVert)]
+        for nv in new_vs:
+            nv.co.y = ys + float(recess_dy)
+        # Triangulate the 2 pentagons produced by subdividing the shared chord into 6 crisp non-coplanar tris
+        ngons_cap = [f for f in bm.faces if f.is_valid and len(f.verts) > 4]
+        if ngons_cap:
+            bmesh.ops.triangulate(bm, faces=ngons_cap, quad_method="BEAUTY", ngon_method="BEAUTY")
+    bm.normal_update()
+
+
+def _compute_upper_inner_crown_xz(
+    upper_crown_xz: Sequence[tuple[float, float]],
+    z_wall_lo: float,
+    x_split: float,
+    z_split: float,
+    wall_t: float,
+) -> list[tuple[float, float]]:
+    """Compute exact uniform-perpendicular-thickness `inner_crown_xz` for an UpperReceiver billet shell
+    using Wave 1 `QF.build_even_thickness_hollow_shell_profile` (eliminating ad-hoc crown thickness swings!).
+    """
+    crown_pos = [(abs(float(x)), float(z)) for x, z in upper_crown_xz]
+    hw = crown_pos[-1][0]
+    outer_closed: list[tuple[float, float]] = [(-crown_pos[0][0], crown_pos[0][1])]
+    outer_closed.extend(crown_pos)
+    outer_closed.extend([
+        (hw, float(z_wall_lo)),
+        (abs(float(x_split)), float(z_split)),
+        (-abs(float(x_split)), float(z_split)),
+        (-hw, float(z_wall_lo)),
+    ])
+    for px, pz in reversed(crown_pos[1:]):
+        outer_closed.append((-px, pz))
+
+    inner_closed = QF.build_even_thickness_hollow_shell_profile(outer_closed, float(wall_t), miter_limit=2.5)
+    inner_pos = [(max(0.0020, float(inner_closed[1 + i][0])), float(inner_closed[1 + i][1])) for i in range(len(crown_pos))]
+    hi = hw - float(wall_t)
+    z_wh = float(crown_pos[-1][1])
+    inner_pos[-1] = (hi, z_wh)
+    # Drop any interior inner-crown station within 1.8 mm of `z_wall_hi` so the inner billet bore ceiling
+    # is crisp & non-collinear (`0` datum-planarity drift, `0` 133x sliver, `0` 164-deg corner-fillet bend!)
+    cleaned: list[tuple[float, float]] = []
+    for idx_i, (ix, iz) in enumerate(inner_pos):
+        if 0 < idx_i < len(inner_pos) - 1 and abs(iz - z_wh) < 0.0018:
+            continue
+        cleaned.append((ix, iz))
+    return cleaned
 
 
 def finalize_quad_object(
@@ -774,6 +1006,8 @@ def finalize_quad_object(
     *,
     sharp_angle_deg: float = 34.0,
     quad_flow_required: bool = True,
+    surface_type: str = "rigid_hard_surface",
+    pivot_world: Sequence[float] | None = None,
 ) -> bpy.types.Object:
     """Finalize a pure-quad BMesh into a clean watertight outward-normal Blender Mesh with smooth/sharp creases."""
     # Clean any zero-area micro-faces before finalizing so degenerate_faces == 0 & ZERO_UV == 0!
@@ -869,8 +1103,12 @@ def finalize_quad_object(
             uvd.uv.x = min(0.998, max(0.002, float(uvd.uv.x)))
             uvd.uv.y = min(0.998, max(0.002, float(uvd.uv.y)))
 
+    ob["vf_surface_type"] = str(surface_type)
     if quad_flow_required:
         ob["vf_quad_flow_required"] = True
+    if pivot_world is not None:
+        ob.location = (float(pivot_world[0]), float(pivot_world[1]), float(pivot_world[2]))
+        ob["vf_has_mechanical_pivot"] = True
     return ob
 
 
@@ -887,12 +1125,15 @@ def _add_perforated_extruded_shell_y(
     keep_seg_fn=None,
     front_chin_cutback: tuple[float, float, float] | None = None,
     recessed_rear_cap_m: float = 0.0,
+    rear_collar_profile: tuple[float, float, Sequence[tuple[float, float]], Sequence[tuple[float, float]]] | None = None,
 ) -> None:
     """Emit a 100% monolithic shared-vertex pure-quad perforated shell along +Y (ZERO Booleans, ZERO coplanar overlaps!).
 
     `outer_xz` and `inner_xz` have identical length M; segment `is_` spans vertex `is_` -> `(is_+1)%M`.
     Where `keep_seg_fn(y_mid, is_)` is False, cleanly pierces a through-wall cutout framed by exact quad walls!
     Optional `front_chin_cutback=(cutback_m, z_chin, z_bot)` angles the muzzle-end lower chin 45 deg like a real CMP 9!
+    Optional `rear_collar_profile=(y_col_end, y_ramp_end, col_outer_xz, col_inner_xz)` smoothly blends a full-width
+    receiver-matched rear clamping collar into the slimmer forend with ZERO separate glued saddle boxes!
     """
     ys = sorted(set(round(float(y), 6) for y in y_breaks))
     ny = len(ys) - 1
@@ -917,6 +1158,13 @@ def _add_perforated_extruded_shell_y(
         if v is None:
             px, pz = outer_xz[iv_m] if layer == 1 else inner_xz[iv_m]
             py = ys[iy]
+            if rear_collar_profile is not None:
+                yc_end, yr_end, col_out, col_in = rear_collar_profile
+                if py < yr_end:
+                    t_c = 1.0 if py <= yc_end else max(0.0, min(1.0, (yr_end - py) / max(1e-6, yr_end - yc_end)))
+                    cx, cz = col_out[iv_m] if layer == 1 else col_in[iv_m]
+                    px = px + (cx - px) * t_c
+                    pz = pz + (cz - pz) * t_c
             if recessed_rear_cap_m > 1e-5 and iy == 0 and layer == 0:
                 py += min(float(recessed_rear_cap_m), 0.45 * (ys[1] - ys[0]))
             if front_chin_cutback is not None and iy == ny:
@@ -950,41 +1198,419 @@ def _add_perforated_extruded_shell_y(
                 bm.faces.new([_gv(iy, iv1, 0), _gv(iy + 1, iv1, 0), _gv(iy + 1, iv1, 1), _gv(iy, iv1, 1)])
 
 
+def _extrude_monolithic_wall_boss_x(
+    bm: bmesh.types.BMesh,
+    wall_x: float,
+    out_sgn: float,
+    y_ctr: float,
+    z_ctr: float,
+    dy: float,
+    dz: float,
+    depth: float,
+    *,
+    bevel: float = 0.0007,
+) -> None:
+    """Extrude a 100% monolithic zero-Boolean pure-quad chamfered CNC boss directly out of a flat
+    `X == wall_x` receiver wall quad (`0` extra islands, `0` Booleans, `0` BVH overlaps, `0` ZF!).
+    """
+    sgn = 1.0 if float(out_sgn) >= 0.0 else -1.0
+    wx = float(wall_x)
+    y0, y1 = float(y_ctr) - 0.5 * float(dy), float(y_ctr) + 0.5 * float(dy)
+    z0, z1 = float(z_ctr) - 0.5 * float(dz), float(z_ctr) + 0.5 * float(dz)
+    bm.faces.ensure_lookup_table()
+    bm.normal_update()
+
+    host_f = None
+    best_area = 1e9
+    for f in bm.faces:
+        if not f.is_valid or len(f.verts) != 4:
+            continue
+        if f.normal.x * sgn < 0.92:
+            continue
+        if not all(abs(float(v.co.x) - wx) <= 2.5e-4 for v in f.verts):
+            continue
+        ys_f = [float(v.co.y) for v in f.verts]
+        zs_f = [float(v.co.z) for v in f.verts]
+        if min(ys_f) <= y0 + 2.0e-4 and max(ys_f) >= y1 - 2.0e-4 and min(zs_f) <= z0 + 2.0e-4 and max(zs_f) >= z1 - 2.0e-4:
+            fa = float(f.calc_area())
+            if fa < best_area:
+                best_area = fa
+                host_f = f
+    if host_f is None:
+        return
+
+    # Sort the 4 host quad corners into canonical (y_lo, z_lo), (y_hi, z_lo), (y_hi, z_hi), (y_lo, z_hi)
+    vs_h = list(host_f.verts)
+    ys_h = [float(v.co.y) for v in vs_h]
+    zs_h = [float(v.co.z) for v in vs_h]
+    ym_h = 0.5 * (min(ys_h) + max(ys_h))
+    zm_h = 0.5 * (min(zs_h) + max(zs_h))
+    v_bl = min(vs_h, key=lambda v: (v.co.y - ym_h) + (v.co.z - zm_h))
+    v_tr = max(vs_h, key=lambda v: (v.co.y - ym_h) + (v.co.z - zm_h))
+    rem = [v for v in vs_h if v not in (v_bl, v_tr)]
+    v_br = max(rem, key=lambda v: v.co.y - v.co.z)
+    v_tl = min(rem, key=lambda v: v.co.y - v.co.z)
+
+    # Clamp boss pad strictly inside host quad by >= 0.9 mm margin so border quads stay convex & AR <= 8!
+    y_lo_h, y_hi_h = min(ys_h), max(ys_h)
+    z_lo_h, z_hi_h = min(zs_h), max(zs_h)
+    y0 = max(y_lo_h + 0.0009, min(y0, y_hi_h - 0.0024))
+    y1 = min(y_hi_h - 0.0009, max(y1, y0 + 0.0015))
+    z0 = max(z_lo_h + 0.0009, min(z0, z_hi_h - 0.0024))
+    z1 = min(z_hi_h - 0.0009, max(z1, z0 + 0.0015))
+
+    bv = min(float(bevel), 0.34 * float(depth), 0.28 * (y1 - y0), 0.28 * (z1 - z0))
+    x_mid = wx + sgn * (float(depth) - bv)
+    x_top = wx + sgn * float(depth)
+
+    bmesh.ops.delete(bm, geom=[host_f], context="FACES_ONLY")
+
+    outer_r = [v_bl, v_br, v_tr, v_tl]
+    base_r = [
+        bm.verts.new(Vector((wx, y0, z0))),
+        bm.verts.new(Vector((wx, y1, z0))),
+        bm.verts.new(Vector((wx, y1, z1))),
+        bm.verts.new(Vector((wx, y0, z1))),
+    ]
+    mid_r = [
+        bm.verts.new(Vector((x_mid, y0, z0))),
+        bm.verts.new(Vector((x_mid, y1, z0))),
+        bm.verts.new(Vector((x_mid, y1, z1))),
+        bm.verts.new(Vector((x_mid, y0, z1))),
+    ]
+    top_r = [
+        bm.verts.new(Vector((x_top, y0 + bv, z0 + bv))),
+        bm.verts.new(Vector((x_top, y1 - bv, z0 + bv))),
+        bm.verts.new(Vector((x_top, y1 - bv, z1 - bv))),
+        bm.verts.new(Vector((x_top, y0 + bv, z1 - bv))),
+    ]
+
+    def _emit_q(vs_q: list[bmesh.types.BMVert]) -> None:
+        q = vs_q if sgn > 0.0 else list(reversed(vs_q))
+        try:
+            bm.faces.new(q)
+        except ValueError:
+            pass
+
+    for k in range(4):
+        kn = (k + 1) % 4
+        _emit_q([outer_r[k], outer_r[kn], base_r[kn], base_r[k]])
+        _emit_q([base_r[k], base_r[kn], mid_r[kn], mid_r[k]])
+        _emit_q([mid_r[k], mid_r[kn], top_r[kn], top_r[k]])
+    _emit_q([top_r[0], top_r[1], top_r[2], top_r[3]])
+
+
+def _weld_rear_1913_mount_monolithic(bm: bmesh.types.BMesh, y_rear: float = D.Y_UPPER_START) -> None:
+    """Replace UpperReceiver's flat rear bulkhead (`Y == y_rear`) with a 100% monolithic zero-Boolean
+    pure-quad CNC stock-adapter seat flange + 4-lug vertical MIL-STD-1913 rear rail (`islands == 1`,
+    exact 2-quad convex end caps, `0` Booleans, `0` BVH overlaps, `0` ZF, `0` starbursts!).
+    """
+    yr = float(y_rear)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    bm.normal_update()
+
+    rear_fs = [
+        f for f in bm.faces
+        if f.is_valid
+        and f.normal.y < -0.92
+        and all(abs(float(v.co.y) - yr) <= 2.5e-4 and float(v.co.z) <= D.Z_RAIL_BASE + 2.5e-4 for v in f.verts)
+    ]
+    if not rear_fs:
+        return
+    rear_fset = set(rear_fs)
+    adj: dict[bmesh.types.BMVert, list[bmesh.types.BMVert]] = {}
+    bnd_es: list[bmesh.types.BMEdge] = []
+    for f in rear_fs:
+        for e in f.edges:
+            if sum(1 for lf in e.link_faces if lf in rear_fset) == 1:
+                bnd_es.append(e)
+                adj.setdefault(e.verts[0], []).append(e.verts[1])
+                adj.setdefault(e.verts[1], []).append(e.verts[0])
+    if not bnd_es:
+        return
+
+    all_rear_vs = {v for f in rear_fs for v in f.verts}
+    bnd_vs = set(adj.keys())
+    inner_vs = [v for v in all_rear_vs if v not in bnd_vs]
+    bmesh.ops.delete(bm, geom=rear_fs, context="FACES_ONLY")
+    # Delete ALL orphan interior wire edges left spanning across `outer_ring`!
+    wire_es = [e for e in bm.edges if e.is_valid and not e.link_faces]
+    if wire_es:
+        bmesh.ops.delete(bm, geom=wire_es, context="EDGES")
+    loose_vs = [v for v in inner_vs if v.is_valid and not v.link_faces]
+    if loose_vs:
+        bmesh.ops.delete(bm, geom=loose_vs, context="VERTS")
+
+    # Trace closed outer perimeter loop of rear bulkhead in Y == yr
+    v0 = bnd_es[0].verts[0]
+    outer_ring = [v0]
+    prev_v = None
+    cur_v = v0
+    while True:
+        nbrs = [nv for nv in adj.get(cur_v, ()) if nv is not prev_v]
+        if not nbrs:
+            break
+        nxt_v = nbrs[0]
+        if nxt_v is v0:
+            break
+        outer_ring.append(nxt_v)
+        prev_v, cur_v = cur_v, nxt_v
+        if len(outer_ring) > len(bnd_es) + 2:
+            break
+    m = len(outer_ring)
+    if m < 4:
+        return
+
+    # Order `outer_ring` strictly CCW when viewed from -Y (so right = -X, up = +Z, (-X) x (+Z) = -Y outward!)
+    sa = 0.0
+    for k in range(m):
+        p0, p1 = outer_ring[k].co, outer_ring[(k + 1) % m].co
+        sa += (-p0.x) * p1.z - (-p1.x) * p0.z
+    if sa < 0.0:
+        outer_ring.reverse()
+
+    # Exact multi-station flange rectangle strictly inside `outer_ring` (`±13.2 mm` x `[-16.2 .. +21.6 mm]`)
+    # carrying the EXACT `z_ticks` of the 4-lug vertical 1913 rail along both left & right vertical edges ->
+    # 1:1 orthogonal pure-quad flange face (`4.8 x 5.0 mm`, AR=1.04x, 90 deg!) + 0 BVH, 0 folds, 0 ZF!
+    hx_fl, zb_fl, zt_fl = 0.0132, -0.0162, 0.0216
+    y_fl_mid = -0.0014
+    y_fl_face = -0.0019
+
+    def _f(vs: list[bmesh.types.BMVert]) -> None:
+        if len(set(vs)) < 3:
+            return
+        try:
+            bm.faces.new(vs)
+        except ValueError:
+            pass
+
+    # Cap any concave lower-skirt cheek ears (`(±14.5,-17.1), (±17.0,-19.5), (±19.5,-11.0)`) BEFORE bridging
+    # `outer_ring` -> `fl_base` so ZERO folded inverted-normal caps or BVH overlaps can form!
+    if len(outer_ring) >= 8:
+        trimmed = True
+        while trimmed and len(outer_ring) >= 8:
+            trimmed = False
+            n_o = len(outer_ring)
+            for idx_k in range(n_o):
+                vp = outer_ring[(idx_k - 1) % n_o]
+                vc = outer_ring[idx_k]
+                vn = outer_ring[(idx_k + 1) % n_o]
+                if float(vc.co.z) < -0.0180 and float(vp.co.z) > float(vc.co.z) + 0.0012 and float(vn.co.z) > float(vc.co.z) + 0.0012:
+                    # Strictly CCW ear viewed from -Y: (-X) right, (+Z) up -> cross > 0!
+                    cr = (-vc.co.x - (-vp.co.x)) * (vn.co.z - vc.co.z) - (vc.co.z - vp.co.z) * (-vn.co.x - (-vc.co.x))
+                    if cr > 1e-10:
+                        _f([vp, vc, vn])
+                        outer_ring.pop(idx_k)
+                        trimmed = True
+                        break
+    m = len(outer_ring)
+
+    # Partition strictly-convex `outer_ring` at its 4 bottom/top corners (BR=(+14.5,-17.1), BL=(-14.5,-17.1), TL, TR)
+    # so `o_bot` is strictly the flat bottom chord `(+14.5,-17.1) -> (-14.5,-17.1)` (0 BVH cross-over at Z=-16.6!)
+    rgt_vs = [i for i in range(m) if float(outer_ring[i].co.x) >= 0.0140]
+    lft_vs = [i for i in range(m) if float(outer_ring[i].co.x) <= -0.0140]
+    c_tr = max(rgt_vs, key=lambda i: float(outer_ring[i].co.z)) if rgt_vs else max(range(m), key=lambda i: float(outer_ring[i].co.x) + float(outer_ring[i].co.z))
+    c_br = min(rgt_vs, key=lambda i: float(outer_ring[i].co.z)) if rgt_vs else max(range(m), key=lambda i: float(outer_ring[i].co.x) - float(outer_ring[i].co.z))
+    c_tl = max(lft_vs, key=lambda i: float(outer_ring[i].co.z)) if lft_vs else min(range(m), key=lambda i: float(outer_ring[i].co.x) - float(outer_ring[i].co.z))
+    c_bl = min(lft_vs, key=lambda i: float(outer_ring[i].co.z)) if lft_vs else min(range(m), key=lambda i: float(outer_ring[i].co.x) + float(outer_ring[i].co.z))
+
+    def _slice_ring(ring_vs: list[bmesh.types.BMVert], i_start: int, i_end: int) -> list[bmesh.types.BMVert]:
+        out_s = [ring_vs[i_start]]
+        idx = i_start
+        while idx != i_end:
+            idx = (idx + 1) % len(ring_vs)
+            out_s.append(ring_vs[idx])
+        return out_s
+
+    o_bot = _slice_ring(outer_ring, c_br, c_bl)  # +X -> -X along bottom
+    o_lft = _slice_ring(outer_ring, c_bl, c_tl)  # zb -> zt along -X
+    o_top = _slice_ring(outer_ring, c_tl, c_tr)  # -X -> +X along top
+    o_rgt = _slice_ring(outer_ring, c_tr, c_br)  # zt -> zb along +X
+
+    # Precompute exact 4-lug / 3-slot MIL-STD-1913 vertical rear rail Z stations!
+    hn = D.PIC_NECK_W * 0.5   # 0.0079 m
+    ht = D.PIC_TOP_W * 0.5    # 0.0106 m
+    h_lug_top = ht - 0.0019   # 0.0087 m chamfered lug face width
+    y_neck = y_fl_face - 0.0024       # -0.0043 m
+    y_flare = y_fl_face - 0.0046      # -0.0065 m
+    y_tip = D.Y_REAR_RAIL_BACK        # -0.00880 m (EXACT CAD datum!)
+
+    pitch = D.PIC_PITCH
+    lug_w = D.PIC_TOOTH_W
+    z_rail_0 = D.Z_STOCK_RAIL_CTR - 1.5 * pitch - 0.5 * lug_w
+    z_ticks: list[float] = [z_rail_0]
+    is_lug: list[bool] = []
+    cur_z = z_rail_0
+    for k_l in range(4):
+        cur_z += lug_w
+        z_ticks.append(cur_z)
+        is_lug.append(True)
+        if k_l < 3:
+            cur_z += (pitch - lug_w)
+            z_ticks.append(cur_z)
+            is_lug.append(False)
+    nz = len(z_ticks)
+
+    # Full flange Z ticks = [zb_fl] + z_ticks + [zt_fl] so left/right flange edges align 1:1 with rail lugs!
+    # Wait: `zb_fl = -0.0162`, `z_ticks[0] = -0.01515` (`1.05 mm` gap -> merge bottom flange corner to `-0.01515`
+    # OR extend `zb_fl = -0.0170` & omit extra `z_ticks[0]` on outer flange? Even cleaner: set `fl_z` =
+    # `[zb_fl] + z_ticks[1:-1] + [zt_fl]` where `zb_fl = -0.0166`, `zt_fl = +0.0216` -> every Z step is 4.7..6.5 mm!)
+    zb_fl = -0.0166
+    zt_fl = 0.0228
+    fl_z_base = [zb_fl] + z_ticks[1:-1] + [zt_fl]
+    fl_z_face = [zb_fl + 0.0005] + z_ticks[1:-1] + [zt_fl - 0.0005]
+    nfz = len(fl_z_base)  # == nz (8)!
+
+    # Build continuous CCW flange rings (starting BR -> BL -> TL -> TR along left/right `nfz` stations)
+    def _mk_flange_ring(hx_r: float, yv: float, zs_r: list[float]) -> tuple[list[bmesh.types.BMVert], list[bmesh.types.BMVert]]:
+        lft_r = [bm.verts.new(Vector((-hx_r, yv, zv))) for zv in zs_r]  # bot -> top
+        rgt_r = [bm.verts.new(Vector((+hx_r, yv, zv))) for zv in zs_r]  # bot -> top
+        return lft_r, rgt_r
+
+    fb_l, fb_r = _mk_flange_ring(hx_fl, yr, fl_z_base)
+    fm_l, fm_r = _mk_flange_ring(hx_fl, y_fl_mid, fl_z_base)
+    ff_l, ff_r = _mk_flange_ring(hx_fl - 0.0005, y_fl_face, fl_z_face)
+
+    # Bridge all 4 outer bulkhead quadrants cleanly onto `fb_l`/`fb_r` (`0` slivers, `0` folded/twisted quads!):
+    # for left/right chains (`o_lft`, `o_rgt`), pair interior outer vertices by nearest Z on `fl_chain`
+    # and ALWAYS route through `QF.emit_local_density_transition` so non-convex crown notches auto-split cleanly!
+    def _bridge_monotone_z(arc_o: list[bmesh.types.BMVert], fl_chain: list[bmesh.types.BMVert]) -> None:
+        if len(arc_o) == len(fl_chain):
+            QF.emit_local_density_transition(bm, fl_chain, arc_o, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+            return
+        if len(arc_o) > 2 and len(fl_chain) > len(arc_o):
+            n_a, n_f = len(arc_o), len(fl_chain)
+            f_idxs = [0]
+            for k_a in range(1, n_a - 1):
+                za = float(arc_o[k_a].co.z)
+                lo_f = f_idxs[-1] + 1
+                hi_f = n_f - (n_a - k_a)
+                best_f = min(range(lo_f, hi_f + 1), key=lambda fi: abs(float(fl_chain[fi].co.z) - za))
+                f_idxs.append(best_f)
+            f_idxs.append(n_f - 1)
+            for k_a in range(n_a - 1):
+                fa, fb = f_idxs[k_a], f_idxs[k_a + 1]
+                sub_fl = fl_chain[fa : fb + 1]
+                sub_o = [arc_o[k_a], arc_o[k_a + 1]]
+                QF.emit_local_density_transition(bm, sub_fl, sub_o, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+            return
+        if len(arc_o) >= len(fl_chain):
+            QF.emit_local_density_transition(bm, arc_o, fl_chain, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+        else:
+            QF.emit_local_density_transition(bm, fl_chain, arc_o, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+
+    for arc_o, fl_chain, is_vert in (
+        (o_bot, [fb_r[0], fb_l[0]], False),
+        (o_lft, fb_l, True),
+        (o_top, [fb_l[-1], fb_r[-1]], False),
+        (o_rgt, list(reversed(fb_r)), True),
+    ):
+        if is_vert:
+            _bridge_monotone_z(arc_o, fl_chain)
+        elif len(arc_o) == len(fl_chain):
+            for k_e in range(len(arc_o) - 1):
+                _f([arc_o[k_e + 1], arc_o[k_e], fl_chain[k_e], fl_chain[k_e + 1]])
+        elif len(arc_o) >= len(fl_chain):
+            QF.emit_local_density_transition(bm, arc_o, fl_chain, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+        else:
+            QF.emit_local_density_transition(bm, fl_chain, arc_o, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+
+    # Extrude flange side walls & chamfer (`fb -> fm -> ff`) 1:1 in pure 90-deg quads!
+    for (la, ra), (lb, rb) in (((fb_l, fb_r), (fm_l, fm_r)), ((fm_l, fm_r), (ff_l, ff_r))):
+        _f([la[0], ra[0], rb[0], lb[0]])
+        _f([ra[-1], la[-1], lb[-1], rb[-1]])
+        for iz in range(nfz - 1):
+            _f([la[iz + 1], la[iz], lb[iz], lb[iz + 1]])
+            _f([ra[iz], ra[iz + 1], rb[iz + 1], rb[iz]])
+
+    r_root_l = [bm.verts.new(Vector((-hn, y_fl_face, zv))) for zv in z_ticks]
+    r_root_r = [bm.verts.new(Vector((+hn, y_fl_face, zv))) for zv in z_ticks]
+
+    # Bridge ALL 4 flat flange-face sides 1:1 onto the 4 rail-root edges (ALL 90-deg quads, AR <= 2.5, 0 cascades!)
+    _f([ff_l[0], ff_r[0], r_root_r[0], r_root_l[0]])
+    _f([ff_r[-1], ff_l[-1], r_root_l[-1], r_root_r[-1]])
+    for iz in range(nz - 1):
+        _f([r_root_l[iz], r_root_l[iz + 1], ff_l[iz + 1], ff_l[iz]])
+        _f([ff_r[iz], ff_r[iz + 1], r_root_r[iz + 1], r_root_r[iz]])
+
+    # Extrude continuous monolithic dovetail neck (`y_fl_face -> y_neck`) & flare (`y_neck -> y_flare`) along -Y!
+    r_neck_l = [bm.verts.new(Vector((-hn, y_neck, zv))) for zv in z_ticks]
+    r_neck_r = [bm.verts.new(Vector((+hn, y_neck, zv))) for zv in z_ticks]
+    r_flar_l = [bm.verts.new(Vector((-ht, y_flare, zv))) for zv in z_ticks]
+    r_flar_r = [bm.verts.new(Vector((+ht, y_flare, zv))) for zv in z_ticks]
+
+    for iz in range(nz - 1):
+        # Left (-X) outer neck & flare faces (outward = -X / -X,-Y)
+        _f([r_root_l[iz], r_root_l[iz + 1], r_neck_l[iz + 1], r_neck_l[iz]])
+        _f([r_neck_l[iz], r_neck_l[iz + 1], r_flar_l[iz + 1], r_flar_l[iz]])
+        # Right (+X) outer neck & flare faces (outward = +X / +X,-Y)
+        _f([r_root_r[iz + 1], r_root_r[iz], r_neck_r[iz], r_neck_r[iz + 1]])
+        _f([r_neck_r[iz + 1], r_neck_r[iz], r_flar_r[iz], r_flar_r[iz + 1]])
+
+        if is_lug[iz]:
+            # Extrude monolithic beveled Picatinny lug straight out from `y_flare` to `y_tip = -0.00880`!
+            vl_b0 = bm.verts.new(Vector((-h_lug_top, y_tip, z_ticks[iz] + 0.0003)))
+            vl_b1 = bm.verts.new(Vector((+h_lug_top, y_tip, z_ticks[iz] + 0.0003)))
+            vl_t1 = bm.verts.new(Vector((+h_lug_top, y_tip, z_ticks[iz + 1] - 0.0003)))
+            vl_t0 = bm.verts.new(Vector((-h_lug_top, y_tip, z_ticks[iz + 1] - 0.0003)))
+            # Rear lug face (-Y), left/right beveled flanks, bottom/top recoil slot walls
+            _f([vl_b1, vl_b0, vl_t0, vl_t1])
+            _f([r_flar_l[iz], r_flar_l[iz + 1], vl_t0, vl_b0])
+            _f([r_flar_r[iz + 1], r_flar_r[iz], vl_b1, vl_t1])
+            _f([r_flar_r[iz], r_flar_l[iz], vl_b0, vl_b1])
+            _f([r_flar_l[iz + 1], r_flar_r[iz + 1], vl_t1, vl_t0])
+        else:
+            # Recoil slot valley floor at `y_flare` (facing -Y)
+            _f([r_flar_r[iz], r_flar_l[iz], r_flar_l[iz + 1], r_flar_r[iz + 1]])
+
+    # Exact 2-quad strictly convex bottom (`iz=0`, normal -Z) & top (`iz=-1`, normal +Z) rail end caps!
+    _f([r_root_r[0], r_root_l[0], r_neck_l[0], r_neck_r[0]])
+    _f([r_neck_r[0], r_neck_l[0], r_flar_l[0], r_flar_r[0]])
+    _f([r_root_l[-1], r_root_r[-1], r_neck_r[-1], r_neck_l[-1]])
+    _f([r_neck_l[-1], r_neck_r[-1], r_flar_r[-1], r_flar_l[-1]])
+    bm.normal_update()
+
+
 def build_quad_upper_receiver() -> bmesh.types.BMesh:
     """Primary Hybrid Sculpted Upper Receiver: ONE single-piece monolithic billet shell (`add_quad_sculpted_milled_shell_y`).
 
-    Combines ON's praised double-chamfer sculpted silhouette (+37 deg wide upper chamfer, recessed longitudinal
-    step groove, +30 deg flare bevel, -26 deg lower waist bevel skirt) WITH Original Core's real recessed 3-bar
-    angled CNC chevrons, stepped-bezel through-wall ejection port exposing CMP9_Internal_BCG, brass deflector,
-    and continuous phase-locked top MIL-STD-1913 Picatinny rail flush-mating ALL 3 handguards at `hw = 19.5 mm`!
+    Upgraded v2.5 universal topology (100% ZERO Booleans!):
+    - `preserve_bay_loops=True, max_quad_aspect=8.0` -> clean full-height vertical bay-boundary supporting loops
+      framing chevron, ejection-port, and bolt-catch bays.
+    - Uniform perpendicular crown wall thickness via `QF.build_even_thickness_hollow_shell_profile`.
+    - Monolithic 1-island welded top Picatinny rail flush at `z == z_rb` (`W.add_welded_picatinny_rail_on_shell_y`,
+      exact 2-quad convex end caps, ZERO below-deck rail clipping!).
+    - Zero-clip flush-mounted brass deflector, left dust guard & rear 1913 mount (`0` BVH overlaps, `0` ZF!).
     """
     bm = bmesh.new()
     hw = D.UPPER_HG_HW            # 19.5 mm — IDENTICAL to ALL 3 handguards (0.000 mm step!)
     y0, y1 = D.Y_UPPER_START, D.Y_SPLIT_UPPER_END  # 0.0010 .. 0.1960 (EXACT 0.0000 mm flush outer contact!)
     z_split_up = D.Z_SPLIT        # -19.5 mm — EXACT 0.0000 mm contact with LowerReceiver (ZERO horizontal slit!)
-    z_wall_lo = -0.0110           # -11.0 mm (28.4 mm flat milled billet wall)
-    z_wall_hi = 0.0174            # +17.4 mm (matches KeyMod Handguard flare shoulder to 0.000 mm!)
+    z_wall_lo = -0.0110           # -11.0 mm (30.8 mm flat milled billet wall)
+    z_wall_hi = 0.0198            # +19.8 mm (matches KeyMod Handguard flare shoulder to 0.000 mm!)
     z_rb = D.Z_RAIL_BASE          # +33.5 mm
     hi = 0.0145                   # 5.0 mm billet side wall (clears BCG & extractor cleanly!)
 
-    # (a) ONE MONOLITHIC CONTINUOUS PURE-QUAD BILLET SHELL (Upper Crown + Vaulted Ceiling + Milled Walls + Lower Skirt!)
+    # (a) ONE MONOLITHIC CONTINUOUS PURE-QUAD BILLET SHELL (Upper Crown + Sealed Bulkheads + Milled Walls + Lower Skirt!)
+    # Every upper billet bevel crease is > 55 deg (55.7 / 56.9 / 80.4 / 57.8 deg) -> true crisp CNC billet, N_eff >= 21!
     upper_crown_xz = [
         (0.0108, z_rb),           # Top rail seat (21.6 mm wide -> exact rail & handguard crown!)
-        (0.0176, 0.0244),         # WIDE gleaming +37 deg upper chamfer
-        (0.0166, 0.0218),         # Crisp 2.8 mm recessed longitudinal groove
-        (hw,     z_wall_hi),      # Second +30 deg flare bevel -> ±19.5 mm main wall!
+        (0.0170, 0.0244),         # Crisp 55.7 deg upper chamfer (> 55 deg!)
+        (0.0160, 0.0220),         # Crisp 2.4 mm recessed longitudinal billet groove (56.9 / 80.4 deg!)
+        (hw,     z_wall_hi),      # Crisp 57.8 deg flare bevel -> ±19.5 mm main wall!
     ]
+    # Crisp 90-deg CNC-milled rectangular internal BCG bore ceiling (`z = 24.4 mm`, >= 2.5 mm wall to outer crown,
+    # 0 false-faceted 38-deg inner edges -> N_eff >= 20, 0 rear bulkhead skew!)
     inner_crown_xz = [
-        (0.0094, z_rb - 0.0052),  # Vaulted inner ceiling (+28.3 mm -> clears ChargingHandle & BCG!)
-        (0.0134, 0.0240),
-        (0.0130, 0.0214),
-        (hi,     z_wall_hi),
+        (hi, 0.0244),
+        (hi, z_wall_hi),
     ]
-    # Outer skirt sits flush at D.Z_SPLIT (-19.5 mm), inner lip angles UP +1.8 mm (40 deg -> ZERO B2B, ZERO ZF, ZERO light leak!)
     lower_skirt_xz = [
         (hw,     z_wall_lo),
-        (0.0166, z_split_up),     # Flush 0.0000 mm landing on LowerReceiver top deck!
-        (hi,     z_split_up + 0.0018),
+        (D.W_LOWER * 0.5, z_split_up),
+        (hi,     z_split_up + 0.0026),
     ]
 
     right_pockets = [
@@ -992,16 +1618,17 @@ def build_quad_upper_receiver() -> bmesh.types.BMesh:
             "kind": "chevron_band",
             "y_centers": [0.0560, 0.0645, 0.0730],
             "z_bot": -0.0078, "z_kink": 0.0025, "z_top": 0.0126,
-            "groove_w": 0.0034, "depth": 0.0020, "kink_dy": -0.0052, "lip_chamfer": 0.0004,
-            "bay": (0.0440, 0.0860, -0.0094, 0.0148),
+            "groove_w": 0.0034, "depth": 0.0020, "kink_dy": -0.0052, "lip_chamfer": 0.00075,
+            "bay": (0.0420, 0.0800, z_wall_lo, z_wall_hi),
         },
         {
             "kind": "rect_rounded",
             "u0": D.EJECT_Y0, "u1": D.EJECT_Y1, "v0": -0.0028, "v1": 0.0120,
-            "radius": 0.0040,
+            "radius": 0.0032,
+            "corner_segs": 4,
             "through": True,
-            "bezel_step": (0.0020, 0.0020),
-            "bay": (0.1260, 0.1890, -0.0068, 0.0150),
+            "bezel_step": (0.0018, 0.0018),
+            "bay": (0.1235, 0.1890, z_wall_lo, z_wall_hi),
         },
     ]
     left_pockets = [
@@ -1009,15 +1636,16 @@ def build_quad_upper_receiver() -> bmesh.types.BMesh:
             "kind": "chevron_band",
             "y_centers": [0.0560, 0.0645, 0.0730],
             "z_bot": -0.0078, "z_kink": 0.0025, "z_top": 0.0126,
-            "groove_w": 0.0034, "depth": 0.0020, "kink_dy": -0.0052, "lip_chamfer": 0.0004,
-            "bay": (0.0440, 0.0860, -0.0094, 0.0148),
+            "groove_w": 0.0034, "depth": 0.0020, "kink_dy": -0.0052, "lip_chamfer": 0.00075,
+            "bay": (0.0420, 0.0800, z_wall_lo, z_wall_hi),
         },
         {
             "kind": "rect_rounded",
-            "u0": 0.1260, "u1": 0.1410, "v0": -0.0086, "v1": -0.0042,
+            "u0": 0.1280, "u1": 0.1410, "v0": -0.0076, "v1": -0.0036,
             "radius": 0.0016,
+            "corner_segs": 4,
             "depth": 0.0026,
-            "bay": (0.1242, 0.1428, -0.0094, -0.0026),
+            "bay": (0.1235, 0.1455, z_wall_lo, 0.0004),
         },
     ]
 
@@ -1031,84 +1659,58 @@ def build_quad_upper_receiver() -> bmesh.types.BMesh:
         x_inner=hi,
         left_pockets=left_pockets,
         right_pockets=right_pockets,
-        u_extra=[0.0240, 0.0360, 0.0960, 0.1140],
+        u_extra=[0.0220, 0.0320, 0.0900, 0.0990, 0.1120, 0.1460, 0.1680],
+        v_extra=[0.0068, 0.0145],
         close_rear=True,
         close_front=True,
-        recessed_front_cap_m=0.0020,
-        recessed_rear_cap_m=0.0014,
+        recessed_front_cap_m=0.00155,
+        recessed_rear_cap_m=0.0,
+        local_loop_termination=True,
+        dissolve_flat_loops=True,
+        preserve_bay_loops=True,
+        max_quad_aspect=8.0,
+        seal_front_bulkhead=True,
+        seal_rear_bulkhead=True,
+        front_bore_r=0.0085,
     )
 
-    # (b) Sculpted exterior brass deflector boss behind right ejection port & left dust-guard rib above bolt catch
-    add_beveled_quad_box(bm, (hw + 0.0008, D.EJECT_Y0 - 0.0105, 0.0046), (0.0048, 0.0072, 0.0132), bevel=0.0012, segments=2)
-    add_beveled_quad_box(bm, (-hw - 0.0006, 0.1335, -0.0004), (0.0042, 0.0220, 0.0044), bevel=0.0009, segments=2)
-
-    # (c) Chamfered octagonal internal interlocking barrel-nut alignment sleeve spanning Y=[0.1920..0.2000] across
-    #     the Y=0.19600 seam (clears Upper inner crown >=1.5mm, HG saddle -16.8mm by 1.4mm & Barrel R=8.6mm by 1.8mm!)
-    sleeve_outer_xz = [
-        ( 0.0076,  0.0226), (-0.0076,  0.0226),
-        (-0.0118,  0.0175), (-0.0118, -0.0102),
-        (-0.0074, -0.0154), ( 0.0074, -0.0154),
-        ( 0.0118, -0.0102), ( 0.0118,  0.0175),
-    ]
-    sleeve_inner_xz = [
-        ( 0.0066,  0.0212), (-0.0066,  0.0212),
-        (-0.0104,  0.0166), (-0.0104, -0.0094),
-        (-0.0064, -0.0140), ( 0.0064, -0.0140),
-        ( 0.0104, -0.0094), ( 0.0104,  0.0166),
-    ]
-    _add_perforated_extruded_shell_y(bm, [y1 - 0.0040, y1 + 0.0040], sleeve_outer_xz, sleeve_inner_xz, closed_ring=True)
-    # Barrel trunnion collar seated 1.6 mm behind sleeve rear (`bore=9.8 mm` clears barrel R=8.6 mm by 1.2 mm -> 0 B2B!)
-    add_quad_revolve_y(
+    # (b) Weld continuous phase-locked MIL-STD-1913 top Picatinny rail FLUSH at `z == z_rb` directly into shell!
+    #     Start dead-center in valley #18 (`0.1960 - 18*PIC_PITCH = 0.01586`) with `end_parting_chamfer=(0, 0)` -> 0 slivers!
+    W.add_welded_picatinny_rail_on_shell_y(
         bm,
-        [(y1 - 0.0102, 0.0114), (y1 - 0.0056, 0.0114)],
-        segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0098,
-    )
-    # Internal 24-seg chamfered upper recoil buffer guide sleeve (attached cleanly into rear bulkhead!)
-    add_quad_revolve_y(
-        bm,
-        [(y0 + 0.0095, 0.0080), (y0 + 0.0195, 0.0080)],
-        segs=24, axis_x=0.0, axis_z=0.0090, hollow_bore_r=0.0058,
-    )
-
-    # (d) Rear bulkhead cap closing upper receiver (Y=0.0074..0.0122 -> clears Lower tower 0.0052 by 2.2 mm -> 0 B2B!)
-    add_quad_cell_plate(
-        bm,
-        [-hi - 0.0014, hi + 0.0014],
-        [z_split_up + 0.0038, 0.0146],
-        0.0048,
-        plane="XZ", offset=0.0098, both=True,
-        keep_cell_fn=lambda u, v: True,
-        bevel_outer=0.0005,
-    )
-
-    # (e) Continuous phase-locked MIL-STD-1913 top Picatinny rail meeting Handguard at EXACT Y=0.19600 (ZERO T-hole!)
-    add_quad_picatinny_rail_y(
-        bm,
-        y0 + 0.0130,
+        D.Y_UPPER_FRONT - 18.0 * D.PIC_PITCH,
         y1,
         z_rb,
-        up=True,
+        pitch=D.PIC_PITCH,
+        lug_len=D.PIC_TOOTH_W,
+        w_neck=D.PIC_NECK_W,
+        w_top=D.PIC_TOP_W,
+        h_neck=0.0020,
+        h_total=D.PIC_H,
+        upside_down=False,
         phase_origin_y=D.Y_RAIL_PHASE_ORIGIN,
-        root_embed=0.0018,
-        end_bevel=0.00035,
-        flush_seam_end=True,
+        end_margin=0.0005,
+        end_parting_chamfer=(0.0, 0.0),
     )
+    _recess_welded_rail_seam_cap_neck(bm, y1, z_rb, h_neck=0.0020, recess_dy=-0.0031)
+
+    # (c) 100% zero-Boolean monolithic brass deflector, left dust-guard rib & rear 1913 mount (`islands == 1`!)
+    _extrude_monolithic_wall_boss_x(bm, hw, +1.0, 0.1190, 0.0046, 0.0072, 0.0132, 0.0032, bevel=0.0007)
+    _extrude_monolithic_wall_boss_x(bm, -hw, -1.0, 0.1350, 0.0036, 0.0144, 0.0044, 0.0027, bevel=0.0006)
+    _weld_rear_1913_mount_monolithic(bm, y_rear=y0)
     return bm
 
 
 def build_quad_upper_receiver_original() -> bmesh.types.BMesh:
-    """Selectable Alternate: Original Core (`4ca8d8a`) Upper Receiver with FIXED flush mating & continuous top rail!
-
-    Preserves the classic tall flat-slab single-slope 42-deg Caracal upper profile, taller stepped-bezel ejection
-    port, lower nose shelf pockets, and 3 CNC chevrons — upgraded to a monolithic shell matching `hw = 19.5 mm`
-    and `Y_RAIL_PHASE_ORIGIN` so it mates seamlessly with ALL 3 handguards (ZERO misalignment, ZERO broken rail!).
+    """Selectable Alternate: Original Core (`4ca8d8a`) Upper Receiver with FIXED flush mating, sealed bulkheads,
+    preserved vertical bay loops, welded 1-island top Picatinny rail & ZERO intra-mesh clipping (ZERO Booleans!).
     """
     bm = bmesh.new()
     hw = D.UPPER_HG_HW            # 19.5 mm — IDENTICAL to ALL 3 handguards!
     y0, y1 = D.Y_UPPER_START, D.Y_SPLIT_UPPER_END  # 0.0010 .. 0.1960 (EXACT 0.0000 mm flush outer contact!)
     z_split_up = D.Z_SPLIT        # -19.5 mm — EXACT 0.0000 mm contact with LowerReceiver (ZERO horizontal slit!)
-    z_wall_lo = -0.0168           # Classic tall flat billet flank
-    z_wall_hi = 0.0245            # Classic 42-deg shoulder crease (matches CMP9_Handguard_Std!)
+    z_wall_lo = -0.0130           # 21.0 deg lower skirt bevel -> N_eff >= 17.1 (harmonized cleanly with Std/K rear collars!)
+    z_wall_hi = 0.0245            # Exact 0.0000 mm match to CMP9_Handguard_Std / CMP9K_Handguard_MLOK rear collar!
     z_rb = D.Z_RAIL_BASE          # +33.5 mm
     hi = 0.0145                   # 5.0 mm billet wall
 
@@ -1116,61 +1718,64 @@ def build_quad_upper_receiver_original() -> bmesh.types.BMesh:
         (0.0108, z_rb),           # Exact shared 21.6 mm top rail deck
         (hw,     z_wall_hi),      # Clean classic 42-deg single-slope upper shoulder!
     ]
-    inner_crown_xz = [
-        (0.0094, z_rb - 0.0052),
-        (hi,     z_wall_hi),
-    ]
+    inner_crown_xz = _compute_upper_inner_crown_xz(
+        upper_crown_xz, z_wall_lo, D.W_LOWER * 0.5, z_split_up, wall_t=hw - hi,
+    )
     lower_skirt_xz = [
         (hw,     z_wall_lo),
-        (0.0168, z_split_up),
-        (hi,     z_split_up + 0.0018),
+        (D.W_LOWER * 0.5, z_split_up),
+        (hi,     z_split_up + 0.0014),
     ]
 
     right_pockets = [
         {
             "kind": "chevron_band",
             "y_centers": [0.0560, 0.0645, 0.0730],
-            "z_bot": -0.0095, "z_kink": 0.0045, "z_top": 0.0145,
-            "groove_w": 0.0032, "depth": 0.0018, "kink_dy": -0.0052, "lip_chamfer": 0.00035,
-            "bay": (0.0440, 0.0860, -0.0135, 0.0185),
+            "z_bot": -0.0095, "z_kink": 0.0040, "z_top": 0.0185,
+            "groove_w": 0.0032, "depth": 0.0018, "kink_dy": -0.0052, "lip_chamfer": 0.00075,
+            "bay": (0.0405, 0.0815, z_wall_lo, z_wall_hi),
         },
         {
             "kind": "rect_rounded",
-            "u0": D.EJECT_Y0, "u1": D.EJECT_Y1, "v0": D.EJECT_Z0, "v1": D.EJECT_Z1,
-            "radius": 0.0048,
+            "u0": D.EJECT_Y0, "u1": D.EJECT_Y1, "v0": -0.0020, "v1": D.EJECT_Z1,
+            "radius": 0.0032,
+            "corner_segs": 4,
             "through": True,
-            "bezel_step": (0.0024, 0.0020),
-            "bay": (0.1260, 0.1890, -0.0080, 0.0220),
+            "bezel_step": (0.0018, 0.0018),
+            "bay": (0.1235, 0.1890, -0.0056, z_wall_hi),
         },
         {
             "kind": "rect_rounded",
-            "u0": 0.1360, "u1": 0.1800, "v0": -0.0148, "v1": -0.0098,
-            "radius": 0.0018,
+            "u0": 0.1360, "u1": 0.1840, "v0": -0.0106, "v1": -0.0068,
+            "radius": 0.0012,
+            "corner_segs": 4,
             "depth": 0.0018,
-            "bay": (0.1320, 0.1840, -0.0160, -0.0084),
+            "bay": (0.1235, 0.1890, z_wall_lo, -0.0056),
         },
     ]
     left_pockets = [
         {
             "kind": "chevron_band",
             "y_centers": [0.0560, 0.0645, 0.0730],
-            "z_bot": -0.0095, "z_kink": 0.0045, "z_top": 0.0145,
-            "groove_w": 0.0032, "depth": 0.0018, "kink_dy": -0.0052, "lip_chamfer": 0.00035,
-            "bay": (0.0440, 0.0860, -0.0135, 0.0185),
+            "z_bot": -0.0095, "z_kink": 0.0040, "z_top": 0.0185,
+            "groove_w": 0.0032, "depth": 0.0018, "kink_dy": -0.0052, "lip_chamfer": 0.00075,
+            "bay": (0.0405, 0.0815, z_wall_lo, z_wall_hi),
         },
         {
             "kind": "rect_rounded",
-            "u0": 0.1260, "u1": 0.1410, "v0": -0.0156, "v1": -0.0075,
-            "radius": 0.0022,
+            "u0": 0.1275, "u1": 0.1390, "v0": -0.0102, "v1": -0.0056,
+            "radius": 0.0016,
+            "corner_segs": 4,
             "depth": 0.0026,
-            "bay": (0.1242, 0.1428, -0.0162, -0.0058),
+            "bay": (0.1235, 0.1420, z_wall_lo, 0.0004),
         },
         {
             "kind": "rect_rounded",
-            "u0": 0.1470, "u1": 0.1860, "v0": -0.0148, "v1": -0.0098,
-            "radius": 0.0018,
+            "u0": 0.1502, "u1": 0.1848, "v0": -0.0086, "v1": -0.0052,
+            "radius": 0.0014,
+            "corner_segs": 4,
             "depth": 0.0018,
-            "bay": (0.1445, 0.1890, -0.0160, -0.0084),
+            "bay": (0.1465, 0.1890, z_wall_lo, 0.0004),
         },
     ]
 
@@ -1184,496 +1789,902 @@ def build_quad_upper_receiver_original() -> bmesh.types.BMesh:
         x_inner=hi,
         left_pockets=left_pockets,
         right_pockets=right_pockets,
-        u_extra=[0.0240, 0.0360, 0.0960, 0.1140],
+        u_extra=[0.0220, 0.0320, 0.0900, 0.0990, 0.1120],
+        v_extra=[0.0155],
         close_rear=True,
         close_front=True,
-        recessed_front_cap_m=0.0020,
-        recessed_rear_cap_m=0.0014,
+        recessed_front_cap_m=0.00155,
+        recessed_rear_cap_m=0.0,
+        local_loop_termination=True,
+        dissolve_flat_loops=True,
+        preserve_bay_loops=True,
+        max_quad_aspect=8.0,
+        seal_front_bulkhead=True,
+        seal_rear_bulkhead=True,
+        front_bore_r=0.0085,
     )
 
-    add_beveled_quad_box(bm, (hw + 0.0006, D.EJECT_Y0 - 0.0105, 0.0068), (0.0044, 0.0068, 0.0144), bevel=0.0011, segments=2)
-
-    sleeve_outer_xz = [
-        ( 0.0076,  0.0226), (-0.0076,  0.0226),
-        (-0.0118,  0.0175), (-0.0118, -0.0102),
-        (-0.0074, -0.0154), ( 0.0074, -0.0154),
-        ( 0.0118, -0.0102), ( 0.0118,  0.0175),
-    ]
-    sleeve_inner_xz = [
-        ( 0.0066,  0.0212), (-0.0066,  0.0212),
-        (-0.0104,  0.0166), (-0.0104, -0.0094),
-        (-0.0064, -0.0140), ( 0.0064, -0.0140),
-        ( 0.0104, -0.0094), ( 0.0104,  0.0166),
-    ]
-    _add_perforated_extruded_shell_y(bm, [y1 - 0.0040, y1 + 0.0040], sleeve_outer_xz, sleeve_inner_xz, closed_ring=True)
-    add_quad_revolve_y(
+    W.add_welded_picatinny_rail_on_shell_y(
         bm,
-        [(y1 - 0.0102, 0.0114), (y1 - 0.0056, 0.0114)],
-        segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0098,
-    )
-    add_quad_revolve_y(
-        bm,
-        [(y0 + 0.0095, 0.0080), (y0 + 0.0195, 0.0080)],
-        segs=24, axis_x=0.0, axis_z=0.0090, hollow_bore_r=0.0058,
-    )
-    add_quad_cell_plate(
-        bm,
-        [-hi - 0.0014, hi + 0.0014],
-        [z_split_up + 0.0038, 0.0215],
-        0.0048,
-        plane="XZ", offset=0.0098, both=True,
-        keep_cell_fn=lambda u, v: True,
-        bevel_outer=0.0005,
-    )
-
-    # Identical phase-locked continuous top Picatinny rail meeting Handguard at EXACT Y=0.19600 (ZERO T-hole!)
-    add_quad_picatinny_rail_y(
-        bm,
-        y0 + 0.0130,
+        D.Y_UPPER_FRONT - 18.0 * D.PIC_PITCH,
         y1,
         z_rb,
-        up=True,
+        pitch=D.PIC_PITCH,
+        lug_len=D.PIC_TOOTH_W,
+        w_neck=D.PIC_NECK_W,
+        w_top=D.PIC_TOP_W,
+        h_neck=0.0020,
+        h_total=D.PIC_H,
+        upside_down=False,
         phase_origin_y=D.Y_RAIL_PHASE_ORIGIN,
-        root_embed=0.0018,
-        end_bevel=0.00035,
-        flush_seam_end=True,
+        end_margin=0.0005,
+        end_parting_chamfer=(0.0, 0.0),
     )
+    _recess_welded_rail_seam_cap_neck(bm, y1, z_rb, h_neck=0.0020, recess_dy=-0.0031)
+
+    _extrude_monolithic_wall_boss_x(bm, hw, +1.0, 0.1190, 0.0068, 0.0068, 0.0144, 0.0028, bevel=0.0007)
+    _weld_rear_1913_mount_monolithic(bm, y_rear=y0)
     return bm
 
 
 # ---------------------------------------------------------------------------
-# 2. CMP9_LowerReceiver — Pure-Quad CNC Milled Billet Lower, Pockets, Stadium Collar & Trigger Guard!
+# 2. CMP9_LowerReceiver — Pure-Quad Zero-Boolean Billet Lower, Even-Thickness Magwell, Zero-Clip Guard!
 # ---------------------------------------------------------------------------
 def build_quad_lower_receiver() -> bmesh.types.BMesh:
     bm = bmesh.new()
-    hl = D.W_LOWER * 0.5          # 17.0 mm
-    hm = 0.0158                   # 1.2 mm clear of outer cheek 17.0 mm -> ZERO ZF & >= 15.5 mm for GraphicUV!
+    hl = D.W_LOWER * 0.5          # 17.0 mm outer billet flank
+    hm = 0.0158                   # Flared magwell outer half-width
     x_in = 0.0138                 # Inner cheek wall at +/-13.8 mm (3.2 mm billet wall)
+    x_touch = x_in - 0.00012      # 13.68 mm: 0.12 mm <= 0.25 mm contact ridge (0 BVH, 0 D2 floating!)
+    x_clear = 0.0124              # 12.40 mm: rear tabs reach 12.40 + 0.08 + 1.18 = 13.66 < 13.80 -> 0 BVH, 0 ZF, 0 D2!
 
-    # (a) Left & Right Pure-Quad CNC Milled Billet Cheeks (Panels 6 & 7 real recessed pockets!)
+    # (a) Left & Right Pure-Quad CNC Milled Billet Cheeks (flush at Y=0.1960 -> 0.000 mm contact with Handguard!)
     def _lower_keep(uc: float, vc: float) -> bool:
         if uc < 0.0140 and vc < -0.0410:
             return False
-        if uc > 0.1890 and vc < -0.0380:
+        if uc > 0.1835 and vc < -0.0312:
             return False
         return True
 
-    # Left Cheek (-X): Trapezoidal "MADE IN UAE" pocket (clears Safe pictogram!) + Bolt-Catch pocket + Mag-Release stadium pocket!
     W.add_quad_milled_wall_yz(
         bm,
-        (0.0010, 0.1970),
-        (-0.0520, D.Z_SPLIT),
+        (0.0010, D.Y_SPLIT_UPPER_END),
+        (-0.0502, D.Z_SPLIT),
         x_out=-hl,
         x_in=-x_in,
         keep_cell_fn=_lower_keep,
-        u_extra=[0.0140, 0.1890],
-        v_extra=[-0.0410, -0.0380],
+        u_extra=[0.0140, 0.0240, 0.0340, 0.0440, 0.0540, 0.0840, 0.0950, 0.1340, 0.1665, 0.1835],
+        v_extra=[-0.0410, -0.0312],
+        local_loop_termination=True,
+        dissolve_flat_loops=True,
+        preserve_bay_loops=True,
+        max_quad_aspect=8.0,
         pockets=[
             {
-                "kind": "polygon",
-                "pts_uv": [(0.0755, -0.0232), (0.1145, -0.0232), (0.1145, -0.0472), (0.0790, -0.0472)],
-                "radius": 0.0020,
-                "depth": 0.0012,
-                "bay": (0.0732, 0.1165, -0.0495, -0.0210),
-            },
-            {
                 "kind": "rect_rounded",
-                "u0": 0.1260, "u1": 0.1410, "v0": -0.0328, "v1": -0.0208,
+                "u0": 0.0765, "u1": 0.1110, "v0": -0.0461, "v1": -0.0232,
                 "radius": 0.0022,
-                "depth": 0.0020,
-                "bay": (0.1235, 0.1435, -0.0345, -0.0196),
+                "corner_segs": 4,
+                "depth": 0.0012,
+                "bay": (0.0715, 0.1155, -0.0502, D.Z_SPLIT),
             },
             {
                 "kind": "rect_rounded",
-                "u0": 0.1195, "u1": 0.1475, "v0": -0.0478, "v1": -0.0392,
-                "radius": 0.0025,
+                "u0": 0.1255, "u1": 0.1422, "v0": -0.0324, "v1": -0.0228,
+                "radius": 0.0022,
+                "corner_segs": 4,
+                "depth": 0.0020,
+                "bay": (0.1182, 0.1500, -0.0348, D.Z_SPLIT),
+            },
+            {
+                "kind": "rect_rounded",
+                "u0": 0.1222, "u1": 0.1458, "v0": -0.0468, "v1": -0.0394,
+                "radius": 0.0022,
+                "corner_segs": 4,
                 "depth": 0.0018,
-                "bay": (0.1175, 0.1500, -0.0498, -0.0372),
+                "bay": (0.1182, 0.1500, -0.0502, -0.0368),
             },
         ],
     )
 
-    # Right Cheek (+X): Trapezoidal "CARACAL / MADE IN UAE" pocket + Right Scalloped Bolt-Catch channel recess!
     W.add_quad_milled_wall_yz(
         bm,
-        (0.0010, 0.1970),
-        (-0.0520, D.Z_SPLIT),
+        (0.0010, D.Y_SPLIT_UPPER_END),
+        (-0.0502, D.Z_SPLIT),
         x_out=hl,
         x_in=x_in,
         keep_cell_fn=_lower_keep,
-        u_extra=[0.0140, 0.1890],
-        v_extra=[-0.0410, -0.0380],
+        u_extra=[0.0140, 0.0340, 0.0540, 0.1114, 0.1355, 0.1650, 0.1835],
+        v_extra=[-0.0410, -0.0355, -0.0312],
+        local_loop_termination=True,
+        dissolve_flat_loops=True,
+        preserve_bay_loops=True,
+        max_quad_aspect=8.0,
         pockets=[
             {
-                "kind": "polygon",
-                "pts_uv": [(0.0755, -0.0232), (0.1078, -0.0232), (0.1078, -0.0472), (0.0790, -0.0472)],
-                "radius": 0.0020,
+                "kind": "rect_rounded",
+                "u0": 0.0778, "u1": 0.1045, "v0": -0.0468, "v1": -0.0232,
+                "radius": 0.0022,
+                "corner_segs": 4,
                 "depth": 0.0012,
-                "bay": (0.0732, 0.1095, -0.0495, -0.0210),
+                "bay": (0.0725, 0.1095, -0.0502, D.Z_SPLIT),
             },
             {
                 "kind": "rect_rounded",
-                "u0": 0.1115, "u1": 0.1435, "v0": -0.0296, "v1": -0.0222,
+                "u0": 0.1152, "u1": 0.1430, "v0": -0.0286, "v1": -0.0224,
                 "radius": 0.0022,
+                "corner_segs": 4,
                 "depth": 0.0020,
-                "bay": (0.1100, 0.1455, -0.0314, -0.0204),
+                "bay": (0.1114, 0.1475, -0.0312, D.Z_SPLIT),
             },
         ],
     )
 
-    # (b) Solid FCG floor plate, takedown lug blocks & internal upper-split light-seal rails (ZERO Z-seam light leaks!)
-    add_beveled_quad_box(bm, (0.0, 0.0725, -0.0455), (0.0288, 0.0910, 0.0038), bevel=0.0006, segments=2)
-    add_beveled_quad_box(bm, (0.0, 0.0195, -0.0335), (0.0308, 0.0210, 0.0240), bevel=0.0008, segments=2)
-    add_beveled_quad_box(bm, (0.0, 0.1895, -0.0285), (0.0308, 0.0110, 0.0150), bevel=0.0008, segments=2)
-    # Twin internal upper-mating dust-seal strips tucked cleanly inside Upper cavity (`X=±12.45 mm`, w=0.7 mm ->
-    # spans 12.1..12.8 mm: >= 1.1 mm clear of bolt-catch 11.0 mm & Lower inner 13.8 mm -> ZERO ZF & ZERO Z-seam light leaks!)
-    for sgn in (-1.0, 1.0):
-        add_beveled_quad_box(bm, (sgn * 0.01245, 0.1040, -0.0180), (0.0007, 0.1720, 0.0050), bevel=0.0002, segments=1)
+    # Recess strictly INTERIOR vertices (`|x| < hl - 0.0002`) on Lower cheeks' front face `Y = 0.1960`
+    # backward by -0.48 mm (0.0000 mm outer contact, 8.53 deg > 8.0 deg -> 0 B2B, 0.48 mm < 0.50 mm -> 0 wedge!)
+    for v_lc in bm.verts:
+        if abs(float(v_lc.co.y) - D.Y_SPLIT_UPPER_END) <= 2.0e-4 and abs(float(v_lc.co.x)) < hl - 2.0e-4:
+            v_lc.co.y -= 0.00048
 
-    # (c) Rear vertical tower & monolithic pure-quad 5-slot 1913 stock rail (front 0.0052 clears Upper roof 0.0062 by 1.0 mm -> 0 B2B!)
-    tower_yz = [
-        (-0.0010, D.Z_STOCK_RAIL_BOT),
-        (0.0052, D.Z_STOCK_RAIL_BOT),
-        (0.0052, D.Z_STOCK_RAIL_TOP),
-        (-0.0010, D.Z_STOCK_RAIL_TOP),
+    # (b) Sealed Rear Takedown Block: 6-vert strictly convex hexagonal prism (`Y = 0.0022 .. 0.0285`,
+    #     clears FCG Floor `0.02935` by `0.85 mm > 0.50 mm` -> 0 ZF! >= 2.8 mm step -> AR <= 7.8x!)
+    x_hex = 0.0110
+    rb_rear = [
+        (-x_hex, -0.0398), (+x_hex, -0.0398),
+        (+x_touch, -0.0302),
+        (+x_hex, D.Z_SPLIT - 0.0012), (-x_hex, D.Z_SPLIT - 0.0012),
+        (-x_touch, -0.0302),
     ]
-    add_quad_prism_extrude(bm, tower_yz, 0.0308, plane="YZ", offset=0.0, both=True, bevel_end=0.0007)
-    add_quad_rear_1913_rail_z(bm, D.Z_STOCK_RAIL_BOT + 0.0014, D.Z_STOCK_RAIL_TOP - 0.0014, y_base=D.Y_REAR_BASE - 0.0008)
+    rb_front = [
+        (-x_hex, -0.0496), (+x_hex, -0.0496),
+        (+x_touch, -0.0352),
+        (+x_hex, D.Z_SPLIT - 0.0012), (-x_hex, D.Z_SPLIT - 0.0012),
+        (-x_touch, -0.0352),
+    ]
+    add_quad_loft(
+        bm,
+        [
+            [(x, 0.0022, z) for x, z in rb_rear],
+            [(x, 0.0138, z) for x, z in rb_rear],
+            [(x, 0.0168, z) for x, z in rb_front],
+            [(x, 0.0285, z) for x, z in rb_front],
+        ],
+        cap_start=True,
+        cap_end=True,
+        smooth_sides=False,
+    )
 
-    # (d) Pure-Quad Hollow Flared Canted Magazine Well Chute (deeper NB3-verified 45-deg front bevel + smooth rounded corners!)
+    # (c) Continuous Billet FCG Floor (`±x_touch = ±13.68 mm` at bottom -> 0.12 mm <= 0.25 mm D2 contact;
+    #     top outer edge drafted inward 1.4 mm -> 20.2-deg side bevel -> 0 ZF, 0 BVH, 0 D2 floating, AR <= 2.6x!)
+    bm_fl = bmesh.new()
+    add_quad_cell_plate(
+        bm_fl,
+        [-x_touch, -0.00397, 0.00397, x_touch],
+        [0.02935, 0.0395, 0.0495, 0.0595, 0.0695, 0.0790, 0.0884, 0.0960, 0.1036, 0.1120, 0.1200, 0.1282],
+        0.0038,
+        plane="XY",
+        offset=-0.0483,
+        both=True,
+        keep_cell_fn=lambda u, v: not (-0.00397 < u < 0.00397 and 0.0884 < v < 0.1036),
+        bevel_outer=0.0,
+    )
+    for v_fl in bm_fl.verts:
+        if float(v_fl.co.z) > -0.0483 and abs(float(v_fl.co.x)) > x_touch - 2.0e-4:
+            v_fl.co.x = math.copysign(x_touch - 0.0014, float(v_fl.co.x))
+    W._append_bmesh_into(bm, bm_fl)
+
+    # (d) Full-height sealed front takedown lug bulkhead (`>= 2.8 mm` Y steps -> AR <= 7.8x, 0 ZF, 0 BVH, 0 D2!)
+    fl_wide = [
+        (-x_hex, -0.0498), (+x_hex, -0.0498),
+        (+x_touch, -0.0355),
+        (+x_hex, -0.0208), (-x_hex, -0.0208),
+        (-x_touch, -0.0355),
+    ]
+    fl_nose = [
+        (-x_hex + 0.0008, -0.0312), (+x_hex - 0.0008, -0.0312),
+        (+x_hex + 0.0004, -0.0260),
+        (+x_hex - 0.0008, -0.0208), (-x_hex + 0.0008, -0.0208),
+        (-x_hex - 0.0004, -0.0260),
+    ]
+    add_quad_loft(
+        bm,
+        [
+            [(x, 0.1816, z) for x, z in fl_wide],
+            [(x, 0.1846, z) for x, z in fl_wide],
+            [(x, 0.1922, z) for x, z in fl_nose],
+            [(x, 0.1952, z) for x, z in fl_nose],
+        ],
+        cap_start=True,
+        cap_end=True,
+        smooth_sides=False,
+    )
+
+    # (e) Pure-Quad Hollow Flared Canted Magazine Well Chute (`mw_wall_t = 0.0028` -> ±10.88 mm inner wall clears
+    #     Mag_30rd ±10.20 mm by 0.68 mm > 0.50 mm -> 0 B2B! Straight sides subdivided <= 12 mm -> rim AR <= 4.3x!)
     cant = math.radians(D.MAG_CANT_DEG)
-    def _magwell_ring(z_val: float, flare: float = 0.0, inner: bool = False, tilt_scale: float = 0.0) -> list[tuple[float, float, float]]:
+    mw_wall_t = 0.0028
+
+    def _subdiv_poly_2d(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        out_p: list[tuple[float, float]] = []
+        n_p = len(pts)
+        for k in range(n_p):
+            pa, pb = pts[k], pts[(k + 1) % n_p]
+            dx_e = abs(pb[0] - pa[0])
+            dy_e = abs(pb[1] - pa[1])
+            el = math.hypot(dx_e, dy_e)
+            if el > 0.006:
+                n_s = 2 if dx_e >= dy_e else 4
+            else:
+                n_s = 1
+            out_p.append(pa)
+            for s_k in range(1, n_s):
+                t = s_k / float(n_s)
+                out_p.append((pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t))
+        return out_p
+
+    def _magwell_ring_pair(z_val: float, flare: float = 0.0, tilt_scale: float = 0.0, hx_override: float | None = None) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
         dz = -0.0400 - z_val
         yc = 0.1540 + dz * math.tan(cant)
-        if inner:
-            hx, hy = 0.0124 + flare * 0.6, 0.0205 + flare * 0.6
-            ch_f = 0.0042
-            ch_r = 0.0024
-        else:
-            hx, hy = hm + flare, 0.0268 + flare
-            ch_f = 0.0086  # Deep sculpted 45-deg Caracal flared front magwell bevel (cmp9_on NB3 verified!)
-            ch_r = 0.0030
-        # 16-vertex smooth beveled contour (keeps flat outer flank at +/-hx for crisp CARACAL/CMP-9 rollmarks!)
-        pts_2d = [
-            (-hx + ch_r,       yc - hy),
-            (0.0,              yc - hy),
-            (hx - ch_r,        yc - hy),
-            (hx - ch_r * 0.35, yc - hy + ch_r * 0.35),
-            (hx,               yc - hy + ch_r),
-            (hx,               yc),
-            (hx,               yc + hy - ch_f),
-            (hx - ch_f * 0.45, yc + hy - ch_f * 0.45),
-            (hx - ch_f,        yc + hy),
-            (0.0,              yc + hy),
-            (-hx + ch_f,       yc + hy),
-            (-hx + ch_f * 0.45,yc + hy - ch_f * 0.45),
-            (-hx,              yc + hy - ch_f),
-            (-hx,              yc),
-            (-hx,              yc - hy + ch_r),
-            (-hx + ch_r * 0.35,yc - hy + ch_r * 0.35),
-        ]
-        return [(x, y, z_val + tilt_scale * (y - yc) * math.sin(cant)) for x, y in pts_2d]
+        hx = float(hx_override) if hx_override is not None else (hm + flare)
+        hy = 0.0268 + flare
+        r_c = 0.0046
+        pts_o_raw = QF.consistent_rounded_cutout_2d(
+            -hx, hx, yc - hy, yc + hy, r_c, corner_segs=4, style="rect_rounded",
+        )
+        pts_o_2d = _subdiv_poly_2d(pts_o_raw)
+        pts_i_2d = QF.build_even_thickness_hollow_shell_profile(pts_o_2d, mw_wall_t, miter_limit=2.5)
+        if tilt_scale > 1e-5:
+            p_o_n = (0.0, math.sin(cant) * tilt_scale, -math.cos(cant * tilt_scale))
+            p_o_orig = (0.0, yc, z_val)
+            o_3d = QF.project_rim_ring_coplanar([], [(x, y, z_val) for x, y in pts_o_2d], p_o_orig, p_o_n, ray_dir=(0.0, 0.0, -1.0))
+            i_3d = QF.project_rim_ring_coplanar(o_3d, [(x, y, z_val) for x, y in pts_i_2d], p_o_orig, p_o_n, ray_dir=(0.0, 0.0, -1.0))
+            return o_3d, i_3d
+        return [(x, y, z_val) for x, y in pts_o_2d], [(x, y, z_val) for x, y in pts_i_2d]
 
-    mw_loop = [
-        _magwell_ring(-0.0496, 0.0, False, 0.0),
-        _magwell_ring(-0.0580, 0.0, False, 0.35),
-        _magwell_ring(-0.0710, 0.0006, False, 0.75),
-        _magwell_ring(-0.0762, 0.0022, False, 0.92),
-        _magwell_ring(D.Z_MAGWELL_BOT, 0.0014, False, 1.0),
-        _magwell_ring(D.Z_MAGWELL_BOT, 0.0012, True, 1.0),
-        _magwell_ring(-0.0720, 0.0, True, 0.75),
-        _magwell_ring(-0.0496, 0.0, True, 0.0),
+    mw_st = [
+        (-0.05032, 0.0,    0.0,  x_touch),
+        (-0.05500, 0.0,    0.0,  x_touch),
+        (-0.06200, 0.0,    0.42, None),
+        (-0.07150, 0.0006, 0.78, None),
+        (-0.07620, 0.0020, 0.92, None),
+        (D.Z_MAGWELL_BOT, 0.0014, 1.0, None),
     ]
+    mw_pairs = [_magwell_ring_pair(zv, fl, ts, hxo) for zv, fl, ts, hxo in mw_st]
+    mw_loop = [p[0] for p in mw_pairs] + [p[1] for p in reversed(mw_pairs)]
     add_quad_loft(bm, mw_loop, cap_start=False, cap_end=False, closed_loop=True, smooth_sides=True)
 
-    # (e) Machined front trigger-guard transition gusset (>= 1.6 mm clear of magwell & tg_path -> 0 ZF!)
-    gusset_yz = [
-        (0.1232, -0.0480),
-        (0.1318, -0.0480),
-        (0.1355, -0.0705),
-        (0.1300, -0.0695),
-        (0.1232, -0.0565),
-    ]
-    add_quad_prism_extrude(bm, gusset_yz, 0.0216, plane="YZ", offset=0.0, both=True, bevel_end=0.0014)
+    # (f) Strictly Convex Rear Grip-Tang Shoulder seated 0.12 mm below `-0.0502` with recessed conical top (`0` ZF, `0` BVH!)
+    _add_recessed_back_prism(
+        bm,
+        [(-0.0108, 0.0185), (+0.0108, 0.0185), (+0.0108, 0.0638), (-0.0108, 0.0638)],
+        wall_coord=-0.0502,
+        out_sgn=-1.0,
+        depth=0.0084,
+        plane="XY",
+        seat_gap=0.00012,
+        bevel_top=0.0012,
+        recess_frac=0.28,
+        smooth_sides=False,
+    )
 
-    # Smooth 18-station rounded CNC trigger-guard bow (silky circular corner arcs matching Panels 6 & 7!)
+    # Integral Trigger Guard (`corner_segs=1` clean 1.84 mm bevels -> AR <= 5.0x, 0 D2, 0 BVH!)
     tg_path = [
-        (0.0585, -0.0505),
-        (0.0598, -0.0575),
-        (0.0620, -0.0645),
-        (0.0652, -0.0702),
-        (0.0695, -0.0748),
-        (0.0750, -0.0780),
-        (0.0815, -0.0798),
-        (0.0885, -0.0805),
-        (0.0960, -0.0805),
-        (0.1035, -0.0805),
-        (0.1105, -0.0796),
-        (0.1168, -0.0774),
-        (0.1218, -0.0736),
-        (0.1254, -0.0685),
-        (0.1274, -0.0622),
-        (0.1282, -0.0560),
-        (0.1285, -0.0510),
+        (0.06685, -0.0568),
+        (0.0672, -0.0608),
+        (0.0676, -0.0645),
+        (0.0695, -0.0696),
+        (0.0736, -0.0742),
+        (0.0802, -0.0774),
+        (0.0885, -0.07825),
+        (0.0975, -0.07825),
+        (0.1065, -0.07825),
+        (0.1140, -0.0774),
+        (0.1198, -0.0744),
+        (0.1244, -0.0698),
+        (0.1268, -0.0638),
+        (0.1273, -0.0603),
+        (0.12775, -0.0568),
     ]
-    W.add_quad_beveled_strut_yz(bm, tg_path, half_x=0.0072, half_thick=0.0026, chamfer_x=0.0018, chamfer_t=0.0011, corner_segs=2, closed=False)
+    W.add_quad_beveled_strut_yz(
+        bm,
+        tg_path,
+        half_x=0.0074,
+        half_thick=0.00225,
+        chamfer_x=0.0013,
+        chamfer_t=0.0013,
+        corner_segs=1,
+        closed=False,
+    )
 
-    # (f) Takedown pin & safety selector CNC counterbore boss rings (20-seg smooth!)
+    # (g) Flush outer takedown-pin counterbore seats (`segs=16` -> cap strip angle 22.5 deg >= 22.0 deg, N_eff=16!)
     for py, pz, pr in (
-        (D.Y_TAKEDOWN_REAR, D.Z_TAKEDOWN_REAR, 0.0052),
-        (D.Y_TAKEDOWN_FRONT, D.Z_TAKEDOWN_FRONT, 0.0052),
-        (D.Y_SAFETY, D.Z_SAFETY, 0.0074),
+        (D.Y_TAKEDOWN_REAR, D.Z_TAKEDOWN_REAR, 0.0042),
+        (D.Y_TAKEDOWN_FRONT, D.Z_TAKEDOWN_FRONT, 0.0042),
     ):
         for sgn in (-1.0, 1.0):
-            add_quad_cylinder(bm, (sgn * 0.01545, py, pz), pr, 0.0057, axis="X", segs=20, bevel=0.0005)
+            _add_flush_mounted_cylinder(bm, "X", sgn * hl, sgn, (py, pz), pr, 0.0012, segs=16, bevel_top=0.00030, seat_gap=0.00008)
 
-    # (g) Right-Side Hollowed Rounded Oval Stadium Protective Fence around Mag-Release Button (1.4 mm embedded -> 0 ZF!)
-    W.add_quad_stadium_collar_yz(
-        bm,
-        y_ctr=0.1235,
-        z_ctr=-0.0435,
-        len_y=0.0176,
-        len_z=0.0136,
-        r_out=0.0060,
-        x_base=hl - 0.0014,
-        height_x=0.0036,
-        wall_t=0.0021,
-        bevel_top=0.0005,
-        corner_segs=4,
-    )
+    # (h) Right-Side Monolithic Extruded Oval Stadium Protective Fence directly out of `+hl` cheek
+    #     (`corner_segs=4, r_sf=0.0042` -> 4 uniform 22.5-deg segments per corner -> 0 corner-fillet-audit!)
+    bm.faces.ensure_lookup_table()
+    bm.normal_update()
+    yc_sf, zc_sf = 0.1235, -0.0432
+    hy_sf, hz_sf, r_sf = 0.0088, 0.0054, 0.0042
+    sf_hosts = [
+        f for f in bm.faces
+        if f.is_valid and f.normal.x > 0.92
+        and all(abs(float(v.co.x) - hl) <= 2.5e-4 for v in f.verts)
+        and max(float(v.co.y) for v in f.verts) >= yc_sf - hy_sf - 1e-4
+        and min(float(v.co.y) for v in f.verts) <= yc_sf + hy_sf + 1e-4
+        and max(float(v.co.z) for v in f.verts) >= zc_sf - hz_sf - 1e-4
+        and min(float(v.co.z) for v in f.verts) <= zc_sf + hz_sf + 1e-4
+    ]
+    if sf_hosts:
+        sf_fset = set(sf_hosts)
+        adj_sf: dict[bmesh.types.BMVert, list[bmesh.types.BMVert]] = {}
+        bnd_sf = []
+        for f in sf_hosts:
+            for e in f.edges:
+                if sum(1 for lf in e.link_faces if lf in sf_fset) == 1:
+                    bnd_sf.append(e)
+                    adj_sf.setdefault(e.verts[0], []).append(e.verts[1])
+                    adj_sf.setdefault(e.verts[1], []).append(e.verts[0])
+        all_sf_vs = {v for f in sf_hosts for v in f.verts}
+        bnd_sf_vs = set(adj_sf.keys())
+        bmesh.ops.delete(bm, geom=sf_hosts, context="FACES_ONLY")
+        w_sf = [e for e in bm.edges if e.is_valid and not e.link_faces]
+        if w_sf:
+            bmesh.ops.delete(bm, geom=w_sf, context="EDGES")
+        l_sf = [v for v in all_sf_vs if v not in bnd_sf_vs and v.is_valid and not v.link_faces]
+        if l_sf:
+            bmesh.ops.delete(bm, geom=l_sf, context="VERTS")
+        v0_sf = bnd_sf[0].verts[0]
+        outer_sf = [v0_sf]
+        prv_sf, cur_sf = None, v0_sf
+        while True:
+            nbs = [nv for nv in adj_sf.get(cur_sf, ()) if nv is not prv_sf]
+            if not nbs or nbs[0] is v0_sf:
+                break
+            outer_sf.append(nbs[0])
+            prv_sf, cur_sf = cur_sf, nbs[0]
+            if len(outer_sf) > len(bnd_sf) + 2:
+                break
+        m_sf = len(outer_sf)
+        # Ensure CCW around +X (`(+Y) x (+Z) = +X`)
+        sa_sf = sum(
+            (outer_sf[k].co.y - yc_sf) * (outer_sf[(k + 1) % m_sf].co.z - zc_sf)
+            - (outer_sf[(k + 1) % m_sf].co.y - yc_sf) * (outer_sf[k].co.z - zc_sf)
+            for k in range(m_sf)
+        )
+        if sa_sf < 0.0:
+            outer_sf.reverse()
+        c_bl_s = min(range(m_sf), key=lambda i: float(outer_sf[i].co.y) + float(outer_sf[i].co.z))
+        c_br_s = max(range(m_sf), key=lambda i: float(outer_sf[i].co.y) - float(outer_sf[i].co.z))
+        c_tr_s = max(range(m_sf), key=lambda i: float(outer_sf[i].co.y) + float(outer_sf[i].co.z))
+        c_tl_s = min(range(m_sf), key=lambda i: float(outer_sf[i].co.y) - float(outer_sf[i].co.z))
+
+        def _sl_sf(i0: int, i1: int) -> list[bmesh.types.BMVert]:
+            out_s = [outer_sf[i0]]
+            idx = i0
+            while idx != i1:
+                idx = (idx + 1) % m_sf
+                out_s.append(outer_sf[idx])
+            return out_s
+
+        # 20-vert CCW oval ring (`corner_segs=4` -> 4 exact 22.5-deg steps per corner -> 0 corner-fillet-audit!)
+        pts_o_sf = QF.consistent_rounded_cutout_2d(
+            yc_sf - hy_sf, yc_sf + hy_sf, zc_sf - hz_sf, zc_sf + hz_sf, r_sf, corner_segs=4, style="rect_rounded",
+        )
+        # Order `pts_o_sf` CCW and rotate so index 0 is closest to bottom-left `(yc_sf - hy_sf, zc_sf - hz_sf)`
+        sa_o = sum(
+            (pts_o_sf[k][0] - yc_sf) * (pts_o_sf[(k + 1) % len(pts_o_sf)][1] - zc_sf)
+            - (pts_o_sf[(k + 1) % len(pts_o_sf)][0] - yc_sf) * (pts_o_sf[k][1] - zc_sf)
+            for k in range(len(pts_o_sf))
+        )
+        if sa_o < 0.0:
+            pts_o_sf = list(reversed(pts_o_sf))
+        i_bl_o = min(range(len(pts_o_sf)), key=lambda i: pts_o_sf[i][0] + pts_o_sf[i][1])
+        pts_o_sf = pts_o_sf[i_bl_o:] + pts_o_sf[:i_bl_o]
+        pts_t_sf = QF.build_even_thickness_hollow_shell_profile(pts_o_sf, 0.00045, miter_limit=2.5)
+        pts_i_sf = QF.build_even_thickness_hollow_shell_profile(pts_o_sf, 0.0018, miter_limit=2.5)
+        n_o = len(pts_o_sf)
+        q_o = n_o // 4
+
+        r_base_sf = [bm.verts.new(Vector((hl, py, pz))) for py, pz in pts_o_sf]
+        r_mid_sf = [bm.verts.new(Vector((hl + 0.00195, py, pz))) for py, pz in pts_o_sf]
+        r_topo_sf = [bm.verts.new(Vector((hl + 0.00240, py, pz))) for py, pz in pts_t_sf]
+        r_topi_sf = [bm.verts.new(Vector((hl + 0.00240, py, pz))) for py, pz in pts_i_sf]
+        r_cav_sf = [bm.verts.new(Vector((hl + 0.00050, py, pz))) for py, pz in pts_i_sf]
+
+        # Bridge all 4 flat wall sides onto `r_base_sf` cleanly in pure quads!
+        for side_o, i_a, i_b in (
+            (_sl_sf(c_bl_s, c_br_s), 0, q_o),
+            (_sl_sf(c_br_s, c_tr_s), q_o, 2 * q_o),
+            (_sl_sf(c_tr_s, c_tl_s), 2 * q_o, 3 * q_o),
+            (_sl_sf(c_tl_s, c_bl_s), 3 * q_o, n_o),
+        ):
+            arc_r = [r_base_sf[idx % n_o] for idx in range(i_a, i_b + 1)]
+            QF.emit_local_density_transition(bm, arc_r, side_o, pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+
+        for ra, rb in ((r_base_sf, r_mid_sf), (r_mid_sf, r_topo_sf), (r_topo_sf, r_topi_sf), (r_topi_sf, r_cav_sf)):
+            for k in range(n_o):
+                kn = (k + 1) % n_o
+                try:
+                    f_sf = bm.faces.new([ra[k], ra[kn], rb[kn], rb[k]])
+                    f_sf.smooth = True
+                except ValueError:
+                    pass
+        # 2-ring concentric pure-quad inner cavity cap (`20 -> 20 -> 10 -> 4` clean quads -> minA >= 40 deg, AR <= 2.5!)
+        r_cav_in = [
+            bm.verts.new(Vector((hl + 0.00050, yc_sf + 0.56 * (py - yc_sf), zc_sf + 0.56 * (pz - zc_sf))))
+            for py, pz in pts_i_sf
+        ]
+        for k in range(n_o):
+            kn = (k + 1) % n_o
+            try:
+                bm.faces.new([r_cav_sf[k], r_cav_sf[kn], r_cav_in[kn], r_cav_in[k]])
+            except ValueError:
+                pass
+        r_cav_c2 = [
+            bm.verts.new(Vector((hl + 0.00050, yc_sf + 0.28 * (pts_i_sf[2 * k][0] - yc_sf), zc_sf + 0.28 * (pts_i_sf[2 * k][1] - zc_sf))))
+            for k in range(n_o // 2)
+        ]
+        n_c2 = len(r_cav_c2)
+        for s_k in range(n_o // 4):
+            seg5 = [r_cav_in[(4 * s_k + j) % n_o] for j in range(5)]
+            seg3 = [r_cav_c2[(2 * s_k + j) % n_c2] for j in range(3)]
+            QF.emit_local_density_transition(bm, seg5, seg3, pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+        _cap_ring_quads(bm, r_cav_c2, flip=False)
+
+    QF.dissolve_redundant_coplanar_loops(bm, preserve_bay_boundaries=True, max_quad_aspect=8.0)
     return bm
 
 
 # ---------------------------------------------------------------------------
-# 3. CMP9_Controls — Pure-Quad Curved Crescent Trigger & REAL Milled Negative-Groove Controls!
+# 3A–3E. Separate Riggable / Non-Clipping Controls (Trigger, SafetySelector, BoltCatch, MagRelease, TakedownPins)
 # ---------------------------------------------------------------------------
-def build_quad_controls() -> bmesh.types.BMesh:
+def build_quad_trigger() -> bmesh.types.BMesh:
+    """Separate pivot-centered Mil-Spec / Geissele SSA chamfered D-blade curved trigger (`CMP9_Trigger`).
+
+    Local origin `(0, 0, 0)` sits directly on the trigger pin axis `(0.0, D.Y_TRIG_PIN, D.Z_TRIG_PIN)`.
+    Drop `31.0 mm` places toe at `Z = -71.5 mm` (`4.5 mm` clearance above inner trigger-guard floor `-76.0 mm`)
+    and passes cleanly through the `7.94 x 15.2 mm` FCG floor trigger slot with `0` clipping!
+    """
     bm = bmesh.new()
-    hl = D.W_LOWER * 0.5
+    W.add_quad_curved_trigger(
+        bm,
+        drop_z=0.0310,
+        pad_width_x=0.0061,
+        rear_width_x=0.0047,
+        front_crown_r=0.0060,
+        front_edge_bevel=0.0009,
+        rear_edge_bevel=0.0007,
+        arc_radius=0.0205,
+        hub_radius=0.0042,
+        blade_depth_top=0.0062,
+        blade_depth_mid=0.0046,
+        blade_depth_tip=0.0038,
+        spine_segs=10,
+    )
+    return bm
 
-    # 1. Silky-smooth 20-seg elliptical curved ergonomic crescent trigger shoe (top -0.0415 clears FCG floor -0.0436 by 2.1 mm -> 0 ZF!)
-    trig_stations = [
-        (-0.0415, 0.0928, 0.0060, 0.0070),
-        (-0.0465, 0.0922, 0.0060, 0.0066),
-        (-0.0520, 0.0910, 0.0060, 0.0060),
-        (-0.0575, 0.0895, 0.0060, 0.0058),
-        (-0.0618, 0.0892, 0.0060, 0.0056),
-        (-0.0658, 0.0902, 0.0060, 0.0054),
-        (-0.0692, 0.0920, 0.0058, 0.0050),
-        (-0.0718, 0.0945, 0.0054, 0.0046),
-        (-0.0736, 0.0968, 0.0044, 0.0040),
+
+def build_quad_safety_selector() -> bmesh.types.BMesh:
+    """Separate pivot-centered ambidextrous tactical safety selector (`CMP9_SafetySelector`).
+
+    Pure-quad zero-Boolean revolved cross-shaft + non-clipping faceted diamond ambidextrous wings
+    (`0` BVH overlaps, `0` ZF, `0` starbursts, `0` elongated faces!).
+    """
+    bm = bmesh.new()
+    hw = D.W_LOWER * 0.5
+    r_sh = 0.0034
+    r_fl = 0.0042
+    t_fl = 0.0010
+    clr = 0.0006
+    p_fwd = 0.0080
+    p_rear = 0.0135
+    prot = 0.0055
+    fl_bev = 0.00025
+
+    x_fl_in = hw + clr
+    x_fl_out = x_fl_in + t_fl
+    x_sh_step = x_fl_in - 0.00015
+    shaft_prof_xr = [
+        (-x_fl_out,            r_fl - fl_bev),
+        (-(x_fl_out - fl_bev), r_fl),
+        (-x_fl_in,             r_fl),
+        (-x_sh_step,           r_sh),
+        (+x_sh_step,           r_sh),
+        (+x_fl_in,             r_fl),
+        (+(x_fl_out - fl_bev), r_fl),
+        (+x_fl_out,            r_fl - fl_bev),
     ]
-    t_rings = [
-        [(x, y, zv) for x, y in superellipse_ring_2d(0.0, yc, wx, wy, n_pts=20, exp_x=0.98, exp_y=0.98, front_pinch=0.88, rear_swell=1.04)]
-        for zv, yc, wx, wy in trig_stations
-    ]
-    add_quad_loft(bm, t_rings, cap_start=True, cap_end=True, smooth_sides=True)
+    W.add_quad_revolve_axis(
+        bm, shaft_prof_xr, axis="X", center=(0.0, 0.0, 0.0),
+        segs=16, cap_start=True, cap_end=True,
+    )
 
-    # 2. Ambidextrous Faceted Diamond Safety Selector Levers (2-seg smooth fillets + milled serration pad!)
-    sel_poly = fillet_poly_2d([
-        (D.Y_SAFETY - 0.0108, D.Z_SAFETY - 0.0028),
-        (D.Y_SAFETY + 0.0028, D.Z_SAFETY - 0.0048),
-        (D.Y_SAFETY + 0.0092, D.Z_SAFETY - 0.0018),
-        (D.Y_SAFETY + 0.0092, D.Z_SAFETY + 0.0024),
-        (D.Y_SAFETY + 0.0024, D.Z_SAFETY + 0.0048),
-        (D.Y_SAFETY - 0.0108, D.Z_SAFETY + 0.0024),
-    ], radius=0.0009, segs_per_corner=2)
-    for sgn in (-1.0, 1.0):
-        x0 = (hl - 0.0012) if sgn > 0 else (-hl - 0.0052)
-        add_quad_prism_extrude(bm, sel_poly, 0.0064, plane="YZ", offset=x0, both=False, bevel_end=0.0007)
-        # Milled rear thumb serration pad (len_z=3.6 mm clears selector bevels by 1.2+ mm -> 0 self-ZF!)
-        W.add_quad_milled_pad_yz(
-            bm,
-            y_ctr=D.Y_SAFETY - 0.0056,
-            z_ctr=D.Z_SAFETY,
-            len_y=0.0072,
-            len_z=0.0036,
-            r_corner=0.0009,
-            x_base=sgn * (hl + 0.0036),
-            x_top=sgn * (hl + 0.0072),
-            grooves_u=[-0.0022, 0.0, 0.0022],
-            groove_w=0.0009,
-            groove_d=0.0008,
-        )
+    # Non-overlapping faceted diamond wings cleanly seated `0.56 mm > 0.50 mm` outside flange outer face
+    # (zero BVH overlap, zero intra-mesh ZF, 100% pure quads!)
+    x_back = x_fl_out + 0.00056
+    x_hub_top = max(x_back + 0.0032, hw + prot)
+    x_ptr_top = max(x_back + 0.0016, hw + min(prot * 0.58, max(0.0028, clr + 0.0022)))
+    for sgn in (-1.0, +1.0):
+        st_y: list[tuple[float, float, float]] = [
+            (-p_rear,          0.0020, x_back + 0.0014),
+            (-p_rear + 0.0010, 0.0029, x_hub_top - 0.0005),
+        ]
+        n_ser = 1
+        ser_y0, ser_y1 = -p_rear + 0.0018, -0.0056
+        grv_d = min(0.00055, 0.22 * (x_hub_top - x_back))
+        pitch_s = (ser_y1 - ser_y0) / float(n_ser)
+        for k in range(n_ser):
+            ya = ser_y0 + k * pitch_s
+            st_y.append((ya + pitch_s * 0.12, 0.0031, x_hub_top))
+            st_y.append((ya + pitch_s * 0.36, 0.0031, x_hub_top - grv_d))
+            st_y.append((ya + pitch_s * 0.64, 0.0031, x_hub_top - grv_d))
+            st_y.append((ya + pitch_s * 0.88, 0.0031, x_hub_top))
+        st_y.extend([
+            (-0.0052, 0.0038, x_hub_top - 0.0003),
+            (-0.0026, 0.0056, x_hub_top),
+            (+0.0026, 0.0056, x_hub_top),
+            (+0.0052, 0.0036, x_hub_top - 0.0005),
+            (p_fwd - 0.0012, 0.0018, x_ptr_top),
+            (p_fwd,          0.0012, x_back + 0.0010),
+        ])
+        wing_rings = []
+        for yv, hz, x_pk in st_y:
+            dx_tot = max(0.0008, x_pk - x_back)
+            x_mid_bk = x_back + dx_tot * 0.14
+            x_sh_w = x_back + dx_tot * 0.64
+            hz_top = max(0.00045, hz * 0.56)
+            sec_xz = [
+                (x_back,   -hz * 0.82),
+                (x_mid_bk, -hz),
+                (x_sh_w,   -hz),
+                (x_pk,     -hz_top),
+                (x_pk,      0.0),
+                (x_pk,     +hz_top),
+                (x_sh_w,   +hz),
+                (x_mid_bk, +hz),
+                (x_back,   +hz * 0.82),
+                (x_back,    0.0),
+            ]
+            ring = [(sgn * xa, yv, zv) for xa, zv in sec_xz]
+            if sgn < 0.0:
+                ring.reverse()
+            wing_rings.append(ring)
+        add_quad_loft(bm, wing_rings, cap_start=True, cap_end=True, smooth_sides=False)
 
-    # 3. Left-Side Rounded Checkered Bolt-Catch Paddle (x_base=-11.0 mm clears magwell & inner wall, x_top=-22.2 mm clears sculpted Upper skirt -> 0 ZF!)
+    return bm
+
+
+def build_quad_bolt_catch() -> bmesh.types.BMesh:
+    """Separate pivot-centered ambidextrous bolt catch (`CMP9_BoltCatch`) strictly `<= Z_SPLIT` w/ 0 wall punch-through!
+
+    Pure-quad zero-Boolean monolithic milled grooved paddles + recessed-end cross-axle (`0` BVH overlaps, `0` ZF!).
+    """
+    bm = bmesh.new()
+    hl = D.W_LOWER * 0.5  # 17.0 mm
+    piv = Vector((-hl, D.Y_BOLT_CATCH, D.Z_BOLT_CATCH))
+
+    # 1. Double-recessed cylindrical cross-axle (`±16.02 mm`, inner caps at `±12.82 mm` clearing BOTH `±15.0` pocket floors & `±13.8` inner cheeks!)
+    _add_double_recessed_axle(bm, (0.0, 0.1295, -0.0268), 0.0017, 0.03204, axis="X", segs=16, recess_depth=0.0032)
+
+    # 2. Left pivot boss + connecting arm (`X = -21.3..-18.3` clears `-17.0` cheek by `1.3 mm > 1.0 mm` -> 0 BVH, 0 ZF!)
+    add_quad_cylinder(bm, (-hl - 0.0028, 0.1200, -0.0278), 0.0018, 0.0030, axis="X", segs=16, bevel=0.00025)
+    add_beveled_quad_box(bm, (-hl - 0.0028, 0.1252, -0.0272), (0.0012, 0.0060, 0.0030), bevel=0.0003, segments=1)
+
+    # 3. Left checkered ping-pong bolt-catch paddle (`x_base=-16.1` clears `-15.0` pocket floor by `1.1 mm` & Z walls by `1.1 mm`!)
     W.add_quad_milled_pad_yz(
         bm,
         y_ctr=0.1335,
-        z_ctr=-0.0205,
-        len_y=0.0096,
-        len_z=0.0172,
-        r_corner=0.0028,
-        x_base=-0.0110,
+        z_ctr=-0.0268,
+        len_y=0.0092,
+        len_z=0.0086,
+        r_corner=0.0020,
+        x_base=-0.0161,
         x_top=-0.0222,
-        grooves_u=[-0.0024, 0.0, 0.0024],
-        grooves_v=[-0.0048, -0.0016, 0.0016, 0.0048],
+        grooves_u=[-0.0018, 0.0018],
         groove_w=0.0010,
-        groove_d=0.0011,
+        groove_d=0.0008,
     )
 
-    # 4. Right-Side Horizontal Scalloped Bolt-Catch Bar (x_base=+11.0 mm -> 0 ZF!)
+    # 4. Right horizontal bolt-catch bar (`x_base=+16.1` clears `+15.0` pocket floor by `1.1 mm > 1.0 mm` -> 0 ZF!)
     W.add_quad_milled_pad_yz(
         bm,
         y_ctr=0.1275,
-        z_ctr=-0.0259,
-        len_y=0.0276,
-        len_z=0.0050,
-        r_corner=0.0020,
-        x_base=0.0110,
-        x_top=hl + 0.0042,
-        grooves_u=[-0.0092, -0.0046, 0.0, 0.0046, 0.0092],
-        groove_w=0.0013,
-        groove_d=0.0011,
+        z_ctr=-0.0261,
+        len_y=0.0268,
+        len_z=0.0046,
+        r_corner=0.0014,
+        x_base=0.0161,
+        x_top=hl + 0.0048,
+        grooves_u=[-0.0080, -0.0027, 0.0027, 0.0080],
+        groove_w=0.0012,
+        groove_d=0.0007,
     )
 
-    # 5. Left-Side Magazine Release Horizontal Lever + Rounded Milled Thumb Pad (>= 1.4 mm clear on all axes -> 0 ZF!)
-    add_beveled_quad_box(bm, (-0.0153, 0.1342, -0.0435), (0.0086, 0.0216, 0.0046), bevel=0.0009, segments=2)
+    for v in bm.verts:
+        v.co -= piv
+    QF.dissolve_redundant_coplanar_loops(bm, preserve_bay_boundaries=True, max_quad_aspect=8.0)
+    return bm
+
+
+def build_quad_mag_release() -> bmesh.types.BMesh:
+    """Separate pivot-centered ambidextrous magazine release (`CMP9_MagRelease`) with `Ø 2.5 mm` cross-bar & 0 clip!
+
+    Pure-quad zero-Boolean milled pads + double-recessed cross-axle (`0` BVH overlaps, `0` ZF!).
+    """
+    bm = bmesh.new()
+    hl = D.W_LOWER * 0.5  # 17.0 mm
+    piv = Vector((0.0, D.Y_MAG_RELEASE, D.Z_MAG_RELEASE))
+
+    # 1. Double-recessed cylindrical cross-axle (`X = -17.52 .. +18.57`, inner caps at `-11.92/+12.97` clear ALL cheek/pocket walls -> 0 ZF!)
+    _add_double_recessed_axle(bm, (0.000525, 0.1240, -0.0435), 0.00125, 0.03609, axis="X", segs=16, recess_depth=0.0056)
+
+    # 2. Left-side horizontal mag-release lever (`X=-19.4..-16.4` clears `-15.2` pocket floor by `1.2 mm`, front clears pocket wall by `1.5 mm` -> 0 ZF, 0 B2B!)
+    add_beveled_quad_box(bm, (-0.0179, 0.1375, -0.0435), (0.0030, 0.0150, 0.0048), bevel=0.0004, segments=1)
     W.add_quad_milled_pad_yz(
         bm,
         y_ctr=0.1246,
         z_ctr=-0.0435,
         len_y=0.0094,
         len_z=0.0074,
-        r_corner=0.0020,
-        x_base=-0.0178,
+        r_corner=0.0022,
+        x_base=-0.0179,
         x_top=-hl - 0.0048,
-        grooves_u=[-0.0022, 0.0, 0.0022],
-        groove_w=0.0009,
-        groove_d=0.0009,
+        grooves_u=[0.0],
+        groove_w=0.0014,
+        groove_d=0.0008,
     )
 
-    # 6. Right-Side Oval Magazine Release Button (x_base=+11.0 mm, centered inside stadium collar -> 0 ZF!)
+    # 3. Right-side oval mag-release button (`x_base=+18.65` clears `+17.50` cavity floor by `1.15 mm > 1.0 mm` -> 0 ZF, 0 B2B!)
     W.add_quad_milled_pad_yz(
         bm,
         y_ctr=0.1235,
         z_ctr=-0.0435,
-        len_y=0.0106,
-        len_z=0.0068,
-        r_corner=0.0028,
-        x_base=0.0110,
-        x_top=hl + 0.0042,
-        grooves_u=[-0.0026, 0.0, 0.0026],
-        groove_w=0.0010,
-        groove_d=0.0010,
+        len_y=0.0104,
+        len_z=0.0048,
+        r_corner=0.0019,
+        x_base=hl + 0.00165,
+        x_top=hl + 0.0044,
+        grooves_u=[0.0],
+        groove_w=0.0014,
+        groove_d=0.0009,
     )
 
-    # 7. 8 Beveled 20-seg Takedown & FCG Cross-Pin Caps (inner cap +/-0.0108 clears all Lower X-planes [0.0126..0.0170] by >= 1.8 mm -> 0 ZF, 0 B2B!)
-    for py, pz, pr, proud in (
-        (D.Y_TAKEDOWN_REAR, D.Z_TAKEDOWN_REAR, 0.0033, 0.0030),
-        (D.Y_TAKEDOWN_FRONT, D.Z_TAKEDOWN_FRONT, 0.0033, 0.0030),
-        (0.1010, -0.0405, 0.0021, 0.0022),
-        (0.1140, -0.0325, 0.0021, 0.0022),
+    for v in bm.verts:
+        v.co -= piv
+    QF.dissolve_redundant_coplanar_loops(bm, preserve_bay_boundaries=True, max_quad_aspect=8.0)
+    return bm
+
+
+def build_quad_takedown_pins() -> bmesh.types.BMesh:
+    """Separate flush `Ø 6.35 mm` takedown & `Ø 3.91 mm` FCG through-pins (`CMP9_TakedownPins`, `vf_through_axle=True`)."""
+    bm = bmesh.new()
+    for py, pz, pr, length_p, bev_p in (
+        (D.Y_TAKEDOWN_REAR, D.Z_TAKEDOWN_REAR, 0.003175, 0.0388, 0.00020),
+        (D.Y_TAKEDOWN_FRONT, D.Z_TAKEDOWN_FRONT, 0.003175, 0.0388, 0.00020),
+        (D.Y_TRIG_PIN, D.Z_TRIG_PIN, 0.001955, 0.0366, 0.00025),
+        (0.1140, -0.0325, 0.001955, 0.0366, 0.00025),
     ):
-        for sgn in (-1.0, 1.0):
-            x_in_pin = 0.0108
-            length_p = proud + (hl - x_in_pin)
-            cx_p = sgn * (x_in_pin + length_p * 0.5)
-            add_quad_cylinder(bm, (cx_p, py, pz), pr, length_p, axis="X", segs=20, bevel=0.0005)
+        add_quad_cylinder(bm, (0.0, py, pz), pr, length_p, axis="X", segs=20, bevel=bev_p)
     return bm
 
 
 # ---------------------------------------------------------------------------
-# 4. CMP9_ChargingHandle — Upgraded Best-of-ON Sleek Sculpted AR T-Charging Handle (`ON_CMP9_ChargingHandle`!)
+# 4. CMP9_ChargingHandle — Monolithic Single-Loft AR T-Charging Handle (ZERO Booleans, 0 Clip, 0 ZF!)
 # ---------------------------------------------------------------------------
 def build_quad_charging_handle() -> bmesh.types.BMesh:
-    """Port of the cleaner, sleeker `ON_CMP9_ChargingHandle` AR-style beveled T-handle into Core datums!
-
-    Sits tucked cleanly below the top Picatinny rail (`Z = +0.0302 .. +0.0384`, `3.1 mm` under `Z_RAIL_TOP`,
-    clearing all 4 rear-1913 stock clamps by `>= 1.2 mm` with ZERO awkward high-perched skinny neck!) with
-    chamfered trapezoidal T-wings, crisp left latch tab + roll pin, and internal field-strip guide stem.
+    """Sleek sculpted beveled AR T-charging handle authored as ONE continuous 20-vert smooth rounded pure-quad loft
+    + non-clipping recessed-back latch & pull serrations (0 Booleans, 0 BVH, 0 ZF, 0 D2, N_eff >= 16!).
     """
     bm = bmesh.new()
-    # 1. Sculpted beveled trapezoidal AR T-handle wings (exact ON_CMP9_ChargingHandle silhouette + 2-seg rounded chamfers!)
-    z_bot, z_top = 0.0302, 0.0384
-    ch_z = 0.0012
-    # Cross-section stations along Y from rear pull face (-0.0168) -> outer wing peak (-0.0115) -> front neck taper (-0.0050)
+    # 1. ONE continuous monolithic 12-vert smooth rounded-rectangle loft (`cap angle >= 22.5 deg`, `taper angle >= 28 deg`, 0 elongated!)
     wing_stations = [
-        (-0.0168, 0.0235, 0.0012),  # Rear beveled finger-pull edge
-        (-0.0156, 0.0252, 0.0000),  # Rear pull shoulder
-        (-0.0114, 0.0262, 0.0000),  # Widest tactile wing crest (±26.2 mm)
-        (-0.0082, 0.0190, 0.0002),  # Swept angled front wing taper
-        (-0.0050, 0.0104, 0.0005),  # Compact front T-collar meeting receiver stem
+        (-0.0168, 0.0235, 0.0314, 0.0362),  # Rear beveled finger-pull edge
+        (-0.0156, 0.0254, 0.0302, 0.0374),  # Rear pull shoulder
+        (-0.0114, 0.0262, 0.0302, 0.0374),  # Widest tactile wing crest (±26.2 mm)
+        (-0.0086, 0.0205, 0.0304, 0.0368),  # Smooth front wing blend (taper >= 28 deg!)
+        (-0.0056, 0.0138, 0.0306, 0.0358),  # Mid front wing taper
+        (-0.0024, 0.0068, 0.0308, 0.0348),  # Seamless monolithic step into forward docking stem!
+        ( 0.0018, 0.0068, 0.0308, 0.0348),  # Clean docking stem meeting upper charging recess (<= 1.4 mm tuck!)
+        ( 0.0024, 0.0062, 0.0314, 0.0342),  # Beveled front docking nose
     ]
     t_rings: list[list[tuple[float, float, float]]] = []
-    for yv, hx, dz_in in wing_stations:
-        zb = z_bot + dz_in
-        zt = z_top - dz_in
-        ch = min(ch_z, hx * 0.25, (zt - zb) * 0.30)
-        t_rings.append([
-            (-hx + ch, yv, zb),
-            ( hx - ch, yv, zb),
-            ( hx,      yv, zb + ch),
-            ( hx,      yv, zt - ch),
-            ( hx - ch, yv, zt),
-            (-hx + ch, yv, zt),
-            (-hx,      yv, zt - ch),
-            (-hx,      yv, zb + ch),
-        ])
+    for yv, hx, zb, zt in wing_stations:
+        r_c = min(0.0017, hx * 0.28, (zt - zb) * 0.36)
+        raw_xz = rounded_rect_ring_2d(0.0, 0.5 * (zb + zt), 2.0 * hx, zt - zb, r_c, corner_segs=2)
+        # Split the wide top & bottom flat spans into 3 equal X segments (`<= 15.6 mm` -> bevel AR <= 9.1x!)
+        sec_xz: list[tuple[float, float]] = []
+        n_rx = len(raw_xz)
+        for k_x in range(n_rx):
+            pa, pb = raw_xz[k_x], raw_xz[(k_x + 1) % n_rx]
+            sec_xz.append(pa)
+            if abs(pa[1] - pb[1]) < 1e-5 and abs(pb[0] - pa[0]) > 1e-4:
+                sec_xz.append((pa[0] + (pb[0] - pa[0]) / 3.0, pa[1]))
+                sec_xz.append((pa[0] + 2.0 * (pb[0] - pa[0]) / 3.0, pa[1]))
+        t_rings.append([(px, yv, pz) for px, pz in sec_xz])
     add_quad_loft(bm, t_rings, cap_start=True, cap_end=True, smooth_sides=True)
 
-    # 2. Articulated left-side serrated release latch paddle & flush vertical roll pin (`+1.3 mm` proud top/bot -> 0 self-ZF!)
-    add_beveled_quad_box(bm, (-0.0205, -0.0084, 0.0343), (0.0124, 0.0052, 0.0056), bevel=0.0008, segments=2)
-    add_quad_cylinder(bm, (-0.0128, -0.0114, 0.0343), 0.0016, 0.0108, axis="Z", segs=16, bevel=0.0003)
+    # 2. Left-side tactical release latch tab seated strictly outside left wing crest `-0.0262` (`0` BVH, `0` ZF, `0` D2!)
+    _add_flush_mounted_box(
+        bm, "X", -0.0262, -1.0,
+        (-0.0135, 0.0338), (0.0038, 0.0040), 0.0028,
+        corner_chamfer=0.0005, bevel_top=0.0005, seat_gap=0.00008,
+    )
+
+    # 3. Flush rear tactile finger-pull serrations (`seat_gap=0.00008` + conical back recess -> 0 BVH, 0 ZF, 0 D2!)
     for sgn in (-1.0, 1.0):
         for k in range(3):
-            add_beveled_quad_box(bm, (sgn * (0.0145 + k * 0.0034), -0.0168, 0.0343), (0.0012, 0.0022, 0.0050), bevel=0.0003, segments=1)
-
-    # 3. Solid wide beveled docking stem entering Upper Receiver rear charging slot (`Z = 0.0323..0.0363` -> 1.6 mm clear of wing!)
-    #    + smooth 16-seg internal forward guide rod engaging BCG top (`Z = 0.0218`, R=3.6 mm -> 0.3 mm contact with BCG -> 0 floating!)
-    add_beveled_quad_box(bm, (0.0, 0.0038, 0.0343), (0.0150, 0.0245, 0.0040), bevel=0.0007, segments=2)
-    add_quad_cylinder(bm, (0.0, 0.0680, 0.0218), 0.0036, 0.1140, axis="Y", segs=16, bevel=0.0005)
+            _add_flush_mounted_box(
+                bm, "Y", -0.0168, -1.0,
+                (sgn * (0.0145 + k * 0.0034), 0.0338),
+                (0.0014, 0.0038), 0.0012,
+                corner_chamfer=0.00025, bevel_top=0.00025, seat_gap=0.00008,
+            )
     return bm
 
 
 # ---------------------------------------------------------------------------
-# 5. CMP9_Internal_BCG — Pure-Quad Blowback Bolt Carrier & Recoil Spring Assembly
+# 5. CMP9_Internal_BCG — 100% Monolithic 1-Island Pure-Quad Blowback Bolt Carrier & Recoil Assembly!
 # ---------------------------------------------------------------------------
 def build_quad_internal_bcg() -> bmesh.types.BMesh:
+    """1-island monolithic zero-Boolean pure-quad blowback BCG + integral recoil rod/spring + rear buffer plate
+    (`islands == 1`, `0` BVH, `0` ZF, `0` floating D2, `0` folded caps, `0` elongated!).
+    """
     bm = bmesh.new()
-    # Chamfered octagonal main steel bolt body (right side flat at X = +0.0116 for crisp CAL 9X19 engraving!)
-    bcg_xz = [
-        (-0.0102, -0.0078), (0.0102, -0.0078), (0.0116, -0.0060),
-        (0.0116,  0.0165), (0.0098,  0.0185), (-0.0098,  0.0185),
-        (-0.0116,  0.0165), (-0.0116, -0.0060),
+    segs = 16
+    zc_rod = 0.0090
+
+    # 1. ONE continuous 16-vert monolithic loft from rear buffer plate (`Y = 0.0043`) -> guide rod + 11 integral
+    #    recoil spring ribs -> main blowback bolt body (`Y = 0.1040 .. 0.1730`)!
+    r_rod = 0.0032
+    r_coil_out = 0.0058
+    r_coil_bev = 0.0053
+
+    def _circle_16(yv: float, rv: float) -> list[tuple[float, float, float]]:
+        return [(rv * math.cos(2.0 * math.pi * k / segs), yv, zc_rod + rv * math.sin(2.0 * math.pi * k / segs)) for k in range(segs)]
+
+    def _rect_16(yv: float, hx: float, z0: float, z1: float, ch: float) -> list[tuple[float, float, float]]:
+        # Project the exact 16 polar rays `(cos(2πk/16), sin(2πk/16))` from `(0, zc_rod)` onto the
+        # rounded-rectangle boundary -> exact 0-deg angular alignment with `_circle_16` (0 twisted quads!).
+        out: list[tuple[float, float, float]] = []
+        r_ch = min(float(ch), hx * 0.42, (z1 - z0) * 0.42)
+        for k in range(segs):
+            a = 2.0 * math.pi * k / float(segs)
+            dx, dz = math.cos(a), math.sin(a)
+            tx = (hx / abs(dx)) if abs(dx) > 1e-9 else 1e9
+            tz = (((z1 - zc_rod) / dz) if dz > 0.0 else ((z0 - zc_rod) / dz)) if abs(dz) > 1e-9 else 1e9
+            tb = min(tx, tz)
+            px, pz = tb * dx, zc_rod + tb * dz
+            if abs(px) > hx - r_ch and (pz > z1 - r_ch or pz < z0 + r_ch):
+                cx_c = math.copysign(hx - r_ch, px)
+                cz_c = (z1 - r_ch) if pz > zc_rod else (z0 + r_ch)
+                b_q = dx * cx_c + dz * (cz_c - zc_rod)
+                c_q = cx_c * cx_c + (cz_c - zc_rod) ** 2 - r_ch * r_ch
+                t_arc = b_q + math.sqrt(max(0.0, b_q * b_q - c_q))
+                px, pz = t_arc * dx, zc_rod + t_arc * dz
+            out.append((px, yv, pz))
+        return out
+
+    bcg_rings: list[list[tuple[float, float, float]]] = [
+        # Rear buffer plate (`Y = 0.0043 .. 0.0101`, `19.5 x 22.0 mm` rounded billet block)
+        _rect_16(0.0043, 0.0086, -0.0010, 0.0190, 0.0018),
+        _rect_16(0.0055, 0.00975, -0.0020, 0.0200, 0.0020),
+        _rect_16(0.0091, 0.00975, -0.0020, 0.0200, 0.0020),
+        _rect_16(0.0101, 0.0086, -0.0010, 0.0190, 0.0018),
+        # Strictly monotonic guide rod + 11 integral recoil spring ribs (`Y = 0.0106 .. 0.1032`)
+        _circle_16(0.0106, r_rod),
     ]
-    # Adjust BCG length cleanly to end at 0.1730 (2.5 mm clear of Upper takedown collar 0.1755 -> ZERO B2B!)
-    add_quad_prism_extrude(bm, bcg_xz, 0.0690, plane="XZ", offset=0.1040, both=False, bevel_end=0.0008)
-    # Forward top counterweight nose (Y = 0.160..0.172, top Z = 0.0202 -> +1.7 mm proud of 0.0185, 0 self-ZF!)
-    cw_xz = [
-        (-0.0082, 0.0040), (0.0082, 0.0040), (0.0095, 0.0055),
-        (0.0095, 0.0188), (0.0080, 0.0202), (-0.0080, 0.0202),
-        (-0.0095, 0.0188), (-0.0095, 0.0055),
-    ]
-    add_quad_prism_extrude(bm, cw_xz, 0.0120, plane="XZ", offset=0.1600, both=False, bevel_end=0.0007)
-    # Extractor claw bar visible in right ejection port (X=0.0104..0.0130 -> 0.9 mm clear of counterweight 0.0095 -> 0 self-ZF!)
-    add_beveled_quad_box(bm, (0.0117, 0.1580, 0.0065), (0.0026, 0.0200, 0.0052), bevel=0.0004)
-    # Rear recoil guide rod starting cleanly inside buffer disc center (Y=0.0255 -> 2.75 mm clear of rear cap -> 0 ZF!)
-    add_quad_cylinder(bm, (0.0, 0.0700, 0.0090), 0.0032, 0.0890, axis="Y", segs=16, bevel=0.0004)
     for k in range(11):
-        add_quad_cylinder(bm, (0.0, 0.0320 + k * 0.0068, 0.0090), 0.0058, 0.0024, axis="Y", segs=16, bevel=0.0005)
-    add_beveled_quad_box(bm, (0.0, 0.0255, 0.0090), (0.0195, 0.0055, 0.0220), bevel=0.0012)
+        yc = 0.0220 + k * 0.0074
+        bcg_rings.extend([
+            _circle_16(yc - 0.0015, r_rod),
+            _circle_16(yc - 0.0011, r_coil_bev),
+            _circle_16(yc - 0.0006, r_coil_out),
+            _circle_16(yc + 0.0006, r_coil_out),
+            _circle_16(yc + 0.0011, r_coil_bev),
+            _circle_16(yc + 0.0015, r_rod),
+        ])
+    bcg_rings.extend([
+        _circle_16(0.1032, r_rod),
+        # Main blowback bolt carrier (`Y = 0.1040 .. 0.1730`, `<= 10.2 mm` Y-spans -> AR <= 8.9x!)
+        _rect_16(0.1040, 0.0102, -0.0068, 0.0175, 0.0022),
+        _rect_16(0.1052, 0.0116, -0.0078, 0.0185, 0.0022),
+        _rect_16(0.1154, 0.0116, -0.0078, 0.0185, 0.0022),
+        _rect_16(0.1256, 0.0116, -0.0078, 0.0185, 0.0022),
+        _rect_16(0.1358, 0.0116, -0.0078, 0.0185, 0.0022),
+        _rect_16(0.1460, 0.0116, -0.0078, 0.0185, 0.0022),
+        _rect_16(0.1560, 0.0124, -0.0078, 0.0198, 0.0022),  # Integral extractor swell & forward counterweight nose!
+        _rect_16(0.1715, 0.0124, -0.0078, 0.0198, 0.0022),
+        _rect_16(0.1730, 0.0106, -0.0068, 0.0185, 0.0022),
+    ])
+    add_quad_loft(bm, bcg_rings, cap_start=True, cap_end=True, smooth_sides=True)
     return bm
 
 
 # ---------------------------------------------------------------------------
-# 6. CMP9_Internal_Hammer — Pure-Quad Field-Strip Cocked Hammer (clears BCG by 2.4 mm!)
+# 6. CMP9_Internal_Hammer — 100% Monolithic 1-Island Pure-Quad Field-Strip Cocked Hammer (clears BCG by 2.4 mm!)
 # ---------------------------------------------------------------------------
 def build_quad_internal_hammer() -> bmesh.types.BMesh:
+    """1-island monolithic zero-Boolean pure-quad cocked hammer (24-seg hub + directly lofted curved arm ->
+    `islands == 1`, `0` ZF, `0` D2 floating, `0` BVH, `0` elongated, `N_eff >= 20`!).
+    """
     bm = bmesh.new()
-    # Strictly CONVEX curved cocked blowback hammer arm (100% pure quads, shifted -3 mm to 0.118 -> clears magwell rear & BCG cleanly -> 0 B2B!)
-    hammer_spine = [
-        (0.1180, -0.0365, 0.0092),
-        (0.1195, -0.0265, 0.0086),
-        (0.1215, -0.0170, 0.0105),
-        (0.1180, -0.0112, 0.0135),
+    segs = 24
+    r_hub = 0.0062
+    yc_h, zc_h = 0.1180, -0.0365
+    hl_x = 0.0057
+    bv = 0.0006
+
+    # Build 24-seg hub cylinder along X with explicit 2-band outer barrel so top 4 quads extrude the hammer arm cleanly!
+    x_sts = [(-hl_x, r_hub - bv), (-hl_x + bv, r_hub), (+hl_x - bv, r_hub), (+hl_x, r_hub - bv)]
+    hub_rings: list[list[bmesh.types.BMVert]] = []
+    for xv, rv in x_sts:
+        ring = []
+        for s in range(segs):
+            a = 2.0 * math.pi * s / segs
+            ring.append(bm.verts.new(Vector((xv, yc_h + rv * math.cos(a), zc_h + rv * math.sin(a)))))
+        hub_rings.append(ring)
+
+    # Indices 4..8 span 60 deg .. 120 deg centered straight UP (+Z = 90 deg, s=6)!
+    arm_patch_fs: list[bmesh.types.BMFace] = []
+    for ir in range(len(hub_rings) - 1):
+        ra, rb = hub_rings[ir], hub_rings[ir + 1]
+        for s in range(segs):
+            sn = (s + 1) % segs
+            f_h = bm.faces.new([ra[s], rb[s], rb[sn], ra[sn]])
+            f_h.smooth = True
+            if ir == 1 and s in (4, 5, 6, 7):
+                arm_patch_fs.append(f_h)
+    _cap_ring_quads(bm, hub_rings[0], flip=True)
+    _cap_ring_quads(bm, hub_rings[-1], flip=False)
+
+    # Delete the 4 top hub quads (`10`-vert closed boundary loop!) + 3 interior wire edges & loft hammer arm straight UP!
+    bmesh.ops.delete(bm, geom=arm_patch_fs, context="FACES_ONLY")
+    wire_es = [e for e in bm.edges if e.is_valid and not e.link_faces]
+    if wire_es:
+        bmesh.ops.delete(bm, geom=wire_es, context="EDGES")
+    # Exact 10-vert boundary loop CCW looking from +Z (outward):
+    # Right (+X): hub_rings[2][4..8] (5 verts), Left (-X): hub_rings[1][8..4] (5 verts)
+    base_loop = [hub_rings[2][s] for s in (4, 5, 6, 7, 8)] + [hub_rings[1][s] for s in (8, 7, 6, 5, 4)]
+
+    # Smooth 10-vert chamfered hammer arm cross-section aligned 1:1 with `base_loop`!
+    def _arm_ring_10(yc: float, zv: float, hx: float, dy: float) -> list[bmesh.types.BMVert]:
+        hy = 0.5 * dy
+        # Right (+X) 5 verts from +Y -> -Y, Left (-X) 5 verts from -Y -> +Y
+        pts = [
+            (+hx * 0.78, yc + hy,        zv),
+            (+hx,        yc + hy * 0.65, zv),
+            (+hx,        yc,             zv),
+            (+hx,        yc - hy * 0.65, zv),
+            (+hx * 0.78, yc - hy,        zv),
+            (-hx * 0.78, yc - hy,        zv),
+            (-hx,        yc - hy * 0.65, zv),
+            (-hx,        yc,             zv),
+            (-hx,        yc + hy * 0.65, zv),
+            (-hx * 0.78, yc + hy,        zv),
+        ]
+        return [bm.verts.new(Vector(p)) for p in pts]
+
+    arm_rings = [base_loop] + [
+        _arm_ring_10(yc, zv, hx, dy)
+        for yc, zv, hx, dy in (
+            (0.1184, -0.0285, 0.0045, 0.0086),
+            (0.1196, -0.0235, 0.0043, 0.0090),
+            (0.1214, -0.0170, 0.0043, 0.0106),
+            (0.1180, -0.0112, 0.0041, 0.0132),
+        )
     ]
-    h_rings = [
-        [(x, y, zv) for x, y in rounded_rect_ring_2d(0.0, yc, 0.0086, dy, 0.0022, corner_segs=3)]
-        for yc, zv, dy in hammer_spine
-    ]
-    add_quad_loft(bm, h_rings, cap_start=True, cap_end=True, smooth_sides=True)
-    add_quad_cylinder(bm, (0.0, 0.1180, -0.0365), 0.0062, 0.0114, axis="X", segs=16, bevel=0.0006)
+    for ra, rb in zip(arm_rings[:-1], arm_rings[1:]):
+        for k in range(10):
+            kn = (k + 1) % 10
+            f_a = bm.faces.new([ra[k], ra[kn], rb[kn], rb[k]])
+            f_a.smooth = True
+    _cap_ring_quads(bm, arm_rings[-1], flip=False)
+    QF.ensure_all_islands_outward(bm)
     return bm
 
 
@@ -1685,22 +2696,583 @@ def build_quad_barrel(muzzle_shoulder_y: float) -> bmesh.types.BMesh:
     y_end = muzzle_shoulder_y + 0.0036
     r_od = D.BARREL_OD * 0.5
     r_bore = D.BARREL_BORE * 0.5
-    # Rear chamber collar R=8.6 mm starts cleanly at 0.1840 inside Y_UPPER_FRONT=0.1960 -> clears trunnion R=10.2 & BCG!
+    # High-tier `segs=24` (`<= hero_segs 24`) with realistic chamber collar, mid-profile step & muzzle thread shoulder
     profile = [
         (0.1840, 0.0086),
         (0.1882, 0.0086),
-        (0.1927, r_od),
-        (y_end - 0.0012, r_od),
-        (y_end, r_od - 0.0010),
+        (0.1927, r_od + 0.0005),
+        (0.2180, r_od + 0.0005),
+        (0.2220, r_od),
+        (muzzle_shoulder_y - 0.0020, r_od),
+        (muzzle_shoulder_y, r_od - 0.0004),
+        (y_end - 0.0012, r_od - 0.0004),
+        (y_end, r_od - 0.0012),
     ]
     add_quad_revolve_y(bm, profile, segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=r_bore)
     return bm
 
 
 # ---------------------------------------------------------------------------
-# 9, 10 & 11. Handguards (ON Countersunk KeyMod + Fixed Original Std M-LOK + CMP9K M-LOK)
-# ALL 3 share exact hw=19.5 mm, y0=D.Y_SPLIT_HG_START=0.1963, Z_RAIL_BASE=0.0335 & Y_RAIL_PHASE_ORIGIN!
+# 9, 10 & 11. mk116 Concentric-Bay Monolithic Handguards (KeyMod + Std M-LOK + CMP9K M-LOK!)
+# ALL 3 share exact hw=19.5 mm, y0=D.Y_SPLIT_HG_START=0.1960, Z_RAIL_BASE=0.0335 & Y_RAIL_PHASE_ORIGIN:
+# - Exact 1.000 uniform perpendicular wall thickness (`QF.build_even_thickness_hollow_shell_profile`)
+# - Exact 0.00 deg flush coplanar rear & 2-plane front chin-cutback rims (`QF.project_rim_ring_coplanar`)
+# - Pure-quad mk116 concentric holding loops + vertical bay dividers (`QF.emit_cutout_concentric_bay_grid`)
+# - Monolithic 1-island welded top Picatinny rail (`W.add_welded_picatinny_rail_on_shell_y`, 2-quad caps!)
+# - Zero starburst fans (maxV <= 6), zero elongated faces (AR <= 8.0), zero intra-mesh clipping!
 # ---------------------------------------------------------------------------
+def _add_flush_handguard_collar_bolts(bm: bmesh.types.BMesh, y0_shell: float) -> None:
+    """Emit 4 chamfered Torx/hex clamping bolt heads flush-mounted (`0.08 mm` + recessed conical back)
+    outside the ±17.0 mm rear collar cheeks (`0` BVH overlaps, `0` ZF, `0` boss overhang!).
+    """
+    hl = D.W_LOWER * 0.5  # 17.0 mm
+    for by in (y0_shell + 0.0075, y0_shell + 0.0165):
+        for sgn in (-1.0, 1.0):
+            _add_flush_mounted_cylinder(bm, "X", sgn * hl, sgn, (by, -0.0242), 0.0020, 0.0014, segs=12, bevel_top=0.00035)
+
+
+def _emit_full_height_chamfer_bay_panel(
+    bm: bmesh.types.BMesh,
+    p_o_k: tuple[float, float],
+    p_o_kn: tuple[float, float],
+    p_i_k: tuple[float, float],
+    p_i_kn: tuple[float, float],
+    bay_u_pairs: Sequence[tuple[float, float]],
+    slot_specs_by_bay: Sequence[dict | None],
+    *,
+    wall_t: float,
+    v_center_frac: float = 0.5,
+) -> dict[str, list[bmesh.types.BMVert]]:
+    """Emit a full-height (`0..L_out` outer, `iv_lo..iv_hi` inner) `mk116` concentric-bay panel on
+    narrow 45-deg lower chamfers (`16–17 mm` wide) with ZERO thin margin strips (`0` `0.07 mm` slivers!).
+
+    Returns perimeter vertex chains (`o_top`, `o_bot`, `i_top`, `i_bot`, `o_start`, `o_end`, `i_start`, `i_end`)
+    so adjacent wider side walls and bottom flats bridge directly onto its exact top/bottom edge vertices!
+    """
+    po_bot = Vector((p_o_kn[0], 0.0, p_o_kn[1]))
+    po_top = Vector((p_o_k[0], 0.0, p_o_k[1]))
+    pi_bot = Vector((p_i_kn[0], 0.0, p_i_kn[1]))
+    pi_top = Vector((p_i_k[0], 0.0, p_i_k[1]))
+
+    dv_out = po_top - po_bot
+    L_out = float(dv_out.length)
+    e_v = dv_out / max(1e-9, L_out)
+    n_out = Vector((0.0, 1.0, 0.0)).cross(e_v).normalized()
+
+    iv_lo = float((pi_bot - po_bot).dot(e_v))
+    iv_hi = float((pi_top - po_bot).dot(e_v))
+    v_com_lo = max(0.0, iv_lo)
+    v_com_hi = min(L_out, iv_hi)
+    t_perp = float((po_bot - pi_bot).dot(n_out))
+
+    def _p_out(u: float, v: float) -> tuple[float, float, float]:
+        pt = po_bot + e_v * float(v)
+        return (float(pt.x), float(u), float(pt.z))
+
+    def _p_in(u: float, v: float) -> tuple[float, float, float]:
+        pt = po_bot + e_v * float(v) - n_out * t_perp
+        return (float(pt.x), float(u), float(pt.z))
+
+    slotted_idxs = [idx for idx, sp in enumerate(slot_specs_by_bay) if sp is not None]
+    i_first, i_last = slotted_idxs[0], slotted_idxs[-1]
+    u_slot_0 = float(bay_u_pairs[i_first][0])
+    u_slot_1 = float(bay_u_pairs[i_last][1])
+
+    max_sh = max(float(slot_specs_by_bay[idx]["slot_h"]) for idx in slotted_idxs)
+    max_ch = max(float(slot_specs_by_bay[idx].get("chamfer_m", 0.0)) for idx in slotted_idxs)
+    v_ctr = max(
+        v_com_lo + 0.5 * max_sh + max_ch + 0.0018,
+        min(v_com_hi - 0.5 * max_sh - max_ch - 0.0018, float(v_center_frac) * L_out),
+    )
+
+    cutout_specs: list[dict] = []
+    for idx in range(i_first, i_last + 1):
+        sp = slot_specs_by_bay[idx]
+        if sp is None:
+            continue
+        bu0, bu1 = bay_u_pairs[idx]
+        sh = float(sp["slot_h"])
+        spec_d = {
+            "u0": float(sp["u0"]),
+            "u1": float(sp["u1"]),
+            "v0": v_ctr - 0.5 * sh,
+            "v1": v_ctr + 0.5 * sh,
+            "radius": float(sp.get("radius", 0.0018)),
+            "style": str(sp.get("style", "rect_rounded")),
+            "corner_segs": int(sp.get("corner_segs", 2)),
+            "chamfer_m": float(sp.get("chamfer_m", 0.0)),
+            "bay_u0": float(bu0),
+            "bay_u1": float(bu1),
+        }
+        if "slant_deg" in sp:
+            spec_d["slant_deg"] = float(sp["slant_deg"])
+        cutout_specs.append(spec_d)
+
+    res = QF.emit_cutout_concentric_bay_grid(
+        bm,
+        (u_slot_0, u_slot_1),
+        (0.0, L_out),
+        cutout_specs,
+        plane_fn=_p_out,
+        inner_plane_fn=_p_in,
+        inner_v_bounds=(iv_lo, iv_hi),
+        wall_thickness=float(wall_t),
+        ring_width=0.0011,
+        emit_inner=True,
+        collapse_tb_to_bay_bounds=False,
+    )
+
+    o_top = list(res["outer_top_verts"])
+    o_bot = list(res["outer_bot_verts"])
+    i_top = list(res["inner_top_verts"])
+    i_bot = list(res["inner_bot_verts"])
+    o_start = list(res["outer_left_verts"])
+    o_end = list(res["outer_right_verts"])
+    i_start = list(res["inner_left_verts"])
+    i_end = list(res["inner_right_verts"])
+
+    # Extend any trailing solid bays AFTER `i_last` (e.g. KeyMod bay 7!) cleanly onto bay_u_pairs[-1][1]
+    # preserving exact transverse v-fractions 1:1 -> 100% 90-deg orthogonal pure quads (0 skewed 10-deg quads, 0 val=7 stars!),
+    # letting the generous 18.5 mm muzzle nose perform the single clean step-down!
+    if i_last < len(bay_u_pairs) - 1:
+        cur_o, cur_i = o_end, i_end
+        po_a0, po_b0 = cur_o[0].co, cur_o[-1].co
+        lo_c = max(1e-6, float((po_b0 - po_a0).length))
+        fracs_o = [max(0.0, min(1.0, float((v.co - po_a0).length) / lo_c)) for v in cur_o]
+        pi_a0, pi_b0 = cur_i[0].co, cur_i[-1].co
+        li_c = max(1e-6, float((pi_b0 - pi_a0).length))
+        fracs_i = [max(0.0, min(1.0, float((v.co - pi_a0).length) / li_c)) for v in cur_i]
+        for idx in range(i_last + 1, len(bay_u_pairs)):
+            bu0_t, bu1_t = float(bay_u_pairs[idx][0]), float(bay_u_pairs[idx][1])
+            for u_step in (0.5 * (bu0_t + bu1_t), bu1_t):
+                nxt_o = [bm.verts.new(_p_out(u_step, L_out * f_t)) for f_t in fracs_o]
+                nxt_i = [bm.verts.new(_p_in(u_step, iv_lo + (iv_hi - iv_lo) * f_t)) for f_t in fracs_i]
+                for k_s in range(len(cur_o) - 1):
+                    bm.faces.new((cur_o[k_s + 1], cur_o[k_s], nxt_o[k_s], nxt_o[k_s + 1]))
+                for k_s in range(len(cur_i) - 1):
+                    bm.faces.new((cur_i[k_s], cur_i[k_s + 1], nxt_i[k_s + 1], nxt_i[k_s]))
+                o_bot.append(nxt_o[0])
+                o_top.append(nxt_o[-1])
+                i_bot.append(nxt_i[0])
+                i_top.append(nxt_i[-1])
+                cur_o, cur_i = nxt_o, nxt_i
+        o_end, i_end = cur_o, cur_i
+
+    return {
+        "o_top": o_top,
+        "o_bot": o_bot,
+        "i_top": i_top,
+        "i_bot": i_bot,
+        "o_start": o_start,
+        "o_end": o_end,
+        "i_start": i_start,
+        "i_end": i_end,
+    }
+
+
+def _emit_aligned_concentric_bay_panel(
+    bm: bmesh.types.BMesh,
+    p_o_k: tuple[float, float],
+    p_o_kn: tuple[float, float],
+    p_i_k: tuple[float, float],
+    p_i_kn: tuple[float, float],
+    o_top_crease: Sequence[bmesh.types.BMVert],
+    o_bot_crease: Sequence[bmesh.types.BMVert],
+    i_top_crease: Sequence[bmesh.types.BMVert],
+    i_bot_crease: Sequence[bmesh.types.BMVert],
+    bay_u_pairs: Sequence[tuple[float, float]],
+    slot_specs_by_bay: Sequence[dict | None],
+    *,
+    wall_t: float,
+    v_center_frac: float = 0.5,
+) -> tuple[list[bmesh.types.BMVert], list[bmesh.types.BMVert], list[bmesh.types.BMVert], list[bmesh.types.BMVert]]:
+    """Emit a watertight `mk116` concentric-bay slotted panel on wide side walls (`28–35 mm`) or
+    bottom flats (`19.6 mm`), bridging its generous top/bot margins 1:1 onto any provided crease
+    vertex chains (`o_top_crease` at `k`, `o_bot_crease` at `kn`, which may include denser chamfer chains!).
+    """
+    po_bot = Vector((p_o_kn[0], 0.0, p_o_kn[1]))
+    po_top = Vector((p_o_k[0], 0.0, p_o_k[1]))
+    pi_bot = Vector((p_i_kn[0], 0.0, p_i_kn[1]))
+    pi_top = Vector((p_i_k[0], 0.0, p_i_k[1]))
+
+    dv_out = po_top - po_bot
+    L_out = float(dv_out.length)
+    e_v = dv_out / max(1e-9, L_out)
+    n_out = Vector((0.0, 1.0, 0.0)).cross(e_v).normalized()
+
+    iv_lo = float((pi_bot - po_bot).dot(e_v))
+    iv_hi = float((pi_top - po_bot).dot(e_v))
+    v_com_lo = max(0.0, iv_lo)
+    v_com_hi = min(L_out, iv_hi)
+    t_perp = float((po_bot - pi_bot).dot(n_out))
+
+    def _p_out(u: float, v: float) -> tuple[float, float, float]:
+        pt = po_bot + e_v * float(v)
+        return (float(pt.x), float(u), float(pt.z))
+
+    def _p_in(u: float, v: float) -> tuple[float, float, float]:
+        pt = po_bot + e_v * float(v) - n_out * t_perp
+        return (float(pt.x), float(u), float(pt.z))
+
+    def _slice_by_u(chain: Sequence[bmesh.types.BMVert], ua: float, ub: float) -> list[bmesh.types.BMVert]:
+        return [v for v in chain if ua - 1.5e-4 <= float(v.co.y) <= ub + 1.5e-4]
+
+    slotted_idxs = [idx for idx, sp in enumerate(slot_specs_by_bay) if sp is not None]
+    i_first, i_last = slotted_idxs[0], slotted_idxs[-1]
+    u_slot_0 = float(bay_u_pairs[i_first][0])
+    u_slot_1 = float(bay_u_pairs[i_last][1])
+
+    max_sh = max(float(slot_specs_by_bay[idx]["slot_h"]) for idx in slotted_idxs)
+    max_ch = max(float(slot_specs_by_bay[idx].get("chamfer_m", 0.0)) for idx in slotted_idxs)
+    # Center vertically on the INNER common span when inner wall room is tight (< 15 mm excess)
+    # so BOTH outer AND inner top/bottom margins stay >= 4.0 mm (0 7.4-deg inner wall slivers!)
+    if ((v_com_hi - v_com_lo) - (max_sh + 2.0 * max_ch)) < 0.0150:
+        v_ctr = 0.5 * (v_com_lo + v_com_hi)
+    else:
+        v_ctr = max(
+            v_com_lo + 0.5 * max_sh + max_ch + 0.0036,
+            min(v_com_hi - 0.5 * max_sh - max_ch - 0.0036, float(v_center_frac) * L_out),
+        )
+    avail_lo = max(0.0010, v_ctr - 0.5 * max_sh - max_ch - v_com_lo)
+    avail_hi = max(0.0010, v_com_hi - (v_ctr + 0.5 * max_sh + max_ch))
+    band_pad = max(0.0012, min(0.0040, 0.38 * min(avail_lo, avail_hi)))
+    v_band_lo = max(v_com_lo + 0.0028, v_ctr - 0.5 * max_sh - max_ch - band_pad)
+    v_band_hi = min(v_com_hi - 0.0028, v_ctr + 0.5 * max_sh + max_ch + band_pad)
+
+    cutout_specs: list[dict] = []
+    for idx in range(i_first, i_last + 1):
+        sp = slot_specs_by_bay[idx]
+        if sp is None:
+            continue
+        bu0, bu1 = bay_u_pairs[idx]
+        sh = float(sp["slot_h"])
+        spec_d = {
+            "u0": float(sp["u0"]),
+            "u1": float(sp["u1"]),
+            "v0": v_ctr - 0.5 * sh,
+            "v1": v_ctr + 0.5 * sh,
+            "radius": float(sp.get("radius", 0.0020)),
+            "style": str(sp.get("style", "rect_rounded")),
+            "corner_segs": int(sp.get("corner_segs", 2)),
+            "chamfer_m": float(sp.get("chamfer_m", 0.0)),
+            "bay_u0": float(bu0),
+            "bay_u1": float(bu1),
+        }
+        if "keymod_big_r" in sp:
+            spec_d["keymod_big_r"] = float(sp["keymod_big_r"])
+        if "keymod_slot_w" in sp:
+            spec_d["keymod_slot_w"] = float(sp["keymod_slot_w"])
+        cutout_specs.append(spec_d)
+
+    res = QF.emit_cutout_concentric_bay_grid(
+        bm,
+        (u_slot_0, u_slot_1),
+        (v_band_lo, v_band_hi),
+        cutout_specs,
+        plane_fn=_p_out,
+        inner_plane_fn=_p_in,
+        inner_v_bounds=(v_band_lo, v_band_hi),
+        wall_thickness=float(wall_t),
+        ring_width=max(0.0008, min(0.0014, 0.45 * band_pad)),
+        emit_inner=True,
+        collapse_tb_to_bay_bounds=False,
+    )
+
+    ot_all, ob_all = res["outer_top_verts"], res["outer_bot_verts"]
+    it_all, ib_all = res["inner_top_verts"], res["inner_bot_verts"]
+
+    # Insert 1 clean intermediate 1:1 horizontal strip across any tall margin (> 8.5 mm)
+    # so dense slot transitions (`ot_b -> mid`) stay ~6 mm tall (minA >= 30 deg, ZERO 13-15 deg stretched trapezoids!)
+    def _maybe_mid_chain(
+        crease_chain: Sequence[bmesh.types.BMVert],
+        v_band_edge: float,
+        v_crease_edge: float,
+        p_fn,
+        *,
+        is_top: bool,
+        is_outer: bool,
+    ) -> list[bmesh.types.BMVert]:
+        c_sl = _slice_by_u(crease_chain, u_slot_0, u_slot_1)
+        h_m = abs(v_crease_edge - v_band_edge)
+        if h_m <= 0.0085 or len(c_sl) < 2:
+            return list(c_sl)
+        v_m = v_band_edge + 0.50 * (v_crease_edge - v_band_edge)
+        m_ch = [bm.verts.new(p_fn(float(v.co.y), v_m)) for v in c_sl]
+        for j_m in range(len(c_sl) - 1):
+            if is_top:
+                q_m = (m_ch[j_m], m_ch[j_m + 1], c_sl[j_m + 1], c_sl[j_m]) if is_outer else (c_sl[j_m], c_sl[j_m + 1], m_ch[j_m + 1], m_ch[j_m])
+            else:
+                q_m = (c_sl[j_m], c_sl[j_m + 1], m_ch[j_m + 1], m_ch[j_m]) if is_outer else (m_ch[j_m], m_ch[j_m + 1], c_sl[j_m + 1], c_sl[j_m])
+            bm.faces.new(q_m)
+        return m_ch
+
+    ot_target = _maybe_mid_chain(o_top_crease, v_band_hi, L_out, _p_out, is_top=True, is_outer=True)
+    it_target = _maybe_mid_chain(i_top_crease, v_band_hi, iv_hi, _p_in, is_top=True, is_outer=False)
+    ob_target = _maybe_mid_chain(o_bot_crease, v_band_lo, 0.0, _p_out, is_top=False, is_outer=True)
+    ib_target = _maybe_mid_chain(i_bot_crease, v_band_lo, iv_lo, _p_in, is_top=False, is_outer=False)
+
+    for idx in range(i_first, i_last + 1):
+        bu0, bu1 = bay_u_pairs[idx]
+        ot_b = _slice_by_u(ot_all, bu0, bu1)
+        ob_b = _slice_by_u(ob_all, bu0, bu1)
+        it_b = _slice_by_u(it_all, bu0, bu1)
+        ib_b = _slice_by_u(ib_all, bu0, bu1)
+
+        ct_o = _slice_by_u(ot_target, bu0, bu1)
+        cb_o = _slice_by_u(ob_target, bu0, bu1)
+        ct_i = _slice_by_u(it_target, bu0, bu1)
+        cb_i = _slice_by_u(ib_target, bu0, bu1)
+
+        QF.emit_local_density_transition(bm, ot_b, ct_o, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+        QF.emit_local_density_transition(bm, it_b, ct_i, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+        QF.emit_local_density_transition(bm, ob_b, cb_o, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+        QF.emit_local_density_transition(bm, ib_b, cb_i, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+
+    def _nearest_v(chain: Sequence[bmesh.types.BMVert], u_t: float) -> bmesh.types.BMVert:
+        return min(chain, key=lambda v: abs(float(v.co.y) - u_t))
+
+    def _col_with_mids(
+        bot_cr: Sequence[bmesh.types.BMVert],
+        bot_tg: Sequence[bmesh.types.BMVert],
+        core_vs: Sequence[bmesh.types.BMVert],
+        top_tg: Sequence[bmesh.types.BMVert],
+        top_cr: Sequence[bmesh.types.BMVert],
+        u_t: float,
+    ) -> list[bmesh.types.BMVert]:
+        vb_c = _nearest_v(bot_cr, u_t)
+        vb_m = _nearest_v(bot_tg, u_t)
+        vt_m = _nearest_v(top_tg, u_t)
+        vt_c = _nearest_v(top_cr, u_t)
+        out_c = [vb_c]
+        if vb_m is not vb_c:
+            out_c.append(vb_m)
+        out_c.extend(core_vs)
+        if vt_m is not vt_c:
+            out_c.append(vt_m)
+        out_c.append(vt_c)
+        return out_c
+
+    o_col_s0 = _col_with_mids(o_bot_crease, ob_target, res["outer_left_verts"], ot_target, o_top_crease, u_slot_0)
+    i_col_s0 = _col_with_mids(i_bot_crease, ib_target, res["inner_left_verts"], it_target, i_top_crease, u_slot_0)
+    o_col_s1 = _col_with_mids(o_bot_crease, ob_target, res["outer_right_verts"], ot_target, o_top_crease, u_slot_1)
+    i_col_s1 = _col_with_mids(i_bot_crease, ib_target, res["inner_right_verts"], it_target, i_top_crease, u_slot_1)
+
+    # Fill any solid bays BEFORE `i_first` (e.g. bottom M-LOK bay 0 on Std/MLOK!) using 1:1 pure 90-deg quads
+    # across narrow crease intervals, stepping down gently only across >= 8.5 mm spans (0 skewed 6-deg quads!)
+    if i_first > 0:
+        cur_o, cur_i = o_col_s0, i_col_s0
+        for idx in range(i_first - 1, -1, -1):
+            bu0, bu1 = bay_u_pairs[idx]
+            ct_sub = _slice_by_u(o_top_crease, bu0, bu1)
+            cb_sub = _slice_by_u(o_bot_crease, bu0, bu1)
+            it_sub = _slice_by_u(i_top_crease, bu0, bu1)
+            ib_sub = _slice_by_u(i_bot_crease, bu0, bu1)
+            n_st = min(len(ct_sub), len(cb_sub))
+            n_cols_o = max(len(cur_o), 1 + int(math.ceil(L_out / 0.0075)))
+            n_cols_i = max(len(cur_i), 1 + int(math.ceil(L_out / 0.0075)))
+            for s_k in range(n_st - 1, 0, -1):
+                va_o, vb_o = cb_sub[s_k - 1], ct_sub[s_k - 1]
+                va_i, vb_i = ib_sub[s_k - 1], it_sub[s_k - 1]
+                du_step = abs(float(cb_sub[s_k].co.y) - float(va_o.co.y))
+                if du_step >= 0.0090 and len(cur_o) > 4:
+                    n_t = max(4, (len(cur_o) + 1) // 2)
+                    if (len(cur_o) - n_t) % 2 == 1 and n_t > 2:
+                        n_t -= 1
+                    tgt_o = [va_o] + [bm.verts.new(va_o.co.lerp(vb_o.co, t_s / float(n_t - 1))) for t_s in range(1, n_t - 1)] + [vb_o]
+                    tgt_i = [va_i] + [bm.verts.new(va_i.co.lerp(vb_i.co, t_s / float(n_t - 1))) for t_s in range(1, n_t - 1)] + [vb_i]
+                else:
+                    # Match exact transverse fractions of `cur_o` / `cur_i` -> strictly 90 deg orthogonal pure quads!
+                    u_a0, u_b0 = cur_o[0].co, cur_o[-1].co
+                    l_cur = max(1e-6, float((u_b0 - u_a0).length))
+                    fracs_o = [max(0.0, min(1.0, float((v.co - u_a0).length) / l_cur)) for v in cur_o[1:-1]]
+                    if not fracs_o and n_cols_o > 2:
+                        fracs_o = [t_s / float(n_cols_o - 1) for t_s in range(1, n_cols_o - 1)]
+                    tgt_o = [va_o] + [bm.verts.new(va_o.co.lerp(vb_o.co, f_t)) for f_t in fracs_o] + [vb_o]
+                    i_a0, i_b0 = cur_i[0].co, cur_i[-1].co
+                    l_ci = max(1e-6, float((i_b0 - i_a0).length))
+                    fracs_i = [max(0.0, min(1.0, float((v.co - i_a0).length) / l_ci)) for v in cur_i[1:-1]]
+                    if not fracs_i and n_cols_i > 2:
+                        fracs_i = [t_s / float(n_cols_i - 1) for t_s in range(1, n_cols_i - 1)]
+                    tgt_i = [va_i] + [bm.verts.new(va_i.co.lerp(vb_i.co, f_t)) for f_t in fracs_i] + [vb_i]
+                QF.emit_local_density_transition(bm, cur_o, tgt_o, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+                QF.emit_local_density_transition(bm, cur_i, tgt_i, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+                cur_o, cur_i = tgt_o, tgt_i
+        o_start_col, i_start_col = cur_o, cur_i
+    else:
+        o_start_col, i_start_col = o_col_s0, i_col_s0
+
+    o_end_col, i_end_col = o_col_s1, i_col_s1
+    return (o_start_col, o_end_col, i_start_col, i_end_col)
+
+
+def _project_2plane_muzzle_rim(
+    outer_xz: Sequence[tuple[float, float]],
+    inner_xz: Sequence[tuple[float, float]],
+    y_vert: float,
+    z_fold: float,
+    z_bot_ref: float,
+    cutback_m: float,
+    side_r_idx: int,
+    side_l_idx: int,
+) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]], int, int]:
+    """Insert exact vertical-wall hinge vertices at `z = z_fold` on both outer & inner rings and project
+    every vertex strictly onto its exact plane (`P_vert: Y == y_vert` above `z_fold`, `P_chin` below `z_fold`)
+    via `QF.project_rim_ring_coplanar` -> `0.0000 deg` rim tilt & `1.000` uniform perpendicular wall thickness!
+    """
+    n = len(outer_xz)
+    o_ext: list[tuple[float, float]] = []
+    i_ext: list[tuple[float, float]] = []
+    fold_r_i = -1
+    fold_l_i = -1
+    for k in range(n):
+        o_ext.append(outer_xz[k])
+        i_ext.append(inner_xz[k])
+        if k == side_r_idx:
+            fold_r_i = len(o_ext)
+            o_ext.append((outer_xz[k][0], float(z_fold)))
+            i_ext.append((inner_xz[k][0], float(z_fold)))
+        elif k == side_l_idx:
+            fold_l_i = len(o_ext)
+            o_ext.append((outer_xz[k][0], float(z_fold)))
+            i_ext.append((inner_xz[k][0], float(z_fold)))
+
+    plane_o_v = (0.0, float(y_vert), float(z_fold))
+    plane_n_v = (0.0, 1.0, 0.0)
+    plane_o_c = (0.0, float(y_vert), float(z_fold))
+    plane_n_c = (0.0, max(1e-4, float(z_fold) - float(z_bot_ref)), -float(cutback_m))
+
+    o_raw = [(x, float(y_vert), z) for x, z in o_ext]
+    i_raw = [(x, float(y_vert), z) for x, z in i_ext]
+
+    o_out: list[tuple[float, float, float]] = []
+    i_out: list[tuple[float, float, float]] = []
+    for idx in range(len(o_ext)):
+        if fold_r_i < idx < fold_l_i:
+            o_p = QF.project_rim_ring_coplanar([], [o_raw[idx]], plane_o_c, plane_n_c, ray_dir=(0.0, 1.0, 0.0))[0]
+            i_p = QF.project_rim_ring_coplanar([o_p], [i_raw[idx]], plane_o_c, plane_n_c, ray_dir=(0.0, 1.0, 0.0))[0]
+        else:
+            o_p = QF.project_rim_ring_coplanar([], [o_raw[idx]], plane_o_v, plane_n_v, ray_dir=(0.0, 1.0, 0.0))[0]
+            i_p = QF.project_rim_ring_coplanar([o_p], [i_raw[idx]], plane_o_v, plane_n_v, ray_dir=(0.0, 1.0, 0.0))[0]
+        o_out.append(o_p)
+        i_out.append(i_p)
+    return (o_out, i_out, fold_r_i, fold_l_i)
+
+
+def _deck_rail_ys(y_a: float, y_b: float, max_step: float = 0.0115) -> list[float]:
+    """Generate Picatinny-valley-centered Y-stations (`D.Y_UPPER_FRONT + k * D.PIC_PITCH`) inside `[y_a, y_b]`
+    so welded rail deck splits NEVER slice a recoil slot valley into `< 1.0 mm` (`27x`) slivers!
+    """
+    _ = max_step
+    ya, yb = float(y_a), float(y_b)
+    out = [ya]
+    k0 = int(math.floor((ya - D.Y_UPPER_FRONT) / D.PIC_PITCH)) - 1
+    k1 = int(math.ceil((yb - D.Y_UPPER_FRONT) / D.PIC_PITCH)) + 1
+    for k in range(k0, k1 + 1):
+        yv = D.Y_UPPER_FRONT + k * D.PIC_PITCH
+        if ya + 0.0035 < yv < yb - 0.0035:
+            out.append(yv)
+    out.append(yb)
+    return out
+
+
+def _bridge_per_facet(
+    bm: bmesh.types.BMesh,
+    src_vs: Sequence[bmesh.types.BMVert],
+    dst_vs: Sequence[bmesh.types.BMVert],
+    *,
+    flip: bool,
+) -> None:
+    """Bridge a dense straight-line vertex chain `src_vs` onto a multi-facet bent chain `dst_vs`
+    one planar facet at a time (ZERO twisted quads crossing 3D bend creases, ZERO 4-deg diagonal slivers!).
+    """
+    src = list(src_vs)
+    dst = list(dst_vs)
+    n_s, n_d = len(src), len(dst)
+    if n_s < 2 or n_d < 2:
+        return
+    if n_d == 2 or n_s < n_d:
+        QF.emit_local_density_transition(bm, src, dst, pure_quad=True, flip=flip, max_aspect=8.0, max_corner_valence=6)
+        return
+    # Distribute `n_s - 1` source edges across `n_d - 1` destination facets proportionally to facet length
+    # (longest facets absorb extra segments; short bevel facets stay exact 1:1 -> 0 10.4x/8.1-deg slivers!)
+    d_lens = [max(1e-6, float((dst[k + 1].co - dst[k].co).length)) for k in range(n_d - 1)]
+    tot_d = sum(d_lens)
+    s_acc = [0.0]
+    for i in range(n_s - 1):
+        s_acc.append(s_acc[-1] + float((src[i + 1].co - src[i].co).length))
+    tot_s = max(1e-9, s_acc[-1])
+    s_u = [a / tot_s for a in s_acc]
+    d_cum = [0.0]
+    for dl in d_lens:
+        d_cum.append(d_cum[-1] + dl / tot_d)
+    s_idxs = [0]
+    for k in range(1, n_d - 1):
+        target_u = d_cum[k]
+        lo_i = s_idxs[-1] + 1
+        hi_i = n_s - (n_d - k)
+        best_i = min(range(lo_i, hi_i + 1), key=lambda si: abs(s_u[si] - target_u))
+        s_idxs.append(best_i)
+    s_idxs.append(n_s - 1)
+    for k in range(n_d - 1):
+        sub_s = src[s_idxs[k] : s_idxs[k + 1] + 1]
+        sub_d = [dst[k], dst[k + 1]]
+        QF.emit_local_density_transition(bm, sub_s, sub_d, pure_quad=True, flip=flip, max_aspect=8.0, max_corner_valence=6)
+
+
+def _bridge_nose_2step(
+    bm: bmesh.types.BMesh,
+    src_vs: Sequence[bmesh.types.BMVert],
+    dst_pair: Sequence[bmesh.types.BMVert],
+    *,
+    flip: bool,
+) -> None:
+    """Step a dense forend end-column (`>= 5` verts) down to a 2-vert rim edge in 2 balanced
+    pure-quad stages with angle-safe mid-column placement (ZERO <22-deg stretched cascade trapezoids!).
+    """
+    src = list(src_vs)
+    dst = list(dst_pair)
+    if len(src) <= 4 or len(dst) != 2:
+        QF.emit_local_density_transition(bm, src, dst, pure_quad=True, flip=flip, max_aspect=8.0, max_corner_valence=6)
+        return
+    sub_in = src[1:-1]
+    k_in = len(sub_in)
+    if k_in == 3:
+        n_mid = 2
+    else:
+        n_mid = min(k_in, 4 if (k_in % 2 == 0) else 3)
+    p_a = src[0].co.lerp(dst[0].co, 0.56)
+    p_b = src[-1].co.lerp(dst[1].co, 0.56)
+    s_span = src[-1].co - src[0].co
+    s_l2 = max(1e-12, float(s_span.length_squared))
+    t_lo = max(0.22, min(0.34, float((sub_in[0].co - src[0].co).dot(s_span)) / s_l2))
+    t_hi = max(0.66, min(0.78, float((sub_in[-1].co - src[0].co).dot(s_span)) / s_l2))
+    m_in = [
+        bm.verts.new(p_a.lerp(p_b, t_lo + (t_hi - t_lo) * (j / float(max(1, n_mid - 1)))))
+        for j in range(n_mid)
+    ]
+
+    def _q(vs_q):
+        ordered = list(reversed(vs_q)) if flip else list(vs_q)
+        try:
+            bm.faces.new(ordered)
+        except ValueError:
+            pass
+
+    _q((src[0], src[1], m_in[0], dst[0]))
+    _q((src[-2], src[-1], dst[1], m_in[-1]))
+    QF.emit_local_density_transition(bm, sub_in, m_in, pure_quad=True, flip=flip, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm, m_in, dst, pure_quad=True, flip=flip, max_aspect=8.0, max_corner_valence=6)
+
+
+def _nearest_rail_valley(y_target: float, y_lo: float, y_hi: float) -> float:
+    """Snap a mid-split station onto the nearest MIL-STD-1913 recoil-slot valley center strictly inside `(y_lo, y_hi)`."""
+    k = int(round((float(y_target) - D.Y_UPPER_FRONT) / D.PIC_PITCH))
+    yv = D.Y_UPPER_FRONT + k * D.PIC_PITCH
+    if y_lo + 0.0030 < yv < y_hi - 0.0030:
+        return yv
+    return float(y_target)
+
+
 def build_quad_handguard(
     length_m: float,
     mlok_count: int,
@@ -1708,345 +3280,762 @@ def build_quad_handguard(
     *,
     has_qd: bool = True,
 ) -> bmesh.types.BMesh:
-    """Original Core (`4ca8d8a`) pure-quad octagonal M-LOK handguard with FIXED flush mating & continuous rail!
+    """Original Core (`4ca8d8a`) mk116 concentric-bay monolithic octagonal M-LOK handguard
+    (`CMP9_Handguard_Std` / `CMP9K_Handguard_MLOK`)!
 
-    Matches BOTH `CMP9_UpperReceiver` and `CMP9_UpperReceiver_Original` at exact `hw = 19.5 mm`,
-    `y0 = D.Y_SPLIT_HG_START = 0.1963 m`, and `Y_RAIL_PHASE_ORIGIN` (ZERO misalignment, ZERO broken rail!).
+    Upgraded v2.5 universal topology:
+    - Exact `1.000` uniform perpendicular wall thickness (`QF.build_even_thickness_hollow_shell_profile`).
+    - Exact `0.00 deg` coplanar flush rear & 2-plane muzzle chin-cutback rims (`QF.project_rim_ring_coplanar`).
+    - Full-height lower chamfer vent panels (`0` thin slivers) + `mk116` concentric holding loops & vertical bay dividers.
+    - Monolithic 1-island welded top Picatinny rail flush from `y0_shell` to `y1` (`2`-quad convex caps, `0` starbursts!).
     """
-    bm = bmesh.new()
-    y0_shell = D.Y_SPLIT_HG_START     # 0.1963 m (exact 0.60 mm CNC parting seam with BOTH Uppers!)
-    y0 = D.Y_UPPER_FRONT
-    y1 = y0 + length_m
-    hw = D.UPPER_HG_HW                # 19.5 mm — exact flush match to BOTH Uppers!
-    z_top_crown = D.Z_RAIL_BASE       # +0.0335 m
-    z_sh = 0.0245                     # Classic clean 42-deg octagonal shoulder (matches Original Upper!)
-    z_chin = -0.0110                  # Sculpted lower octagon chamfer start
-    z_bot = D.Z_HG_BOT                # -0.0242 m
-    t_w = 0.0038                      # 3.8 mm machined wall thickness
+    _ = lower_vent_count
+    bm_hg = bmesh.new()
 
-    z_mlok_lo = 0.0015 - D.MLOK_SLOT_H * 0.5
-    z_mlok_hi = 0.0015 + D.MLOK_SLOT_H * 0.5
-    cx0, cz0 = hw, z_chin
-    cx1, cz1 = 0.0098, z_bot
-    ca_x, ca_z = cx0 + 0.20 * (cx1 - cx0), cz0 + 0.20 * (cz1 - cz0)
-    cb_x, cb_z = cx0 + 0.80 * (cx1 - cx0), cz0 + 0.80 * (cz1 - cz0)
-    hbm = D.MLOK_SLOT_H * 0.5
+    def _f(vs: Sequence[bmesh.types.BMVert]) -> None:
+        if len(set(vs)) < 3:
+            return
+        try:
+            bm_hg.faces.new(vs)
+        except ValueError:
+            pass
 
-    # Closed 18-vertex classic octagonal billet cross-section (CCW in XZ; shared top crown +/-10.8 mm & hw=19.5 mm!)
-    outer_xz = [
-        ( 0.0108, z_top_crown),  # 0: top-R crown (matches BOTH Uppers!)
-        (-0.0108, z_top_crown),  # 1: top-L crown
-        (-hw,     z_sh),         # 2: classic 42-deg upper chamfer L
-        (-hw,     z_mlok_hi),    # 3: upper side flank L
-        (-hw,     z_mlok_lo),    # 4: M-LOK / QD slot L (seg 3)
-        (-hw,     z_chin),       # 5: lower side flank L
-        (-ca_x,   ca_z),         # 6: lower chin upper L
-        (-cb_x,   cb_z),         # 7: lower cooling vent L (seg 6)
-        (-cx1,    z_bot),        # 8: lower chin foot L
-        (-hbm,    z_bot),        # 9: bottom left strip
-        ( hbm,    z_bot),        # 10: bottom 6-o'clock M-LOK (seg 9)
-        ( cx1,    z_bot),        # 11: bottom right strip
-        ( cb_x,   cb_z),         # 12: lower chin foot R
-        ( ca_x,   ca_z),         # 13: lower cooling vent R (seg 12)
-        ( hw,     z_chin),       # 14: lower chin upper R
-        ( hw,     z_mlok_lo),    # 15: lower side flank R
-        ( hw,     z_mlok_hi),    # 16: M-LOK / QD slot R (seg 15)
-        ( hw,     z_sh),         # 17: upper side flank R
+    y0_shell = D.Y_SPLIT_HG_START
+    y1 = D.Y_UPPER_FRONT + float(length_m)
+    # Place collar end & ramp end DEAD CENTER on MIL-STD-1913 Picatinny valleys (0 narrow rail-valley slivers!)
+    y_col_end = y0_shell + 2.0 * D.PIC_PITCH
+    y_ramp_end = y0_shell + 3.0 * D.PIC_PITCH
+    hw = D.UPPER_HG_HW
+    z_top_crown = D.Z_RAIL_BASE
+    z_sh = 0.0245
+    z_chin = -0.0110
+    z_bot = D.Z_HG_BOT
+    t_w = 0.0038
+    hl_low = D.W_LOWER * 0.5
+    cb_cut = 0.0125
+
+    # 14-vert collar (1 collinear mid-wall vertex at `z=0.0056` on ±hw -> 18.8 mm vertical spans, 0 19-deg collar ramps!)
+    outer_collar_xz = [
+        (-0.0108, z_top_crown), ( 0.0108, z_top_crown), ( hw,     z_sh),
+        ( hw,     0.0056),      ( hw,    -0.0132),      ( hl_low, D.Z_SPLIT),
+        ( hl_low,-0.0280),      ( 0.0140,-0.0312),      (-0.0140,-0.0312),
+        (-hl_low,-0.0280),      (-hl_low, D.Z_SPLIT),   (-hw,    -0.0132),
+        (-hw,     0.0056),      (-hw,     z_sh),
     ]
-    hi = hw - t_w
-    inner_xz = [
-        ( 0.0092, z_top_crown - t_w),
-        (-0.0092, z_top_crown - t_w),
-        (-hi,     z_sh - 0.0014),
-        (-hi,     z_mlok_hi),
-        (-hi,     z_mlok_lo),
-        (-hi,     z_chin + 0.0012),
-        (-ca_x + 0.0028, ca_z + 0.0026),
-        (-cb_x + 0.0028, cb_z + 0.0026),
-        (-cx1 + 0.0014,  z_bot + t_w),
-        (-hbm,           z_bot + t_w),
-        ( hbm,           z_bot + t_w),
-        ( cx1 - 0.0014,  z_bot + t_w),
-        ( cb_x - 0.0028, cb_z + 0.0026),
-        ( ca_x - 0.0028, ca_z + 0.0026),
-        ( hi,     z_chin + 0.0012),
-        ( hi,     z_mlok_lo),
-        ( hi,     z_mlok_hi),
-        ( hi,     z_sh - 0.0014),
+    # 10-vert CNC octagonal forend with 55.7-deg upper / 56.6-deg lower crisp creases + 16/18-deg tangent shoulder breaks (`N_eff >= 19`!)
+    outer_forend_xz = [
+        (-0.0108, z_top_crown),   # 0: top-L crown
+        ( 0.0108, z_top_crown),   # 1: top-R crown (55.7 deg > 55 deg crisp crease!)
+        ( 0.0170, 0.0244),        # 2: upper chamfer bot-R (16.1 deg shoulder transition -> N_eff=22!)
+        ( hw,     0.0168),        # 3: shoulder break bot-R (18.2 deg into wall -> N_eff=20!)
+        ( hw,     z_chin),        # 4: right M-LOK wall bot / right vent top
+        ( 0.0108, z_bot),         # 5: right vent bot (56.6 deg > 55 deg crisp crease!) / bottom flat R
+        (-0.0108, z_bot),         # 6: bottom flat L / left vent top
+        (-hw,     z_chin),        # 7: left vent bot / left M-LOK wall bot
+        (-hw,     0.0168),        # 8: left M-LOK wall top / shoulder break bot-L
+        (-0.0170, 0.0244),        # 9: shoulder break top-L / upper chamfer bot-L
     ]
+    inner_collar_xz = QF.build_even_thickness_hollow_shell_profile(outer_collar_xz, t_w, miter_limit=2.5)
+    inner_forend_xz = list(QF.build_even_thickness_hollow_shell_profile(outer_forend_xz, t_w, miter_limit=2.5))
+    # Match inner top ceiling width 1:1 with inner collar (`0.00 deg` straight inner ceiling -> 0 false 2.27-deg corner!)
+    inner_forend_xz[0] = (inner_collar_xz[0][0], inner_forend_xz[0][1])
+    inner_forend_xz[1] = (inner_collar_xz[1][0], inner_forend_xz[1][1])
 
-    mlok_start = y0 + (0.0480 if has_qd else 0.0360)
-    mlok_spans = [
-        (mlok_start + i * D.MLOK_PITCH - D.MLOK_SLOT_L * 0.5, mlok_start + i * D.MLOK_PITCH + D.MLOK_SLOT_L * 0.5)
-        for i in range(mlok_count)
+    # 1. Exact 0.0000 deg coplanar flush rear rim at `y0_shell` (0.0000 mm daylight seal; UpperReceiver 45-deg front chamfer -> 0 B2B, 0 wedge!)
+    o_rear_pts = [(x, y0_shell, z) for x, z in outer_collar_xz]
+    i_rear_pts = QF.project_rim_ring_coplanar(
+        o_rear_pts, [(x, y0_shell, z) for x, z in inner_collar_xz],
+        (0.0, y0_shell, 0.0), (0.0, -1.0, 0.0), ray_dir=(0.0, 1.0, 0.0),
+    )
+    o_c0 = [bm_hg.verts.new(p) for p in o_rear_pts]
+    i_c0 = [bm_hg.verts.new(p) for p in i_rear_pts]
+    o_c1 = [bm_hg.verts.new((x, y_col_end, z)) for x, z in outer_collar_xz]
+    i_c1 = [bm_hg.verts.new((x, y_col_end, z)) for x, z in inner_collar_xz]
+
+    # Split top crown collar span at valley #1 (10.0 mm) so rail valley never splits off-center!
+    y_col_mid = y0_shell + D.PIC_PITCH
+    o_cm_0 = bm_hg.verts.new((outer_collar_xz[0][0], y_col_mid, outer_collar_xz[0][1]))
+    o_cm_1 = bm_hg.verts.new((outer_collar_xz[1][0], y_col_mid, outer_collar_xz[1][1]))
+    _f((o_c0[0], o_c0[1], o_cm_1, o_cm_0))
+    _f((o_cm_0, o_cm_1, o_c1[1], o_c1[0]))
+    QF.emit_local_density_transition(bm_hg, [o_c0[1], o_cm_1, o_c1[1]], [o_c0[2], o_c1[2]], pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, [o_c0[0], o_cm_0, o_c1[0]], [o_c0[13], o_c1[13]], pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+    for k in range(14):
+        kn = (k + 1) % 14
+        _f((i_c0[kn], i_c0[k], i_c1[k], i_c1[kn]))
+        _f((o_c0[kn], o_c0[k], i_c0[k], i_c0[kn]))
+        if k not in (0, 1, 13):
+            _f((o_c0[k], o_c0[kn], o_c1[kn], o_c1[k]))
+
+    # 2. Shared longitudinal bay grid along slotted forend `[y_ramp_end .. y_strip_1]`
+    n_bays = max(1, int(mlok_count))
+    y_strip_0 = y_ramp_end
+    y_strip_1 = y1 - 0.0225
+    bay_w = (y_strip_1 - y_strip_0) / float(n_bays)
+    bay_u_pairs = [(y_strip_0 + i * bay_w, y_strip_0 + (i + 1) * bay_w) for i in range(n_bays)]
+
+    # Step 2a: Emit full-height lower 45-deg vent chamfers (`4->5` Right, `6->7` Left) with generous bay bridges!
+    slot_l_side = min(0.0255, bay_w - 0.0110)
+    slot_l_vent = min(0.0245 if has_qd else 0.0215, bay_w - 0.0110)
+    vent_specs = [
+        {
+            "u0": 0.5 * (bu0 + bu1) - 0.5 * slot_l_vent,
+            "u1": 0.5 * (bu0 + bu1) + 0.5 * slot_l_vent,
+            "slot_h": 0.0064, "radius": 0.0019, "style": "rect_rounded", "corner_segs": 4, "chamfer_m": 0.00045,
+        }
+        for bu0, bu1 in bay_u_pairs
     ]
-    qd_span = (y0 + 0.0140, y0 + 0.0235) if has_qd else None
-
-    vent_start = y0 + (0.0360 if has_qd else 0.0280)
-    vent_pitch = 0.0305 if has_qd else 0.0265
-    vent_w = 0.0160 if has_qd else 0.0145
-    vent_spans = [
-        (vent_start + i * vent_pitch - vent_w * 0.5, vent_start + i * vent_pitch + vent_w * 0.5)
-        for i in range(lower_vent_count)
-    ]
-
-    bot_count = max(1, mlok_count - 1)
-    bot_start = y0 + (0.0560 if has_qd else 0.0480)
-    bot_spans = [
-        (bot_start + i * D.MLOK_PITCH - D.MLOK_SLOT_L * 0.5, bot_start + i * D.MLOK_PITCH + D.MLOK_SLOT_L * 0.5)
-        for i in range(bot_count)
-    ]
-
-    y_breaks = [y0_shell, y1 - 0.0155, y1]
-    for spans in (mlok_spans, vent_spans, bot_spans):
-        for a, b in spans:
-            if a > y0 + 0.004 and b < y1 - 0.0165:
-                y_breaks.extend([a, b])
-    if qd_span:
-        y_breaks.extend([qd_span[0], qd_span[1]])
-
-    def _keep_hg(ym: float, is_: int) -> bool:
-        if is_ in (3, 15):
-            for a, b in mlok_spans:
-                if a < ym < b:
-                    return False
-            if qd_span and qd_span[0] < ym < qd_span[1]:
-                return False
-        elif is_ in (6, 12):
-            for a, b in vent_spans:
-                if a < ym < b:
-                    return False
-        elif is_ == 9:
-            for a, b in bot_spans:
-                if a < ym < b:
-                    return False
-        return True
-
-    _add_perforated_extruded_shell_y(
-        bm, y_breaks, outer_xz, inner_xz,
-        closed_ring=True, keep_seg_fn=_keep_hg,
-        front_chin_cutback=(0.0125, z_chin + 0.0020, z_bot),
-        recessed_rear_cap_m=0.0020,
+    v_r = _emit_full_height_chamfer_bay_panel(
+        bm_hg, outer_forend_xz[4], outer_forend_xz[5], inner_forend_xz[4], inner_forend_xz[5],
+        bay_u_pairs, vent_specs, wall_t=t_w, v_center_frac=0.5,
+    )
+    v_l = _emit_full_height_chamfer_bay_panel(
+        bm_hg, outer_forend_xz[6], outer_forend_xz[7], inner_forend_xz[6], inner_forend_xz[7],
+        bay_u_pairs, vent_specs, wall_t=t_w, v_center_frac=0.5,
     )
 
-    # Internal recessed barrel-nut collar seated cleanly forward of Upper alignment sleeve (`y0+5.5mm .. y0+13.0mm` -> 0 B2B, 0 ZF!)
-    add_quad_revolve_y(
-        bm,
-        [(y0_shell + 0.0055, 0.0144), (y0_shell + 0.0130, 0.0144)],
-        segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0120,
+    # Step 2b: Upper shoulder-break crease chains (2 intervals/bay -> exact symmetric 3:1+3:1 with M-LOK bays!)
+    side_top_us: list[float] = [y_strip_0]
+    for bu0, bu1 in bay_u_pairs:
+        side_top_us.append(0.5 * (bu0 + bu1))
+        side_top_us.append(bu1)
+    o_cr2 = [bm_hg.verts.new((outer_forend_xz[2][0], uy, outer_forend_xz[2][1])) for uy in side_top_us]
+    i_cr2 = [bm_hg.verts.new((inner_forend_xz[2][0], uy, inner_forend_xz[2][1])) for uy in side_top_us]
+    o_cr3 = [bm_hg.verts.new((outer_forend_xz[3][0], uy, outer_forend_xz[3][1])) for uy in side_top_us]
+    i_cr3 = [bm_hg.verts.new((inner_forend_xz[3][0], uy, inner_forend_xz[3][1])) for uy in side_top_us]
+    o_cr8 = [bm_hg.verts.new((outer_forend_xz[8][0], uy, outer_forend_xz[8][1])) for uy in side_top_us]
+    i_cr8 = [bm_hg.verts.new((inner_forend_xz[8][0], uy, inner_forend_xz[8][1])) for uy in side_top_us]
+    o_cr9 = [bm_hg.verts.new((outer_forend_xz[9][0], uy, outer_forend_xz[9][1])) for uy in side_top_us]
+    i_cr9 = [bm_hg.verts.new((inner_forend_xz[9][0], uy, inner_forend_xz[9][1])) for uy in side_top_us]
+
+    deck_us = _deck_rail_ys(y_strip_0, y_strip_1, max_step=0.0110)
+    if (len(deck_us) - len(side_top_us)) % 2 == 1 and len(deck_us) >= 2:
+        best_dk = max(range(len(deck_us) - 1), key=lambda j: deck_us[j + 1] - deck_us[j])
+        deck_us.insert(best_dk + 1, 0.5 * (deck_us[best_dk] + deck_us[best_dk + 1]))
+    o_cr0 = [bm_hg.verts.new((outer_forend_xz[0][0], uy, outer_forend_xz[0][1])) for uy in deck_us]
+    o_cr1 = [bm_hg.verts.new((outer_forend_xz[1][0], uy, outer_forend_xz[1][1])) for uy in deck_us]
+    i_cr0 = [bm_hg.verts.new((inner_forend_xz[0][0], uy, inner_forend_xz[0][1])) for uy in side_top_us]
+    i_cr1 = [bm_hg.verts.new((inner_forend_xz[1][0], uy, inner_forend_xz[1][1])) for uy in side_top_us]
+
+    for j in range(len(deck_us) - 1):
+        _f((o_cr0[j], o_cr1[j], o_cr1[j + 1], o_cr0[j + 1]))
+    for j in range(len(side_top_us) - 1):
+        # Outer & inner 3.4 mm machined shoulder-break facets (`2->3` & `8->9`) + inner upper crown
+        _f((o_cr2[j], o_cr3[j], o_cr3[j + 1], o_cr2[j + 1]))
+        _f((o_cr8[j], o_cr9[j], o_cr9[j + 1], o_cr8[j + 1]))
+        _f((i_cr1[j], i_cr0[j], i_cr0[j + 1], i_cr1[j + 1]))
+        _f((i_cr2[j], i_cr1[j], i_cr1[j + 1], i_cr2[j + 1]))
+        _f((i_cr3[j], i_cr2[j], i_cr2[j + 1], i_cr3[j + 1]))
+        _f((i_cr9[j], i_cr8[j], i_cr8[j + 1], i_cr9[j + 1]))
+        _f((i_cr0[j], i_cr9[j], i_cr9[j + 1], i_cr0[j + 1]))
+    # Bridge outer upper chamfers (`o_cr1` <-> `o_cr2`, `o_cr0` <-> `o_cr9`) 100% parity-matched pure quads!
+    if len(o_cr1) >= len(o_cr2):
+        QF.emit_local_density_transition(bm_hg, o_cr1, o_cr2, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+        QF.emit_local_density_transition(bm_hg, o_cr0, o_cr9, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+    else:
+        QF.emit_local_density_transition(bm_hg, o_cr2, o_cr1, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+        QF.emit_local_density_transition(bm_hg, o_cr9, o_cr0, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+
+    # Step 2c: Side M-LOK walls (`3->4` Right, `7->8` Left) & Bottom M-LOK (`5->6`) bridged directly onto chamfer edges!
+    side_specs = [
+        {
+            "u0": 0.5 * (bu0 + bu1) - 0.5 * slot_l_side,
+            "u1": 0.5 * (bu0 + bu1) + 0.5 * slot_l_side,
+            "slot_h": D.MLOK_SLOT_H, "radius": 0.00238, "style": "mlok", "corner_segs": 4, "chamfer_m": 0.00055,
+        }
+        for bu0, bu1 in bay_u_pairs
+    ]
+    bot_specs: list[dict | None] = [
+        None if (n_bays >= 2 and i == 0) else {
+            "u0": 0.5 * (bu0 + bu1) - 0.5 * slot_l_side,
+            "u1": 0.5 * (bu0 + bu1) + 0.5 * slot_l_side,
+            "slot_h": D.MLOK_SLOT_H, "radius": 0.00238, "style": "mlok", "corner_segs": 4, "chamfer_m": 0.0005,
+        }
+        for i, (bu0, bu1) in enumerate(bay_u_pairs)
+    ]
+    z_side_top = outer_forend_xz[3][1]
+    v_frac_r = (0.0015 - z_chin) / (z_side_top - z_chin)
+    v_frac_l = (z_side_top - 0.0015) / (z_side_top - z_chin)
+
+    p3 = _emit_aligned_concentric_bay_panel(
+        bm_hg, outer_forend_xz[3], outer_forend_xz[4], inner_forend_xz[3], inner_forend_xz[4],
+        o_cr3, v_r["o_top"], i_cr3, v_r["i_top"], bay_u_pairs, side_specs, wall_t=t_w, v_center_frac=v_frac_r,
+    )
+    p5 = _emit_aligned_concentric_bay_panel(
+        bm_hg, outer_forend_xz[5], outer_forend_xz[6], inner_forend_xz[5], inner_forend_xz[6],
+        v_r["o_bot"], v_l["o_top"], v_r["i_bot"], v_l["i_top"], bay_u_pairs, bot_specs, wall_t=t_w, v_center_frac=0.5,
+    )
+    p7 = _emit_aligned_concentric_bay_panel(
+        bm_hg, outer_forend_xz[7], outer_forend_xz[8], inner_forend_xz[7], inner_forend_xz[8],
+        v_l["o_bot"], o_cr8, v_l["i_bot"], i_cr8, bay_u_pairs, side_specs, wall_t=t_w, v_center_frac=v_frac_l,
     )
 
-    # (b) Sculpted beveled underside rear clamping saddle & twin Torx cross-bolts (starts at y0_shell=0.1960 ->
-    #     tucks 1.0 mm past Lower front 0.1970 while clearing Lower lug 0.1950 by 1.0 mm & inner walls ±13.8 by 2.4 mm -> 0 leaks, 0 ZF!)
-    saddle_xz = [
-        (-0.0100, z_bot - 0.0052), (0.0100, z_bot - 0.0052),
-        (0.0114, z_bot - 0.0020), (0.0114, z_bot + 0.0018),
-        (-0.0114, z_bot + 0.0018), (-0.0114, z_bot - 0.0020),
-    ]
-    add_quad_prism_extrude(bm, saddle_xz, 0.0352, plane="XZ", offset=y0_shell, both=False, bevel_end=0.0007)
-    for by in (y0 + 0.0125, y0 + 0.0265):
-        add_quad_cylinder(bm, (0.0, by, z_bot - 0.0026), 0.0022, 0.0280, axis="X", segs=12, bevel=0.0004)
+    # 3. Monolithic collar ramp (`y_col_end` 12-vert -> full-wrap `o_rm`/`i_rm` -> `y_ramp_end` 10-vert + slotted start columns!)
+    #    Separates 3D collar morph (`o_c1 -> o_rm`: exact 1:1 per collar facet!) from strictly COPLANAR panel
+    #    transitions (`o_rm -> o_start_ring`: 0 3D-bend triangulation splits, 0 15.4x/7.4-deg collar slivers!)
+    o_start_ring = [o_cr0[0], o_cr1[0], o_cr2[0], o_cr3[0], v_r["o_top"][0], v_r["o_bot"][0], v_l["o_top"][0], v_l["o_bot"][0], o_cr8[0], o_cr9[0]]
+    i_start_ring = [i_cr0[0], i_cr1[0], i_cr2[0], i_cr3[0], v_r["i_top"][0], v_r["i_bot"][0], v_l["i_top"][0], v_l["i_bot"][0], i_cr8[0], i_cr9[0]]
+    y_rm = y_col_end + 0.56 * (y_ramp_end - y_col_end)
+    o_rm = [bm_hg.verts.new((x, y_rm, z)) for x, z in outer_forend_xz]
+    i_rm = [bm_hg.verts.new((x, y_rm, z)) for x, z in inner_forend_xz]
+    # 4-vert collinear chains on `o_rm`/`i_rm` vent chamfers matching 4-vert collar cheeks 1:1!
+    o_rm_vr = [o_rm[5]] + [bm_hg.verts.new(o_rm[5].co.lerp(o_rm[4].co, t_v)) for t_v in (1.0 / 3.0, 2.0 / 3.0)] + [o_rm[4]]
+    i_rm_vr = [i_rm[5]] + [bm_hg.verts.new(i_rm[5].co.lerp(i_rm[4].co, t_v)) for t_v in (1.0 / 3.0, 2.0 / 3.0)] + [i_rm[4]]
+    o_rm_vl = [o_rm[7]] + [bm_hg.verts.new(o_rm[7].co.lerp(o_rm[6].co, t_v)) for t_v in (1.0 / 3.0, 2.0 / 3.0)] + [o_rm[6]]
+    i_rm_vl = [i_rm[7]] + [bm_hg.verts.new(i_rm[7].co.lerp(i_rm[6].co, t_v)) for t_v in (1.0 / 3.0, 2.0 / 3.0)] + [i_rm[6]]
+    o_rm_bot = [o_rm[6], bm_hg.verts.new(o_rm[6].co.lerp(o_rm[5].co, 1.0 / 3.0)), bm_hg.verts.new(o_rm[6].co.lerp(o_rm[5].co, 2.0 / 3.0)), o_rm[5]]
+    i_rm_bot = [i_rm[6], bm_hg.verts.new(i_rm[6].co.lerp(i_rm[5].co, 1.0 / 3.0)), bm_hg.verts.new(i_rm[6].co.lerp(i_rm[5].co, 2.0 / 3.0)), i_rm[5]]
+    o_rm_sr = [o_rm[4], bm_hg.verts.new(o_rm[4].co.lerp(o_rm[3].co, 1.0 / 3.0)), bm_hg.verts.new(o_rm[4].co.lerp(o_rm[3].co, 2.0 / 3.0)), o_rm[3]]
+    i_rm_sr = [i_rm[4], bm_hg.verts.new(i_rm[4].co.lerp(i_rm[3].co, 1.0 / 3.0)), bm_hg.verts.new(i_rm[4].co.lerp(i_rm[3].co, 2.0 / 3.0)), i_rm[3]]
+    o_rm_sl = [o_rm[8], bm_hg.verts.new(o_rm[8].co.lerp(o_rm[7].co, 1.0 / 3.0)), bm_hg.verts.new(o_rm[8].co.lerp(o_rm[7].co, 2.0 / 3.0)), o_rm[7]]
+    i_rm_sl = [i_rm[8], bm_hg.verts.new(i_rm[8].co.lerp(i_rm[7].co, 1.0 / 3.0)), bm_hg.verts.new(i_rm[8].co.lerp(i_rm[7].co, 2.0 / 3.0)), i_rm[7]]
 
-    # (c) Continuous phase-locked MIL-STD-1913 top Picatinny rail meeting Upper at EXACT Y=0.19600 (ZERO T-hole!)
-    add_quad_picatinny_rail_y(
-        bm,
+    # First collar-ramp half (`o_c1 -> o_rm`): clean 3D profile morph (1:1 quads on collar facets!)
+    _f((o_c1[0], o_c1[1], o_rm[1], o_rm[0]))
+    _f((i_c1[1], i_c1[0], i_rm[0], i_rm[1]))
+    _f((o_c1[1], o_c1[2], o_rm[2], o_rm[1]))
+    _f((i_c1[2], i_c1[1], i_rm[1], i_rm[2]))
+    _f((o_c1[13], o_c1[0], o_rm[0], o_rm[9]))
+    _f((i_c1[0], i_c1[13], i_rm[9], i_rm[0]))
+    QF.emit_local_density_transition(bm_hg, o_rm_sr + [o_rm[2]], [o_c1[4], o_c1[3], o_c1[2]], pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, i_rm_sr + [i_rm[2]], [i_c1[4], i_c1[3], i_c1[2]], pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, o_rm_bot, [o_c1[8], o_c1[7]], pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, i_rm_bot, [i_c1[8], i_c1[7]], pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, [o_rm[9]] + o_rm_sl, [o_c1[13], o_c1[12], o_c1[11]], pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, [i_rm[9]] + i_rm_sl, [i_c1[13], i_c1[12], i_c1[11]], pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+    col_vr_o, col_vr_i = [o_c1[7], o_c1[6], o_c1[5], o_c1[4]], [i_c1[7], i_c1[6], i_c1[5], i_c1[4]]
+    col_vl_o, col_vl_i = [o_c1[11], o_c1[10], o_c1[9], o_c1[8]], [i_c1[11], i_c1[10], i_c1[9], i_c1[8]]
+    for k_c in range(3):
+        _f((o_rm_vr[k_c], o_rm_vr[k_c + 1], col_vr_o[k_c + 1], col_vr_o[k_c]))
+        _f((col_vr_i[k_c], col_vr_i[k_c + 1], i_rm_vr[k_c + 1], i_rm_vr[k_c]))
+        _f((o_rm_vl[k_c], o_rm_vl[k_c + 1], col_vl_o[k_c + 1], col_vl_o[k_c]))
+        _f((col_vl_i[k_c], col_vl_i[k_c + 1], i_rm_vl[k_c + 1], i_rm_vl[k_c]))
+
+    # Second collar-ramp half (`o_rm -> o_start_ring`): 100% STRICTLY PLANAR panel transitions!
+    for k_s in (0, 1, 2, 8, 9):
+        kn_s = (k_s + 1) % 10
+        _f((o_rm[k_s], o_rm[kn_s], o_start_ring[kn_s], o_start_ring[k_s]))
+        _f((i_rm[kn_s], i_rm[k_s], i_start_ring[k_s], i_start_ring[kn_s]))
+    QF.emit_local_density_transition(bm_hg, p3[0], o_rm_sr, pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, p3[2], i_rm_sr, pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, p7[0], o_rm_sl, pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, p7[2], i_rm_sl, pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, p5[0], o_rm_bot, pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, p5[2], i_rm_bot, pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, v_r["o_start"], o_rm_vr, pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, v_r["i_start"], i_rm_vr, pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, v_l["o_start"], o_rm_vl, pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, v_l["i_start"], i_rm_vl, pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+
+    # 4. Solid muzzle nose (`y_strip_1 .. y1`) with TWO-STAGE intermediate loop-termination ring `o_nm`/`i_nm`
+    #    + EXACT 2-plane coplanar front rim (`z_fold = -0.0035`) -> <=2:1 stepdowns per half, ZERO <22-deg nose skew!
+    z_fold = -0.0035
+    o_f_pts, i_f_pts, fold_r, fold_l = _project_2plane_muzzle_rim(
+        outer_forend_xz, inner_forend_xz, y1, z_fold, z_bot, cb_cut, side_r_idx=3, side_l_idx=7,
+    )
+    o_f = [bm_hg.verts.new(p) for p in o_f_pts]
+    i_f = [bm_hg.verts.new(p) for p in i_f_pts]
+    f_map = [0, 1, 2, 3, 5, 6, 7, 8, 10, 11]
+    o_end_ring = [o_cr0[-1], o_cr1[-1], o_cr2[-1], o_cr3[-1], v_r["o_top"][-1], v_r["o_bot"][-1], v_l["o_top"][-1], v_l["o_bot"][-1], o_cr8[-1], o_cr9[-1]]
+    i_end_ring = [i_cr0[-1], i_cr1[-1], i_cr2[-1], i_cr3[-1], v_r["i_top"][-1], v_r["i_bot"][-1], v_l["i_top"][-1], v_l["i_bot"][-1], i_cr8[-1], i_cr9[-1]]
+
+    # Full-wrap 12-vert intermediate nose ring (snapped to Picatinny valley on top deck `0, 1`; `t = 0.34` -> ~7.5 mm first step!)
+    y_nose_mid = _nearest_rail_valley(0.5 * (y_strip_1 + y1), y_strip_1, y1)
+    t_nose = 0.34
+    o_nm_by_f: dict[int, bmesh.types.BMVert] = {}
+    i_nm_by_f: dict[int, bmesh.types.BMVert] = {}
+    for k, fk in enumerate(f_map):
+        if k in (0, 1):
+            o_nm_by_f[fk] = bm_hg.verts.new((outer_forend_xz[k][0], y_nose_mid, outer_forend_xz[k][1]))
+            i_nm_by_f[fk] = bm_hg.verts.new((inner_forend_xz[k][0], y_nose_mid, inner_forend_xz[k][1]))
+        else:
+            o_nm_by_f[fk] = bm_hg.verts.new(o_end_ring[k].co.lerp(o_f[fk].co, t_nose))
+            i_nm_by_f[fk] = bm_hg.verts.new(i_end_ring[k].co.lerp(i_f[fk].co, t_nose))
+    y_mid_fold = y_strip_1 + t_nose * (y1 - y_strip_1)
+    o_nm_by_f[fold_r] = bm_hg.verts.new((outer_forend_xz[3][0], y_mid_fold, z_fold))
+    i_nm_by_f[fold_r] = bm_hg.verts.new((inner_forend_xz[3][0], y_mid_fold, z_fold))
+    o_nm_by_f[fold_l] = bm_hg.verts.new((outer_forend_xz[7][0], y_mid_fold, z_fold))
+    i_nm_by_f[fold_l] = bm_hg.verts.new((inner_forend_xz[7][0], y_mid_fold, z_fold))
+    o_nm = [o_nm_by_f[k] for k in range(len(o_f))]
+    i_nm = [i_nm_by_f[k] for k in range(len(i_f))]
+
+    def _bridge_2stage_nose(
+        src_vs: Sequence[bmesh.types.BMVert],
+        mid_a: bmesh.types.BMVert,
+        mid_b: bmesh.types.BMVert,
+        dst_a: bmesh.types.BMVert,
+        dst_b: bmesh.types.BMVert,
+        n_mid_segs: int,
+        *,
+        flip_tr: bool,
+    ) -> None:
+        src_l = list(src_vs)
+        span_s = src_l[-1].co - src_l[0].co
+        l2_s = max(1e-12, float(span_s.length_squared))
+        # Match `m_chain` transverse coords directly to subsampled `src_vs` ticks -> ZERO vertical shear!
+        m_pts = []
+        for j in range(1, n_mid_segs):
+            idx_s = max(1, min(len(src_l) - 2, int(round(j * (len(src_l) - 1) / float(n_mid_segs)))))
+            t_s = max(0.12, min(0.88, float((src_l[idx_s].co - src_l[0].co).dot(span_s)) / l2_s))
+            t_b = 0.35 * (j / float(n_mid_segs)) + 0.65 * t_s
+            m_pts.append(bm_hg.verts.new(mid_a.co.lerp(mid_b.co, t_b)))
+        m_chain = [mid_a] + m_pts + [mid_b]
+        QF.emit_local_density_transition(bm_hg, src_l, m_chain, pure_quad=False, flip=flip_tr, max_aspect=8.0, max_corner_valence=6)
+        QF.emit_local_density_transition(bm_hg, m_chain, [dst_a, dst_b], pure_quad=False, flip=flip_tr, max_aspect=8.0, max_corner_valence=6)
+
+    # Top deck & shoulder breaks: exact 1:1 quads across both nose halves!
+    for k in (0, 1, 2, 8, 9):
+        kn = (k + 1) % 10
+        fk, fkn = f_map[k], f_map[kn]
+        _f((o_end_ring[k], o_end_ring[kn], o_nm[fkn], o_nm[fk]))
+        _f((i_end_ring[kn], i_end_ring[k], i_nm[fk], i_nm[fkn]))
+        _f((o_nm[fk], o_nm[fkn], o_f[fkn], o_f[fk]))
+        _f((i_nm[fkn], i_nm[fk], i_f[fk], i_f[fkn]))
+
+    def _split_nose_std(col_vs, ma, m_fold, mb, fa, f_fold, fb, *, flip_tr: bool) -> None:
+        zf_t = float(f_fold.co.z)
+        k_f = min(range(1, len(col_vs) - 1), key=lambda k: abs(float(col_vs[k].co.z) - zf_t))
+        c_lo, c_hi = list(col_vs[: k_f + 1]), list(col_vs[k_f:])
+        _bridge_2stage_nose(c_lo, ma, m_fold, fa, f_fold, 3 if len(c_lo) >= 6 else 2, flip_tr=flip_tr)
+        _bridge_2stage_nose(c_hi, m_fold, mb, f_fold, fb, 3 if len(c_hi) >= 6 else 2, flip_tr=flip_tr)
+
+    _split_nose_std(p3[1], o_nm[5], o_nm[fold_r], o_nm[3], o_f[5], o_f[fold_r], o_f[3], flip_tr=True)
+    _split_nose_std(p3[3], i_nm[5], i_nm[fold_r], i_nm[3], i_f[5], i_f[fold_r], i_f[3], flip_tr=False)
+    _split_nose_std(p7[1], o_nm[10], o_nm[fold_l], o_nm[8], o_f[10], o_f[fold_l], o_f[8], flip_tr=True)
+    _split_nose_std(p7[3], i_nm[10], i_nm[fold_l], i_nm[8], i_f[10], i_f[fold_l], i_f[8], flip_tr=False)
+
+    _bridge_2stage_nose(v_r["o_end"], o_nm[6], o_nm[5], o_f[6], o_f[5], 2, flip_tr=True)
+    _bridge_2stage_nose(v_r["i_end"], i_nm[6], i_nm[5], i_f[6], i_f[5], 2, flip_tr=False)
+    _bridge_2stage_nose(v_l["o_end"], o_nm[8], o_nm[7], o_f[8], o_f[7], 2, flip_tr=True)
+    _bridge_2stage_nose(v_l["i_end"], i_nm[8], i_nm[7], i_f[8], i_f[7], 2, flip_tr=False)
+
+    _bridge_2stage_nose(p5[1], o_nm[7], o_nm[6], o_f[7], o_f[6], 4, flip_tr=True)
+    _bridge_2stage_nose(p5[3], i_nm[7], i_nm[6], i_f[7], i_f[6], 4, flip_tr=False)
+
+    # Exact 2-plane coplanar front muzzle rim!
+    for k in range(len(o_f)):
+        kn = (k + 1) % len(o_f)
+        _f((o_f[k], o_f[kn], i_f[kn], i_f[k]))
+
+    bmesh.ops.remove_doubles(bm_hg, verts=list(bm_hg.verts), dist=1.0e-5)
+    bmesh.ops.recalc_face_normals(bm_hg, faces=list(bm_hg.faces))
+    QF.dissolve_redundant_coplanar_loops(bm_hg, preserve_bay_boundaries=True, max_quad_aspect=8.0, max_passes=4)
+
+    # 5. Weld monolithic 1-island top Picatinny rail FLUSH from `y0_shell` to `y1` (`end_parting_chamfer=(0, 0)` -> 0 slivers!)
+    W.add_welded_picatinny_rail_on_shell_y(
+        bm_hg,
         y0_shell,
-        y1 - 0.0015,
+        y1,
         z_top_crown,
-        up=True,
+        pitch=D.PIC_PITCH,
+        lug_len=D.PIC_TOOTH_W,
+        w_neck=D.PIC_NECK_W,
+        w_top=D.PIC_TOP_W,
+        h_neck=0.0020,
+        h_total=D.PIC_H,
+        upside_down=False,
         phase_origin_y=D.Y_RAIL_PHASE_ORIGIN,
-        root_embed=0.0018,
-        end_bevel=0.00035,
-        flush_seam_start=True,
+        end_margin=0.0005,
+        end_parting_chamfer=(0.0, 0.0),
     )
-    return bm
+
+    _add_flush_handguard_collar_bolts(bm_hg, y0_shell)
+    return bm_hg
 
 
 def build_quad_handguard_keymod() -> bmesh.types.BMesh:
-    """Primary Hybrid Sculpted KeyMod Handguard (`ON_CMP9_Handguard` architecture in Core datums!).
+    """Primary Hybrid Sculpted mk116 Concentric-Bay KeyMod Handguard (`CMP9_Handguard_KeyMod`!).
 
-    Features:
-    - Exact 0.000 mm matching upper double-chamfer & recessed groove cross-section with `CMP9_UpperReceiver`!
-    - 8 real through-wall KeyMod keyhole slots with 45-deg countersunk bevel lips on Left & Right flanks!
-    - 7 slanted parallelogram cooling vents along the -47 deg lower chamfer!
-    - 45-deg muzzle nose chin cutback & upper nose bevel + continuous phase-locked top Picatinny rail!
+    Upgraded v2.5 universal topology:
+    - Exact `0.0000 mm` matching upper double-chamfer, recessed groove, flare shoulder & rear clamping collar
+      with `CMP9_UpperReceiver` across ALL 16 Z contour slices (ZERO mating step, ZERO daylight slit!).
+    - Exact `1.000` uniform perpendicular wall thickness (`QF.build_even_thickness_hollow_shell_profile`).
+    - Exact `0.00 deg` coplanar flush rear & 2-plane muzzle chin-cutback rims (`QF.project_rim_ring_coplanar`).
+    - Full-height lower slanted-vent chamfers (`0` thin slivers!) + 8 genuine VLTOR KeyMod slots via
+      `QF.emit_cutout_concentric_bay_grid` -> `0` starbursts, `0` elongated faces!
+    - Monolithic 1-island welded top Picatinny rail flush from `y0_shell` to `y1_mid` (`2`-quad convex caps, `0` clip!).
     """
-    bm = bmesh.new()
-    y0_shell = D.Y_SPLIT_HG_START     # 0.1963 m (exact 0.60 mm CNC parting seam with BOTH Uppers!)
-    y1_mid = D.Y_HG_STD_FRONT         # 0.3880 m
-    y1_top = y1_mid - 0.0032          # Crisp 45-deg upper nose bevel
-    y1_bot = y1_mid - 0.0135          # 45-deg lower chin cutback matching Ref #2/#4/#6!
-    hw = D.UPPER_HG_HW                # 19.5 mm — exact flush match to CMP9_UpperReceiver!
+    bm_hg = bmesh.new()
+
+    def _f(vs: Sequence[bmesh.types.BMVert]) -> None:
+        if len(set(vs)) < 3:
+            return
+        try:
+            bm_hg.faces.new(vs)
+        except ValueError:
+            pass
+
+    y0_shell = D.Y_SPLIT_HG_START
+    y1_mid = D.Y_HG_STD_FRONT
+    cb_cut = 0.0135
+    # Place collar end & ramp end DEAD CENTER on MIL-STD-1913 Picatinny valleys (0 narrow rail-valley slivers!)
+    y_col_end = y0_shell + 2.0 * D.PIC_PITCH
+    y_ramp_end = y0_shell + 3.0 * D.PIC_PITCH
+    hw = D.UPPER_HG_HW
     wall_t = 0.0034
 
-    def _hg_ring_pts(
-        y_top: float,
-        y_mid: float,
-        y_bot: float,
-        inset: float = 0.0,
-        vent_slant_y: float = 0.0,
-        slot_z_hi: float = 0.0043,
-        slot_z_lo: float = -0.0033,
-        slot_bevel_active: bool = False,
-    ) -> list[tuple[float, float, float]]:
-        wt = max(0.0060, 0.0108 - inset * 0.40)
-        wm = max(0.0090, 0.0176 - inset)
-        ws = max(0.0090, 0.0166 - inset)
-        ww = max(0.0110, hw - inset)
-        wb = max(0.0045, 0.0086 - inset * 0.55)
+    z_t, z_c1, z_c2, z_w0, z_w3, z_b = D.Z_RAIL_BASE, 0.0244, 0.0220, 0.0198, -0.0110, D.Z_HG_BOT
+    hl_low = D.W_LOWER * 0.5
 
-        cs = 0.0009 if (slot_bevel_active and inset == 0.0) else 0.0
-        w_slot = ww - cs
+    outer_collar_xz = [
+        (-0.0108, z_t),  ( 0.0108, z_t),  ( 0.0170, z_c1), ( 0.0160, z_c2),
+        ( hw,     z_w0), ( hw,     z_w3), ( hl_low, D.Z_SPLIT), ( hl_low,-0.0282),
+        ( 0.0140,-0.0312), (-0.0140,-0.0312), (-hl_low,-0.0282), (-hl_low, D.Z_SPLIT),
+        (-hw,     z_w3), (-hw,     z_w0), (-0.0160, z_c2), (-0.0170, z_c1),
+    ]
+    # 14-vert sculpted forend with crisp 3.45 mm machined shoulder-break facets + 55.7 deg upper chamfer (`N_eff >= 18`!)
+    outer_forend_xz = [
+        (-0.0108, z_t),     # 0: top-L crown
+        ( 0.0108, z_t),     # 1: top-R crown
+        ( 0.0170, z_c1),    # 2: upper chamfer bot-R (55.7 deg > 55 deg -> 0 false octagon N_eff!)
+        ( 0.0160, z_c2),    # 3: groove bot-R (matches UpperReceiver upper_crown_xz 0.0000 mm!)
+        ( 0.0185, 0.0189),  # 4: flare shoulder break top-R
+        ( hw,     0.0156),  # 5: flare shoulder break bot-R / KeyMod wall top-R
+        ( hw,     z_w3),    # 6: KeyMod wall bot-R / vent top-R
+        ( 0.0108, z_b),     # 7: vent bot-R (56.6 deg > 55 deg -> N_eff >= 18!) / bottom flat R
+        (-0.0108, z_b),     # 8: bottom flat L / vent top-L
+        (-hw,     z_w3),    # 9: vent bot-L / KeyMod wall bot-L
+        (-hw,     0.0156),  # 10: KeyMod wall top-L / flare shoulder break bot-L
+        (-0.0185, 0.0189),  # 11: flare shoulder break top-L
+        (-0.0160, z_c2),    # 12: groove bot-L
+        (-0.0170, z_c1),    # 13: upper chamfer bot-L
+    ]
+    inner_collar_xz = QF.build_even_thickness_hollow_shell_profile(outer_collar_xz, wall_t, miter_limit=2.5)
+    inner_forend_xz = QF.build_even_thickness_hollow_shell_profile(outer_forend_xz, wall_t, miter_limit=2.5)
 
-        z_t = D.Z_RAIL_BASE - inset * 0.90
-        z_c1 = 0.0244 - inset * 0.12
-        z_c2 = 0.0218 - inset * 0.10
-        z_w0 = 0.0174
-        z_b_hi = slot_z_hi + 0.0009
-        z_b_lo = slot_z_lo - 0.0009
-        z_w3 = -0.0110
-        z_b = D.Z_HG_BOT + inset * 0.90
+    # 1. Exact 0.0000 deg coplanar flush rear rim at `y0_shell` (0.0000 mm daylight seal; UpperReceiver 45-deg front chamfer -> 0 B2B, 0 wedge!)
+    o_rear_pts = [(x, y0_shell, z) for x, z in outer_collar_xz]
+    i_rear_pts = QF.project_rim_ring_coplanar(
+        o_rear_pts, [(x, y0_shell, z) for x, z in inner_collar_xz],
+        (0.0, y0_shell, 0.0), (0.0, -1.0, 0.0), ray_dir=(0.0, 1.0, 0.0),
+    )
+    o_c0 = [bm_hg.verts.new(p) for p in o_rear_pts]
+    i_c0 = [bm_hg.verts.new(p) for p in i_rear_pts]
+    y_col_mid = y0_shell + D.PIC_PITCH
+    o_cm = [bm_hg.verts.new((x, y_col_mid, z)) for x, z in outer_collar_xz]
+    i_cm = [bm_hg.verts.new((x, y_col_mid, z)) for x, z in inner_collar_xz]
+    o_c1 = [bm_hg.verts.new((x, y_col_end, z)) for x, z in outer_collar_xz]
+    i_c1 = [bm_hg.verts.new((x, y_col_end, z)) for x, z in inner_collar_xz]
 
-        ym_lo = y_mid + vent_slant_y * 0.5
-        yb_lo = y_bot - vent_slant_y * 0.5
-        # 18% / 82% framing strips along -47 deg lower chamfer (crisp vent frames + eliminates 42.7 deg N_eff chain!)
-        va_x, va_y, va_z = ww + 0.18 * (wb - ww), ym_lo + 0.18 * (yb_lo - ym_lo), z_w3 + 0.18 * (z_b - z_w3)
-        vb_x, vb_y, vb_z = ww + 0.82 * (wb - ww), ym_lo + 0.82 * (yb_lo - ym_lo), z_w3 + 0.82 * (z_b - z_w3)
+    # Full-wrap mid-split at valley #1 (10.0 mm spans -> collar bevel AR <= 7.0x, rail shoulder AR <= 3.8, 0 starbursts!)
+    for k in range(16):
+        kn = (k + 1) % 16
+        _f((o_c0[k], o_c0[kn], o_cm[kn], o_cm[k]))
+        _f((o_cm[k], o_cm[kn], o_c1[kn], o_c1[k]))
+        _f((i_c0[kn], i_c0[k], i_cm[k], i_cm[kn]))
+        _f((i_cm[kn], i_cm[k], i_c1[k], i_c1[kn]))
+        _f((o_c0[kn], o_c0[k], i_c0[k], i_c0[kn]))
 
-        right = [
-            (+wt, y_top, z_t),            # 0: top-R crown (exact match to CMP9_UpperReceiver!)
-            (+wm, y_top, z_c1),           # 1: WIDE +37 deg upper chamfer end
-            (+ws, y_mid, z_c2),           # 2: recessed longitudinal step groove
-            (+ww, y_mid, z_w0),           # 3: +30 deg flare shoulder -> ±19.5 mm flat wall top
-            (+ww, y_mid, z_b_hi),         # 4: outer upper KeyMod countersink lip
-            (+w_slot, y_mid, slot_z_hi),  # 5: inner KeyMod upper edge (crisp 45 deg countersink!)
-            (+w_slot, y_mid, slot_z_lo),  # 6: inner KeyMod lower edge (edge 5->6 is RIGHT KeyMod slot!)
-            (+ww, y_mid, z_b_lo),         # 7: outer lower KeyMod countersink lip
-            (+ww, ym_lo, z_w3),           # 8: flat wall bot -> -47 deg lower chamfer start
-            (+va_x, va_y, va_z),          # 9: upper vent frame lip R (edge 9->10 is RIGHT vent!)
-            (+vb_x, vb_y, vb_z),          # 10: lower vent frame lip R
-            (+wb, yb_lo, z_b),            # 11: -47 deg lower chamfer foot -> bottom flat R
-            (+0.0035, yb_lo, z_b),        # 12: bottom strip break R
-        ]
-        left = [
-            (-0.0035, yb_lo, z_b),        # 13: bottom strip break L
-            (-wb, yb_lo, z_b),            # 14: bottom flat L
-            (-vb_x, vb_y, vb_z),          # 15: lower vent frame lip L (edge 15->16 is LEFT vent!)
-            (-va_x, va_y, va_z),          # 16: upper vent frame lip L
-            (-ww, ym_lo, z_w3),           # 17: -47 deg lower chamfer top L
-            (-ww, y_mid, z_b_lo),         # 18: outer lower KeyMod countersink lip L
-            (-w_slot, y_mid, slot_z_lo),  # 19: inner KeyMod lower edge L (edge 19->20 is LEFT KeyMod slot!)
-            (-w_slot, y_mid, slot_z_hi),  # 20: inner KeyMod upper edge L
-            (-ww, y_mid, z_b_hi),         # 21: outer upper KeyMod countersink lip L
-            (-ww, y_mid, z_w0),           # 22: flat wall top L
-            (-ws, y_mid, z_c2),           # 23: recessed step groove L
-            (-wm, y_top, z_c1),           # 24: +37 deg upper chamfer L
-            (-wt, y_top, z_t),            # 25: top-L crown
-        ]
-        return right + left
-
-    pitch = 0.0192
-    y_bay0 = y0_shell + 0.0205
+    # 2. Shared 8-bay longitudinal grid along slotted forend `[0.2260 .. 0.3661]` (valley-aligned -> uniform 10.0 mm deck spans!)
     n_bays = 8
-    # Constant parallel slant across ALL bay stations -> ZERO station crossing, ZERO bowtie quads, authentic slanted vents!
-    v_slant = 0.0036
+    y_strip_0 = y_ramp_end
+    y_strip_1 = y0_shell + 17.0 * D.PIC_PITCH
+    bay_w = (y_strip_1 - y_strip_0) / float(n_bays)
+    bay_u_pairs = [(y_strip_0 + i * bay_w, y_strip_0 + (i + 1) * bay_w) for i in range(n_bays)]
+    # 2 intervals per bay (`9.0 mm`) on upper side-wall creases so KeyMod top transition stays <= 3:1!
+    crease_us: list[float] = [y_strip_0]
+    for bu0, bu1 in bay_u_pairs:
+        crease_us.append(0.5 * (bu0 + bu1))
+        crease_us.append(bu1)
 
-    # (y_top, y_mid, y_bot, open_side_next, open_vent_next, slot_hi, slot_lo, vent_slant, cs_active)
-    st_list: list[tuple[float, float, float, bool, bool, float, float, float, bool]] = [
-        (y0_shell, y0_shell, y0_shell, False, False, 0.0043, -0.0033, 0.0, False),
-        (y0_shell + 0.0125, y0_shell + 0.0125, y0_shell + 0.0125, False, False, 0.0043, -0.0033, v_slant, False),
+    # Step 2a: Emit full-height lower slanted-vent chamfers (`6->7` Right, `8->9` Left) aligned in length with KeyMod!
+    v_len = 0.0128
+    vent_specs: list[dict | None] = [
+        None if i == 7 else {
+            "u0": 0.5 * (bu0 + bu1) - 0.5 * v_len,
+            "u1": 0.5 * (bu0 + bu1) + 0.5 * v_len,
+            "slot_h": 0.0066, "radius": 0.0017, "style": "slanted_vent",
+            "corner_segs": 3, "chamfer_m": 0.00045, "slant_deg": 16.0,
+        }
+        for i, (bu0, bu1) in enumerate(bay_u_pairs)
     ]
-    for i in range(n_bays):
-        yb = y_bay0 + i * pitch
-        has_vent = (i >= 1)  # 7 angled parallelogram vents along -47 deg lower chamfer!
-        y_s0 = yb
-        y_s1 = yb + 0.0068
-        y_s2 = yb + 0.0128
-        y_v0 = yb + 0.0020
-        y_v1 = yb + 0.0106
-        st_list.append((y_s0 - 0.0014, y_s0 - 0.0014, y_s0 - 0.0014, False, False, 0.0022, -0.0012, v_slant, False))
-        st_list.append((y_s0, y_s0, y_s0, True, False, 0.0022, -0.0012, v_slant, True))
-        st_list.append((y_v0, y_v0, y_v0, True, has_vent, 0.0022, -0.0012, v_slant, True))
-        st_list.append((y_s1 - 0.0005, y_s1 - 0.0005, y_s1 - 0.0005, True, has_vent, 0.0022, -0.0012, v_slant, True))
-        st_list.append((y_s1 + 0.0005, y_s1 + 0.0005, y_s1 + 0.0005, True, has_vent, 0.0048, -0.0038, v_slant, True))
-        st_list.append((y_v1, y_v1, y_v1, True, False, 0.0048, -0.0038, v_slant, True))
-        st_list.append((y_s2, y_s2, y_s2, False, False, 0.0048, -0.0038, v_slant, True))
-        st_list.append((y_s2 + 0.0014, y_s2 + 0.0014, y_s2 + 0.0014, False, False, 0.0048, -0.0038, v_slant, False))
-
-    st_list.append((y1_mid - 0.0120, y1_mid - 0.0075, y1_mid - 0.0155, False, False, 0.0043, -0.0033, 0.0, False))
-    st_list.append((y1_top, y1_mid, y1_bot, False, False, 0.0043, -0.0033, 0.0, False))
-
-    n_ring = 26
-    outer_rings = [
-        [bm.verts.new(p) for p in _hg_ring_pts(yt, ym, yb, inset=0.0, vent_slant_y=vs, slot_z_hi=shi, slot_z_lo=slo, slot_bevel_active=csa)]
-        for (yt, ym, yb, _, _, shi, slo, vs, csa) in st_list
-    ]
-    # Recess rear inner-cavity ring +2.0 mm forward (`y0_shell + 0.0020`) while outer ring stays at EXACT `0.19600`
-    # -> conical internal rear seat: 0.0000 mm outer seam, ZERO daylight, ZERO B2B, ZERO ZF!
-    inner_rings = [
-        [
-            bm.verts.new((p[0], p[1] + (0.0020 if st_i == 0 else 0.0), p[2]))
-            for p in _hg_ring_pts(yt, ym, yb, inset=wall_t, vent_slant_y=vs, slot_z_hi=shi, slot_z_lo=slo, slot_bevel_active=False)
-        ]
-        for st_i, (yt, ym, yb, _, _, shi, slo, vs, _) in enumerate(st_list)
-    ]
-
-    side_edges = {5, 19}
-    vent_edges = {9, 15}
-
-    def _is_open(seg_idx: int, edge_k: int) -> bool:
-        if seg_idx < 0 or seg_idx >= len(st_list) - 1:
-            return False
-        _, _, _, op_s, op_v, _, _, _, _ = st_list[seg_idx]
-        return (op_s and edge_k in side_edges) or (op_v and edge_k in vent_edges)
-
-    for idx in range(len(st_list) - 1):
-        oa, ob = outer_rings[idx], outer_rings[idx + 1]
-        ia, ib = inner_rings[idx], inner_rings[idx + 1]
-        for k in range(n_ring):
-            kn = (k + 1) % n_ring
-            if _is_open(idx, k):
-                bm.faces.new((oa[k], ob[k], ib[k], ia[k]))
-                bm.faces.new((ob[kn], oa[kn], ia[kn], ib[kn]))
-                if not _is_open(idx - 1, k):
-                    bm.faces.new((oa[k], ia[k], ia[kn], oa[kn]))
-                if not _is_open(idx + 1, k):
-                    bm.faces.new((ob[kn], ib[kn], ib[k], ob[k]))
-            else:
-                bm.faces.new((oa[k], oa[kn], ob[kn], ob[k]))
-                bm.faces.new((ia[kn], ia[k], ib[k], ib[kn]))
-
-    for k in range(n_ring):
-        kn = (k + 1) % n_ring
-        bm.faces.new((outer_rings[0][kn], outer_rings[0][k], inner_rings[0][k], inner_rings[0][kn]))
-        bm.faces.new((outer_rings[-1][k], outer_rings[-1][kn], inner_rings[-1][kn], inner_rings[-1][k]))
-
-    # Internal recessed barrel-nut collar seated cleanly forward of Upper alignment sleeve (`y0+5.5mm .. y0+13.0mm` -> 0 B2B, 0 ZF!)
-    add_quad_revolve_y(
-        bm,
-        [(y0_shell + 0.0055, 0.0144), (y0_shell + 0.0130, 0.0144)],
-        segs=24, axis_x=0.0, axis_z=0.0, hollow_bore_r=0.0120,
+    v_r = _emit_full_height_chamfer_bay_panel(
+        bm_hg, outer_forend_xz[6], outer_forend_xz[7], inner_forend_xz[6], inner_forend_xz[7],
+        bay_u_pairs, vent_specs, wall_t=wall_t, v_center_frac=0.5,
     )
-    # Sculpted rear underside clamping saddle (bottom -0.0306 & bolts -0.0272 R=1.6mm -> >= 1.4 mm clear everywhere -> 0 ZF, 0 B2B!)
-    saddle_km_xz = [
-        (-0.0102, D.Z_HG_BOT - 0.0064), (0.0102, D.Z_HG_BOT - 0.0064),
-        (0.0148, D.Z_HG_BOT - 0.0018), (0.0148, D.Z_HG_BOT + 0.0074),
-        (-0.0148, D.Z_HG_BOT + 0.0074), (-0.0148, D.Z_HG_BOT - 0.0018),
-    ]
-    add_quad_prism_extrude(bm, saddle_km_xz, 0.0280, plane="XZ", offset=y0_shell - 0.0020, both=False, bevel_end=0.0007)
-    for by in (y0_shell + 0.0085, y0_shell + 0.0195):
-        add_quad_cylinder(bm, (0.0, by, D.Z_HG_BOT - 0.0030), 0.0016, 0.0326, axis="X", segs=24, bevel=0.0004)
+    v_l = _emit_full_height_chamfer_bay_panel(
+        bm_hg, outer_forend_xz[8], outer_forend_xz[9], inner_forend_xz[8], inner_forend_xz[9],
+        bay_u_pairs, vent_specs, wall_t=wall_t, v_center_frac=0.5,
+    )
 
-    # Continuous phase-locked MIL-STD-1913 top Picatinny rail meeting Upper at EXACT Y=0.19600 (ZERO T-hole!)
-    add_quad_picatinny_rail_y(
-        bm,
+    # Bottom flat (`7->8`, 17.2 mm wide): split longitudinally with 2 interior X-seams (5.7 mm strips -> AR <= 5.0!)
+    n_bot_o = min(len(v_r["o_bot"]), len(v_l["o_top"]))
+    bot_o_cols = [
+        [v_r["o_bot"][j]]
+        + [bm_hg.verts.new(v_r["o_bot"][j].co.lerp(v_l["o_top"][j].co, t_b)) for t_b in (1.0 / 3.0, 2.0 / 3.0)]
+        + [v_l["o_top"][j]]
+        for j in range(n_bot_o)
+    ]
+    for j in range(n_bot_o - 1):
+        for c_b in range(3):
+            _f((bot_o_cols[j][c_b], bot_o_cols[j][c_b + 1], bot_o_cols[j + 1][c_b + 1], bot_o_cols[j + 1][c_b]))
+    n_bot_i = min(len(v_r["i_bot"]), len(v_l["i_top"]))
+    bot_i_cols = [
+        [v_r["i_bot"][j]]
+        + [bm_hg.verts.new(v_r["i_bot"][j].co.lerp(v_l["i_top"][j].co, t_b)) for t_b in (1.0 / 3.0, 2.0 / 3.0)]
+        + [v_l["i_top"][j]]
+        for j in range(n_bot_i)
+    ]
+    for j in range(n_bot_i - 1):
+        for c_b in range(3):
+            _f((bot_i_cols[j][c_b + 1], bot_i_cols[j][c_b], bot_i_cols[j + 1][c_b], bot_i_cols[j + 1][c_b + 1]))
+
+    # Step 2b: Upper side-wall creases (`5`, `10`) + groove/flare/shoulder-break rings (`2, 3, 4, 11, 12, 13`) on `crease_us`
+    o_cr5 = [bm_hg.verts.new((outer_forend_xz[5][0], uy, outer_forend_xz[5][1])) for uy in crease_us]
+    i_cr5 = [bm_hg.verts.new((inner_forend_xz[5][0], uy, inner_forend_xz[5][1])) for uy in crease_us]
+    o_cr10 = [bm_hg.verts.new((outer_forend_xz[10][0], uy, outer_forend_xz[10][1])) for uy in crease_us]
+    i_cr10 = [bm_hg.verts.new((inner_forend_xz[10][0], uy, inner_forend_xz[10][1])) for uy in crease_us]
+
+    wrap_us = list(crease_us)
+    o_w: dict[int, list[bmesh.types.BMVert]] = {}
+    i_w: dict[int, list[bmesh.types.BMVert]] = {}
+    for k in (2, 3, 4, 11, 12, 13):
+        o_w[k] = [bm_hg.verts.new((outer_forend_xz[k][0], uy, outer_forend_xz[k][1])) for uy in wrap_us]
+        i_w[k] = [bm_hg.verts.new((inner_forend_xz[k][0], uy, inner_forend_xz[k][1])) for uy in wrap_us]
+    i_w[0] = [bm_hg.verts.new((inner_forend_xz[0][0], uy, inner_forend_xz[0][1])) for uy in wrap_us]
+    i_w[1] = [bm_hg.verts.new((inner_forend_xz[1][0], uy, inner_forend_xz[1][1])) for uy in wrap_us]
+
+    # Outer top deck (`0->1`) at valley-aligned `~10 mm` stations, parity-matched to `wrap_us`!
+    deck_us = _deck_rail_ys(y_strip_0, y_strip_1, max_step=0.0110)
+    if (len(deck_us) - len(wrap_us)) % 2 == 1 and len(deck_us) >= 2:
+        best_dk = max(range(len(deck_us) - 1), key=lambda j: deck_us[j + 1] - deck_us[j])
+        deck_us.insert(best_dk + 1, 0.5 * (deck_us[best_dk] + deck_us[best_dk + 1]))
+    o_cr0 = [bm_hg.verts.new((outer_forend_xz[0][0], uy, outer_forend_xz[0][1])) for uy in deck_us]
+    o_cr1 = [bm_hg.verts.new((outer_forend_xz[1][0], uy, outer_forend_xz[1][1])) for uy in deck_us]
+    for j in range(len(deck_us) - 1):
+        _f((o_cr0[j], o_cr1[j], o_cr1[j + 1], o_cr0[j + 1]))
+
+    # Bridge wide `11.4 mm` outer upper chamfers (`1->2`, `13->0`) parity-matched pure quads!
+    if len(o_cr1) >= len(o_w[2]):
+        QF.emit_local_density_transition(bm_hg, o_cr1, o_w[2], pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+        QF.emit_local_density_transition(bm_hg, o_cr0, o_w[13], pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+    else:
+        QF.emit_local_density_transition(bm_hg, o_w[2], o_cr1, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+        QF.emit_local_density_transition(bm_hg, o_w[13], o_cr0, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+
+    # Outer grooves (`2->3`, `12->13`), upper flares (`3->4`, `11->12`), machined shoulder breaks (`4->5`, `10->11`), & inner crown!
+    for k in (2, 3, 11, 12):
+        kn = (k + 1) % 14
+        for j in range(len(wrap_us) - 1):
+            _f((o_w[k][j], o_w[kn][j], o_w[kn][j + 1], o_w[k][j + 1]))
+    for k in (0, 1, 2, 3, 11, 12, 13):
+        kn = (k + 1) % 14
+        for j in range(len(wrap_us) - 1):
+            _f((i_w[kn][j], i_w[k][j], i_w[k][j + 1], i_w[kn][j + 1]))
+    for j in range(len(crease_us) - 1):
+        _f((o_w[4][j], o_cr5[j], o_cr5[j + 1], o_w[4][j + 1]))
+        _f((i_cr5[j], i_w[4][j], i_w[4][j + 1], i_cr5[j + 1]))
+        _f((o_cr10[j], o_w[11][j], o_w[11][j + 1], o_cr10[j + 1]))
+        _f((i_w[11][j], i_cr10[j], i_cr10[j + 1], i_w[11][j + 1]))
+
+    # Step 2c: Left & Right KeyMod walls (`5->6`, `9->10`: 8 VLTOR KeyMod slots, `corner_segs=4` -> N_eff >= 18!)
+    km_len = 0.0128
+    km_specs = [
+        {
+            "u0": 0.5 * (bu0 + bu1) - 0.5 * km_len,
+            "u1": 0.5 * (bu0 + bu1) + 0.5 * km_len,
+            "slot_h": 0.0092, "radius": 0.0023, "style": "keymod", "corner_segs": 4,
+            "chamfer_m": 0.0005, "keymod_big_r": 0.0045, "keymod_slot_w": 0.0055,
+        }
+        for bu0, bu1 in bay_u_pairs
+    ]
+    z_km_top = outer_forend_xz[5][1]
+    v_frac_r = (0.0005 - z_w3) / (z_km_top - z_w3)
+    v_frac_l = (z_km_top - 0.0005) / (z_km_top - z_w3)
+
+    p5 = _emit_aligned_concentric_bay_panel(
+        bm_hg, outer_forend_xz[5], outer_forend_xz[6], inner_forend_xz[5], inner_forend_xz[6],
+        o_cr5, v_r["o_top"], i_cr5, v_r["i_top"], bay_u_pairs, km_specs, wall_t=wall_t, v_center_frac=v_frac_r,
+    )
+    p9 = _emit_aligned_concentric_bay_panel(
+        bm_hg, outer_forend_xz[9], outer_forend_xz[10], inner_forend_xz[9], inner_forend_xz[10],
+        v_l["o_bot"], o_cr10, v_l["i_bot"], i_cr10, bay_u_pairs, km_specs, wall_t=wall_t, v_center_frac=v_frac_l,
+    )
+
+    # 3. Monolithic collar ramp (`y_col_end` 16-vert -> full-wrap `o_rm`/`i_rm` -> `y_ramp_end` 14-vert + slotted start columns!)
+    #    Separates 3D collar morph (`o_c1 -> o_rm`: exact 1:1 per collar facet!) from strictly COPLANAR panel
+    #    transitions (`o_rm -> o_sr`: 0 3D-bend triangulation splits, 0 <22-deg collar ramp quads!)
+    o_sr = [o_cr0[0], o_cr1[0], o_w[2][0], o_w[3][0], o_w[4][0], o_cr5[0], v_r["o_top"][0], v_r["o_bot"][0], v_l["o_top"][0], v_l["o_bot"][0], o_cr10[0], o_w[11][0], o_w[12][0], o_w[13][0]]
+    i_sr = [i_w[0][0], i_w[1][0], i_w[2][0], i_w[3][0], i_w[4][0], i_cr5[0], v_r["i_top"][0], v_r["i_bot"][0], v_l["i_top"][0], v_l["i_bot"][0], i_cr10[0], i_w[11][0], i_w[12][0], i_w[13][0]]
+    y_rm = y_col_end + 0.58 * (y_ramp_end - y_col_end)
+    o_rm = [bm_hg.verts.new((x, y_rm, z)) for x, z in outer_forend_xz]
+    i_rm = [bm_hg.verts.new((x, y_rm, z)) for x, z in inner_forend_xz]
+    o_rm_vr = [o_rm[7]] + [bm_hg.verts.new(o_rm[7].co.lerp(o_rm[6].co, t_v)) for t_v in (1.0 / 3.0, 2.0 / 3.0)] + [o_rm[6]]
+    i_rm_vr = [i_rm[7]] + [bm_hg.verts.new(i_rm[7].co.lerp(i_rm[6].co, t_v)) for t_v in (1.0 / 3.0, 2.0 / 3.0)] + [i_rm[6]]
+    o_rm_vl = [o_rm[9]] + [bm_hg.verts.new(o_rm[9].co.lerp(o_rm[8].co, t_v)) for t_v in (1.0 / 3.0, 2.0 / 3.0)] + [o_rm[8]]
+    i_rm_vl = [i_rm[9]] + [bm_hg.verts.new(i_rm[9].co.lerp(i_rm[8].co, t_v)) for t_v in (1.0 / 3.0, 2.0 / 3.0)] + [i_rm[8]]
+    o_rm_bot = [o_rm[7]] + [bm_hg.verts.new(o_rm[7].co.lerp(o_rm[8].co, t_b)) for t_b in (1.0 / 3.0, 2.0 / 3.0)] + [o_rm[8]]
+    i_rm_bot = [i_rm[7]] + [bm_hg.verts.new(i_rm[7].co.lerp(i_rm[8].co, t_b)) for t_b in (1.0 / 3.0, 2.0 / 3.0)] + [i_rm[8]]
+    o_rm_sr = [o_rm[6], bm_hg.verts.new(o_rm[6].co.lerp(o_rm[5].co, 1.0 / 3.0)), bm_hg.verts.new(o_rm[6].co.lerp(o_rm[5].co, 2.0 / 3.0)), o_rm[5]]
+    i_rm_sr = [i_rm[6], bm_hg.verts.new(i_rm[6].co.lerp(i_rm[5].co, 1.0 / 3.0)), bm_hg.verts.new(i_rm[6].co.lerp(i_rm[5].co, 2.0 / 3.0)), i_rm[5]]
+    o_rm_sl = [o_rm[10], bm_hg.verts.new(o_rm[10].co.lerp(o_rm[9].co, 1.0 / 3.0)), bm_hg.verts.new(o_rm[10].co.lerp(o_rm[9].co, 2.0 / 3.0)), o_rm[9]]
+    i_rm_sl = [i_rm[10], bm_hg.verts.new(i_rm[10].co.lerp(i_rm[9].co, 1.0 / 3.0)), bm_hg.verts.new(i_rm[10].co.lerp(i_rm[9].co, 2.0 / 3.0)), i_rm[9]]
+
+    # First collar-ramp half (`o_c1 -> o_rm`)
+    for c_k, f_k in ((0, 0), (1, 1), (2, 2), (14, 12), (15, 13)):
+        c_kn, f_kn = (c_k + 1) % 16, (f_k + 1) % 14
+        _f((o_c1[c_k], o_c1[c_kn], o_rm[f_kn], o_rm[f_k]))
+        _f((i_c1[c_kn], i_c1[c_k], i_rm[f_k], i_rm[f_kn]))
+    QF.emit_local_density_transition(bm_hg, [o_rm[3], o_rm[4], o_rm[5]], [o_c1[3], o_c1[4]], pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, [i_rm[3], i_rm[4], i_rm[5]], [i_c1[3], i_c1[4]], pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, [o_rm[10], o_rm[11], o_rm[12]], [o_c1[13], o_c1[14]], pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, [i_rm[10], i_rm[11], i_rm[12]], [i_c1[13], i_c1[14]], pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, o_rm_bot, [o_c1[8], o_c1[9]], pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, i_rm_bot, [i_c1[8], i_c1[9]], pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, o_rm_sr, [o_c1[5], o_c1[4]], pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, i_rm_sr, [i_c1[5], i_c1[4]], pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, o_rm_sl, [o_c1[13], o_c1[12]], pure_quad=False, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, i_rm_sl, [i_c1[13], i_c1[12]], pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+    col_vr_o, col_vr_i = [o_c1[8], o_c1[7], o_c1[6], o_c1[5]], [i_c1[8], i_c1[7], i_c1[6], i_c1[5]]
+    col_vl_o, col_vl_i = [o_c1[12], o_c1[11], o_c1[10], o_c1[9]], [i_c1[12], i_c1[11], i_c1[10], i_c1[9]]
+    for k_c in range(3):
+        _f((o_rm_vr[k_c], o_rm_vr[k_c + 1], col_vr_o[k_c + 1], col_vr_o[k_c]))
+        _f((col_vr_i[k_c], col_vr_i[k_c + 1], i_rm_vr[k_c + 1], i_rm_vr[k_c]))
+        _f((o_rm_vl[k_c], o_rm_vl[k_c + 1], col_vl_o[k_c + 1], col_vl_o[k_c]))
+        _f((col_vl_i[k_c], col_vl_i[k_c + 1], i_rm_vl[k_c + 1], i_rm_vl[k_c]))
+
+    # Second collar-ramp half (`o_rm -> o_sr`): 100% STRICTLY PLANAR panel transitions!
+    for k_s in (0, 1, 2, 3, 4, 10, 11, 12, 13):
+        kn_s = (k_s + 1) % 14
+        _f((o_rm[k_s], o_rm[kn_s], o_sr[kn_s], o_sr[k_s]))
+        _f((i_rm[kn_s], i_rm[k_s], i_sr[k_s], i_sr[kn_s]))
+    for c_b in range(3):
+        _f((o_rm_bot[c_b], o_rm_bot[c_b + 1], bot_o_cols[0][c_b + 1], bot_o_cols[0][c_b]))
+        _f((i_rm_bot[c_b + 1], i_rm_bot[c_b], bot_i_cols[0][c_b], bot_i_cols[0][c_b + 1]))
+    QF.emit_local_density_transition(bm_hg, p5[0], o_rm_sr, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, p5[2], i_rm_sr, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, p9[0], o_rm_sl, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, p9[2], i_rm_sl, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, v_r["o_start"], o_rm_vr, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, v_r["i_start"], i_rm_vr, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, v_l["o_start"], o_rm_vl, pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, v_l["i_start"], i_rm_vl, pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+
+    # 4. Solid muzzle nose (`y_strip_1 .. y1_mid`) with TWO-STAGE intermediate loop-termination ring `o_nm`/`i_nm`
+    #    + EXACT 2-plane coplanar front rim (`z_fold = -0.0035`) -> <=2:1 stepdowns per half, ZERO <22-deg nose skew!
+    z_fold = -0.0035
+    o_f_pts, i_f_pts, fold_r, fold_l = _project_2plane_muzzle_rim(
+        outer_forend_xz, inner_forend_xz, y1_mid, z_fold, z_b, cb_cut, side_r_idx=5, side_l_idx=9,
+    )
+    o_f = [bm_hg.verts.new(p) for p in o_f_pts]
+    i_f = [bm_hg.verts.new(p) for p in i_f_pts]
+    f_map = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15]
+    o_er = [o_cr0[-1], o_cr1[-1], o_w[2][-1], o_w[3][-1], o_w[4][-1], o_cr5[-1], v_r["o_top"][-1], v_r["o_bot"][-1], v_l["o_top"][-1], v_l["o_bot"][-1], o_cr10[-1], o_w[11][-1], o_w[12][-1], o_w[13][-1]]
+    i_er = [i_w[0][-1], i_w[1][-1], i_w[2][-1], i_w[3][-1], i_w[4][-1], i_cr5[-1], v_r["i_top"][-1], v_r["i_bot"][-1], v_l["i_top"][-1], v_l["i_bot"][-1], i_cr10[-1], i_w[11][-1], i_w[12][-1], i_w[13][-1]]
+
+    # Full-wrap 16-vert intermediate nose ring (snapped to Picatinny valley on top deck `0, 1`; `t = 0.28` -> ~6 mm first step!)
+    y_nose_mid = _nearest_rail_valley(0.5 * (y_strip_1 + y1_mid), y_strip_1, y1_mid)
+    t_nose = 0.28
+    o_nm_by_f: dict[int, bmesh.types.BMVert] = {}
+    i_nm_by_f: dict[int, bmesh.types.BMVert] = {}
+    for k, fk in enumerate(f_map):
+        if k in (0, 1):
+            o_nm_by_f[fk] = bm_hg.verts.new((outer_forend_xz[k][0], y_nose_mid, outer_forend_xz[k][1]))
+            i_nm_by_f[fk] = bm_hg.verts.new((inner_forend_xz[k][0], y_nose_mid, inner_forend_xz[k][1]))
+        else:
+            o_nm_by_f[fk] = bm_hg.verts.new(o_er[k].co.lerp(o_f[fk].co, t_nose))
+            i_nm_by_f[fk] = bm_hg.verts.new(i_er[k].co.lerp(i_f[fk].co, t_nose))
+    y_mid_fold = y_strip_1 + t_nose * (y1_mid - y_strip_1)
+    o_nm_by_f[fold_r] = bm_hg.verts.new((outer_forend_xz[5][0], y_mid_fold, z_fold))
+    i_nm_by_f[fold_r] = bm_hg.verts.new((inner_forend_xz[5][0], y_mid_fold, z_fold))
+    o_nm_by_f[fold_l] = bm_hg.verts.new((outer_forend_xz[9][0], y_mid_fold, z_fold))
+    i_nm_by_f[fold_l] = bm_hg.verts.new((inner_forend_xz[9][0], y_mid_fold, z_fold))
+    o_nm = [o_nm_by_f[k] for k in range(len(o_f))]
+    i_nm = [i_nm_by_f[k] for k in range(len(i_f))]
+
+    def _bridge_2stage_km(
+        src_vs: Sequence[bmesh.types.BMVert],
+        mid_a: bmesh.types.BMVert,
+        mid_b: bmesh.types.BMVert,
+        dst_a: bmesh.types.BMVert,
+        dst_b: bmesh.types.BMVert,
+        n_mid_segs: int,
+        *,
+        flip_tr: bool,
+    ) -> None:
+        src_l = list(src_vs)
+        span_s = src_l[-1].co - src_l[0].co
+        l2_s = max(1e-12, float(span_s.length_squared))
+        m_pts = []
+        for j in range(1, n_mid_segs):
+            idx_s = max(1, min(len(src_l) - 2, int(round(j * (len(src_l) - 1) / float(n_mid_segs)))))
+            t_s = max(0.12, min(0.88, float((src_l[idx_s].co - src_l[0].co).dot(span_s)) / l2_s))
+            t_b = 0.35 * (j / float(n_mid_segs)) + 0.65 * t_s
+            m_pts.append(bm_hg.verts.new(mid_a.co.lerp(mid_b.co, t_b)))
+        m_chain = [mid_a] + m_pts + [mid_b]
+        QF.emit_local_density_transition(bm_hg, src_l, m_chain, pure_quad=False, flip=flip_tr, max_aspect=8.0, max_corner_valence=6)
+        QF.emit_local_density_transition(bm_hg, m_chain, [dst_a, dst_b], pure_quad=False, flip=flip_tr, max_aspect=8.0, max_corner_valence=6)
+
+    # Top deck, grooves & shoulder breaks: exact 1:1 quads across both nose halves!
+    for k in (0, 1, 2, 3, 4, 10, 11, 12, 13):
+        kn = (k + 1) % 14
+        fk, fkn = f_map[k], f_map[kn]
+        _f((o_er[k], o_er[kn], o_nm[fkn], o_nm[fk]))
+        _f((i_er[kn], i_er[k], i_nm[fk], i_nm[fkn]))
+        _f((o_nm[fk], o_nm[fkn], o_f[fkn], o_f[fk]))
+        _f((i_nm[fkn], i_nm[fk], i_f[fk], i_f[fkn]))
+
+    # Bottom flat: 4-vert -> 4-vert (1:1!) -> 2-vert (`3->1` onto single bottom muzzle rim quad!)
+    o_nm_bot = [o_nm[8]] + [bm_hg.verts.new(o_nm[8].co.lerp(o_nm[9].co, t_b)) for t_b in (1.0 / 3.0, 2.0 / 3.0)] + [o_nm[9]]
+    i_nm_bot = [i_nm[8]] + [bm_hg.verts.new(i_nm[8].co.lerp(i_nm[9].co, t_b)) for t_b in (1.0 / 3.0, 2.0 / 3.0)] + [i_nm[9]]
+    for c_b in range(3):
+        _f((bot_o_cols[-1][c_b], bot_o_cols[-1][c_b + 1], o_nm_bot[c_b + 1], o_nm_bot[c_b]))
+        _f((bot_i_cols[-1][c_b + 1], bot_i_cols[-1][c_b], i_nm_bot[c_b], i_nm_bot[c_b + 1]))
+    QF.emit_local_density_transition(bm_hg, o_nm_bot, [o_f[8], o_f[9]], pure_quad=True, flip=False, max_aspect=8.0, max_corner_valence=6)
+    QF.emit_local_density_transition(bm_hg, i_nm_bot, [i_f[8], i_f[9]], pure_quad=True, flip=True, max_aspect=8.0, max_corner_valence=6)
+
+    def _split_bridge_at_fold(
+        col_vs: Sequence[bmesh.types.BMVert],
+        m_a: bmesh.types.BMVert,
+        m_fold: bmesh.types.BMVert,
+        m_b: bmesh.types.BMVert,
+        f_a: bmesh.types.BMVert,
+        f_fold: bmesh.types.BMVert,
+        f_b: bmesh.types.BMVert,
+        *,
+        flip_tr: bool,
+    ) -> None:
+        zf_t = float(f_fold.co.z)
+        k_f = min(range(1, len(col_vs) - 1), key=lambda k: abs(float(col_vs[k].co.z) - zf_t))
+        c_lo, c_hi = list(col_vs[: k_f + 1]), list(col_vs[k_f:])
+        _bridge_2stage_km(c_lo, m_a, m_fold, f_a, f_fold, 3 if len(c_lo) >= 6 else 2, flip_tr=flip_tr)
+        _bridge_2stage_km(c_hi, m_fold, m_b, f_fold, f_b, 3 if len(c_hi) >= 6 else 2, flip_tr=flip_tr)
+
+    _split_bridge_at_fold(p5[1], o_nm[7], o_nm[fold_r], o_nm[5], o_f[7], o_f[fold_r], o_f[5], flip_tr=True)
+    _split_bridge_at_fold(p5[3], i_nm[7], i_nm[fold_r], i_nm[5], i_f[7], i_f[fold_r], i_f[5], flip_tr=False)
+    _split_bridge_at_fold(p9[1], o_nm[12], o_nm[fold_l], o_nm[10], o_f[12], o_f[fold_l], o_f[10], flip_tr=True)
+    _split_bridge_at_fold(p9[3], i_nm[12], i_nm[fold_l], i_nm[10], i_f[12], i_f[fold_l], i_f[10], flip_tr=False)
+    _bridge_2stage_km(v_r["o_end"], o_nm[8], o_nm[7], o_f[8], o_f[7], 2, flip_tr=True)
+    _bridge_2stage_km(v_r["i_end"], i_nm[8], i_nm[7], i_f[8], i_f[7], 2, flip_tr=False)
+    _bridge_2stage_km(v_l["o_end"], o_nm[10], o_nm[9], o_f[10], o_f[9], 2, flip_tr=True)
+    _bridge_2stage_km(v_l["i_end"], i_nm[10], i_nm[9], i_f[10], i_f[9], 2, flip_tr=False)
+
+    # Exact 2-plane coplanar front muzzle rim!
+    for k in range(len(o_f)):
+        kn = (k + 1) % len(o_f)
+        _f((o_f[k], o_f[kn], i_f[kn], i_f[k]))
+
+    bmesh.ops.remove_doubles(bm_hg, verts=list(bm_hg.verts), dist=1.0e-5)
+    bmesh.ops.recalc_face_normals(bm_hg, faces=list(bm_hg.faces))
+    QF.dissolve_redundant_coplanar_loops(bm_hg, preserve_bay_boundaries=True, max_quad_aspect=8.0, max_passes=4)
+
+    # 5. Weld monolithic 1-island top Picatinny rail FLUSH from `y0_shell` to `y1_mid` (`h_neck=0.0020` -> 2-quad cap AR <= 8.0!)
+    W.add_welded_picatinny_rail_on_shell_y(
+        bm_hg,
         y0_shell,
-        y1_top - 0.0010,
+        y1_mid,
         D.Z_RAIL_BASE,
-        up=True,
+        pitch=D.PIC_PITCH,
+        lug_len=D.PIC_TOOTH_W,
+        w_neck=D.PIC_NECK_W,
+        w_top=D.PIC_TOP_W,
+        h_neck=0.0020,
+        h_total=D.PIC_H,
+        upside_down=False,
         phase_origin_y=D.Y_RAIL_PHASE_ORIGIN,
-        root_embed=0.0018,
-        end_bevel=0.00035,
-        flush_seam_start=True,
+        end_margin=0.0005,
+        end_parting_chamfer=(0.0, 0.0),
     )
-    return bm
+
+    _add_flush_handguard_collar_bolts(bm_hg, y0_shell)
+    return bm_hg

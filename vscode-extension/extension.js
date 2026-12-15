@@ -1,13 +1,11 @@
 'use strict';
 /**
- * Velum Forge — VS Code / VelumCode extension.
+ * Velum Forge v2.5 — VS Code / VelumCode extension.
  *
- * Locates (or reports) the VelumForge engine checkout, starts its Mission
- * Control studio server (`python -m velum_forge.cli studio --port <free>
- * --no-open`) and shows the live dashboard in a WebviewPanel. Also exposes
- * Doctor and GitHub-pull commands. No bundled engine: the .venv / Blender
- * are far too large for a .vsix, so the engine stays on disk (auto-detected
- * or installed by VelumCode's Forge "Install / Pull from GitHub" flow).
+ * Locates the local Velum Forge engine checkout, starts the Studio backend
+ * (`python -m velum_forge.cli studio --port <free> --no-open`) with zero
+ * background auto-build or startup auto-pull side effects, and opens the
+ * dashboard in a WebviewPanel. Also exposes Doctor and clean-main-only GitHub pull.
  */
 const vscode = require('vscode');
 const fs = require('fs');
@@ -39,6 +37,11 @@ function candidateForgeDirs() {
   const dirs = [];
   if (cfg('home')) dirs.push(cfg('home'));
   if (process.env.VELUM_FORGE_HOME) dirs.push(process.env.VELUM_FORGE_HOME);
+  // Open workspace root or workspace-local submodule (velum-code-2 ships velum-forge as a submodule).
+  for (const folder of vscode.workspace.workspaceFolders || []) {
+    dirs.push(folder.uri.fsPath);
+    dirs.push(path.join(folder.uri.fsPath, 'velum-forge'));
+  }
   const home = homeDir();
   dirs.push(path.join(home, 'OneDrive', 'Desktop', 'VelumForge'));
   dirs.push(path.join(home, 'Desktop', 'VelumForge'));
@@ -48,10 +51,6 @@ function candidateForgeDirs() {
     dirs.push(path.join(process.env.LOCALAPPDATA, 'VelumForge'));
     dirs.push(path.join(process.env.LOCALAPPDATA, 'Velum Code GPUI', 'tools', 'VelumForge'));
     dirs.push(path.join(process.env.LOCALAPPDATA, 'Velum Code GPUI', 'velum-forge'));
-  }
-  // Workspace-local submodule (velum-code-2 ships velum-forge as a submodule).
-  for (const folder of vscode.workspace.workspaceFolders || []) {
-    dirs.push(path.join(folder.uri.fsPath, 'velum-forge'));
   }
   return dirs;
 }
@@ -112,6 +111,18 @@ function waitForServer(url, timeoutMs) {
   });
 }
 
+function runGit(forgeDir, args) {
+  return new Promise((resolve) => {
+    execFile('git', ['-C', forgeDir, ...args], { windowsHide: true }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        stdout: String(stdout || '').trim(),
+        stderr: String(stderr || '').trim(),
+      });
+    });
+  });
+}
+
 async function ensureServer() {
   if (serverChild && serverUrl) {
     try {
@@ -125,7 +136,7 @@ async function ensureServer() {
   const forgeDir = findForgeDir();
   if (!forgeDir) {
     const pick = await vscode.window.showErrorMessage(
-      'Velum Forge engine not found. Install it (Desktop\\VelumForge, VELUM_FORGE_HOME, or the velum-forge workspace submodule) and retry.',
+      'Velum Forge engine not found. Set velumForge.home, VELUM_FORGE_HOME, or open a Velum Forge workspace and retry.',
       'Open GitHub'
     );
     if (pick === 'Open GitHub') {
@@ -146,6 +157,7 @@ async function ensureServer() {
       PYTHONUNBUFFERED: '1',
       VELUM_WORKSPACE_DIR: workspaceDir,
       VELUM_ASSET_ROOTS: workspaceDir,
+      VELUM_FORGE_LIVE_PREVIEW: '0',
       VELUM_FORGE_DISABLE_BG_UPDATER: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -172,7 +184,7 @@ async function openDashboard() {
   }
   dashboardPanel = vscode.window.createWebviewPanel(
     'velumForge.dashboard',
-    'Velum Forge — Mission Control',
+    'Velum Forge — Studio v2.5',
     vscode.ViewColumn.One,
     { enableScripts: true, retainContextWhenHidden: true }
   );
@@ -180,7 +192,7 @@ async function openDashboard() {
     '<!doctype html><html><head><meta charset="utf-8">',
     `<script>location.replace(${JSON.stringify(url + '/')});</script>`,
     '</head><body style="background:#0b1220;color:#e2e8f0;font-family:sans-serif;padding:24px">',
-    'Loading Velum Forge Mission Control…',
+    'Loading Velum Forge Studio v2.5…',
     '</body></html>',
   ].join('');
   dashboardPanel.onDidDispose(() => {
@@ -201,7 +213,12 @@ function runVforge(args) {
     const child = execFile(python, ['-m', 'velum_forge.cli', ...args], {
       cwd: forgeDir,
       windowsHide: true,
-      env: { ...process.env, PYTHONPATH: forgeDir, PYTHONUNBUFFERED: '1' },
+      env: {
+        ...process.env,
+        PYTHONPATH: forgeDir,
+        PYTHONUNBUFFERED: '1',
+        VELUM_FORGE_LIVE_PREVIEW: '0',
+      },
       maxBuffer: 8 * 1024 * 1024,
     }, (err, stdout, stderr) => {
       if (stdout) log(stdout.trimEnd());
@@ -229,23 +246,42 @@ async function pullGitHub() {
     return;
   }
   output?.show(true);
-  log(`git -C ${forgeDir} pull --ff-only`);
-  await new Promise((resolve) => {
-    execFile('git', ['-C', forgeDir, 'pull', '--ff-only'], { windowsHide: true }, (err, stdout, stderr) => {
-      if (stdout) log(stdout.trimEnd());
-      if (stderr) log(stderr.trimEnd());
-      if (err) void vscode.window.showErrorMessage('Velum Forge pull failed — see the Velum Forge output channel.');
-      else void vscode.window.showInformationMessage('Velum Forge is up to date on GitHub.');
-      resolve();
-    });
-  });
+
+  // Strict safety guard: only allow fast-forward pulls on a clean `main` branch.
+  const branchRes = await runGit(forgeDir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (!branchRes.ok || branchRes.stdout !== 'main') {
+    const cur = branchRes.stdout || 'unknown';
+    log(`pull aborted: current branch is "${cur}" (must be "main")`);
+    void vscode.window.showWarningMessage(
+      `Velum Forge pull skipped: checkout is on branch "${cur}". Switch to a clean "main" branch before pulling.`
+    );
+    return;
+  }
+  const statusRes = await runGit(forgeDir, ['status', '--porcelain']);
+  if (!statusRes.ok || statusRes.stdout.length > 0) {
+    log('pull aborted: working tree has uncommitted changes');
+    void vscode.window.showWarningMessage(
+      'Velum Forge pull skipped: working tree has uncommitted changes. Commit or stash them before pulling.'
+    );
+    return;
+  }
+
+  log(`git -C ${forgeDir} pull --ff-only origin main`);
+  const pullRes = await runGit(forgeDir, ['pull', '--ff-only', 'origin', 'main']);
+  if (pullRes.stdout) log(pullRes.stdout);
+  if (pullRes.stderr) log(pullRes.stderr);
+  if (!pullRes.ok) {
+    void vscode.window.showErrorMessage('Velum Forge pull failed — see the Velum Forge output channel.');
+  } else {
+    void vscode.window.showInformationMessage('Velum Forge is up to date on origin/main.');
+  }
 }
 
 function activate(context) {
   output = vscode.window.createOutputChannel('Velum Forge');
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
   status.text = '$(flame) Velum Forge';
-  status.tooltip = 'Open Velum Forge Mission Control';
+  status.tooltip = 'Open Velum Forge Studio v2.5';
   status.command = 'velumForge.openDashboard';
   status.show();
   context.subscriptions.push(

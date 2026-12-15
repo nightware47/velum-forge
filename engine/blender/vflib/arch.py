@@ -83,6 +83,9 @@ def _emit_cell_grid_bmesh(
     vertex_pos: Callable[[int, int, int, float, float, float], Sequence[float]] | None = None,
     mat_map: Callable[[int, int, int, str, int], int] | None = None,
     uv_name: str = "UVMap",
+    clean_coplanar_loops: bool = False,
+    preserve_bay_boundaries: bool = True,
+    max_quad_aspect: float = 8.0,
 ) -> tuple[list[bmesh.types.BMVert], list[bmesh.types.BMFace]]:
     """Emit a pure-quad shared-vertex 2-manifold solid from a 3D orthogonal/curvilinear cell grid.
 
@@ -103,6 +106,9 @@ def _emit_cell_grid_bmesh(
         mat_map: Optional per-face material resolver `(ix, iy, iz, face_dir, base_mat) -> mat_idx`
             where `face_dir in ("-X", "+X", "-Y", "+Y", "-Z", "+Z")`.
         uv_name: UV layer name for planar UV assignment.
+        clean_coplanar_loops: When True, collapse redundant interior coplanar grid loops via
+            `quadflow.dissolve_redundant_coplanar_loops` after emitting the cell grid. Keep False
+            (default) whenever caller will subsequently extrude specific indexed pad faces (e.g. door handles/hinges).
 
     Returns:
         `(created_verts, created_faces)`.
@@ -132,6 +138,9 @@ def _emit_cell_grid_bmesh(
     if not grid:
         return [], []
 
+    use_scratch = bool(clean_coplanar_loops) and len(bm.faces) > 0
+    bm_target = bmesh.new() if use_scratch else bm
+
     v_grid: dict[tuple[int, int, int], bmesh.types.BMVert] = {}
 
     def _get_v(ix: int, iy: int, iz: int) -> bmesh.types.BMVert:
@@ -147,7 +156,7 @@ def _emit_cell_grid_bmesh(
                 co = (float(p[0]), float(p[1]), float(p[2]))
             else:
                 co = (x, y, z)
-            v = bm.verts.new(co)
+            v = bm_target.verts.new(co)
             v_grid[key] = v
         return v
 
@@ -167,7 +176,7 @@ def _emit_cell_grid_bmesh(
         m_out = int(mat_map(ix, iy, iz, fdir, base_m)) if mat_map is not None else base_m
         vs = (_get_v(*c0), _get_v(*c1), _get_v(*c2), _get_v(*c3))
         try:
-            f = bm.faces.new(vs)
+            f = bm_target.faces.new(vs)
             f.material_index = m_out
             created_faces.append(f)
         except ValueError:
@@ -206,11 +215,44 @@ def _emit_cell_grid_bmesh(
             )
 
     if created_faces:
-        if quadflow._island_signed_volume(bm.verts, created_faces) < -1e-11:
-            bmesh.ops.reverse_faces(bm, faces=created_faces)
+        if quadflow._island_signed_volume(bm_target.verts, created_faces) < -1e-11:
+            bmesh.ops.reverse_faces(bm_target, faces=created_faces)
         for f in created_faces:
             f.normal_update()
-        quadflow._apply_uv_rect_to_faces(bm, created_faces, uv_name)
+        quadflow._apply_uv_rect_to_faces(bm_target, created_faces, uv_name)
+
+    if clean_coplanar_loops and len(bm_target.faces) > 1:
+        quadflow.dissolve_redundant_coplanar_loops(
+            bm_target,
+            preserve_bay_boundaries=False,
+            max_quad_aspect=max_quad_aspect,
+            respect_uv_seams=False,
+        )
+        quadflow.subdivide_elongated_coplanar_quads(
+            bm_target,
+            max_quad_aspect=max_quad_aspect,
+            uv_name=uv_name,
+        )
+        quadflow._apply_uv_rect_to_faces(bm_target, list(bm_target.faces), uv_name)
+        if use_scratch:
+            src_uv = bm_target.loops.layers.uv.get(uv_name)
+            dst_uv = bm.loops.layers.uv.get(uv_name) or bm.loops.layers.uv.new(uv_name)
+            vmap = {v: bm.verts.new(v.co.copy()) for v in bm_target.verts}
+            out_faces: list[bmesh.types.BMFace] = []
+            for f in bm_target.faces:
+                try:
+                    nf = bm.faces.new([vmap[v] for v in f.verts])
+                except ValueError:
+                    continue
+                nf.material_index = f.material_index
+                nf.smooth = f.smooth
+                if src_uv is not None:
+                    for slp, dlp in zip(f.loops, nf.loops):
+                        dlp[dst_uv].uv = slp[src_uv].uv.copy()
+                out_faces.append(nf)
+            bm_target.free()
+            return list(vmap.values()), out_faces
+        return list(bm_target.verts), list(bm_target.faces)
 
     return list(v_grid.values()), created_faces
 
@@ -1570,7 +1612,48 @@ class WallShellBuilder:
                         break
                 solid[j][k] = not in_opening
 
-        # 4. Lazy shared vertex pool indexed by (side, s_idx, z_idx) -> zero T-junctions!
+        # 4. Compute minimal structural Z-ticks per vertical perimeter line `j` so openings on one wall
+        #    NEVER shoot phantom 10 cm needle slices across unrelated flat walls (ZERO T-junctions, ZERO
+        #    elongated bands, ZERO redundant loops — strictly shared vertices along every vertical line!).
+        line_z_idxs: list[list[int]] = []
+        for j_line in range(n_s_verts):
+            j_prev = (j_line - 1) % n_cols if fp.closed else (j_line - 1)
+            j_next = j_line if j_line < n_cols else -1
+            req_k: set[int] = {0}
+            for jc in (j_prev, j_next):
+                if jc < 0 or jc >= n_cols:
+                    continue
+                for k in range(n_rows):
+                    cur_s = solid[jc][k]
+                    prev_s = solid[jc][k - 1] if k > 0 else False
+                    next_s = solid[jc][k + 1] if k + 1 < n_rows else False
+                    if cur_s != prev_s:
+                        req_k.add(k)
+                    if cur_s != next_s:
+                        req_k.add(k + 1)
+            line_z_idxs.append(sorted(req_k))
+
+        # Propagate Z-ticks across narrow piers (`inner_w < 0.90 m`) ONLY when the propagated tick
+        # sits >= 0.35 m from existing ticks on the neighbor line (eliminates steep < 22-deg narrow-pier
+        # diagonals WITHOUT injecting 20 cm sliver bands onto adjacent wide opening headers!).
+        for j in range(n_cols):
+            jn = (j + 1) % n_cols if fp.closed else (j + 1)
+            w_in = float((in_xy[jn] - in_xy[j]).length)
+            if w_in < 0.90 and all(solid[j][k] for k in range(n_rows) if z_breaks[k + 1] <= col_z_top[j] + 1e-5):
+                z_cap = col_z_top[j]
+                orig_l = list(line_z_idxs[j])
+                orig_r = list(line_z_idxs[jn])
+                for k in orig_r:
+                    zk = z_breaks[k]
+                    if zk <= z_cap + 1e-5 and all(abs(zk - z_breaks[kl]) >= 0.35 for kl in line_z_idxs[j]):
+                        line_z_idxs[j].append(k)
+                for k in orig_l:
+                    zk = z_breaks[k]
+                    if zk <= z_cap + 1e-5 and all(abs(zk - z_breaks[kr]) >= 0.35 for kr in line_z_idxs[jn]):
+                        line_z_idxs[jn].append(k)
+                line_z_idxs[j] = sorted(set(line_z_idxs[j]))
+                line_z_idxs[jn] = sorted(set(line_z_idxs[jn]))
+
         v_cache: dict[tuple[int, int, int], bmesh.types.BMVert] = {}
 
         def _get_v(side: int, j_idx: int, k_idx: int) -> bmesh.types.BMVert:
@@ -1595,58 +1678,263 @@ class WallShellBuilder:
             except ValueError:
                 pass
 
+        def _add_planar_span(
+            side: int,
+            j_left: int,
+            j_right: int,
+            k_bot: int,
+            k_top: int,
+            mat_idx: int,
+            reverse_side: bool,
+        ) -> None:
+            jl = (j_left % n_cols) if fp.closed else j_left
+            jr = (j_right % n_cols) if fp.closed else j_right
+            ks_l = [k for k in line_z_idxs[jl] if k_bot <= k <= k_top]
+            ks_r = [k for k in line_z_idxs[jr] if k_bot <= k <= k_top]
+            if not ks_l or ks_l[0] != k_bot:
+                ks_l = [k_bot] + ks_l
+            if ks_l[-1] != k_top:
+                ks_l.append(k_top)
+            if not ks_r or ks_r[0] != k_bot:
+                ks_r = [k_bot] + ks_r
+            if ks_r[-1] != k_top:
+                ks_r.append(k_top)
+
+            if len(ks_l) == 2 and len(ks_r) == 2:
+                v_bl = _get_v(side, jl, k_bot)
+                v_br = _get_v(side, jr, k_bot)
+                v_tr = _get_v(side, jr, k_top)
+                v_tl = _get_v(side, jl, k_top)
+                quad = (v_br, v_bl, v_tl, v_tr) if reverse_side else (v_bl, v_br, v_tr, v_tl)
+                _add_quad(quad, mat_idx)
+                return
+
+            # Balanced local density-transition planar meshing:
+            # Whenever one vertical edge has >= 2 more Z-ticks than the opposite edge (e.g. a window/vent
+            # opening next to a full-height pier), collapse interior tick pairs via 1 interior 2->1 apex
+            # vertex (max valence <= 5, min angle >= 22 deg, max aspect <= 6x — ZERO radial starbursts or 3-deg slivers!)
+            nl, nr = len(ks_l), len(ks_r)
+            col_w = max(
+                float((out_xy[jr] - out_xy[jl]).length if side == 0 else (in_xy[jr] - in_xy[jl]).length),
+                1e-4,
+            )
+            xy_l = out_xy[jl] if side == 0 else in_xy[jl]
+            xy_r = out_xy[jr] if side == 0 else in_xy[jr]
+
+            def _emit_poly(vs_ord: tuple[bmesh.types.BMVert, ...]) -> None:
+                # Guard: if a sloped quad has an acute corner (< 23 deg), split cleanly along its
+                # shorter/better diagonal into 2 flat transition tris (`min_angle >= 15 deg`)!
+                if len(vs_ord) == 4:
+                    cos_v = [v.co for v in vs_ord]
+                    min_qa = 180.0
+                    for ic in range(4):
+                        da = cos_v[(ic - 1) % 4] - cos_v[ic]
+                        db = cos_v[(ic + 1) % 4] - cos_v[ic]
+                        la, lb = da.length, db.length
+                        if la > 1e-7 and lb > 1e-7:
+                            ang_c = math.degrees(math.acos(max(-1.0, min(1.0, float(da.dot(db)) / (la * lb)))))
+                            if ang_c < min_qa:
+                                min_qa = ang_c
+                    if min_qa < 23.0:
+                        d02 = (cos_v[0] - cos_v[2]).length
+                        d13 = (cos_v[1] - cos_v[3]).length
+                        if d02 <= d13:
+                            _emit_poly((vs_ord[0], vs_ord[1], vs_ord[2]))
+                            _emit_poly((vs_ord[0], vs_ord[2], vs_ord[3]))
+                        else:
+                            _emit_poly((vs_ord[0], vs_ord[1], vs_ord[3]))
+                            _emit_poly((vs_ord[1], vs_ord[2], vs_ord[3]))
+                        return
+                vs_w = tuple(reversed(vs_ord)) if reverse_side else vs_ord
+                if flip_wind:
+                    vs_w = tuple(reversed(vs_w))
+                try:
+                    nf = bm.faces.new(vs_w)
+                    nf.material_index = mat_idx
+                    created_faces.append(nf)
+                except ValueError:
+                    pass
+
+            # Build mutable chains of (BMVert, u_frac, z_val) on left (u=0) and right (u=1)
+            chain_l: list[tuple[bmesh.types.BMVert, float, float]] = [
+                (_get_v(side, jl, k), 0.0, z_breaks[k]) for k in ks_l
+            ]
+            chain_r: list[tuple[bmesh.types.BMVert, float, float]] = [
+                (_get_v(side, jr, k), 1.0, z_breaks[k]) for k in ks_r
+            ]
+
+            def _make_mid_v(u_f: float, z_v: float) -> bmesh.types.BMVert:
+                px = xy_l.x * (1.0 - u_f) + xy_r.x * u_f
+                py = xy_l.y * (1.0 - u_f) + xy_r.y * u_f
+                return bm.verts.new((px, py, z_v))
+
+            # Reduce excess interior ticks via local 2->1 transition vertices until |len_l - len_r| <= 1
+            while len(chain_l) >= len(chain_r) + 2:
+                # Pick interior pair (idx, idx+1) with smallest vertical gap to cap with 1 balanced triangle
+                best_i = min(range(1, len(chain_l) - 2), key=lambda i: chain_l[i + 1][2] - chain_l[i][2])
+                va, ua, za = chain_l[best_i]
+                vb, ub, zb = chain_l[best_i + 1]
+                z_mid = 0.5 * (za + zb)
+                u_step = min(0.42, max(0.18, 0.55 * (zb - za) / col_w))
+                u_new = min(0.55, max(ua, ub) + u_step)
+                vm = _make_mid_v(u_new, z_mid)
+                _emit_poly((va, vm, vb))
+                # Replace (va, vb) in chain_l? No, keep va & vb? Connect prev->va->vm and vm->vb->next cleanly
+                # by inserting vm and closing the two flanking quads if adjacent to endpoints, or advancing chain:
+                if best_i == 1 and len(chain_l) == 4 and len(chain_r) == 2:
+                    v_bl, _, _ = chain_l[0]
+                    v_tl, _, _ = chain_l[3]
+                    v_br, _, _ = chain_r[0]
+                    v_tr, _, _ = chain_r[1]
+                    _emit_poly((v_bl, v_br, vm, va))
+                    _emit_poly((vb, vm, v_tr, v_tl))
+                    _emit_poly((v_br, v_tr, vm))
+                    chain_l = []
+                    chain_r = []
+                    break
+                # General fallback: emit quad-cap using next vertex on opposite side via clean midpoint
+                v_prev = chain_l[best_i - 1][0]
+                v_next = chain_l[best_i + 2][0]
+                _emit_poly((v_prev, vm, va))
+                _emit_poly((vb, vm, v_next))
+                chain_l = chain_l[:best_i] + [(vm, u_new, z_mid)] + chain_l[best_i + 2:]
+
+            while len(chain_r) >= len(chain_l) + 2:
+                best_i = min(range(1, len(chain_r) - 2), key=lambda i: chain_r[i + 1][2] - chain_r[i][2])
+                va, ua, za = chain_r[best_i]
+                vb, ub, zb = chain_r[best_i + 1]
+                z_mid = 0.5 * (za + zb)
+                u_step = min(0.42, max(0.18, 0.55 * (zb - za) / col_w))
+                u_new = max(0.45, min(ua, ub) - u_step)
+                vm = _make_mid_v(u_new, z_mid)
+                _emit_poly((va, vb, vm))
+                if best_i == 1 and len(chain_r) == 4 and len(chain_l) == 2:
+                    v_bl, _, _ = chain_l[0]
+                    v_tl, _, _ = chain_l[1]
+                    v_br, _, _ = chain_r[0]
+                    v_tr, _, _ = chain_r[3]
+                    _emit_poly((v_bl, v_br, va, vm))
+                    _emit_poly((vm, vb, v_tr, v_tl))
+                    _emit_poly((v_bl, vm, v_tl))
+                    chain_l = []
+                    chain_r = []
+                    break
+                v_prev = chain_r[best_i - 1][0]
+                v_next = chain_r[best_i + 2][0]
+                _emit_poly((v_prev, va, vm))
+                _emit_poly((vm, vb, v_next))
+                chain_r = chain_r[:best_i] + [(vm, u_new, z_mid)] + chain_r[best_i + 2:]
+
+            if not chain_l or not chain_r:
+                return
+
+            # Now |len(chain_l) - len(chain_r)| <= 1 -> pair cleanly with at most 1 single wide transition tri!
+            il, ir = 0, 0
+            nl_c, nr_c = len(chain_l), len(chain_r)
+            while il < nl_c - 1 or ir < nr_c - 1:
+                vl0, _, zl0 = chain_l[il]
+                vr0, _, zr0 = chain_r[ir]
+                rem_l = (nl_c - 1) - il
+                rem_r = (nr_c - 1) - ir
+                if rem_l > 0 and rem_r > 0:
+                    if rem_l == rem_r:
+                        _emit_poly((vl0, vr0, chain_r[ir + 1][0], chain_l[il + 1][0]))
+                        il += 1
+                        ir += 1
+                    elif rem_l > rem_r:
+                        # Advance left by 1 tri at whichever step minimizes height mismatch
+                        if chain_l[il + 1][2] <= chain_r[ir + 1][2] or rem_r == 0:
+                            _emit_poly((vl0, vr0, chain_l[il + 1][0]))
+                            il += 1
+                        else:
+                            _emit_poly((vl0, vr0, chain_r[ir + 1][0], chain_l[il + 1][0]))
+                            il += 1
+                            ir += 1
+                    else:
+                        if chain_r[ir + 1][2] <= chain_l[il + 1][2] or rem_l == 0:
+                            _emit_poly((vl0, vr0, chain_r[ir + 1][0]))
+                            ir += 1
+                        else:
+                            _emit_poly((vl0, vr0, chain_r[ir + 1][0], chain_l[il + 1][0]))
+                            il += 1
+                            ir += 1
+                elif rem_l > 0:
+                    _emit_poly((vl0, vr0, chain_l[il + 1][0]))
+                    il += 1
+                else:
+                    _emit_poly((vl0, vr0, chain_r[ir + 1][0]))
+                    ir += 1
+
         for j in range(n_cols):
             jn = (j + 1) % n_cols if fp.closed else (j + 1)
             j_prev = (j - 1) % n_cols if fp.closed else (j - 1)
             j_next = (j + 1) % n_cols if fp.closed else (j + 1)
-            for k in range(n_rows):
-                if not solid[j][k]:
+
+            # Group contiguous solid vertical spans [k_start .. k_end) in column `j`
+            k_cur = 0
+            while k_cur < n_rows:
+                if not solid[j][k_cur]:
+                    k_cur += 1
                     continue
+                k_start = k_cur
+                while k_cur < n_rows and solid[j][k_cur]:
+                    k_cur += 1
+                k_end = k_cur  # solid covers z_breaks[k_start .. k_end]
 
-                vo_bl = _get_v(0, j, k)
-                vo_br = _get_v(0, jn, k)
-                vo_tr = _get_v(0, jn, k + 1)
-                vo_tl = _get_v(0, j, k + 1)
-                vi_bl = _get_v(1, j, k)
-                vi_br = _get_v(1, jn, k)
-                vi_tr = _get_v(1, jn, k + 1)
-                vi_tl = _get_v(1, j, k + 1)
-
-                # 1. Outer & Inner vertical faces
-                _add_quad((vo_bl, vo_br, vo_tr, vo_tl), self.mat_ext)
-                _add_quad((vi_br, vi_bl, vi_tl, vi_tr), self.mat_int)
+                # 1. Outer & Inner vertical wall spans (clean minimal Z-ticks!)
+                _add_planar_span(0, j, jn, k_start, k_end, self.mat_ext, reverse_side=False)
+                _add_planar_span(1, j, jn, k_start, k_end, self.mat_int, reverse_side=True)
 
                 # 2. Bottom cap or opening header reveal
-                if k == 0 or not solid[j][k - 1]:
-                    mat_b = self.mat_bot if k == 0 else self.mat_reveal
-                    _add_quad((vi_bl, vi_br, vo_br, vo_bl), mat_b)
+                mat_b = self.mat_bot if k_start == 0 else self.mat_reveal
+                _add_quad(
+                    (_get_v(1, j, k_start), _get_v(1, jn, k_start), _get_v(0, jn, k_start), _get_v(0, j, k_start)),
+                    mat_b,
+                )
 
                 # 3. Top cap or opening sill reveal
-                is_parapet_top = (k == n_rows - 1) or (z_breaks[k + 1] >= col_z_top[j] - 1e-5)
-                if k == n_rows - 1 or not solid[j][k + 1]:
-                    mat_t = self.mat_top if is_parapet_top else self.mat_reveal
-                    _add_quad((vo_tl, vo_tr, vi_tr, vi_tl), mat_t)
+                is_parapet_top = (k_end == n_rows) or (z_breaks[k_end] >= col_z_top[j] - 1e-5)
+                mat_t = self.mat_top if is_parapet_top else self.mat_reveal
+                _add_quad(
+                    (_get_v(0, j, k_end), _get_v(0, jn, k_end), _get_v(1, jn, k_end), _get_v(1, j, k_end)),
+                    mat_t,
+                )
 
-                # 4. Left jamb / parapet step-riser / open start end-cap
-                has_left = (fp.closed or j > 0) and solid[j_prev][k]
-                if not has_left:
-                    is_riser = (fp.closed or j > 0) and (z_breaks[k] >= col_z_top[j_prev] - 1e-5)
-                    mat_l = self.mat_ext if (is_riser or (not fp.closed and j == 0)) else self.mat_reveal
-                    _add_quad((vi_bl, vo_bl, vo_tl, vi_tl), mat_l)
+                # 4. Left jamb / parapet step-riser / open start end-cap (strictly follows line_z_idxs[j]!)
+                ks_left_span = [k for k in line_z_idxs[j] if k_start <= k <= k_end]
+                for idx_kl in range(len(ks_left_span) - 1):
+                    ka, kb = ks_left_span[idx_kl], ks_left_span[idx_kl + 1]
+                    has_left = (fp.closed or j > 0) and all(solid[j_prev][kk] for kk in range(ka, kb))
+                    if not has_left:
+                        is_riser = (fp.closed or j > 0) and (z_breaks[ka] >= col_z_top[j_prev] - 1e-5)
+                        mat_l = self.mat_ext if (is_riser or (not fp.closed and j == 0)) else self.mat_reveal
+                        _add_quad(
+                            (_get_v(1, j, ka), _get_v(0, j, ka), _get_v(0, j, kb), _get_v(1, j, kb)),
+                            mat_l,
+                        )
 
-                # 5. Right jamb / parapet step-riser / open end end-cap
-                has_right = (fp.closed or j < n_cols - 1) and solid[j_next][k]
-                if not has_right:
-                    is_riser = (fp.closed or j < n_cols - 1) and (z_breaks[k] >= col_z_top[j_next] - 1e-5)
-                    mat_r = self.mat_ext if (is_riser or (not fp.closed and j == n_cols - 1)) else self.mat_reveal
-                    _add_quad((vo_br, vi_br, vi_tr, vo_tr), mat_r)
+                # 5. Right jamb / parapet step-riser / open end end-cap (strictly follows line_z_idxs[jn]!)
+                jn_key = (jn % n_cols) if fp.closed else jn
+                ks_right_span = [k for k in line_z_idxs[jn_key] if k_start <= k <= k_end]
+                for idx_kr in range(len(ks_right_span) - 1):
+                    ka, kb = ks_right_span[idx_kr], ks_right_span[idx_kr + 1]
+                    has_right = (fp.closed or j < n_cols - 1) and all(solid[j_next][kk] for kk in range(ka, kb))
+                    if not has_right:
+                        is_riser = (fp.closed or j < n_cols - 1) and (z_breaks[ka] >= col_z_top[j_next] - 1e-5)
+                        mat_r = self.mat_ext if (is_riser or (not fp.closed and j == n_cols - 1)) else self.mat_reveal
+                        _add_quad(
+                            (_get_v(0, jn, ka), _get_v(1, jn, ka), _get_v(1, jn, kb), _get_v(0, jn, kb)),
+                            mat_r,
+                        )
 
+        created_faces = [f for f in created_faces if f.is_valid]
         if quadflow._island_signed_volume(bm.verts, created_faces) < -1e-11:
             bmesh.ops.reverse_faces(bm, faces=created_faces)
         for f in created_faces:
             f.normal_update()
-        quadflow._apply_uv_rect_to_faces(bm, created_faces, "UVMap")
-        return list(v_cache.values())
+        quadflow.subdivide_elongated_coplanar_quads(bm, max_quad_aspect=8.0, uv_name="UVMap")
+        quadflow._apply_uv_rect_to_faces(bm, list(bm.faces), "UVMap")
+        return list(bm.verts)
 
     # ------------------------------------------------------------------
     # Cross-Walls, Bulkheads, Interior Wainscot/Baseboard & Welded Build
@@ -3774,6 +4062,33 @@ def snap_boundary_vertices_to_mesh_surface(
     return snapped
 
 
+def snap_bridge_to_host_bmesh(
+    bm: bmesh.types.BMesh,
+    target_bm: bmesh.types.BMesh,
+    vert_filter_fn: Callable[..., bool],
+    *,
+    max_snap_dist: float = 0.05,
+    inset_embed: float = 0.0,
+    snap_axis: str | Vector | Sequence[float] | None = None,
+    lock_axes: Sequence[str] | None = None,
+    min_normal_dot: float = 0.35,
+) -> int:
+    """Snap bridge/frame/guard vertices in `bm` flush (`0.0000 mm`) onto `target_bm` before finalization.
+
+    Delegates cleanly to `quadflow.snap_verts_to_bmesh_surface`.
+    """
+    return quadflow.snap_verts_to_bmesh_surface(
+        bm,
+        target_bm,
+        vert_filter_fn,
+        max_snap_dist=max_snap_dist,
+        inset_embed=inset_embed,
+        snap_axis=snap_axis,
+        lock_axes=lock_axes,
+        min_normal_dot=min_normal_dot,
+    )
+
+
 # ---------------------------------------------------------------------------
 # sweep_profile_along_path — Single Welded Mitered Trim, Eyebrows & Copings
 # ---------------------------------------------------------------------------
@@ -4132,6 +4447,56 @@ def sweep_profile_along_path(
                     0.002 + 0.996 * (prof[idx][1] - py_min) / py_span,
                 )
             created_faces.extend((fs, fe))
+        elif n_prof == 6:
+            # Clean 2-interior-vertex end-cap for beveled 6-vert coping/trim profiles
+            # (2 quads + 4 balanced tris, aspect <= 7.5x, angles >= 22 deg — ZERO 1.9-deg ear-clip slivers!)
+            px_min = min(p[0] for p in prof)
+            px_max = max(p[0] for p in prof)
+            py_min = min(p[1] for p in prof)
+            py_max = max(p[1] for p in prof)
+            px_span = max(1e-5, px_max - px_min)
+            py_span = max(1e-5, py_max - py_min)
+            ins_x = min(0.28 * px_span, max(0.015, 0.35 * py_span))
+            u_l = px_min + ins_x
+            u_r = px_max - ins_x
+            v_mid = py_min + 0.54 * py_span
+            # Build 2D basis on each end cap plane from ring vertices
+            def _cap6_ring(ring_v: list[bmesh.types.BMVert], flip_cap: bool) -> None:
+                # Reconstruct exact 3D points for (u_l, v_mid) & (u_r, v_mid) by bilinear fit from ring_v[0, 5, 2, 3]
+                # Express target (u, v) in local (d_out, dz) basis spanned by (v5 - v0) and (v1 - v0)
+                p_ref = prof[0]
+                du_vec = (ring_v[5].co - ring_v[0].co) / max(abs(prof[5][0] - prof[0][0]), 1e-6)
+                if prof[5][0] < prof[0][0]:
+                    du_vec = -du_vec
+                dv_vec = (ring_v[1].co - ring_v[0].co) / max(abs(prof[1][1] - prof[0][1]), 1e-6)
+                if prof[1][1] < prof[0][1]:
+                    dv_vec = -dv_vec
+                c_l = bm.verts.new(ring_v[0].co + du_vec * (u_l - p_ref[0]) + dv_vec * (v_mid - p_ref[1]))
+                c_r = bm.verts.new(ring_v[0].co + du_vec * (u_r - p_ref[0]) + dv_vec * (v_mid - p_ref[1]))
+                polys6 = [
+                    (ring_v[5], ring_v[0], c_l, c_r),
+                    (ring_v[0], ring_v[1], c_l),
+                    (ring_v[1], ring_v[2], c_l),
+                    (ring_v[2], ring_v[3], c_r, c_l),
+                    (ring_v[3], ring_v[4], c_r),
+                    (ring_v[4], ring_v[5], c_r),
+                ]
+                for vs in polys6:
+                    v_ord = tuple(reversed(vs)) if flip_cap else vs
+                    fc = bm.faces.new(v_ord)
+                    fc.material_index = mat_idx
+                    for lp in fc.loops:
+                        lp[uv_layer].uv = (0.5, 0.5)
+                    created_faces.append(fc)
+
+            # Determine winding sign of prof in 2D
+            area6 = sum(
+                prof[k][0] * prof[(k + 1) % 6][1] - prof[(k + 1) % 6][0] * prof[k][1]
+                for k in range(6)
+            )
+            ccw6 = area6 > 0.0
+            _cap6_ring(rings[0], flip_cap=ccw6)
+            _cap6_ring(rings[-1], flip_cap=not ccw6)
         else:
             prof_vecs = [Vector((x, y, 0.0)) for x, y in prof]
             cap_tris = tessellate_polygon([prof_vecs])
@@ -4694,7 +5059,7 @@ def add_wall_louver_vent_bmesh(
     y_plenum_in = y_int_wall + max(0.012, min(0.022, wt * 0.12))
     plenum_t = max(0.014, min(0.024, wt * 0.12))
     y_plenum_out = y_plenum_in + plenum_t
-    y_blade_front = y_ext_wall - max(0.009, min(0.012, wt * 0.06))
+    y_blade_front = y_ext_wall - max(0.036, min(0.052, wt * 0.18))
     avail_blade_d = max(0.016, y_blade_front - (y_plenum_out + 0.010))
     blade_d_target = min(0.080, avail_blade_d)
 
@@ -4704,7 +5069,9 @@ def add_wall_louver_vent_bmesh(
     t_blade = min(0.012, max(0.004, pitch_z * 0.26))
     pitch_rad = math.radians(max(5.0, min(65.0, abs(float(blade_pitch_deg)))))
     tan_p = math.tan(pitch_rad)
-    max_dz_drop = max(0.002, pitch_z - t_blade - 0.008)
+    # Keep sheared front-jamb reveal angle >= 35 deg (`dz_drop <= 0.72 * reveal_depth`) -> ZERO acute 9-deg slivers!
+    reveal_front_d = max(0.012, y_ext_cas_in - y_blade_front)
+    max_dz_drop = max(0.002, min(pitch_z - t_blade - 0.008, 0.72 * reveal_front_d))
     dz_drop = min(blade_d_target * tan_p, max_dz_drop)
     blade_d = max(0.014, min(blade_d_target, dz_drop / max(tan_p, 1e-4)))
     y_blade_back = y_blade_front - blade_d
@@ -4798,6 +5165,7 @@ def add_wall_louver_vent_bmesh(
         cell_mat,
         vertex_pos=_vent_vpos,
         mat_map=_vent_mat_map,
+        clean_coplanar_loops=True,
     )
     quadflow.ensure_all_islands_outward(bm_loc)
 
@@ -5031,20 +5399,63 @@ def build_parapet_coping_bmesh(
                 return True
         return False
 
-    # Trim coping run ends 6 mm back from vertical step risers (100% covered inside vertical return flashing
-    # saddle `-flash_proj .. +0.016`) so end-caps NEVER lie 0.000 m back-to-back against WallShellBuilder risers!
-    step_trim = 0.006
+    # Trim coping run ends flush (`0.20 mm` kerf) against the vertical step flashing saddle
+    # (`-flash_proj` on low side, `+0.016` on high side) -> ZERO BVH overlap & ZERO WallShell back-to-back!
+    flash_proj = max(0.020, float(step_flash_proj))
+    flash_high_embed = 0.016
+    step_kerf = 0.00020
+
+    def _step_trim_at(s_val: float, run_z: float, is_start: bool) -> float:
+        for st in steps:
+            ss = float(st["s"])
+            if any(ca + 1e-4 < ss < cb - 1e-4 for ca, cb in cuts):
+                continue
+            matches = (
+                abs(s_val - ss) < 1e-4
+                or (wall_builder.footprint.closed and ss < 1e-4 and abs(s_val - total_l) < 1e-4)
+                or (wall_builder.footprint.closed and abs(ss - total_l) < 1e-4 and s_val < 1e-4)
+            )
+            if matches:
+                # Sample actual run tangent heading AWAY from the step so 90-deg corner steps trim
+                # past the full cross-wall width of the vertical return flashing box (`wt + d_in + 3 mm`)!
+                s_probe = min(total_l, s_val + 0.02) if is_start else max(0.0, s_val - 0.02)
+                _, _, tang_run, _ = wall_builder._sample_pair_at_s(s_probe)
+                dir_away = Vector((tang_run.x, tang_run.y)) if is_start else Vector((-tang_run.x, -tang_run.y))
+                if dir_away.length > 1e-7:
+                    dir_away.normalize()
+                t_into = Vector((st["tangent"].x * st["high_dir"], st["tangent"].y * st["high_dir"]))
+                if t_into.length > 1e-7:
+                    t_into.normalize()
+                y_bas = Vector((-t_into.y, t_into.x))
+                nrm_st = Vector((st["normal_out"].x, st["normal_out"].y))
+                n_s = 1.0 if (y_bas.x * nrm_st.x + y_bas.y * nrm_st.y) >= 0.0 else -1.0
+                ya_f = n_s * (-wt - d_in - 0.003)
+                yb_f = n_s * (d_out + 0.003)
+                max_proj = 0.0
+                for cx_f in (-flash_proj, flash_high_embed):
+                    for cy_f in (ya_f, yb_f):
+                        v_off = t_into * cx_f + y_bas * cy_f
+                        pr = float(v_off.dot(dir_away))
+                        if pr > max_proj:
+                            max_proj = pr
+                base_trim = flash_proj if abs(run_z - float(st["z_low"])) <= abs(run_z - float(st["z_high"])) else flash_high_embed
+                return max(base_trim, max_proj) + step_kerf
+        return 0.0
+
     seg_list: list[dict[str, Any]] = []
     for run in runs:
+        run_z = float(run["z_top"])
         surviving = _subtract_intervals([(run["s_start"], run["s_end"])], cuts, min_len=0.02)
         for sa, sb in surviving:
             sa_eff, sb_eff = float(sa), float(sb)
-            if _near_step(sa_eff) and (sb_eff - sa_eff) > (2.0 * step_trim + 0.02):
-                sa_eff += step_trim
-            if _near_step(sb_eff) and (sb_eff - sa_eff) > (2.0 * step_trim + 0.02):
-                sb_eff -= step_trim
+            t_a = _step_trim_at(sa_eff, run_z, True)
+            t_b = _step_trim_at(sb_eff, run_z, False)
+            if t_a > 0.0 and (sb_eff - sa_eff) > (t_a + t_b + 0.02):
+                sa_eff += t_a
+            if t_b > 0.0 and (sb_eff - sa_eff) > (t_b + 0.02):
+                sb_eff -= t_b
             if sb_eff - sa_eff > 0.015:
-                seg_list.append({"sa": sa_eff, "sb": sb_eff, "z_top": float(run["z_top"])})
+                seg_list.append({"sa": sa_eff, "sb": sb_eff, "z_top": run_z})
 
     # Merge wrap-around closed-footprint segments sharing identical `z_top` across s=0 / s=total_l
     # into ONE continuous mitered subpath (eliminates overlapping corner end-caps at s=0!).
@@ -6367,7 +6778,7 @@ def add_window_assembly_bmesh(
                     cell_mat[(ix, iy, iz)] = int(mat_frame)
 
     bm_loc = bmesh.new()
-    _emit_cell_grid_bmesh(bm_loc, xs, ys, zs, cell_mat)
+    _emit_cell_grid_bmesh(bm_loc, xs, ys, zs, cell_mat, clean_coplanar_loops=True)
 
     # Strictly contained glazing pane (`>= 12 mm` inside jambs, sill, and head -> ZERO exposed edge!)
     quadflow.add_box_bounds(
@@ -6619,7 +7030,7 @@ def add_portal_frame_bmesh(
                     cell_mat[(ix, iy, iz)] = int(mat_frame)
 
     bm_loc = bmesh.new()
-    _emit_cell_grid_bmesh(bm_loc, xs, ys, zs, cell_mat)
+    _emit_cell_grid_bmesh(bm_loc, xs, ys, zs, cell_mat, clean_coplanar_loops=True)
     bmesh.ops.transform(bm_loc, matrix=xf, verts=list(bm_loc.verts))
     quadflow.ensure_all_islands_outward(bm_loc)
     _copy_bmesh_into(bm_loc, bm)
@@ -6820,7 +7231,7 @@ def add_skylight_bmesh(
                     cell_mat[(ix, iy, iz)] = int(mat_frame)
 
     bm_loc = bmesh.new()
-    _emit_cell_grid_bmesh(bm_loc, xs, ys, zs, cell_mat)
+    _emit_cell_grid_bmesh(bm_loc, xs, ys, zs, cell_mat, clean_coplanar_loops=True)
 
     quadflow.add_box_bounds(
         bm_loc,
@@ -7312,6 +7723,7 @@ def add_curtain_wall_bmesh(
         z_ticks,
         cell_mat,
         transform_pt=_map_curvilinear_pt,
+        clean_coplanar_loops=True,
     )
     quadflow.ensure_all_islands_outward(bm_fr)
     _copy_bmesh_into(bm_fr, bm)
@@ -7836,7 +8248,7 @@ def build_watertight_pavement_regions(
                 return r["mat_bot"]
             return r["mat_side"]
 
-        _emit_cell_grid_bmesh(bm_target, xs, ys, zs, cell_mat, mat_map=_pave_mat_map)
+        _emit_cell_grid_bmesh(bm_target, xs, ys, zs, cell_mat, mat_map=_pave_mat_map, clean_coplanar_loops=True)
 
     # 4. Emit polygonal / curved slabs (stepped underside -> zero coplanar ZF!)
     emb = max(0.010, float(subbase_embed))
@@ -7940,12 +8352,17 @@ def finalize_hard_surface(
     triangulate_ngons_only: bool = True,
     keep_quads: bool | None = None,
     weld_tol: float = 1e-5,
+    clean_coplanar_loops: bool = False,
+    preserve_bay_boundaries: bool = True,
+    max_quad_aspect: float = 8.0,
 ) -> bpy.types.Object:
     """Apply verified Blender 5.2/5.3 hard-surface stack: Bevel (`MITER_ARC`) -> Weighted Normal -> Ngon-only or Full Triangulate.
 
     Defaults to `triangulate=False, triangulate_ngons_only=True` (`keep_quads=True`) so architectural
     walls & mullions remain crisp quad meshes in `.blend` (zero spiderweb diagonals in Edit Mode)
     with zero ngons, while glTF/FBX exporters still triangulate cleanly on export.
+    Set `clean_coplanar_loops=True` to collapse redundant interior coplanar grid loops via
+    `quadflow.dissolve_redundant_coplanar_loops` prior to beveling.
     """
     if ob is None or ob.type != "MESH" or ob.data is None:
         return ob
@@ -7959,7 +8376,7 @@ def finalize_hard_surface(
 
     core.ensure_object_mode()
 
-    # Pre-clean bmesh (weld + outward signed volume)
+    # Pre-clean bmesh (weld + outward signed volume + optional redundant coplanar loop collapse)
     bm = bmesh.new()
     bm.from_mesh(ob.data)
     if weld_tol > 0.0:
@@ -7968,6 +8385,12 @@ def finalize_hard_surface(
     if loose:
         bmesh.ops.delete(bm, geom=loose, context="VERTS")
     quadflow.ensure_all_islands_outward(bm)
+    if clean_coplanar_loops:
+        quadflow.dissolve_redundant_coplanar_loops(
+            bm,
+            preserve_bay_boundaries=preserve_bay_boundaries,
+            max_quad_aspect=max_quad_aspect,
+        )
     bm.to_mesh(ob.data)
     bm.free()
     ob.data.update()
@@ -8129,6 +8552,7 @@ __all__ = [
     "extrude_quad_pad_pull_handle_bmesh",
     "finalize_hard_surface",
     "snap_boundary_vertices_to_mesh_surface",
+    "snap_bridge_to_host_bmesh",
     "split_glass_from_object",
     "sweep_profile_along_path",
     "tag_window_metadata",

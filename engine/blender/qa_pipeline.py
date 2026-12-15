@@ -101,18 +101,23 @@ def _import_asset(path: str) -> None:
         raise ValueError(f"Unsupported --input extension: {ext}")
 
 
-def _collection_is_excluded(col: bpy.types.Collection) -> bool:
+def _collection_is_excluded(col: bpy.types.Collection, include_hidden: bool = False) -> bool:
     name = col.name
     return (
         name in STUDIO_COLLECTIONS
         or name.endswith("_ref")
         or name.startswith("EXPORT_")
         or name.endswith(("_LOD1", "_LOD2", "_LOD3"))
-        or bool(col.hide_render)
+        or (not include_hidden and bool(col.hide_render))
     )
 
 
-def _select_targets(collection_name: str | None, object_names: list[str] | None) -> list[bpy.types.Object]:
+def _select_targets(
+    collection_name: str | None,
+    object_names: list[str] | None,
+    *,
+    include_hidden: bool = False,
+) -> list[bpy.types.Object]:
     if object_names:
         missing = [n for n in object_names if n not in bpy.data.objects]
         if missing:
@@ -126,15 +131,20 @@ def _select_targets(collection_name: str | None, object_names: list[str] | None)
         return [o for o in col.all_objects if o.type == "MESH"]
 
     # Default: gather visible/renderable MESH objects outside studio/ref collections.
+    # When `include_hidden=True`, include hidden modular alternate meshes too (still excluding studio/ref/LOD/VF_).
     excluded_objs: set[bpy.types.Object] = set()
     for col in bpy.data.collections:
-        if _collection_is_excluded(col):
+        if _collection_is_excluded(col, include_hidden=include_hidden):
             excluded_objs.update(col.all_objects)
 
     candidates = [
         o
         for o in bpy.context.scene.objects
-        if o.type == "MESH" and o not in excluded_objs and not o.hide_render
+        if o.type == "MESH"
+        and o not in excluded_objs
+        and not o.name.startswith("VF_")
+        and not o.name.startswith("Ref_")
+        and (include_hidden or not o.hide_render)
     ]
     if not candidates:
         candidates = [
@@ -2005,6 +2015,7 @@ def run_pipeline(args: argparse.Namespace) -> dict:
     spec = _load_asset_spec(args)
     is_high_poly = bool(getattr(args, "high_poly", False) or spec.get("high_poly_uncapped", False))
     spec_kind = str(spec.get("kind") or "").strip().lower()
+    spec_sub = str(spec.get("subcategory") or spec.get("ugc_type") or "").strip().lower() or None
     if args.profile == "auto":
         default_prof = "roblox-ugc" if spec_kind == "ugc" else ("game" if is_high_poly else "roblox")
         resolved_profile = str(spec.get("qa_profile") or default_prof)
@@ -2040,12 +2051,18 @@ def run_pipeline(args: argparse.Namespace) -> dict:
     raw_overrides = spec.get("detail_overrides")
     resolved_detail_overrides = dict(raw_overrides) if isinstance(raw_overrides, dict) and raw_overrides else None
 
+    inc_hidden = bool(getattr(args, "include_hidden", False))
+    qa_targets = _select_targets(args.collection, args.objects, include_hidden=True) if inc_hidden else targets
     qa = qa_check.run(
-        objects=[o.name for o in targets],
+        objects=[o.name for o in qa_targets],
         profile=resolved_profile,
         max_tris=resolved_max_tris,
         detail_tier=resolved_detail_tier,
         detail_overrides=resolved_detail_overrides,
+        siblings=bool(getattr(args, "siblings", False)),
+        asset_kind=spec_kind or None,
+        subcategory=spec_sub,
+        include_hidden=inc_hidden,
     )
     metrics = _compute_suncity_metrics(targets, resolved_profile, qa)
     qa.update(metrics)
@@ -2056,17 +2073,20 @@ def run_pipeline(args: argparse.Namespace) -> dict:
     qa["high_poly_uncapped"] = is_high_poly
     qa["detail_tier"] = qa.get("detail_tier") or resolved_detail_tier
     qa.setdefault("detail_consistency", {})
+    if getattr(args, "siblings", False) and qa.get("sibling_parity") is not None:
+        qa.setdefault("siblings", list(qa["sibling_parity"]))
 
     # ---- FAST HEADLESS QA MODE: all qa_check audits + sibling summary in <15s, ZERO Cycles rendering! ----
     if args.fast:
-        siblings: list[dict] = []
-        try:
-            from vflib import integrity as _vf_int
+        siblings: list[dict] = list(qa.get("sibling_parity") or [])
+        if not siblings:
+            try:
+                from vflib import integrity as _vf_int
 
-            if hasattr(_vf_int, "audit_sibling_class_parity"):
-                siblings = list(_vf_int.audit_sibling_class_parity(targets))
-        except Exception:
-            siblings = []
+                if hasattr(_vf_int, "audit_sibling_class_parity"):
+                    siblings = list(_vf_int.audit_sibling_class_parity(targets))
+            except Exception:
+                siblings = []
         if not siblings:
             for ob in targets:
                 om = (qa.get("objects") or {}).get(ob.name, {})
@@ -2602,17 +2622,59 @@ def run_pipeline(args: argparse.Namespace) -> dict:
             topology_audit_tiles.append({"label": "HERO 3/4 — LIGHT-GRAY CLAY (SHADING CHECK)", "path": clay_hero_png, "projection": "PERSP"})
             topology_audit_tiles.append({"label": "HERO 3/4 — WIREFRAME ON CLAY", "path": wire_png, "projection": "PERSP"})
 
-            # Select up to 4 most geometrically critical sub-parts (prioritizing organic/curved grips, stocks, shrouds, optics)
+            # Select up to 6 most geometrically critical sub-parts via category buckets so wireframe+clay
+            # macros ALWAYS capture: (1) receiver/upper/chassis, (2) handguard/slots, (3) ergonomic grip/stock,
+            # (4) stock adapter/boss junction, (5) lower/trigger/safety/controls, plus top high-poly hero parts.
+            topo_pool = [
+                o for o in targets
+                if o.type == "MESH" and o.data and len(o.data.polygons) >= 40
+                and str(o.get("sc_role") or "").lower() != "glass"
+            ]
+
             def _topo_priority(o):
                 nm = o.name.lower()
-                is_curved = any(k in nm for k in ("grip", "foregrip", "stock", "charging", "optic", "butt", "mag", "suppressor"))
-                return (1 if is_curved else 0, len(o.data.polygons) if o.data else 0)
+                is_hero_crit = any(
+                    k in nm for k in (
+                        "upper", "receiver", "chassis", "handguard", "grip", "foregrip",
+                        "stock", "adapter", "lower", "trigger", "safety", "selector",
+                        "controls", "charging", "optic", "butt", "mag", "suppressor",
+                    )
+                )
+                return (1 if is_hero_crit else 0, len(o.data.polygons) if o.data else 0)
 
-            topo_picks = sorted(
-                [o for o in targets if o.type == "MESH" and o.data and len(o.data.polygons) >= 60 and str(o.get("sc_role") or "").lower() != "glass"],
-                key=_topo_priority,
-                reverse=True,
-            )[:4]
+            _TOPO_BUCKETS = (
+                ("upper", "receiver", "chassis", "hull", "body", "facade"),
+                ("handguard", "shroud", "fender", "hood"),
+                ("pistolgrip", "grip", "foregrip", "stock", "butt", "seat", "chair"),
+                ("adapter", "buffer", "collar", "boss", "mount", "flange", "hub"),
+                ("lower", "trigger", "safety", "selector", "controls", "boltcatch"),
+            )
+            topo_picks: list[bpy.types.Object] = []
+            picked_names: set[str] = set()
+            for bucket_keys in _TOPO_BUCKETS:
+                cands = [
+                    o for o in topo_pool
+                    if o.name not in picked_names
+                    and any(bk in o.name.lower() for bk in bucket_keys)
+                ]
+                if cands:
+                    # Prefer specific primary bucket matches (e.g. upper over lower in bucket 1, grip over butt in bucket 3)
+                    cands.sort(
+                        key=lambda o: (
+                            next((len(bucket_keys) - bi for bi, bk in enumerate(bucket_keys) if bk in o.name.lower()), 0),
+                            len(o.data.polygons),
+                        ),
+                        reverse=True,
+                    )
+                    topo_picks.append(cands[0])
+                    picked_names.add(cands[0].name)
+            for o in sorted(topo_pool, key=_topo_priority, reverse=True):
+                if len(topo_picks) >= 6:
+                    break
+                if o.name not in picked_names:
+                    topo_picks.append(o)
+                    picked_names.add(o.name)
+            topo_picks = topo_picks[:6]
             macro_dir = _oriented_dir((0.68, -0.78, 0.36), args.forward_axis)
             for ti_idx, pob in enumerate(topo_picks):
                 plo, phi = _world_bbox([pob])
@@ -2682,8 +2744,10 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     prio = 100 if same_grp else 0
                     if any(k in nm_pair for k in ("upper", "handguard")) and ("upper" in nm_pair and "handguard" in nm_pair):
                         prio += 80
-                    if ("lower" in nm_pair or "receiver" in nm_pair) and any(k in nm_pair for k in ("grip", "stock", "adapter", "buffer")):
-                        prio += 55
+                    if ("lower" in nm_pair or "receiver" in nm_pair) and any(k in nm_pair for k in ("grip", "stock", "adapter", "buffer", "trigger", "safety", "selector", "controls")):
+                        prio += 65
+                    if "adapter" in nm_pair and any(k in nm_pair for k in ("buffer", "stock", "upper", "lower", "receiver")):
+                        prio += 60
                     if any(k in nm_pair for k in ("door", "window", "frame", "fender", "hood")):
                         prio += 40
                     if prio <= 0:
@@ -2698,10 +2762,11 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 if any((j_ctr - prev[2]).length < 0.045 for prev in chosen_seams):
                     continue
                 chosen_seams.append((oa, ob_, j_ctr, j_span))
-                if len(chosen_seams) >= 3:
+                if len(chosen_seams) >= 4:
                     break
 
             seam_dir = _oriented_dir((-0.78, -0.58, 0.34), args.forward_axis)
+            underside_seam_dir = _oriented_dir((-0.74, -0.56, -0.38), args.forward_axis)
             ortho_side_dir = _oriented_dir((-1.0, 0.0, 0.0), args.forward_axis)
             for si_idx, (oa, ob_, j_ctr, j_span) in enumerate(chosen_seams):
                 j_lo = j_ctr - Vector((j_span, j_span, j_span * 0.75))
@@ -2714,8 +2779,9 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     "path": s_png,
                     "projection": "PERSP",
                 })
-                # For the primary continuous/mating seam, ALSO render a dead-on Orthographic Backlit Side Macro
-                # against pure black background so even a 0.2 mm daylight slit or rail T-hole is immediately visible!
+                # For the primary continuous/mating seam, ALSO render BOTH:
+                #   1. A dead-on Orthographic Backlit Side Macro against pure black (catches >=0.2 mm slits/T-holes), AND
+                #   2. An Underside 3/4 Seam Clay Macro (catches lower-bevel/skirt contour mismatches hidden from above!)
                 if si_idx == 0:
                     o_lo = j_ctr - Vector((j_span * 0.65, j_span * 0.65, j_span * 0.75))
                     o_hi = j_ctr + Vector((j_span * 0.65, j_span * 0.65, j_span * 0.75))
@@ -2727,6 +2793,76 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                         "path": so_png,
                         "projection": "ORTHO",
                     })
+                    u_ctr = j_ctr - Vector((0.0, 0.0, j_span * 0.22))
+                    u_lo = u_ctr - Vector((j_span * 0.85, j_span * 0.85, j_span * 0.65))
+                    u_hi = u_ctr + Vector((j_span * 0.85, j_span * 0.85, j_span * 0.65))
+                    _frame_camera(cam, u_lo, u_hi, underside_seam_dir, "PERSP", res_x, res_y)
+                    su_png = os.path.join(args.out_dir, f"tile_topo_seam_under_{si_idx:02d}.png")
+                    _render_still(sc, su_png)
+                    topology_audit_tiles.append({
+                        "label": f"UNDERSIDE SEAM CLAY MACRO: {oa.name} <-> {ob_.name}",
+                        "path": su_png,
+                        "projection": "PERSP",
+                    })
+
+            # 2d) Dedicated Assembled Lower-Receiver + Trigger + Trigger-Guard + Safety/Controls Macro
+            #     Renders BOTH Light-Gray Clay AND Wireframe-on-Clay with ALL surrounding parts visible together!
+            lower_obs_t = [o for o in mesh_targets if "lower" in o.name.lower() and "receiver" in o.name.lower()]
+            if not lower_obs_t:
+                lower_obs_t = [o for o in mesh_targets if "lower" in o.name.lower()]
+            ctrl_obs_t = [
+                o for o in mesh_targets
+                if bool(o.get("vf_weapon_control"))
+                or any(k in o.name.lower() for k in ("trigger", "safety", "selector", "controls", "boltcatch", "magrelease", "pistolgrip", "grip"))
+            ]
+            if lower_obs_t and ctrl_obs_t:
+                l_lo, l_hi = _world_bbox(lower_obs_t)
+                c_lo, c_hi = _world_bbox(ctrl_obs_t)
+                # Focus tightly around the lower-receiver trigger-guard / controls / grip-tang junction
+                f_lo = Vector((
+                    min(l_lo.x, c_lo.x) - 0.015,
+                    max(l_lo.y - 0.010, min(l_lo.y, c_lo.y) - 0.010),
+                    min(l_lo.z, c_lo.z) - 0.012,
+                ))
+                f_hi = Vector((
+                    max(l_hi.x, c_hi.x) + 0.015,
+                    min(l_hi.y + 0.010, max(l_hi.y, c_hi.y) + 0.010),
+                    l_hi.z + 0.015,
+                ))
+                ctrl_dir = _oriented_dir((0.84, -0.46, -0.18), args.forward_axis)
+                _frame_camera(cam, f_lo, f_hi, ctrl_dir, "PERSP", res_x, res_y)
+                lc_png = os.path.join(args.out_dir, "tile_topo_lower_controls_clay.png")
+                _render_still(sc, lc_png)
+                topology_audit_tiles.append({
+                    "label": "SEAM CLAY MACRO: Lower + Trigger/Guard + Controls Assembly",
+                    "path": lc_png,
+                    "projection": "PERSP",
+                })
+                # Assembled wireframe-on-clay overlay for lower + controls + grip
+                ctrl_wire_obs = []
+                asm_focus = list(dict.fromkeys(lower_obs_t + ctrl_obs_t))
+                f_rad = max((f_hi - f_lo).length * 0.5, 0.02)
+                for wob in asm_focus:
+                    ww = wob.copy()
+                    ww.data = wob.data
+                    ww.color = (0.05, 0.06, 0.08, 1.0)
+                    wwf = ww.modifiers.new("QA_LowerCtrlWire", "WIREFRAME")
+                    wwf.thickness = max(f_rad * 0.0038, 0.00018)
+                    wwf.use_even_offset = False
+                    wwf.use_relative_offset = False
+                    wwf.use_replace = True
+                    studio_col.objects.link(ww)
+                    ww.hide_render = False
+                    ctrl_wire_obs.append(ww)
+                lw_png = os.path.join(args.out_dir, "tile_topo_lower_controls_wire.png")
+                _render_still(sc, lw_png)
+                for ww in ctrl_wire_obs:
+                    bpy.data.objects.remove(ww, do_unlink=True)
+                topology_audit_tiles.append({
+                    "label": "WIRE MACRO: Lower + Trigger/Guard + Controls Assembly",
+                    "path": lw_png,
+                    "projection": "PERSP",
+                })
 
             if topology_audit_tiles:
                 topology_audit_sheet_path = os.path.abspath(os.path.join(args.out_dir, "contact_sheet_topology.png"))
@@ -2844,7 +2980,7 @@ def run_pipeline(args: argparse.Namespace) -> dict:
             bpy.data.worlds.remove(studio_world)
 
 
-def main() -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Velum Forge Blender visual QA pipeline.")
     parser.add_argument("--input", default="", help="Asset file (.py, .glb, .gltf, .fbx, .obj, .stl)")
     parser.add_argument("--out-dir", required=True, help="Output directory")
@@ -2856,12 +2992,19 @@ def main() -> int:
     parser.add_argument("--high-poly", action="store_true", help="Opt-in High-Poly Uncapped Mode (no 300k BVH cap / no 20k part cap)")
     parser.add_argument("--renderer", default="auto", choices=["auto", "cycles", "workbench"])
     parser.add_argument("--fast", action="store_true", help="Fast headless QA (all qa_check audits + sibling summary in <15s, zero Cycles rendering)")
+    parser.add_argument("--siblings", action="store_true", help="Print compact sibling-class forensic parity table")
     parser.add_argument("--res-x", type=int, default=640)
     parser.add_argument("--res-y", type=int, default=480)
     parser.add_argument("--asset-name", default="")
     parser.add_argument("--forward-axis", default="-Y", choices=["-Y", "+Y"])
     parser.add_argument("--spec", default="", help="Optional path to asset_spec.json")
     parser.add_argument("--ortho-grid", action="store_true", help="Enable optional metric blueprint grid on ORTHO views only")
+    parser.add_argument("--include-hidden", action="store_true", help="Include hidden modular alternate objects in qa_check audits")
+    return parser
+
+
+def main() -> int:
+    parser = build_arg_parser()
     args = parser.parse_args(_argv())
 
     run_pipeline(args)

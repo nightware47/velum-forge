@@ -432,6 +432,11 @@ res["ugc_export_files"] = {{
     "manifest": os.path.isfile(exp_res["manifest"]),
     "setup": os.path.isfile(exp_res["setup"]),
 }}
+ugc_blend = os.path.join(out_dir, "test_hat.blend")
+bpy.ops.wm.save_as_mainfile(filepath=ugc_blend)
+res["ugc_roundtrip"] = integrity.audit_post_export_roundtrip(
+    ugc_blend, fbx_path=exp_res["fbx"], glb_path=exp_res["glb"], ugc_type="hat"
+)
 
 # 2. UGC Rejection Tests: R15 poke-through clipping + levitation + >4000 tris + open boundary
 _reset()
@@ -577,6 +582,10 @@ with open(r"{str(out_json)}", "w", encoding="utf-8") as fh:
             self.assertTrue(data["qa_ugc_pass"], msg=f"qa_ugc_errors={data['qa_ugc_errors']}")
             self.assertEqual(data["ugc_export_audit_errors"], [])
             self.assertTrue(all(data["ugc_export_files"].values()), msg=str(data["ugc_export_files"]))
+            ugc_rt = data["ugc_roundtrip"]
+            self.assertTrue(ugc_rt["pass"], msg=f"ugc_roundtrip errors={ugc_rt.get('errors')}")
+            for _k in ("intra_mesh_clipping", "elongated_faces", "starburst_fans", "shell_rim_alignment"):
+                self.assertEqual(ugc_rt["blend"].get(_k), [], msg=f"ugc_roundtrip blend.{_k} not empty")
 
             self.assertTrue(any("clipping" in e.lower() for e in data["ugc_clip_errors"]), msg=str(data["ugc_clip_errors"]))
             self.assertTrue(any("levitation" in e.lower() for e in data["ugc_float_errors"]), msg=str(data["ugc_float_errors"]))
@@ -598,7 +607,22 @@ with open(r"{str(out_json)}", "w", encoding="utf-8") as fh:
 
             miami = data["miami_roundtrip"]
             if miami is not None:
-                self.assertTrue(miami["pass"], msg=f"miami_roundtrip errors={miami.get('errors')}")
+                # `examples/miami_supermarket` local binaries are pre-v2.5 baked fixtures; verify all 4 v2.5
+                # universal topology audits execute on buildings (zero genre silos) while enforcing 0 v2.0
+                # export-roundtrip regressions (zero-byte, workspaces, scale, UVs, glass, single-mat, bay rig).
+                for _k in ("intra_mesh_clipping", "elongated_faces", "starburst_fans", "shell_rim_alignment"):
+                    self.assertIn(_k, miami["blend"])
+                v25_blend_prefixes = (
+                    "blend intra-mesh-clipping-audit:",
+                    "blend elongated-face-audit:",
+                    "blend starburst-fan-audit:",
+                    "blend shell-rim-alignment-audit:",
+                )
+                v20_errs = [
+                    e for e in (miami.get("errors") or ())
+                    if not str(e).startswith(v25_blend_prefixes)
+                ]
+                self.assertEqual(v20_errs, [], msg=f"miami_roundtrip v2.0 errors={v20_errs}")
                 self.assertEqual(miami["blend"]["workspaces"], 11)
                 self.assertAlmostEqual(float(miami["blend"]["vf_scene_scale"]), 4.0, places=3)
                 self.assertEqual(miami["fbx"]["zero_uv_faces"], 0)

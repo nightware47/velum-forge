@@ -34,7 +34,9 @@ RENDERS_DIR = ASSET_DIR / "renders"
 
 ALL_PARTS = [
     "CMP9_UpperReceiver", "CMP9_UpperReceiver_Original",
-    "CMP9_LowerReceiver", "CMP9_Controls", "CMP9_ChargingHandle",
+    "CMP9_LowerReceiver",
+    "CMP9_Trigger", "CMP9_SafetySelector", "CMP9_BoltCatch", "CMP9_MagRelease", "CMP9_TakedownPins",
+    "CMP9_ChargingHandle",
     "CMP9_Internal_BCG", "CMP9_Internal_Hammer",
     "CMP9_Barrel_Std_9in", "CMP9K_Barrel_6in",
     "CMP9_Handguard_KeyMod", "CMP9_Handguard_Std", "CMP9K_Handguard_MLOK",
@@ -138,11 +140,15 @@ def _set_visible_parts(visible_names: set[str], overrides: dict[str, tuple[float
         ob = bpy.data.objects.get(pname)
         if ob is None:
             continue
-        saved_locs[pname] = ob.location.copy()
+        base_loc = ob.location.copy()
+        saved_locs[pname] = base_loc
         vis = pname in visible_names
         ob.hide_viewport = not vis
         ob.hide_render = not vis
-        ob.location = Vector(overrides[pname]) if (overrides and pname in overrides) else Vector((0.0, 0.0, 0.0))
+        if overrides and pname in overrides:
+            ob.location = base_loc + Vector(overrides[pname])
+        else:
+            ob.location = base_loc
     bpy.context.view_layer.update()
     return saved_locs
 
@@ -201,8 +207,11 @@ def main() -> int:
     z0 = float(lower_ob.get("vf_z_shift", D.Z_GROUND_SHIFT)) if lower_ob else D.Z_GROUND_SHIFT
 
     # Primary Loadout Sets
+    _ctrl_parts = (
+        "CMP9_Trigger", "CMP9_SafetySelector", "CMP9_BoltCatch", "CMP9_MagRelease", "CMP9_TakedownPins",
+    )
     hero_m4_set = {
-        "CMP9_UpperReceiver", "CMP9_LowerReceiver", "CMP9_Controls", "CMP9_ChargingHandle",
+        "CMP9_UpperReceiver", "CMP9_LowerReceiver", *_ctrl_parts, "CMP9_ChargingHandle",
         "CMP9_Internal_BCG", "CMP9_Internal_Hammer", "CMP9_Barrel_Std_9in", "CMP9_Handguard_KeyMod",
         "CMP9_Muzzle_FlashHider", "CMP9_Optic_Holosun_Body", "CMP9_Optic_Holosun_Glass",
         "CMP9_BUIS_Front_Folded", "CMP9_BUIS_Rear_Folded", "CMP9_PistolGrip",
@@ -211,20 +220,20 @@ def main() -> int:
         "CMP9_Stock_M4Collapsible", "CMP9_M4_Buttpad",
     }
     suppressed_pdw_set = {
-        "CMP9_UpperReceiver", "CMP9_LowerReceiver", "CMP9_Controls", "CMP9_ChargingHandle",
+        "CMP9_UpperReceiver", "CMP9_LowerReceiver", *_ctrl_parts, "CMP9_ChargingHandle",
         "CMP9_Internal_BCG", "CMP9_Internal_Hammer", "CMP9_Barrel_Std_9in", "CMP9_Handguard_KeyMod",
         "CMP9_Muzzle_Suppressor", "CMP9_UnderRail_7Slot", "CMP9_Optic_RedDot_Body", "CMP9_Optic_RedDot_Glass",
         "CMP9_BUIS_Front_Folded", "CMP9_BUIS_Rear_Folded", "CMP9_Foregrip_Vertical",
         "CMP9_PistolGrip", "CMP9_Mag_30rd", "CMP9_Mag_30rd_Ammo", "CMP9_Stock_PDW_TwinRail",
     }
     k_folding_set = {
-        "CMP9_UpperReceiver_Original", "CMP9_LowerReceiver", "CMP9_Controls", "CMP9_ChargingHandle",
+        "CMP9_UpperReceiver_Original", "CMP9_LowerReceiver", *_ctrl_parts, "CMP9_ChargingHandle",
         "CMP9_Internal_BCG", "CMP9_Internal_Hammer", "CMP9K_Barrel_6in", "CMP9K_Handguard_MLOK",
         "CMP9_Muzzle_FlashHider", "CMP9_BUIS_Front_Deployed", "CMP9_BUIS_Rear_Deployed",
         "CMP9_PistolGrip", "CMP9_Mag_30rd", "CMP9_Mag_30rd_Ammo", "CMP9_Stock_FoldingTruss",
     }
     carbine_eotech_set = {
-        "CMP9_UpperReceiver_Original", "CMP9_LowerReceiver", "CMP9_Controls", "CMP9_ChargingHandle",
+        "CMP9_UpperReceiver_Original", "CMP9_LowerReceiver", *_ctrl_parts, "CMP9_ChargingHandle",
         "CMP9_Internal_BCG", "CMP9_Internal_Hammer", "CMP9_Barrel_Std_9in", "CMP9_Handguard_Std",
         "CMP9_Muzzle_FlashHider", "CMP9_UnderRail_7Slot", "CMP9_Optic_EOTech_Body", "CMP9_Optic_EOTech_Glass",
         "CMP9_BUIS_Front_Folded", "CMP9_BUIS_Rear_Folded", "CMP9_Foregrip_AFG2",
@@ -232,7 +241,7 @@ def main() -> int:
         "CMP9_M4_BufferTube", "CMP9_Stock_M4Collapsible", "CMP9_M4_Buttpad",
     }
     fieldstrip_brace_set = {
-        "CMP9_UpperReceiver", "CMP9_LowerReceiver", "CMP9_Controls", "CMP9_ChargingHandle",
+        "CMP9_UpperReceiver", "CMP9_LowerReceiver", *_ctrl_parts, "CMP9_ChargingHandle",
         "CMP9_Internal_BCG", "CMP9_Internal_Hammer", "CMP9_Barrel_Std_9in", "CMP9_Handguard_Std",
         "CMP9_Muzzle_FlashHider", "CMP9_BUIS_Front_Deployed", "CMP9_BUIS_Rear_Deployed",
         "CMP9_PistolGrip", "CMP9_Mag_30rd", "CMP9_Mag_30rd_Ammo", "CMP9_Stock_MinimalistBrace",
@@ -370,7 +379,11 @@ def main() -> int:
         "CMP9_Mag_30rd":              (0.0,  0.04, -0.15),
         "CMP9_Mag_30rd_Ammo":         (0.0,  0.04, -0.15),
         "CMP9_LowerReceiver":         (0.0, -0.05, -0.11),
-        "CMP9_Controls":              (0.0, -0.05, -0.11),
+        "CMP9_Trigger":               (0.0, -0.05, -0.11),
+        "CMP9_SafetySelector":        (0.0, -0.05, -0.11),
+        "CMP9_BoltCatch":             (0.0, -0.05, -0.11),
+        "CMP9_MagRelease":            (0.0, -0.05, -0.11),
+        "CMP9_TakedownPins":          (0.0, -0.05, -0.11),
         "CMP9_Internal_Hammer":       (0.0, -0.16, -0.09),
         "CMP9_PistolGrip":            (0.0, -0.05, -0.16),
         # Right Column (-Y rearward): ALL 4 Stock Systems stacked cleanly

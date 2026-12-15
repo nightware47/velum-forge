@@ -752,6 +752,97 @@ def _cap_ring_tris(
     return out
 
 
+def _cap_ring_quads_oval(
+    bm: bmesh.types.BMesh,
+    ring: list[bmesh.types.BMVert],
+    *,
+    flip: bool = False,
+    mat_idx: int = 0,
+    uv_g_pt: tuple[float, float] = (0.5, 0.5),
+    uv_m_pt: tuple[float, float] = (0.5, 0.5),
+) -> list[bmesh.types.BMFace]:
+    """Close an even-vertex elliptical/circular tube ring with pure quads (ZERO starburst poles, ZERO n-gons!)."""
+    uv_m, uv_g = _ensure_uv_layers(bm)
+    n = len(ring)
+    out: list[bmesh.types.BMFace] = []
+    if n == 8:
+        polys = [
+            [ring[0], ring[1], ring[2], ring[3]],
+            [ring[0], ring[3], ring[4], ring[7]],
+            [ring[4], ring[5], ring[6], ring[7]],
+        ]
+    elif n >= 4 and (n % 2 == 0):
+        polys = []
+        half = n // 2
+        polys.append([ring[0], ring[1], ring[n - 1]])
+        for k in range(1, half - 1):
+            polys.append([ring[k], ring[k + 1], ring[n - 1 - k], ring[n - k]])
+        polys.append([ring[half - 1], ring[half], ring[half + 1]])
+    else:
+        ctr = sum((v.co for v in ring), Vector((0.0, 0.0, 0.0))) / max(1, n)
+        return _cap_ring_tris(bm, ring, ctr, flip=flip, mat_idx=mat_idx, uv_g_pt=uv_g_pt, uv_m_pt=uv_m_pt)
+
+    for vs in polys:
+        verts_ord = list(reversed(vs)) if flip else vs
+        f = bm.faces.new(verts_ord)
+        f.material_index = mat_idx
+        for l in f.loops:
+            l[uv_g].uv = uv_g_pt
+            l[uv_m].uv = uv_m_pt
+        out.append(f)
+    return out
+
+
+def _cap_ring8_clean(
+    bm: bmesh.types.BMesh,
+    ring: list[bmesh.types.BMVert],
+    hx: float,
+    hy: float,
+    z_val: float,
+    origin: Vector,
+    rot_z: float,
+    *,
+    flip: bool = False,
+    mat_idx: int = 0,
+    uv_g_pt: tuple[float, float] = (0.5, 0.5),
+    uv_m_pt: tuple[float, float] = (0.5, 0.5),
+) -> list[bmesh.types.BMFace]:
+    """Close an 8-vert chamfered rectangular ring (`_ring8`) with an inset inner quad + 4 side quads
+    + 4 balanced corner tris (max valence 5, aspect <= 7.5x, angles >= 20 deg — ZERO starbursts/slivers!)."""
+    uv_m, uv_g = _ensure_uv_layers(bm)
+    if hx >= hy:
+        ins_y = min(0.60 * hy, max(0.012, 0.58 * hy))
+        ins_x = min(0.32 * hx, ins_y)
+    else:
+        ins_x = min(0.60 * hx, max(0.012, 0.58 * hx))
+        ins_y = min(0.32 * hy, ins_x)
+    ix = max(0.002, hx - ins_x)
+    iy = max(0.002, hy - ins_y)
+    inner_pts = [(-ix, -iy), (ix, -iy), (ix, iy), (-ix, iy)]
+    iv = [bm.verts.new(_rot_pt(Vector((px, py, z_val)), origin, rot_z)) for px, py in inner_pts]
+    polys = [
+        [ring[0], ring[1], iv[1], iv[0]],  # front quad
+        [ring[1], ring[2], iv[1]],         # BR chamfer tri
+        [ring[2], ring[3], iv[2], iv[1]],  # right quad
+        [ring[3], ring[4], iv[2]],         # TR chamfer tri
+        [ring[4], ring[5], iv[3], iv[2]],  # back quad
+        [ring[5], ring[6], iv[3]],         # TL chamfer tri
+        [ring[6], ring[7], iv[0], iv[3]],  # left quad
+        [ring[7], ring[0], iv[0]],         # BL chamfer tri
+        [iv[0], iv[1], iv[2], iv[3]],      # center quad
+    ]
+    out: list[bmesh.types.BMFace] = []
+    for vs in polys:
+        verts_ord = list(reversed(vs)) if flip else vs
+        f = bm.faces.new(verts_ord)
+        f.material_index = mat_idx
+        for l in f.loops:
+            l[uv_g].uv = uv_g_pt
+            l[uv_m].uv = uv_m_pt
+        out.append(f)
+    return out
+
+
 def _filleted_rect_pts_16(hx: float, hy: float, r_c: float) -> list[tuple[float, float]]:
     """Return 16 CCW points tracing a smoothly filleted rectangle (3-point quarter-arc at every corner)."""
     rc = min(float(r_c), 0.42 * min(hx, hy))
@@ -875,7 +966,7 @@ def _sweep_rmf_tube(
     faces: list[bmesh.types.BMFace] = []
     if cap_ends:
         faces.extend(
-            _cap_ring_tris(bm, rings[0], _rot_pt(pts_local[0], origin, rot_z), flip=True, mat_idx=mat_idx, uv_g_pt=uv_g_pt)
+            _cap_ring_quads_oval(bm, rings[0], flip=True, mat_idx=mat_idx, uv_g_pt=uv_g_pt)
         )
     for si in range(n_pts - 1):
         ra, rb = rings[si], rings[si + 1]
@@ -889,7 +980,7 @@ def _sweep_rmf_tube(
             faces.append(f)
     if cap_ends:
         faces.extend(
-            _cap_ring_tris(bm, rings[-1], _rot_pt(pts_local[-1], origin, rot_z), flip=False, mat_idx=mat_idx, uv_g_pt=uv_g_pt)
+            _cap_ring_quads_oval(bm, rings[-1], flip=False, mat_idx=mat_idx, uv_g_pt=uv_g_pt)
         )
     return faces
 
@@ -1092,7 +1183,7 @@ def add_sculpted_box_package(
     uv_m, uv_g = _ensure_uv_layers(bm)
     w, d, h = float(dims[0]), float(dims[1]), float(dims[2])
     hx, hy = 0.5 * w, 0.5 * d
-    rc = min(0.0055, 0.10 * min(w, d))
+    rc = min(0.0075, 0.12 * min(w, d))
     origin = Vector(base_center)
     u0, v0, u1, v1 = uv_rect
     du, dv = (u1 - u0), (v1 - v0)
@@ -1124,8 +1215,8 @@ def add_sculpted_box_package(
 
     faces: list[bmesh.types.BMFace] = []
     faces.extend(
-        _cap_ring_tris(
-            bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z),
+        _cap_ring8_clean(
+            bm, rings[0], hx - 0.0018, hy - 0.0018, 0.0, origin, rot_z,
             flip=True, mat_idx=mat_pkg,
             uv_g_pt=(u0 + 0.36 * du, v0 + 0.03 * dv), uv_m_pt=(0.2, 0.2),
         )
@@ -1149,8 +1240,8 @@ def add_sculpted_box_package(
                 l[uv_m].uv = (k / 8.0, ri / 3.0)
             faces.append(f)
     faces.extend(
-        _cap_ring_tris(
-            bm, rings[-1], _rot_pt(Vector((0.0, 0.0, h)), origin, rot_z),
+        _cap_ring8_clean(
+            bm, rings[-1], hx - 0.0022, hy - 0.0022, h, origin, rot_z,
             flip=False, mat_idx=mat_pkg,
             uv_g_pt=(u0 + 0.36 * du, v0 + 0.96 * dv), uv_m_pt=(0.5, 0.95),
         )
@@ -1329,21 +1420,29 @@ def add_sculpted_handled_jug(
             pts.append(bm.verts.new(_rot_pt(Vector((px, py, z_val)), origin, rot_z)))
         return pts
 
-    # 8 smooth vertical stations: recessed heel -> straight label bay -> cosine-domed shoulder -> neck seat
+    # 12 smooth vertical stations: recessed heel -> straight label bay -> cosine-domed shoulder
+    # -> CONTINUOUS monolithic pouring neck, tamper collar & beveled screw cap (ZERO intersecting spout island!)
+    spout_r = min(0.021, 0.30 * hx)
+    spout_sx = spout_r / max(hx, 1e-6)
+    spout_sy = spout_r / max(hy, 1e-6)
     z_specs = [
-        # (z_frac, sx, sy, p_exp, ox_frac)
-        (0.000, 0.86, 0.86, 3.4,  0.00),
-        (0.045, 0.98, 0.98, 3.9,  0.00),
-        (0.090, 1.00, 1.00, 4.0,  0.00),  # label bottom
-        (0.610, 1.00, 1.00, 4.0,  0.00),  # label top
-        (0.690, 0.93, 0.94, 3.2, -0.04),  # smooth domed shoulder start
-        (0.765, 0.74, 0.76, 2.6, -0.12),
-        (0.818, 0.46, 0.48, 2.1, -0.19),
-        (0.842, 0.30, 0.30, 2.0, -0.22),  # circular shoulder crown under spout
+        # (z_frac, sx, sy, p_exp, ox_frac, strip_mat)
+        (0.000, 0.86, 0.86, 3.4,  0.00, mat_body),
+        (0.045, 0.98, 0.98, 3.9,  0.00, mat_body),
+        (0.090, 1.00, 1.00, 4.0,  0.00, mat_body),  # label bottom
+        (0.610, 1.00, 1.00, 4.0,  0.00, mat_body),  # label top
+        (0.690, 0.93, 0.94, 3.2, -0.04, mat_body),  # smooth domed shoulder start
+        (0.765, 0.74, 0.76, 2.6, -0.12, mat_body),
+        (0.818, 0.46, 0.48, 2.1, -0.19, mat_body),
+        (0.842, spout_sx * 1.12, spout_sy * 1.12, 2.0, -0.22, mat_body),  # circular shoulder crown -> neck base
+        (0.900, spout_sx * 0.96, spout_sy * 0.96, 2.0, -0.22, mat_body),  # pouring neck
+        (0.911, spout_sx * 1.18, spout_sy * 1.18, 2.0, -0.22, mat_cap),   # tamper collar ring
+        (0.986, spout_sx * 1.16, spout_sy * 1.16, 2.0, -0.22, mat_cap),   # smooth ribbed screw cap
+        (1.000, spout_sx * 0.96, spout_sy * 0.96, 2.0, -0.22, mat_cap),   # beveled top crown
     ]
     rings = [
         _superellipse_ring(hx * sx, hy * sy, p_e, zf * height, ox=hx * oxf)
-        for zf, sx, sy, p_e, oxf in z_specs
+        for zf, sx, sy, p_e, oxf, _sm in z_specs
     ]
 
     faces: list[bmesh.types.BMFace] = []
@@ -1365,6 +1464,7 @@ def add_sculpted_handled_jug(
     for ri in range(len(rings) - 1):
         ra, rb = rings[ri], rings[ri + 1]
         in_z_lbl = (ri == 2)
+        strip_mat = z_specs[ri + 1][5]
         v_lo, v_hi = 0.08, 0.92
         for k in range(n_ring):
             kn = (k + 1) % n_ring
@@ -1386,7 +1486,7 @@ def add_sculpted_handled_jug(
                     (u0 + ua * du, v0 + v_hi * dv),
                 ]
             else:
-                f.material_index = mat_body
+                f.material_index = strip_mat
                 uvs = [(u0 + 0.36 * du, v0 + 0.95 * dv)] * 4
             for l, uvp in zip(f.loops, uvs):
                 l[uv_g].uv = uvp
@@ -1395,44 +1495,43 @@ def add_sculpted_handled_jug(
 
     faces.extend(
         _cap_ring_tris(
-            bm, rings[-1], _rot_pt(Vector((-hx * 0.22, 0.0, 0.842 * height)), origin, rot_z),
-            flip=False, mat_idx=mat_body,
-            uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv), uv_m_pt=(0.5, 0.9),
+            bm, rings[-1], _rot_pt(Vector((-hx * 0.22, 0.0, height)), origin, rot_z),
+            flip=False, mat_idx=mat_cap,
+            uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv), uv_m_pt=(0.5, 0.95),
         )
     )
 
-    # Offset smooth collared pouring neck + tamper ring + beveled screw cap (embedded 10 mm cleanly into crown!)
-    spout_c = _rot_pt(Vector((-hx * 0.22, 0.0, 0.822 * height)), origin, rot_z)
-    spout_r = min(0.021, 0.30 * hx)
-    spout_h = height * 0.178
-    spout_prof = [
-        (spout_r * 1.12, 0.000 * spout_h, mat_body, None),
-        (spout_r * 0.96, 0.440 * spout_h, mat_body, None),
-        (spout_r * 1.18, 0.500 * spout_h, mat_cap, None),   # tamper collar ring
-        (spout_r * 1.16, 0.920 * spout_h, mat_cap, None),   # smooth ribbed screw cap
-        (spout_r * 0.96, 1.000 * spout_h, mat_cap, None),   # beveled top crown
-    ]
-    faces.extend(_build_lathed_solid(bm, (spout_c.x, spout_c.y, spout_c.z), spout_prof, segs=min(14, n_s), uv_rect=uv_rect, rot_z=rot_z))
-
     # TRUE EXTERIOR ARCHED POURING HANDLE (9 smooth cubic-Bezier stations completely OUTSIDE wall `X = 1.32*hx`!)
-    # Top anchor embedded cleanly inside upper domed shoulder; bottom anchor embedded perpendicular into +X side wall!
-    p0 = Vector((hx * 0.42, 0.0, 0.765 * height))   # anchored solidly inside upper shoulder
-    p1 = Vector((hx * 1.18, 0.0, 0.790 * height))   # smooth outward upper arch control
+    # Top & bottom end caps seat flush (`0.15 mm` tight clearance, ZERO BVH overlap & <= 0.25 mm contact!)
+    # perpendicular to the upper domed shoulder facet & vertical +X side wall!
+    sh_a = Vector((hx * (0.93 - 0.04), 0.0, 0.690 * height))
+    sh_b = Vector((hx * (0.74 - 0.12), 0.0, 0.765 * height))
+    sh_mid = 0.5 * (sh_a + sh_b)
+    sh_d = sh_b - sh_a
+    sh_n = Vector((sh_d.z, 0.0, -sh_d.x)).normalized()  # exact outward normal of upper +X shoulder facet
+    if sh_n.x < 0.0:
+        sh_n = -sh_n
+    kerf = 0.00018
+    p0 = sh_mid + sh_n * kerf
+    p1 = p0 + sh_n * (0.35 * hx)  # strictly collinear with outward shoulder normal -> flat end cap parallel to shoulder!
     p2 = Vector((hx * 1.38, 0.0, 0.700 * height))   # upper-outer elbow clear outside jug wall
     p3 = Vector((hx * 1.34, 0.0, 0.510 * height))   # ergonomic vertical grip mid-point
     p4 = Vector((hx * 1.36, 0.0, 0.340 * height))   # lower-outer elbow clear outside jug wall
-    p5 = Vector((hx * 1.14, 0.0, 0.265 * height))   # smooth inward return curve
-    p6 = Vector((hx * 0.84, 0.0, 0.275 * height))   # anchored perpendicularly 11 mm inside +X side wall!
+    p5 = Vector((hx * 1.18, 0.0, 0.275 * height))   # smooth horizontal inward return
+    p6 = Vector((hx + kerf, 0.0, 0.275 * height))   # flush 0.15 mm perpendicular contact at +X side wall!
 
     def _cubic_bez(a: Vector, b: Vector, c: Vector, d: Vector, t: float) -> Vector:
         mt = 1.0 - t
         return (mt ** 3) * a + 3.0 * (mt ** 2) * t * b + 3.0 * mt * (t ** 2) * c + (t ** 3) * d
 
-    h_pts: list[Vector] = []
+    p0_out = p0 + sh_n * 0.008
+    p6_out = p6 + Vector((0.008, 0.0, 0.0))
+    h_pts: list[Vector] = [p0]
     for i in range(5):
-        h_pts.append(_cubic_bez(p0, p1, p2, p3, i / 4.0))
+        h_pts.append(_cubic_bez(p0_out, p1, p2, p3, i / 4.0))
     for i in range(1, 5):
-        h_pts.append(_cubic_bez(p3, p4, p5, p6, i / 4.0))
+        h_pts.append(_cubic_bez(p3, p4, p5, p6_out, i / 4.0))
+    h_pts.append(p6)
 
     h_rx = min(0.0085, 0.125 * hx)
     h_ry = min(0.0115, 0.165 * hy)
@@ -2017,28 +2116,40 @@ def add_slatted_produce_crate(
     hx, hy = 0.5 * width, 0.5 * depth
     cm = mat_wood if mat_corner is None else mat_corner
     wt = 0.015
+    kerf = 0.00015  # 0.15 mm real woodworking joinery seam (ZERO BVH overlap & <= 0.25 mm tight contact!)
     # Solid recessed crate bottom deck (`zb .. zb + floor_h`)
-    qf.add_box_bounds(bm, cx - hx + wt * 0.5, cx + hx - wt * 0.5, cy - hy + wt * 0.5, cy + hy - wt * 0.5, zb, zb + floor_h, mat_idx=mat_wood, bevel=bevel, bevel_segments=bevel_segments)
-    # 4 corner posts (`zb .. zb + height`)
-    post_r = 0.018
+    qf.add_box_bounds(bm, cx - hx, cx + hx, cy - hy, cy + hy, zb, zb + floor_h, mat_idx=mat_wood, bevel=bevel, bevel_segments=bevel_segments)
+    # 4 corner posts seated flush ON TOP of bottom deck (`zb + floor_h + kerf .. zb + height`)
+    post_r = 0.016
+    post_w = 2.0 * post_r
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             px = cx + sx * (hx - post_r)
             py = cy + sy * (hy - post_r)
-            qf.add_box_bounds(bm, px - post_r, px + post_r, py - post_r, py + post_r, zb + 0.002, zb + height + 0.003, mat_idx=cm, bevel=bevel, bevel_segments=bevel_segments)
-    # 2 tiers of horizontal slatted side rails around all 4 perimeter sides (with open air gap between slats!)
+            qf.add_box_bounds(
+                bm, px - post_r, px + post_r, py - post_r, py + post_r,
+                zb + floor_h + kerf, zb + height + 0.003,
+                mat_idx=cm, bevel=bevel, bevel_segments=bevel_segments,
+            )
+    # 2 tiers of horizontal slatted side rails seated flush BETWEEN corner posts (ZERO post/slat clipping!)
     slat_zs = [(zb + floor_h + 0.008, zb + floor_h + 0.044), (zb + height - 0.036, zb + height - 0.001)]
     for za, zc in slat_zs:
-        # -X and +X side slats
+        # -X and +X side slats spanning cleanly between corner posts
         for sx in (-1.0, 1.0):
             xa = cx + sx * (hx - wt) if sx > 0 else cx - hx
             xb = cx + hx if sx > 0 else cx - hx + wt
-            qf.add_box_bounds(bm, xa, xb, cy - hy + post_r * 1.4, cy + hy - post_r * 1.4, za, zc, mat_idx=mat_wood, bevel=bevel, bevel_segments=bevel_segments)
-        # -Y and +Y end slats
+            qf.add_box_bounds(
+                bm, xa, xb, cy - hy + post_w + kerf, cy + hy - post_w - kerf, za, zc,
+                mat_idx=mat_wood, bevel=bevel, bevel_segments=bevel_segments,
+            )
+        # -Y and +Y end slats spanning cleanly between corner posts
         for sy in (-1.0, 1.0):
             ya = cy + sy * (hy - wt) if sy > 0 else cy - hy
             yb = cy + hy if sy > 0 else cy - hy + wt
-            qf.add_box_bounds(bm, cx - hx + post_r * 1.4, cx + hx - post_r * 1.4, ya, yb, za, zc, mat_idx=mat_wood, bevel=bevel, bevel_segments=bevel_segments)
+            qf.add_box_bounds(
+                bm, cx - hx + post_w + kerf, cx + hx - post_w - kerf, ya, yb, za, zc,
+                mat_idx=mat_wood, bevel=bevel, bevel_segments=bevel_segments,
+            )
     return zb + floor_h
 
 

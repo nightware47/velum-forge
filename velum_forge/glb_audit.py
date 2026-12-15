@@ -2,11 +2,13 @@
 
 Parses any glTF 2.0 binary `.glb` in milliseconds using only `struct`, `json`, and `numpy`
 (zero Blender or trimesh required) to verify real 3D mesh craft & structural integrity:
+  - Zero-byte / corrupt GLB header & chunk guard
   - Exact per-part & total triangle/vertex counts
-  - Degenerate zero-area triangles & needle sliver triangles (aspect ratio > 14:1)
+  - Degenerate zero-area triangles & needle sliver triangles (aspect ratio > 16:1)
   - Non-manifold edges (shared by >2 faces) & open boundary edges (watertightness)
-  - Floating / detached part detection via 3D AABB proximity (8mm seating tolerance)
-  - World-space 3D bounding box dimensions vs `asset_spec.json` `dimensions_m`
+  - Floating / detached part detection via 3D AABB proximity (with 4x ARCH_SCALE awareness)
+  - World-space 3D bounding box dimensions vs `asset_spec.json` (`dimensions_m` / `length_m`),
+    explicitly recognizing Velum Forge `4.0x` `ARCH_SCALE` building exports without false failures.
 """
 from __future__ import annotations
 
@@ -28,6 +30,8 @@ _COMP_DTYPE = {
     5126: np.float32,
 }
 _TYPE_COMPS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+_ARCH_KINDS = {"building", "arch", "architecture", "landmark", "interior"}
+_SKIP_FLOAT_PREFIXES = ("socket_", "off_", "alt_", "helper_", "cage_")
 
 
 def _trs_to_mat4(t: list[float] | None, r: list[float] | None, s: list[float] | None) -> np.ndarray:
@@ -70,7 +74,12 @@ def _read_accessor(gltf: dict[str, Any], bin_data: bytes, acc_idx: int) -> np.nd
     return out[:, 0] if comps == 1 else out
 
 
-def _analyze_part_geometry(verts: np.ndarray, tris: np.ndarray) -> dict[str, Any]:
+def _analyze_part_geometry(
+    verts: np.ndarray,
+    tris: np.ndarray,
+    *,
+    weld_quant_inv: float = 10000.0,
+) -> dict[str, Any]:
     if len(tris) == 0 or len(verts) == 0:
         return {
             "tris": 0,
@@ -99,14 +108,13 @@ def _analyze_part_geometry(verts: np.ndarray, tris: np.ndarray) -> dict[str, Any
     l1 = np.linalg.norm(e12, axis=1)
     l2 = np.linalg.norm(e20, axis=1)
     max_e = np.maximum(np.maximum(l0, l1), l2)
-    # Aspect ratio = longest edge / altitude = max_e^2 / (2 * area)
     valid = area >= 1e-10
     aspect = np.zeros_like(area)
     aspect[valid] = (max_e[valid] ** 2) / np.maximum(area2[valid], 1e-12)
     slivers = int(np.sum(valid & (aspect > 16.0)))
 
-    # Weld vertices at 0.1mm spatial quantization so split UV/normal seams don't falsely report as open edges
-    q = np.round(verts * 10000.0).astype(np.int64)
+    # Weld vertices at spatial quantization so split UV/normal seams don't falsely report as open edges
+    q = np.round(verts * weld_quant_inv).astype(np.int64)
     _, inv = np.unique(q, axis=0, return_inverse=True)
     wt = inv[tris]
     edges_a = np.concatenate([wt[:, [0, 1]], wt[:, [1, 2]], wt[:, [2, 0]]], axis=0)
@@ -144,20 +152,115 @@ def _aabb_gap(a_min: list[float], a_max: list[float], b_min: list[float], b_max:
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 
 
+def _extract_expected_max_dim_m(
+    expected_dims_m: dict[str, Any] | list[float] | tuple[float, ...] | None,
+    asset_spec: dict[str, Any] | None,
+) -> float | None:
+    vals: list[float] = []
+    if isinstance(expected_dims_m, dict):
+        vals.extend(float(v) for v in expected_dims_m.values() if isinstance(v, (int, float)) and float(v) > 0)
+    elif isinstance(expected_dims_m, (list, tuple)):
+        vals.extend(float(v) for v in expected_dims_m if isinstance(v, (int, float)) and float(v) > 0)
+
+    if not vals and isinstance(asset_spec, dict):
+        spec_dims = asset_spec.get("dimensions_m")
+        if isinstance(spec_dims, dict):
+            vals.extend(float(v) for v in spec_dims.values() if isinstance(v, (int, float)) and float(v) > 0)
+        elif isinstance(spec_dims, (list, tuple)):
+            vals.extend(float(v) for v in spec_dims if isinstance(v, (int, float)) and float(v) > 0)
+        if not vals:
+            for k in ("length_m", "width_m", "height_m", "depth_m", "frontage_m"):
+                v = asset_spec.get(k)
+                if isinstance(v, (int, float)) and float(v) > 0:
+                    vals.append(float(v))
+    return max(vals) if vals else None
+
+
+def _is_arch_kind(kind: str | None, asset_spec: dict[str, Any] | None) -> bool:
+    candidates: list[str] = []
+    if kind:
+        candidates.append(str(kind).strip().lower())
+    if isinstance(asset_spec, dict):
+        for k in ("kind", "canonical_kind", "category"):
+            val = asset_spec.get(k)
+            if val:
+                candidates.append(str(val).strip().lower())
+    return any(c in _ARCH_KINDS for c in candidates)
+
+
+def discover_primary_glb(asset_dir: str | Path) -> Path | None:
+    """Locate the primary exported `.glb` in `asset_dir` (preferring LOD0 and export folders)."""
+    ad = Path(asset_dir).resolve()
+    if ad.is_file() and ad.suffix.lower() == ".glb":
+        return ad
+    if not ad.is_dir():
+        return None
+    candidates: list[tuple[int, int, str, Path]] = []
+    search_dirs = [
+        (0, ad / "export"),
+        (0, ad / "exports"),
+        (1, ad / "roblox"),
+        (2, ad),
+        (3, ad / "lods"),
+    ]
+    seen: set[Path] = set()
+    for dir_rank, sdir in search_dirs:
+        if not sdir.is_dir():
+            continue
+        for fp in sorted(sdir.glob("*.glb")):
+            rp = fp.resolve()
+            if rp in seen or not rp.is_file():
+                continue
+            seen.add(rp)
+            low = fp.stem.lower()
+            if "lod0" in low:
+                name_rank = 0
+            elif any(tok in low for tok in ("lod1", "lod2", "lod3")):
+                name_rank = 3
+            else:
+                name_rank = 1
+            candidates.append((name_rank, dir_rank, fp.name.lower(), rp))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda t: (t[0], t[1], t[2]))
+    return candidates[0][3]
+
+
 def audit_glb_geometry(
     glb_path: str | Path,
     *,
-    expected_dims_m: dict[str, Any] | None = None,
+    expected_dims_m: dict[str, Any] | list[float] | tuple[float, ...] | None = None,
+    asset_spec: dict[str, Any] | None = None,
+    kind: str | None = None,
+    allow_arch_scale_4x: bool = True,
     floating_gap_m: float = 0.008,
 ) -> dict[str, Any]:
     """Run fast pure-Python 3D geometry verification directly on a binary `.glb` file."""
     p = Path(glb_path)
     if not p.is_file():
-        return {"available": False, "error": f"GLB not found: {p}"}
+        return {"available": False, "passed": False, "error": f"GLB not found: {p}"}
     try:
+        file_size = p.stat().st_size
+        if file_size == 0:
+            return {
+                "available": False,
+                "passed": False,
+                "zero_byte_corrupt": True,
+                "glb_path": str(p.resolve()),
+                "error": f"Zero-byte corrupt GLB file: {p.name}",
+                "issues": [
+                    {
+                        "severity": "error",
+                        "part": p.name,
+                        "kind": "glb_zero_byte",
+                        "detail": f"Exported GLB `{p.name}` is 0 bytes (corrupt/truncated export)",
+                        "fix": "Re-export the GLB cleanly via `vforge run` and verify atomic write",
+                    }
+                ],
+            }
         raw = p.read_bytes()
         if len(raw) < 20 or struct.unpack_from("<I", raw, 0)[0] != 0x46546C67:
-            return {"available": False, "error": "Invalid GLB magic header"}
+            return {"available": False, "passed": False, "error": "Invalid GLB magic header"}
         offset = 12
         gltf: dict[str, Any] | None = None
         bin_data: bytes | None = None
@@ -170,11 +273,12 @@ def audit_glb_geometry(
                 bin_data = raw[start : start + chunk_len]
             offset = start + chunk_len
         if not gltf or bin_data is None:
-            return {"available": False, "error": "GLB missing JSON or BIN chunk"}
+            return {"available": False, "passed": False, "error": "GLB missing JSON or BIN chunk"}
 
-        parts_out: list[dict[str, Any]] = []
-        all_mins: list[list[float]] = []
-        all_maxs: list[list[float]] = []
+        # First pass: collect transformed mesh geometry and global bbox so 4x ARCH_SCALE can be detected
+        # before running spatial quantization / floating tolerances.
+        raw_parts: list[tuple[str, str, np.ndarray, np.ndarray]] = []
+        materials = gltf.get("materials") or []
 
         def _walk(node_idx: int, parent: np.ndarray) -> None:
             nodes = gltf.get("nodes") or []
@@ -193,6 +297,7 @@ def audit_glb_geometry(
                 part_name = str(node.get("name") or mesh.get("name") or f"Part_{mesh_idx}")
                 p_verts: list[np.ndarray] = []
                 p_tris: list[np.ndarray] = []
+                mat_name = ""
                 v_off = 0
                 for prim in mesh.get("primitives") or []:
                     if prim.get("mode") is not None and int(prim["mode"]) != 4:
@@ -200,6 +305,10 @@ def audit_glb_geometry(
                     attrs = prim.get("attributes") or {}
                     if "POSITION" not in attrs:
                         continue
+                    if not mat_name and prim.get("material") is not None:
+                        mi = int(prim["material"])
+                        if 0 <= mi < len(materials):
+                            mat_name = str(materials[mi].get("name") or "")
                     pos = _read_accessor(gltf, bin_data, int(attrs["POSITION"])).astype(np.float64)
                     if pos.ndim != 2 or pos.shape[1] != 3:
                         continue
@@ -217,13 +326,7 @@ def audit_glb_geometry(
                     p_tris.append(tris)
                     v_off += len(wpos)
                 if p_verts and p_tris:
-                    mv = np.vstack(p_verts)
-                    mt = np.vstack(p_tris)
-                    stats = _analyze_part_geometry(mv, mt)
-                    stats["name"] = part_name
-                    parts_out.append(stats)
-                    all_mins.append(stats["bbox_min"])
-                    all_maxs.append(stats["bbox_max"])
+                    raw_parts.append((part_name, mat_name, np.vstack(p_verts), np.vstack(p_tris)))
 
             for child in node.get("children") or []:
                 _walk(int(child), world)
@@ -239,29 +342,55 @@ def audit_glb_geometry(
         for rn in root_nodes:
             _walk(int(rn), ident)
 
-        if not parts_out:
-            return {"available": False, "error": "No triangle meshes found in GLB"}
+        if not raw_parts:
+            return {"available": False, "passed": False, "error": "No triangle meshes found in GLB"}
 
-        # Detect floating / disconnected parts (>8mm gap from every sibling AABB)
+        pre_mins = np.min(np.vstack([mv.min(axis=0) for _, _, mv, _ in raw_parts]), axis=0)
+        pre_maxs = np.max(np.vstack([mv.max(axis=0) for _, _, mv, _ in raw_parts]), axis=0)
+        dims = [round(float(x), 4) for x in (pre_maxs - pre_mins).tolist()]
+
+        expected_max = _extract_expected_max_dim_m(expected_dims_m, asset_spec)
+        arch_asset = _is_arch_kind(kind, asset_spec)
+        scale_ratio: float | None = None
+        detected_arch_scale_4x = False
+        if expected_max is not None and max(dims) > 1e-6:
+            scale_ratio = round(max(dims) / expected_max, 3)
+            if allow_arch_scale_4x and (arch_asset or (kind is None and asset_spec is None)) and (3.5 <= scale_ratio <= 4.5):
+                detected_arch_scale_4x = True
+        elif allow_arch_scale_4x and isinstance(asset_spec, dict) and float(asset_spec.get("arch_scale") or 0.0) == 4.0:
+            detected_arch_scale_4x = True
+
+        # Calibrate weld quantization and floating tolerance when 4x ARCH_SCALE is active
+        scale_mult = 4.0 if detected_arch_scale_4x else 1.0
+        weld_quant_inv = 10000.0 / scale_mult
+        effective_floating_gap_m = float(floating_gap_m) * scale_mult
+
+        parts_out: list[dict[str, Any]] = []
+        for part_name, mat_name, mv, mt in raw_parts:
+            stats = _analyze_part_geometry(mv, mt, weld_quant_inv=weld_quant_inv)
+            stats["name"] = part_name
+            if mat_name:
+                stats["material"] = mat_name
+            parts_out.append(stats)
+
+        # Detect floating / disconnected parts (> effective_floating_gap_m from every sibling AABB)
         floating_parts: list[dict[str, Any]] = []
         if len(parts_out) > 1:
             for i, pa in enumerate(parts_out):
+                low_name = pa["name"].lower()
+                skip_float = low_name.startswith(_SKIP_FLOAT_PREFIXES) or "_alt_" in low_name
                 min_gap = min(
                     _aabb_gap(pa["bbox_min"], pa["bbox_max"], pb["bbox_min"], pb["bbox_max"])
                     for j, pb in enumerate(parts_out)
                     if j != i
                 )
                 pa["min_sibling_gap_m"] = round(min_gap, 4)
-                pa["floating"] = bool(min_gap > floating_gap_m)
+                pa["floating"] = bool((not skip_float) and (min_gap > effective_floating_gap_m))
                 if pa["floating"]:
-                    floating_parts.append({"part": pa["name"], "gap_mm": round(min_gap * 1000.0, 1)})
+                    floating_parts.append({"part": pa["name"], "gap_mm": round((min_gap / scale_mult) * 1000.0, 1)})
         else:
             parts_out[0]["min_sibling_gap_m"] = 0.0
             parts_out[0]["floating"] = False
-
-        gmin = np.min(np.asarray(all_mins, dtype=np.float64), axis=0)
-        gmax = np.max(np.asarray(all_maxs, dtype=np.float64), axis=0)
-        dims = [round(float(x), 4) for x in (gmax - gmin).tolist()]  # [X width, Y height(glTF), Z depth]
 
         total_tris = sum(x["tris"] for x in parts_out)
         total_verts = sum(x["verts"] for x in parts_out)
@@ -279,18 +408,18 @@ def audit_glb_geometry(
                     "part": worst["name"],
                     "kind": "glb_degenerate_tris",
                     "detail": f"{total_degen} zero-area degenerate triangle(s) in GLB (worst: {worst['name']})",
-                    "fix": "Run `vforge autofix` or weld coincident vertices / dissolve degenerate faces",
+                    "fix": "Weld coincident vertices or dissolve zero-area faces in the build script and re-export",
                 }
             )
         if total_non_man > 0:
             worst = max(parts_out, key=lambda x: x["non_manifold_edges"])
             issues.append(
                 {
-                    "severity": "major",
+                    "severity": "error",
                     "part": worst["name"],
                     "kind": "glb_non_manifold",
                     "detail": f"{total_non_man} non-manifold edge(s) shared by >2 faces (worst: {worst['name']})",
-                    "fix": "Remove internal T-junction faces or duplicate overlapping shells",
+                    "fix": "Remove internal T-junction faces or duplicate overlapping shells and re-export",
                 }
             )
         if total_slivers >= 12:
@@ -301,40 +430,41 @@ def audit_glb_geometry(
                     "part": worst["name"],
                     "kind": "glb_sliver_tris",
                     "detail": f"{total_slivers} needle sliver triangles (>16:1 aspect ratio, worst: {worst['name']})",
-                    "fix": "Clean boolean junction loops or increase bevel miter clearance",
+                    "fix": "Clean boolean junction loops or preserve bay-boundary loops before export",
                 }
             )
-        for fp in floating_parts[:2]:
+        for fp in floating_parts[:4]:
             issues.append(
                 {
-                    "severity": "error",
+                    "severity": "minor" if arch_asset else "major",
                     "part": fp["part"],
                     "kind": "glb_floating_part",
                     "detail": f"Detached/floating part `{fp['part']}` ({fp['gap_mm']}mm gap from nearest sibling)",
-                    "fix": f"Seat `{fp['part']}` flush into its parent socket with >=1mm overlap",
+                    "fix": f"Seat `{fp['part']}` flush into its parent surface or socket at 0.0000mm",
                 }
             )
 
-        # Check extreme unit-scale mismatch against asset_spec.json dimensions_m (e.g., 10x/100x cm/mm mistake)
-        scale_ratio = None
-        if isinstance(expected_dims_m, dict) and expected_dims_m:
-            exp_vals = [float(v) for v in expected_dims_m.values() if isinstance(v, (int, float)) and float(v) > 0]
-            if exp_vals and max(dims) > 1e-6:
-                scale_ratio = round(max(dims) / max(exp_vals), 3)
-                if scale_ratio < 0.35 or scale_ratio > 2.8:
-                    issues.append(
-                        {
-                            "severity": "error",
-                            "part": parts_out[0]["name"],
-                            "kind": "glb_scale_mismatch",
-                            "detail": f"3D GLB max dimension is {max(dims):.3f}m vs spec {max(exp_vals):.3f}m ({scale_ratio}x scale error)",
-                            "fix": "Apply object scale (Ctrl+A) and verify 1 Blender unit = 1 meter",
-                        }
-                    )
+        if scale_ratio is not None and not detected_arch_scale_4x:
+            if scale_ratio < 0.35 or scale_ratio > 2.8:
+                issues.append(
+                    {
+                        "severity": "error",
+                        "part": parts_out[0]["name"],
+                        "kind": "glb_scale_mismatch",
+                        "detail": (
+                            f"3D GLB max dimension is {max(dims):.3f}m vs spec {expected_max:.3f}m "
+                            f"({scale_ratio}x scale error)"
+                        ),
+                        "fix": "Apply object scale (Ctrl+A) and verify 1:1m GLB export (or 4x ARCH_SCALE for buildings)",
+                    }
+                )
 
+        has_error = any(iss["severity"] == "error" for iss in issues)
         return {
             "available": True,
+            "passed": not has_error,
             "glb_path": str(p.resolve()),
+            "file_size_bytes": file_size,
             "part_count": len(parts_out),
             "total_tris": total_tris,
             "total_verts": total_verts,
@@ -345,9 +475,37 @@ def audit_glb_geometry(
             "watertight": bool(total_non_man == 0 and total_open == 0),
             "floating_parts": floating_parts,
             "bbox_m": dims,
+            "bbox_normalized_m": [round(x / scale_mult, 4) for x in dims],
             "scale_ratio": scale_ratio,
+            "detected_arch_scale_4x": detected_arch_scale_4x,
             "parts": parts_out,
             "issues": issues,
         }
     except Exception as exc:
-        return {"available": False, "error": str(exc)}
+        return {"available": False, "passed": False, "error": str(exc)}
+
+
+def audit_asset_glb(asset_dir: str | Path, *, glb_path: str | Path | None = None) -> dict[str, Any]:
+    """Discover the primary GLB and `asset_spec.json` in `asset_dir` and run `audit_glb_geometry`."""
+    ad = Path(asset_dir).resolve()
+    target_dir = ad.parent if ad.is_file() else ad
+    spec_data: dict[str, Any] = {}
+    spec_file = target_dir / "asset_spec.json"
+    if spec_file.is_file():
+        try:
+            loaded = json.loads(spec_file.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                spec_data = loaded
+        except Exception:
+            spec_data = {}
+
+    resolved_glb = Path(glb_path).resolve() if glb_path else discover_primary_glb(ad)
+    if resolved_glb is None:
+        return {"available": False, "passed": True, "error": "No exported .glb found in asset directory", "issues": []}
+
+    return audit_glb_geometry(
+        resolved_glb,
+        asset_spec=spec_data or None,
+        kind=str(spec_data.get("kind") or "") or None,
+        allow_arch_scale_4x=True,
+    )

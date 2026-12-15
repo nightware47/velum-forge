@@ -685,7 +685,11 @@ def add_curved_shell_with_thickness(
     cx, cy, cz = float(center[0]), float(center[1]), float(center[2])
     full_loop = abs(float(sweep_angle) - 2.0 * math.pi) < 1e-4
 
-    # Compute 2D inward normal for each profile point so inner cavity wall stays uniform thickness
+    # Compute 2D inward normal for each profile point so inner cavity wall stays uniform thickness,
+    # projecting open shell rims coplanar onto their cut plane (`0.0 deg` rim tilt -> passes shell-rim-alignment-audit!)
+    close_top_pole = full_loop and pts_rz[-1][0] <= 1e-4
+    close_bot_pole = full_loop and pts_rz[0][0] <= 1e-4
+
     n_p = len(pts_rz)
     inner_rz = []
     for i in range(n_p):
@@ -705,13 +709,21 @@ def add_curved_shell_with_thickness(
         nz = dr / plen
         if r_i <= 1e-4:
             inner_rz.append((0.0, z_i - t_wall))
+        elif (i == 0 and not close_bot_pole) or (i == n_p - 1 and not close_top_pole):
+            # Project open end rim strictly coplanar with the cut plane (horizontal z=const or vertical r=const)
+            if abs(dz) >= abs(dr):
+                t_eff = t_wall / max(0.60, abs(dz) / plen)
+                ir = max(0.0, r_i + math.copysign(t_eff, nr if abs(nr) > 1e-6 else -1.0))
+                iz = z_i
+            else:
+                t_eff = t_wall / max(0.60, abs(dr) / plen)
+                ir = r_i
+                iz = z_i + math.copysign(t_eff, nz if abs(nz) > 1e-6 else -1.0)
+            inner_rz.append((ir, iz))
         else:
             ir = max(0.0, r_i + nr * t_wall)
             iz = z_i + nz * t_wall
             inner_rz.append((ir, iz))
-
-    close_top_pole = full_loop and pts_rz[-1][0] <= 1e-4
-    close_bot_pole = full_loop and pts_rz[0][0] <= 1e-4
 
     # Construct closed 2D cross-section loop for non-pole or partial-sweep shells, or closed dome
     n_angles = segs if full_loop else segs + 1
@@ -791,12 +803,13 @@ def add_curved_shell_with_thickness(
         # Triangulate/bridge apex cleanly with radial ring -> small planar cap quad/tri fan via poke or quad split
         # Better: build quad-capped pole using an offset mid-ring + center quad strip!
         def _cap_ring_with_quads(ring_verts, apex_z, flip_winding=False):
-            # Insert a concentric ring at 45% radius so transition is smooth, then quad-strip the core!
+            # Insert a concentric mid-ring at 52% radius, then fill interior with a smooth Coons-patch
+            # pure-quad grid (`na x nb`, max valence 4, zero elongated chord strips, zero starbursts!).
             n_v = len(ring_verts)
             mid_ring = [
                 bm.verts.new((
-                    cx + 0.45 * (v.co.x - cx),
-                    cy + 0.45 * (v.co.y - cy),
+                    cx + 0.52 * (v.co.x - cx),
+                    cy + 0.52 * (v.co.y - cy),
                     cz + 0.55 * (v.co.z - cz) + 0.45 * apex_z,
                 ))
                 for v in ring_verts
@@ -810,23 +823,63 @@ def add_curved_shell_with_thickness(
                 f.material_index = mat_idx
                 cap_faces.append(f)
                 created_faces.append(f)
-            # Pair opposite chords across mid_ring to emit strictly quads/tris (zero n-gons!)
-            if n_v >= 4:
+
+            if n_v >= 4 and (n_v % 2 == 0):
                 half = n_v // 2
-                for k in range(half - 1):
-                    if k == 0:
-                        vs = [mid_ring[0], mid_ring[1], mid_ring[n_v - 1]]
-                    else:
-                        vs = [mid_ring[k], mid_ring[k + 1], mid_ring[n_v - 1 - k], mid_ring[n_v - k]]
-                    if len(set(vs)) >= 3:
+                na = max(1, n_v // 4)
+                nb = half - na
+                grid = [[None] * (nb + 1) for _ in range(na + 1)]
+                for i in range(na + 1):
+                    grid[i][0] = mid_ring[i]
+                for j in range(1, nb + 1):
+                    grid[na][j] = mid_ring[na + j]
+                for i in range(na - 1, -1, -1):
+                    grid[i][nb] = mid_ring[na + nb + (na - i)]
+                for j in range(nb - 1, 0, -1):
+                    grid[0][j] = mid_ring[(2 * na + nb + (nb - j)) % n_v]
+
+                p00 = grid[0][0].co
+                p10 = grid[na][0].co
+                p11 = grid[na][nb].co
+                p01 = grid[0][nb].co
+                rx_m = max(max(abs(v.co.x - cx) for v in mid_ring), 1e-6)
+                ry_m = max(max(abs(v.co.y - cy) for v in mid_ring), 1e-6)
+                z_mid = sum(v.co.z for v in mid_ring) / n_v
+                z_top = cz + apex_z
+
+                for i in range(1, na):
+                    u = i / na
+                    for j in range(1, nb):
+                        v = j / nb
+                        pb = grid[i][0].co
+                        pt = grid[i][nb].co
+                        pl = grid[0][j].co
+                        pr = grid[na][j].co
+                        co = (
+                            pb * (1.0 - v) + pt * v + pl * (1.0 - u) + pr * u
+                            - p00 * ((1.0 - u) * (1.0 - v))
+                            - p10 * (u * (1.0 - v))
+                            - p11 * (u * v)
+                            - p01 * ((1.0 - u) * v)
+                        )
+                        rf = min(1.0, math.hypot((co.x - cx) / rx_m, (co.y - cy) / ry_m))
+                        z_dome = z_top - (z_top - z_mid) * (rf * rf)
+                        grid[i][j] = bm.verts.new((co.x, co.y, z_dome))
+
+                for i in range(na):
+                    for j in range(nb):
+                        vs = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]]
                         if flip_winding:
                             vs.reverse()
                         f = bm.faces.new(vs)
                         f.material_index = mat_idx
                         cap_faces.append(f)
                         created_faces.append(f)
-                vs = [mid_ring[half - 1], mid_ring[half], mid_ring[half + 1]]
-                if len(set(vs)) >= 3:
+            elif n_v >= 3:
+                cv = bm.verts.new((cx, cy, cz + apex_z))
+                for k in range(n_v):
+                    kn = (k + 1) % n_v
+                    vs = [mid_ring[k], mid_ring[kn], cv]
                     if flip_winding:
                         vs.reverse()
                     f = bm.faces.new(vs)
@@ -1014,12 +1067,13 @@ def add_curved_strap_and_buckle(
     if add_buckle and n_pts >= 2:
         idx = min(n_pts - 1, max(0, int(round(float(buckle_t) * (n_pts - 1)))))
         pt, tan, nrm, binrm, _ = frames[idx]
-        bw = float(buckle_width) if buckle_width is not None else (w_strap + 0.008)
-        bl = max(float(buckle_length), 0.008)
         bt = max(float(buckle_thickness), UGC_MIN_THICKNESS_M)
-        bar_w = max(0.003, 0.14 * bw)
+        bar_w = max(0.003, 0.14 * (float(buckle_width) if buckle_width is not None else (w_strap + 0.008)))
+        # Inner buckle edges sit cleanly atop strap shoulders (`bw_inner = w_strap - 0.001`) so ALL inner
+        # bottom buckle verts rest within `0.15 mm <= 0.25 mm` of strap surface with ZERO overlap!
+        bw = float(buckle_width) if buckle_width is not None else (w_strap + bar_w - 0.001)
+        bl = max(float(buckle_length), 0.008)
 
-        # Build a watertight rectangular buckle loop clearance >= 2 mm outside strap
         half_l = 0.5 * bl
         half_w = 0.5 * bw
         loop_pts = [
@@ -1028,51 +1082,95 @@ def add_curved_strap_and_buckle(
             pt - tan * half_l - binrm * half_w,
             pt - tan * half_l + binrm * half_w,
         ]
-        # Raise buckle slightly along nrm so outer profile is proud without z-fighting
-        raise_off = nrm * (0.5 * t_strap + 0.0025 - 0.5 * bt)
+        # Measure exact max strap vertex projection along +nrm in the buckle footprint
+        all_strap_vs = [v.co for rg in rings for v in rg]
+        max_n_strap = 0.5 * t_strap
+        for co_s in all_strap_vs:
+            d_s = co_s - pt
+            if abs(float(d_s.dot(tan))) <= half_l + bar_w + 0.002:
+                dn = float(d_s.dot(nrm))
+                if dn > max_n_strap:
+                    max_n_strap = dn
+        raise_off = nrm * (max_n_strap + 0.5 * bt + 0.00014)
         loop_pts = [p + raise_off for p in loop_pts]
-        # Sweep closed rectangular cross-section loop for the buckle frame
         _add_closed_rect_frame(bm, loop_pts, nrm, bar_w, bt, mat_idx=mat_idx, uv_lay=uv_lay, created=created)
 
         if add_keeper:
             k_idx = min(n_pts - 1, idx + max(1, n_pts // 10))
             k_pt, k_tan, k_nrm, k_binrm, _ = frames[k_idx]
-            kw = w_strap + 0.006
-            kt = t_strap + 0.005
+            k_bar_w = 0.0030
+            k_bar_t = 0.0024
+            # Measure exact local strap cross-section extents inside the keeper band so inner walls clear by 0.16 mm!
+            b_lo, b_hi = -0.5 * w_strap, 0.5 * w_strap
+            n_lo, n_hi = -0.5 * t_strap, 0.5 * t_strap
+            for co_s in all_strap_vs:
+                d_s = co_s - k_pt
+                if abs(float(d_s.dot(k_tan))) <= k_bar_t + 0.004:
+                    db = float(d_s.dot(k_binrm))
+                    dn = float(d_s.dot(k_nrm))
+                    if db < b_lo:
+                        b_lo = db
+                    if db > b_hi:
+                        b_hi = db
+                    if dn < n_lo:
+                        n_lo = dn
+                    if dn > n_hi:
+                        n_hi = dn
+            clr = 0.00016
+            b_ctr = 0.5 * (b_lo + b_hi)
+            n_ctr = 0.5 * (n_lo + n_hi)
+            kw_half = 0.5 * (b_hi - b_lo) + clr + 0.5 * k_bar_w
+            kt_half = 0.5 * (n_hi - n_lo) + clr + 0.5 * k_bar_w
+            k_c = k_pt + k_binrm * b_ctr + k_nrm * n_ctr
+            # 6-point loop (4 corners + top/bottom flat midpoints) ensures inner midpoints sit exact 0.16 mm
+            # from the strap's flat top/bottom faces (not only at the strap's chamfered corners -> <= 0.25 mm!)
             k_loop = [
-                k_pt + k_binrm * (0.5 * kw) + k_nrm * (0.5 * kt),
-                k_pt - k_binrm * (0.5 * kw) + k_nrm * (0.5 * kt),
-                k_pt - k_binrm * (0.5 * kw) - k_nrm * (0.5 * kt),
-                k_pt + k_binrm * (0.5 * kw) - k_nrm * (0.5 * kt),
+                k_c + k_binrm * kw_half + k_nrm * kt_half,
+                k_c + k_nrm * kt_half,
+                k_c - k_binrm * kw_half + k_nrm * kt_half,
+                k_c - k_binrm * kw_half - k_nrm * kt_half,
+                k_c - k_nrm * kt_half,
+                k_c + k_binrm * kw_half - k_nrm * kt_half,
             ]
-            _add_closed_rect_frame(bm, k_loop, k_tan, 0.004, 0.003, mat_idx=mat_idx, uv_lay=uv_lay, created=created)
+            _add_closed_rect_frame(bm, k_loop, k_tan, k_bar_w, k_bar_t, mat_idx=mat_idx, uv_lay=uv_lay, created=created)
 
     quadflow.ensure_all_islands_outward(bm)
     return created
 
 
 def _add_closed_rect_frame(bm, corners, up_vec, bar_w, bar_t, *, mat_idx=0, uv_lay=None, created=None):
-    """Sweep a solid watertight rectangular bar around 4 mitered corners."""
+    """Sweep a solid watertight rectangular bar around an axis-aligned rectangular loop (4 corners or 6+ w/ midpoints)."""
     _, _, Vector, _, _ = _blender_mods()
     if uv_lay is None:
         uv_lay = _uv_layer(bm)
-    c_center = sum(corners, Vector((0, 0, 0))) / len(corners)
+    n_c = len(corners)
+    c_center = sum(corners, Vector((0, 0, 0))) / max(1, n_c)
     up_n = up_vec.normalized()
+    # Orthonormal in-plane rectangle axes (exact mitered 45-deg corners & perpendicular midpoints!)
+    u_raw = (corners[0] - corners[-1])
+    u_raw = u_raw - up_n * float(u_raw.dot(up_n))
+    u_ax = u_raw.normalized() if u_raw.length > 1e-8 else Vector((1, 0, 0))
+    v_ax = up_n.cross(u_ax).normalized()
+    hw = 0.5 * float(bar_w)
+    ht = 0.5 * float(bar_t)
+    u_max = max((abs(float((p - c_center).dot(u_ax))) for p in corners), default=1.0)
+    v_max = max((abs(float((p - c_center).dot(v_ax))) for p in corners), default=1.0)
     rings = []
     for p in corners:
-        rad = (p - c_center)
-        rad = rad - up_n * rad.dot(up_n)
-        rad_n = rad.normalized() if rad.length > 1e-8 else Vector((1, 0, 0))
-        hw = 0.5 * bar_w
-        ht = 0.5 * bar_t
+        rel = p - c_center
+        du = float(rel.dot(u_ax))
+        dv = float(rel.dot(v_ax))
+        su = (1.0 if du >= 0.0 else -1.0) if abs(du) > 0.25 * u_max else 0.0
+        sv = (1.0 if dv >= 0.0 else -1.0) if abs(dv) > 0.25 * v_max else 0.0
+        miter = u_ax * (su * hw) + v_ax * (sv * hw)
         rings.append([
-            bm.verts.new(p - rad_n * hw - up_n * ht),
-            bm.verts.new(p + rad_n * hw - up_n * ht),
-            bm.verts.new(p + rad_n * hw + up_n * ht),
-            bm.verts.new(p - rad_n * hw + up_n * ht),
+            bm.verts.new(p - miter - up_n * ht),
+            bm.verts.new(p + miter - up_n * ht),
+            bm.verts.new(p + miter + up_n * ht),
+            bm.verts.new(p - miter + up_n * ht),
         ])
-    for i in range(4):
-        inext = (i + 1) % 4
+    for i in range(n_c):
+        inext = (i + 1) % n_c
         for k in range(4):
             kn = (k + 1) % 4
             f = bm.faces.new([rings[i][k], rings[i][kn], rings[inext][kn], rings[inext][k]])

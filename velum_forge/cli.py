@@ -23,6 +23,8 @@ from .brief import analyze_references_dir, build_asset_brief
 from .doctor import find_blender_exe, find_venv_python, install_ai_integrations, run_doctor, set_custom_blender_exe
 from .genres.registry import canonical_kind, resolve_methodology
 from .generator import build_agent_handoff_prompt, build_ai_cli_invocation, generate_parametric_scripts, slugify
+from .glb_audit import audit_asset_glb
+from .pbr_audit import audit_asset_pbr
 from .references import (
     VALID_DETAIL_TIERS,
     VALID_KINDS,
@@ -115,6 +117,8 @@ def _run_qa_cli(
     forward_axis: str = "+Y",
     ref_path: str = "",
     fast: bool = False,
+    siblings: bool = False,
+    include_hidden: bool = False,
     ortho_grid: bool = False,
     snapshot_iteration: bool = False,
     threads: int | None = None,
@@ -191,6 +195,10 @@ def _run_qa_cli(
             cmd.extend(["-Ref", ref_path])
         if fast:
             cmd.append("-Fast")
+        if siblings:
+            cmd.append("-Siblings")
+        if include_hidden:
+            cmd.append("-IncludeHidden")
         if ortho_grid:
             cmd.append("-OrthoGrid")
         if snapshot_iteration:
@@ -237,6 +245,10 @@ def _run_qa_cli(
         b_cmd.append("--high-poly")
     if fast:
         b_cmd.append("--fast")
+    if siblings:
+        b_cmd.append("--siblings")
+    if include_hidden:
+        b_cmd.append("--include-hidden")
     if ortho_grid:
         b_cmd.append("--ortho-grid")
     if (asset_dir / "asset_spec.json").is_file():
@@ -368,8 +380,7 @@ def _run_safe_blender_script(
         return subprocess.call(cmd, env=env, creationflags=windows_creationflags())
 
 
-def main(argv: list[str] | None = None) -> int:
-    parse_argv, extra_script_args = _split_script_argv(argv)
+def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     parser = argparse.ArgumentParser(
         prog="vforge",
         description="Velum Forge — Perspective & Ortho Reference 3D CAD, Cycles PBR Baking, Optional Rating Reviews & Studio",
@@ -486,12 +497,14 @@ def main(argv: list[str] | None = None) -> int:
     p_vref.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"])
     p_vref.add_argument("--user-addons", action="store_true")
 
-    p_vexp = sub.add_parser("verify-export", help="Stage 6B post-export round-trip check on .blend/.fbx/.glb (ZERO_UV, NEG_VOL, glass, rigs)")
+    p_vexp = sub.add_parser("verify-export", help="Stage 6B post-export round-trip check on .blend/.fbx/.glb (ZERO_UV, NEG_VOL, glass, rigs, pure-Python GLB & PBR audits)")
     p_vexp.add_argument("target", help="Path to asset directory or .blend file")
     p_vexp.add_argument("--fbx", default="", help="Optional explicit .fbx path")
     p_vexp.add_argument("--glb", default="", help="Optional explicit .glb path")
     p_vexp.add_argument("--ugc-type", default="", help="Optional UGC accessory type for bounds validation")
     p_vexp.add_argument("--out-json", default="", help="Optional path to write verification JSON")
+    p_vexp.add_argument("--pure-python", action="store_true", help="Run fast pure-Python GLB + PBR audit only (no Blender launch)")
+    p_vexp.add_argument("--no-pbr-audit", action="store_true", help="Skip deterministic PBR texture map validation")
     p_vexp.add_argument("--json", action="store_true", help="Emit JSON report")
     p_vexp.add_argument("--threads", type=int, default=None)
     p_vexp.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"])
@@ -603,6 +616,8 @@ def main(argv: list[str] | None = None) -> int:
     p_qa.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"], help="Cycles compute device")
     p_qa.add_argument("--user-addons", action="store_true", help="Load user Blender add-ons instead of --factory-startup")
     p_qa.add_argument("--fast", action="store_true")
+    p_qa.add_argument("--siblings", action="store_true", help="Print compact sibling-class forensic parity table")
+    p_qa.add_argument("--include-hidden", action="store_true", help="Include hidden modular alternate objects in geometry/topology QA audits")
 
     p_bake = sub.add_parser("bake", help="Run hardware-safe headless Blender 5.2+ 2K Cycles PBR bake (+ optional variants/LODs) script")
     p_bake.add_argument("script", help="Path to bake_lod_variants.py (pass script args after `--`)")
@@ -631,30 +646,17 @@ def main(argv: list[str] | None = None) -> int:
     p_ins.add_argument("mesh", help="Path to .glb/.stl/.obj/.ply")
     p_ins.add_argument("--json", action="store_true")
 
-    p_ver = sub.add_parser(
-        "verify",
-        help="Run 5-layer software-first 3D verification (~85-95%% fewer LLM tokens) and emit compact JSON defect ticket",
-    )
-    p_ver.add_argument("asset_dir", help="Asset folder path")
-    p_ver.add_argument("--mode", default=None, choices=["hybrid", "software", "full_critic"], help="Verification mode")
-    p_ver.add_argument("--autofix", action="store_true", help="Run deterministic Blender mesh/material auto-repair first")
-    p_ver.add_argument("--no-craft", action="store_true", help="Skip headless Blender craft audit (score existing JSON/renders only)")
-    p_ver.add_argument("--compact", action="store_true", help="Emit ultra-compact single-line JSON defect ticket (~220 tokens)")
+    return parser, p_rev
 
-    p_fix = sub.add_parser(
-        "autofix",
-        help="Deterministically repair signed-volume normals, doubles, grounding, WeightedNormal & Non-Color textures (0 LLM tokens)",
-    )
-    p_fix.add_argument("asset_dir", help="Asset folder path")
 
-    p_fit = sub.add_parser(
-        "autofit",
-        help="Run zero-token derivative-free parametric proportion solver against reference silhouettes",
-    )
-    p_fit.add_argument("asset_dir", help="Asset folder path")
-    p_fit.add_argument("--max-evals", type=int, default=32, help="Max headless Blender evaluations (default: 32)")
-    p_fit.add_argument("--apply", action="store_true", help="Write solved parameters back into asset_spec.json & *_dims.py")
+def build_parser() -> argparse.ArgumentParser:
+    """Return the configured top-level `vforge` CLI `ArgumentParser`."""
+    return _build_parser()[0]
 
+
+def main(argv: list[str] | None = None) -> int:
+    parse_argv, extra_script_args = _split_script_argv(argv)
+    parser, p_rev = _build_parser()
     args = parser.parse_args(parse_argv)
 
     if args.cmd in (None, "studio"):
@@ -967,12 +969,47 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "verify-export":
         tgt = Path(args.target).resolve()
+        explicit_glb = Path(args.glb).resolve() if args.glb else None
+        include_pbr = not bool(getattr(args, "no_pbr_audit", False))
+        if bool(getattr(args, "pure_python", False)):
+            glb_res = audit_asset_glb(tgt, glb_path=explicit_glb)
+            pbr_res = audit_asset_pbr(tgt) if include_pbr else {"available": False, "passed": True, "issues": []}
+            report = {
+                "target": str(tgt),
+                "mode": "pure_python",
+                "passed": bool(glb_res.get("passed", True)),
+                "glb_audit": glb_res,
+                "pbr_audit": pbr_res,
+            }
+            if args.out_json:
+                out_p = Path(args.out_json).resolve()
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                if glb_res.get("available"):
+                    arch_note = " [4x ARCH_SCALE]" if glb_res.get("detected_arch_scale_4x") else ""
+                    print(
+                        f"[GLB Audit] {'PASS' if glb_res.get('passed') else 'FAIL'}{arch_note}: "
+                        f"{glb_res.get('part_count', 0)} parts, {glb_res.get('total_tris', 0)} tris, "
+                        f"degen={glb_res.get('degenerate_tris', 0)}, non_manifold={glb_res.get('non_manifold_edges', 0)}"
+                    )
+                else:
+                    print(f"[GLB Audit] Skipped: {glb_res.get('error', 'no .glb found')}")
+                if pbr_res.get("available"):
+                    print(
+                        f"[PBR Audit] Score {pbr_res.get('score', 10.0)}/10 "
+                        f"({pbr_res.get('checked_maps', 0)} map(s), {len(pbr_res.get('issues') or [])} issue(s))"
+                    )
+            return 0 if report["passed"] else 1
+
         integ_script = str(BLENDER_ENGINE_DIR / "vflib" / "integrity.py")
         extra_args = ["--verify-export", str(tgt)]
         if args.fbx:
             extra_args.extend(["--fbx", str(Path(args.fbx).resolve())])
         if args.glb:
-            extra_args.extend(["--glb", str(Path(args.glb).resolve())])
+            extra_args.extend(["--glb", str(explicit_glb)])
         ugc_t = args.ugc_type
         if not ugc_t:
             spec_cand = (tgt / "asset_spec.json") if tgt.is_dir() else (tgt.parent / "asset_spec.json")
@@ -988,7 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
             extra_args.extend(["--out-json", str(Path(args.out_json).resolve())])
         if args.json:
             extra_args.append("--json")
-        return _run_safe_blender_script(
+        rc = _run_safe_blender_script(
             integ_script,
             blend_file=str(tgt) if tgt.suffix.lower() == ".blend" else None,
             threads=args.threads,
@@ -998,6 +1035,37 @@ def main(argv: list[str] | None = None) -> int:
             user_addons=args.user_addons,
             extra_script_args=extra_args,
         )
+        glb_res = audit_asset_glb(tgt, glb_path=explicit_glb)
+        pbr_res = audit_asset_pbr(tgt) if include_pbr else {"available": False, "passed": True, "issues": []}
+        if args.out_json:
+            out_p = Path(args.out_json).resolve()
+            if out_p.is_file():
+                try:
+                    existing = json.loads(out_p.read_text(encoding="utf-8-sig"))
+                    if isinstance(existing, dict):
+                        existing["glb_audit"] = glb_res
+                        existing["pbr_audit"] = pbr_res
+                        out_p.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+        if not args.json:
+            if glb_res.get("available"):
+                arch_note = " [4x ARCH_SCALE]" if glb_res.get("detected_arch_scale_4x") else ""
+                print(
+                    f"[GLB Audit] {'PASS' if glb_res.get('passed') else 'FAIL'}{arch_note}: "
+                    f"{glb_res.get('part_count', 0)} parts, {glb_res.get('total_tris', 0)} tris, "
+                    f"degen={glb_res.get('degenerate_tris', 0)}, non_manifold={glb_res.get('non_manifold_edges', 0)}"
+                )
+            if pbr_res.get("available"):
+                print(
+                    f"[PBR Audit] Score {pbr_res.get('score', 10.0)}/10 "
+                    f"({pbr_res.get('checked_maps', 0)} map(s), {len(pbr_res.get('issues') or [])} issue(s))"
+                )
+        if rc != 0:
+            return rc
+        if glb_res.get("available") and not glb_res.get("passed", True):
+            return 1
+        return 0
 
     if args.cmd == "review":
         if not args.review_cmd:
@@ -1160,6 +1228,8 @@ def main(argv: list[str] | None = None) -> int:
             forward_axis=args.forward_axis,
             ref_path=args.ref,
             fast=args.fast,
+            siblings=bool(args.siblings),
+            include_hidden=bool(args.include_hidden),
             ortho_grid=args.ortho_grid,
             snapshot_iteration=args.snapshot_iteration,
             threads=args.threads,
@@ -1244,39 +1314,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             cmd.append("--json")
         return subprocess.call(cmd)
-
-    if args.cmd == "verify":
-        from .verify import format_compact_defect_ticket, run_software_verify
-
-        res = run_software_verify(
-            args.asset_dir,
-            mode=args.mode,
-            autofix=bool(args.autofix),
-            run_craft=not bool(args.no_craft),
-        )
-        if args.compact and res.get("ok"):
-            print(format_compact_defect_ticket(res))
-        else:
-            print(json.dumps(res, indent=2))
-        return 0 if res.get("ok") else 1
-
-    if args.cmd == "autofix":
-        from .verify import run_software_verify
-
-        res = run_software_verify(args.asset_dir, mode="software", autofix=True, run_craft=True)
-        print(json.dumps(res, indent=2))
-        return 0 if res.get("ok") else 1
-
-    if args.cmd == "autofit":
-        from .autofit import run_zero_token_autofit
-
-        res = run_zero_token_autofit(
-            args.asset_dir,
-            max_evals=max(4, int(args.max_evals)),
-            apply=bool(args.apply),
-        )
-        print(json.dumps(res, indent=2))
-        return 0 if res.get("ok") else 1
 
     return 0
 

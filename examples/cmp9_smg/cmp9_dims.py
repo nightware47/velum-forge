@@ -76,6 +76,14 @@ Z_TAKEDOWN_FRONT = -0.0255
 Y_SAFETY = 0.0560
 Z_SAFETY = -0.0380
 
+# Exact mechanical pivot datums for separate riggable controls (+X rotation axes)
+Y_TRIG_PIN = 0.1010
+Z_TRIG_PIN = -0.0405
+Y_BOLT_CATCH = 0.1140
+Z_BOLT_CATCH = -0.0295
+Y_MAG_RELEASE = 0.1480
+Z_MAG_RELEASE = -0.0360
+
 Y_TRIGGER_CTR = 0.0920
 Z_TRIGGER_GUARD_BOT = -0.0805  # -122.0 mm from rail (exact 50.8% of 240 mm body-to-mag height across all 6 refs!)
 Y_TRIG_GUARD_REAR = 0.0580
@@ -171,6 +179,8 @@ SOCKETS_CAD: dict[str, tuple[float, float, float]] = {
     "SOCKET_ChargingHandle": (0.0, Y_UPPER_START, 0.0365),
     "SOCKET_BCG": (0.0, 0.1500, 0.0075),
     "SOCKET_EjectionPort": (W_UPPER * 0.5, 0.5 * (EJECT_Y0 + EJECT_Y1), 0.5 * (EJECT_Z0 + EJECT_Z1)),
+    "SOCKET_Trigger": (0.0, Y_TRIG_PIN, Z_TRIG_PIN),
+    "SOCKET_SafetySelector": (0.0, Y_SAFETY, Z_SAFETY),
 }
 
 # ---------------------------------------------------------------------------

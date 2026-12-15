@@ -204,10 +204,12 @@ class TestUniversalV24Upgrades(unittest.TestCase):
         self.assertIn("recessed_cap_m: float = 0.0020", qf_src)
         self.assertIn("interlock_overlap_m: float = 0.0040", qf_src)
 
-        # 2. Universal 3D BVH through-seam light-leak audit wired in integrity.py & qa_check.py as HARD QA ERROR
+        # 2. Universal 3D BVH through-seam light-leak audit & multi-height contour slicing wired in integrity.py & qa_check.py
         int_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
         self.assertIn("def audit_through_seam_light_leaks(", int_src)
         self.assertIn("SEAM AIR-SLIT GAP", int_src)
+        self.assertIn("MATING CROSS-SECTION CONTOUR STEP", int_src)
+        self.assertIn("max_contour_step_m: float = 0.0012", int_src)
         self.assertIn("max_spine_gap_m: float = 0.00015", int_src)
         self.assertIn("max_outer_seam_gap_m: float = 0.00015", int_src)
 
@@ -215,9 +217,10 @@ class TestUniversalV24Upgrades(unittest.TestCase):
         self.assertIn("audit_through_seam_light_leaks(", qa_src)
         self.assertIn("seam-light-leak-audit", qa_src)
 
-        # 3. Orthographic Backlit Seam Audit wired in qa_pipeline.py
+        # 3. Orthographic Backlit Seam Audit & Underside Seam Clay Macro wired in qa_pipeline.py
         pipe_src = (REPO_ROOT / "engine" / "blender" / "qa_pipeline.py").read_text(encoding="utf-8")
         self.assertIn("ORTHO BACKLIT SEAM AUDIT", pipe_src)
+        self.assertIn("UNDERSIDE SEAM CLAY MACRO", pipe_src)
 
         # 4. Recessed conical end-caps supported in vflib/weapons.py
         wp_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "weapons.py").read_text(encoding="utf-8")

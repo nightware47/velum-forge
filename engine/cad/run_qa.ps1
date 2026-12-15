@@ -28,6 +28,8 @@ param(
     [int]$MaxTris = -1,
     [switch]$HighPoly,
     [switch]$Fast,
+    [switch]$Siblings,
+    [switch]$IncludeHidden,
     [string]$Ref = "",
     [switch]$OrthoGrid,
     [switch]$SnapshotIteration,
@@ -152,6 +154,8 @@ $BlenderArgs += @("-t", "$SafeThreads")
 $PipelineArgs = @("--out-dir", $OutDir, "--profile", $Profile, "--detail-tier", $DetailTier, "--max-tris", "$MaxTris", "--renderer", $Renderer, "--asset-name", $AssetStem, "--forward-axis=$ForwardAxis")
 if ($HighPoly) { $PipelineArgs += "--high-poly" }
 if ($Fast) { $PipelineArgs += "--fast" }
+if ($Siblings) { $PipelineArgs += "--siblings" }
+if ($IncludeHidden) { $PipelineArgs += "--include-hidden" }
 if ($OrthoGrid) { $PipelineArgs += "--ortho-grid" }
 if (Test-Path -LiteralPath $AutoSpecPath) { $PipelineArgs += @("--spec", $AutoSpecPath) }
 if (-not [string]::IsNullOrWhiteSpace($Collection)) { $PipelineArgs += @("--collection", $Collection) }
@@ -295,6 +299,22 @@ if (@($Qa.errors).Count -gt 0) {
 if (@($Qa.warnings).Count -gt 0) {
     Write-Host "Warnings:" -ForegroundColor Yellow
     foreach ($w in @($Qa.warnings)) { Write-Host "  - $w" -ForegroundColor Yellow }
+}
+if ($Siblings) {
+    $sibRows = @()
+    if ($Qa.PSObject.Properties["sibling_parity"] -and $Qa.sibling_parity) {
+        $sibRows = @($Qa.sibling_parity)
+    } elseif ($Qa.PSObject.Properties["siblings"] -and $Qa.siblings) {
+        $sibRows = @($Qa.siblings)
+    }
+    if ($sibRows.Count -gt 0) {
+        Write-Host ("Siblings ({0} objects):" -f $sibRows.Count) -ForegroundColor Cyan
+        foreach ($sr in ($sibRows | Select-Object -First 40)) {
+            $nm = if ($sr.PSObject.Properties["nm_edges"]) { [int]$sr.nm_edges } else { 0 }
+            $ng = if ($sr.PSObject.Properties["ngons"]) { [int]$sr.ngons } else { 0 }
+            Write-Host ("  - {0,-30} tris={1,6} isl={2,3} nm={3,3} ngons={4,3} min_z={5}" -f $sr.name, [int]$sr.tris, [int]$sr.islands, $nm, $ng, $sr.min_z)
+        }
+    }
 }
 
 if ((-not $PassFlag) -and (-not $NoFailExit)) { exit 1 }

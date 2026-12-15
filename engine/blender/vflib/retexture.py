@@ -1555,13 +1555,19 @@ def justify_text_lines_word_only(
     return {"base_word_space_m": round(base_sp_m, 6), "per_kern_m": round(per_kern_m, 7), "kerns_applied": kerns_applied}
 
 
-def audit_3d_text_spacing_consistency(text_objs: list[Any]) -> dict[str, Any]:
-    """Hard QA gate rejecting Blender `align_x == 'FLUSH'`, mismatched tracking, or non-space kerning across 3D body text."""
-    _require_bpy()
+def audit_3d_text_spacing_consistency(
+    text_objs: list[Any],
+    *,
+    min_space_word: float = 0.95,
+    max_space_word: float = 1.80,
+) -> dict[str, Any]:
+    """Hard QA gate rejecting Blender `align_x == 'FLUSH'`, cramped/cavernous `space_word` (`< 0.95` or `> 1.80`), mismatched tracking, or non-space kerning across 3D body text."""
     errors: list[str] = []
     if not text_objs:
         return {"passed": True, "errors": [], "checked": 0}
     ref_sc = round(float(text_objs[0].data.space_character), 4)
+    ref_sw_raw = getattr(text_objs[0].data, "space_word", None)
+    ref_sw = round(float(ref_sw_raw), 4) if ref_sw_raw is not None else None
     ref_sx = round(float(text_objs[0].scale.x), 4)
     ref_sz = round(float(text_objs[0].data.size), 5)
     for o in text_objs:
@@ -1570,6 +1576,21 @@ def audit_3d_text_spacing_consistency(text_objs: list[Any]) -> dict[str, Any]:
             errors.append(f"{o.name}: uses align_x='FLUSH' (stretches character spacing unevenly! Use align_x='LEFT' + word-only kerning)")
         if abs(float(cu.space_character) - ref_sc) > 1e-3:
             errors.append(f"{o.name}: space_character={cu.space_character:.4f} differs from sibling {ref_sc:.4f}")
+        sw_raw = getattr(cu, "space_word", None)
+        if sw_raw is not None:
+            sw_val = float(sw_raw)
+            if sw_val < float(min_space_word):
+                errors.append(
+                    f"{o.name}: space_word={sw_val:.4f} < {float(min_space_word):.2f} "
+                    f"(cramped word spacing; use ~1.20-1.30 per Gotcha #23)"
+                )
+            elif max_space_word is not None and sw_val > float(max_space_word):
+                errors.append(
+                    f"{o.name}: space_word={sw_val:.4f} > {float(max_space_word):.2f} "
+                    f"(cavernous word spacing; use ~1.20-1.30 per Gotcha #23)"
+                )
+            if ref_sw is not None and abs(sw_val - ref_sw) > 1e-3:
+                errors.append(f"{o.name}: space_word={sw_val:.4f} differs from sibling {ref_sw:.4f}")
         if abs(float(o.scale.x) - ref_sx) > 1e-3:
             errors.append(f"{o.name}: scale.x={o.scale.x:.4f} differs from sibling {ref_sx:.4f}")
         if abs(float(cu.size) - ref_sz) > 1e-4:
@@ -1601,7 +1622,7 @@ def create_roblox_safe_3d_text_rows(
     max_tris: int = DEFAULT_ROBLOX_TEXT_MAX_TRIS,
     resolution_u: int = DEFAULT_ROBLOX_TEXT_RES_U,
     space_character: float = 1.0,
-    space_word: float = 0.90,
+    space_word: float = 1.20,
 ) -> tuple[list[Any], dict[str, int]]:
     """Create flush, non-clipping, strictly `< 20,000`-tri Blender `FONT` row objects parented to `ob_parent`.
 

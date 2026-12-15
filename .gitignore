@@ -26,6 +26,8 @@ examples/*/rigged/
 examples/*/renders/
 examples/*/reviews/
 examples/*/roblox/
+examples/*/roblox_handoff/
+roblox_handoff/
 examples/*/textures/
 examples/*/textures_src/
 examples/*/variants/

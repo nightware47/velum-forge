@@ -124,12 +124,33 @@ def add_weighted_normal(ob, weight=50, keep_sharp=True):
     return m
 
 
-def add_solidify(ob, thickness, offset=-1.0, even=True, rim=True):
+def add_solidify(
+    ob,
+    thickness,
+    offset=-1.0,
+    even=True,
+    rim=True,
+    *,
+    mode="NON_MANIFOLD",
+    thickness_mode="CONSTRAINTS",
+    boundary="FLAT",
+):
+    """Attach a Solidify modifier, defaulting to Complex (`NON_MANIFOLD` + `CONSTRAINTS` + `FLAT`)."""
     m = ob.modifiers.new("Solidify", "SOLIDIFY")
     m.thickness = thickness
     m.offset = offset
-    m.use_even_offset = even
-    m.use_rim = rim
+    m.use_even_offset = bool(even)
+    m.use_rim = bool(rim)
+    mode_u = str(mode or "NON_MANIFOLD").strip().upper()
+    if mode_u == "COMPLEX":
+        mode_u = "NON_MANIFOLD"
+    if hasattr(m, "solidify_mode"):
+        m.solidify_mode = mode_u
+    if mode_u == "NON_MANIFOLD":
+        if hasattr(m, "nonmanifold_thickness_mode"):
+            m.nonmanifold_thickness_mode = str(thickness_mode or "CONSTRAINTS").strip().upper()
+        if hasattr(m, "nonmanifold_boundary_mode"):
+            m.nonmanifold_boundary_mode = str(boundary or "FLAT").strip().upper()
     return m
 
 
