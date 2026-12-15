@@ -1,0 +1,80 @@
+{
+  "name": "velum-forge",
+  "displayName": "Velum Forge — 3D Asset Studio",
+  "description": "Generate, QA, bake and review production 3D assets with Velum Forge (Blender + build123d) right inside VelumCode / VS Code: Mission Control dashboard in a webview, one-click Doctor and GitHub sync.",
+  "version": "0.1.0",
+  "publisher": "velumix",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "keywords": [
+    "3d",
+    "blender",
+    "forge",
+    "glb",
+    "pbr"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onCommand:velumForge.openDashboard",
+    "onCommand:velumForge.doctor",
+    "onCommand:velumForge.pullGitHub",
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "velumForge.openDashboard",
+        "title": "Open Mission Control Dashboard",
+        "category": "Velum Forge",
+        "icon": "$(flame)"
+      },
+      {
+        "command": "velumForge.doctor",
+        "title": "Run Doctor (Blender / venv / GPU check)",
+        "category": "Velum Forge"
+      },
+      {
+        "command": "velumForge.pullGitHub",
+        "title": "Pull Latest from GitHub",
+        "category": "Velum Forge"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "velumForge.openDashboard",
+          "when": "true"
+        },
+        {
+          "command": "velumForge.doctor",
+          "when": "true"
+        },
+        {
+          "command": "velumForge.pullGitHub",
+          "when": "true"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Velum Forge",
+      "properties": {
+        "velumForge.home": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the VelumForge checkout (folder containing velum_forge/cli.py). Empty = auto-detect (VELUM_FORGE_HOME, Desktop, ~/.velum-forge, %LOCALAPPDATA%)."
+        },
+        "velumForge.python": {
+          "type": "string",
+          "default": "",
+          "description": "Python executable for Velum Forge. Empty = <forge>/.venv or ~/.velum-forge/config.json."
+        }
+      }
+    }
+  }
+}
