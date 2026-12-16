@@ -830,6 +830,47 @@ class TestUniversalHardSurfaceV25GeometryAndQAContracts(unittest.TestCase):
         self.assertIn("Coons-patch", ugc_src)
         self.assertIn("6-point loop", ugc_src)
 
+    def test_universal_cylinder_twist_and_zero_twist_boss_contracts(self) -> None:
+        """Verify universal zero-twist circular boss extruders, cylinder-twist QA audit,
+        32-slice mating-profile continuity, and expanded structural monolithic-weld coverage.
+        """
+        qf_path = REPO_ROOT / "engine" / "blender" / "vflib" / "quadflow.py"
+        qf_funcs = _parse_func_args(qf_path)
+        self.assertIn("extrude_circular_boss_from_planar_loop", qf_funcs)
+        self.assertIn("extrude_circular_boss_from_curved_grid", qf_funcs)
+        for p in ("host_faces", "center", "axis_u", "axis_v", "axis_n", "profile_rd", "segs"):
+            self.assertIn(p, qf_funcs["extrude_circular_boss_from_planar_loop"])
+        for p in ("patch_faces", "center", "axis_u", "axis_v", "axis_n", "profile_rd"):
+            self.assertIn(p, qf_funcs["extrude_circular_boss_from_curved_grid"])
+
+        int_path = REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py"
+        int_funcs = _parse_func_args(int_path)
+        self.assertIn("classify_cylinder_twist_and_warp", int_funcs)
+        self.assertIn("audit_cylinder_twist_and_circularity", int_funcs)
+        int_src = int_path.read_text(encoding="utf-8")
+        self.assertIn("contour_slices: int = 32", int_src)
+        self.assertIn("max_contour_step_m: float = 0.0008", int_src)
+        self.assertIn("vf_max_islands", int_src)
+
+        qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
+        self.assertIn("cylinder-twist-audit", qa_src)
+        self.assertIn("audit_cylinder_twist_and_circularity", qa_src)
+
+        # Pure-Python unit check of `classify_cylinder_twist_and_warp`
+        import importlib.util
+        mod_ast = ast.parse(int_src)
+        fn_node = next(
+            n for n in mod_ast.body
+            if isinstance(n, ast.FunctionDef) and n.name == "classify_cylinder_twist_and_warp"
+        )
+        ns: dict[str, object] = {}
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "<integrity>", "exec"), ns)
+        classify = ns["classify_cylinder_twist_and_warp"]
+        self.assertEqual(classify(12.0, 5.0, 1.05), [])
+        self.assertIn("warped_quad", classify(42.0, 5.0, 1.05))
+        self.assertIn("cylinder_axial_twist", classify(12.0, 31.8, 1.05))
+        self.assertIn("clustered_ring_angles", classify(12.0, 5.0, 7.09))
+
 
 if __name__ == "__main__":
     unittest.main()

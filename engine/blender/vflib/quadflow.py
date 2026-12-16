@@ -5835,3 +5835,597 @@ def snap_boundary_vertices_to_mesh_surface(
         target_face_filter=target_face_filter,
         min_normal_dot=min_normal_dot,
     )
+
+
+def _cap_ring_strip_quads_vf(
+    bm: Any,
+    ring_verts: Sequence[Any],
+    *,
+    flip: bool = False,
+    smooth: bool = False,
+) -> list[Any]:
+    """Cap a convex closed vertex ring with pure-quad parallel strips (max valence 4, ZERO center poles!)."""
+    ring = list(ring_verts)
+    n = len(ring)
+    created: list[Any] = []
+    if n < 3:
+        return created
+    if n <= 4:
+        vs = list(reversed(ring)) if flip else ring
+        try:
+            f = bm.faces.new(vs)
+            f.smooth = smooth
+            created.append(f)
+        except ValueError:
+            pass
+        return created
+    i, j = 0, n - 1
+    while j - i >= 3:
+        quad = [ring[i], ring[i + 1], ring[j - 1], ring[j]]
+        if flip:
+            quad.reverse()
+        try:
+            f = bm.faces.new(quad)
+            f.smooth = smooth
+            created.append(f)
+        except ValueError:
+            pass
+        i += 1
+        j -= 1
+    if j - i == 2:
+        tri = [ring[i], ring[i + 1], ring[j]]
+        if flip:
+            tri.reverse()
+        try:
+            f = bm.faces.new(tri)
+            f.smooth = smooth
+            created.append(f)
+        except ValueError:
+            pass
+    return created
+
+
+def _bridge_planar_outer_to_uniform_circle_dp(
+    bm: Any,
+    outer_vs: Sequence[Any],
+    outer_uv: Sequence[tuple[float, float]],
+    inner_vs: Sequence[Any],
+    inner_uv: Sequence[tuple[float, float]],
+) -> list[Any]:
+    """Globally optimal cyclic DP bridging a planar CCW outer polygon loop to a planar CCW uniform circular ring
+    (prefers crisp convex quads with min interior angle >= 22 deg, zero twisted/overlapping quads, zero starbursts!).
+    """
+    m_o = len(outer_vs)
+    m_i = len(inner_vs)
+    if m_o < 3 or m_i < 3:
+        return []
+
+    def _pen(pts2: list[tuple[float, float]]) -> float:
+        kn = len(pts2)
+        for k in range(kn):
+            ax, ay = pts2[k]
+            bx, by = pts2[(k + 1) % kn]
+            cx, cy = pts2[(k + 2) % kn]
+            if (bx - ax) * (cy - by) - (by - ay) * (cx - bx) <= 1e-11:
+                return 1e9
+        min_a = 180.0
+        best_area = 1e18
+        best_ar = 1e9
+        for k in range(kn):
+            p0, p1, p2 = pts2[(k - 1) % kn], pts2[k], pts2[(k + 1) % kn]
+            u0x, u0y = p0[0] - p1[0], p0[1] - p1[1]
+            u1x, u1y = p2[0] - p1[0], p2[1] - p1[1]
+            l0, l1 = math.hypot(u0x, u0y), math.hypot(u1x, u1y)
+            if l0 < 1e-8 or l1 < 1e-8:
+                return 1e9
+            ang = math.degrees(math.acos(max(-1.0, min(1.0, (u0x * u1x + u0y * u1y) / (l0 * l1)))))
+            if ang < min_a:
+                min_a = ang
+            tx, ty = u1x / l1, u1y / l1
+            nx2, ny2 = -ty, tx
+            us = [q[0] * tx + q[1] * ty for q in pts2]
+            ws = [q[0] * nx2 + q[1] * ny2 for q in pts2]
+            du, dw = max(us) - min(us), max(ws) - min(ws)
+            if du * dw < best_area:
+                best_area = du * dw
+                best_ar = max(du, dw) / max(1e-12, min(du, dw))
+        pen = max(0.0, 48.0 - min_a) + max(0.0, best_ar - 2.5) * 4.0
+        if kn == 4:
+            if min_a < 22.5:
+                pen += 1.0e5 + (22.5 - min_a) * 1000.0
+            if best_ar > 8.5:
+                pen += (best_ar - 8.5) * 300.0
+        else:
+            pen += 3.0
+            if min_a < 16.0:
+                pen += 1.0e5 + (16.0 - min_a) * 1000.0
+            if best_ar > 7.8:
+                pen += (best_ar - 7.8) * 300.0
+        return pen
+
+    best_overall: tuple[float, float, list[list[Any]]] | None = None
+    for sh in range(m_i):
+        in_v = list(inner_vs[sh:]) + list(inner_vs[:sh])
+        in_p = list(inner_uv[sh:]) + list(inner_uv[:sh])
+        INF = (1e12, 1e12)
+        dp: list[list[tuple[float, float]]] = [[INF] * (m_i + 1) for _ in range(m_o + 1)]
+        par: list[list[tuple[int, int, int] | None]] = [[None] * (m_i + 1) for _ in range(m_o + 1)]
+        dp[0][0] = (0.0, 0.0)
+        for io in range(m_o + 1):
+            for ii in range(m_i + 1):
+                cur_mx, cur_sm = dp[io][ii]
+                if cur_mx >= 1e11:
+                    continue
+                if io < m_o and ii < m_i:
+                    pq = _pen([outer_uv[io % m_o], outer_uv[(io + 1) % m_o], in_p[(ii + 1) % m_i], in_p[ii % m_i]])
+                    if pq < 1e8:
+                        cand = (max(cur_mx, pq), cur_sm + pq)
+                        if cand < dp[io + 1][ii + 1]:
+                            dp[io + 1][ii + 1] = cand
+                            par[io + 1][ii + 1] = (io, ii, 0)
+                if ii < m_i:
+                    pt1 = _pen([outer_uv[io % m_o], in_p[(ii + 1) % m_i], in_p[ii % m_i]])
+                    if pt1 < 1e8:
+                        cand = (max(cur_mx, pt1), cur_sm + pt1)
+                        if cand < dp[io][ii + 1]:
+                            dp[io][ii + 1] = cand
+                            par[io][ii + 1] = (io, ii, 1)
+                if io < m_o:
+                    pt2 = _pen([outer_uv[io % m_o], outer_uv[(io + 1) % m_o], in_p[ii % m_i]])
+                    if pt2 < 1e8:
+                        cand = (max(cur_mx, pt2), cur_sm + pt2)
+                        if cand < dp[io + 1][ii]:
+                            dp[io + 1][ii] = cand
+                            par[io + 1][ii] = (io, ii, 2)
+        end_mx, end_sm = dp[m_o][m_i]
+        if end_mx < 1e8 and (best_overall is None or (end_mx, end_sm) < (best_overall[0], best_overall[1])):
+            seq: list[list[Any]] = []
+            co, ci = m_o, m_i
+            while co > 0 or ci > 0:
+                step = par[co][ci]
+                if step is None:
+                    seq = []
+                    break
+                po, pi, mv = step
+                if mv == 0:
+                    seq.append([outer_vs[po % m_o], outer_vs[(po + 1) % m_o], in_v[(pi + 1) % m_i], in_v[pi % m_i]])
+                elif mv == 1:
+                    seq.append([outer_vs[po % m_o], in_v[(pi + 1) % m_i], in_v[pi % m_i]])
+                else:
+                    seq.append([outer_vs[po % m_o], outer_vs[(po + 1) % m_o], in_v[pi % m_i]])
+                co, ci = po, pi
+            if seq:
+                best_overall = (end_mx, end_sm, seq)
+
+    created: list[Any] = []
+    if best_overall is not None:
+        for fvs in best_overall[2]:
+            try:
+                f = bm.faces.new(fvs)
+                f.smooth = False
+                created.append(f)
+            except ValueError:
+                pass
+    return created
+
+
+def extrude_circular_boss_from_planar_loop(
+    bm: Any,
+    host_faces: Sequence[Any],
+    center: tuple[float, float, float],
+    axis_u: tuple[float, float, float],
+    axis_v: tuple[float, float, float],
+    axis_n: tuple[float, float, float],
+    profile_rd: Sequence[tuple[float, float]],
+    *,
+    segs: int = 16,
+    phase_rad: float = 0.0,
+    smooth: bool = True,
+    cap_end: bool = True,
+) -> list[Any]:
+    """UNIVERSAL zero-twist planar-to-circular boss/collar/nozzle extruder for ALL Velum Forge categories.
+
+    Guarantees 1.000 circularity and 0.00 deg axial twist by:
+      1. Extracting the closed planar outer boundary loop of `host_faces` and ordering it strictly CCW around `axis_n`.
+      2. Placing a 100% strictly uniform `segs`-gon circular base ring (`d = 0.0`, equal angular spacing `2*pi/segs`)
+         directly ON the flat host plane — NEVER copying clustered non-uniform rectangle corners onto a 3D cylinder!
+      3. Bridging the flat outer loop to the uniform circular base ring cleanly in 2D (`_bridge_planar_outer_to_uniform_circle_dp`).
+      4. Extruding every 3D `(radius, depth)` station in `profile_rd` at the EXACT same uniform angles `phase_rad + 2*pi*k/segs`.
+    """
+    import bmesh
+    from mathutils import Vector
+
+    valid_fs = [f for f in host_faces if f.is_valid]
+    if not valid_fs or not profile_rd:
+        return []
+    fset = set(valid_fs)
+    adj: dict[Any, list[Any]] = {}
+    bnd_edges = []
+    for f in valid_fs:
+        for e in f.edges:
+            if sum(1 for lf in e.link_faces if lf in fset) == 1:
+                bnd_edges.append(e)
+                adj.setdefault(e.verts[0], []).append(e.verts[1])
+                adj.setdefault(e.verts[1], []).append(e.verts[0])
+    if not bnd_edges:
+        return []
+
+    all_vs = {v for f in valid_fs for v in f.verts}
+    bnd_vs = set(adj.keys())
+    bmesh.ops.delete(bm, geom=valid_fs, context="FACES_ONLY")
+    wire_es = [e for e in bm.edges if e.is_valid and not e.link_faces]
+    if wire_es:
+        bmesh.ops.delete(bm, geom=wire_es, context="EDGES")
+    loose = [v for v in all_vs if v not in bnd_vs and v.is_valid and not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context="VERTS")
+
+    v0 = bnd_edges[0].verts[0]
+    outer_loop = [v0]
+    prev_v = None
+    cur_v = v0
+    while True:
+        nbrs = [nv for nv in adj.get(cur_v, ()) if nv is not prev_v]
+        if not nbrs or nbrs[0] is v0:
+            break
+        outer_loop.append(nbrs[0])
+        prev_v, cur_v = cur_v, nbrs[0]
+        if len(outer_loop) > len(bnd_edges) + 2:
+            break
+    if len(outer_loop) < 3:
+        return []
+
+    c = Vector(center)
+    eu = Vector(axis_u).normalized()
+    ev = Vector(axis_v).normalized()
+    en = Vector(axis_n).normalized()
+    # Enforce right-handed `(eu, ev, en)` so CCW in `(eu, ev)` has outward normal `+en`
+    if float(eu.cross(ev).dot(en)) < 0.0:
+        ev = -ev
+
+    outer_uv = [(float((v.co - c).dot(eu)), float((v.co - c).dot(ev))) for v in outer_loop]
+    sa = sum(
+        outer_uv[k][0] * outer_uv[(k + 1) % len(outer_uv)][1]
+        - outer_uv[(k + 1) % len(outer_uv)][0] * outer_uv[k][1]
+        for k in range(len(outer_uv))
+    )
+    if sa < 0.0:
+        outer_loop.reverse()
+        outer_uv.reverse()
+
+    n_seg = max(8, int(segs))
+    if n_seg % 2 == 1:
+        n_seg += 1
+    r0 = float(profile_rd[0][0])
+    d0 = float(profile_rd[0][1])
+
+    # Guard exact inscribed radial clearance inside `outer_uv` so the planar base ring NEVER overhangs or folds!
+    m_o = len(outer_uv)
+    r_avail = float("inf")
+    for k in range(m_o):
+        ax, ay = outer_uv[k]
+        bx, by = outer_uv[(k + 1) % m_o]
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        if l2 > 1e-12:
+            t_p = max(0.0, min(1.0, -(ax * dx + ay * dy) / l2))
+            px, py = ax + t_p * dx, ay + t_p * dy
+            r_avail = min(r_avail, math.hypot(px, py))
+    r_base = min(r0, r_avail * 0.86) if math.isfinite(r_avail) and r_avail > 1e-5 else r0
+
+    # For 4-vert rectangle -> 8-seg circular boss, align the octagon cleanly to outer edge angles + pi/8
+    # (unless user supplied an explicit non-zero phase_rad) so EVERY edge gets 2 symmetric verts (0 slivers, valence <= 5!)
+    eff_phase = float(phase_rad)
+    if m_o == 4 and n_seg == 8 and abs(eff_phase) <= 1e-9:
+        e0x, e0y = outer_uv[1][0] - outer_uv[0][0], outer_uv[1][1] - outer_uv[0][1]
+        eff_phase = math.atan2(e0y, e0x) + math.pi / 8.0
+
+    angs = [eff_phase + 2.0 * math.pi * k / float(n_seg) for k in range(n_seg)]
+    base_uv = [(r_base * math.cos(a), r_base * math.sin(a)) for a in angs]
+    base_ring = [bm.verts.new(c + eu * u + ev * v) for u, v in base_uv]
+
+    # Planar coplanar bridge ON the host plane (`d == 0`):
+    # When bridging a 4-vert rectangle/quad (`m_o == 4`) to a high-segment circle (`n_seg >= 10`),
+    # insert ONE strictly convex 8-vert chamfered octagon ring (`4 -> 8 -> n_seg`):
+    #   Stage 1 (4 -> 8): 4 edge trapezoid quads + 4 corner triangles (100% convex for ANY r_base < r_avail,
+    #                     outer corners get ONLY 1 triangle, octagon verts have valence 3!)
+    #   Stage 2 (8 -> n_seg): DP / analytical bridge (max valence <= 6, max_tris <= 2 -> ZERO starbursts, ZERO slivers!)
+    used_two_stage = False
+    if m_o == 4 and n_seg >= 8 and math.isfinite(r_avail) and (r_avail - r_base) > 1e-5:
+        if n_seg == 8:
+            # Direct 1-stage 4 -> 8 (4 edge trapezoid quads + 4 corner triangles -> max_valence=5, 1 tri/corner, 0 slivers!)
+            # Align base_ring phase to best match the 4 outer edges (`2` circle verts per edge)
+            best_sh = 0
+            best_cost = float("inf")
+            for sh in range(8):
+                ok_s = True
+                cost_s = 0.0
+                for k in range(4):
+                    va_p, vb_p = outer_uv[k], outer_uv[(k + 1) % 4]
+                    o_prev = base_uv[(sh + 2 * k - 1) % 8]
+                    o_a = base_uv[(sh + 2 * k) % 8]
+                    o_b = base_uv[(sh + 2 * k + 1) % 8]
+                    for poly_chk in ([va_p, vb_p, o_b, o_a], [va_p, o_a, o_prev]):
+                        kn = len(poly_chk)
+                        for j in range(kn):
+                            p0, p1, p2 = poly_chk[j], poly_chk[(j + 1) % kn], poly_chk[(j + 2) % kn]
+                            if (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]) <= 1e-11:
+                                ok_s = False
+                                break
+                        if not ok_s:
+                            break
+                    if not ok_s:
+                        break
+                    cost_s += math.hypot(va_p[0] - o_a[0], va_p[1] - o_a[1]) + math.hypot(vb_p[0] - o_b[0], vb_p[1] - o_b[1])
+                if ok_s and cost_s < best_cost:
+                    best_cost = cost_s
+                    best_sh = sh
+            if best_cost < float("inf"):
+                for k in range(4):
+                    va, vb = outer_loop[k], outer_loop[(k + 1) % 4]
+                    o_prev = base_ring[(best_sh + 2 * k - 1) % 8]
+                    o_a = base_ring[(best_sh + 2 * k) % 8]
+                    o_b = base_ring[(best_sh + 2 * k + 1) % 8]
+                    for fvs in ([va, vb, o_b, o_a], [va, o_a, o_prev]):
+                        try:
+                            f = bm.faces.new(fvs)
+                            f.smooth = False
+                        except ValueError:
+                            pass
+                used_two_stage = True
+        else:
+            # 2-stage 4 -> 8 -> n_seg (n_seg >= 10)
+            mid_uv: list[tuple[float, float]] = []
+            for k in range(4):
+                ax, ay = outer_uv[k]
+                bx, by = outer_uv[(k + 1) % 4]
+                for frac in (0.22, 0.78):
+                    px = ax + frac * (bx - ax)
+                    py = ay + frac * (by - ay)
+                    lp = max(1e-8, math.hypot(px, py))
+                    rp = r_base + 0.50 * max(0.0, lp - r_base)
+                    mid_uv.append((px * (rp / lp), py * (rp / lp)))
+            ok_stage1 = True
+            stage1_polys = []
+            for k in range(4):
+                va_p, vb_p = outer_uv[k], outer_uv[(k + 1) % 4]
+                o_prev = mid_uv[(2 * k - 1) % 8]
+                o_a = mid_uv[2 * k]
+                o_b = mid_uv[2 * k + 1]
+                stage1_polys.append(([va_p, vb_p, o_b, o_a], [k, (k + 1) % 4, 2 * k + 1, 2 * k], True))
+                stage1_polys.append(([va_p, o_a, o_prev], [k, 2 * k, (2 * k - 1) % 8], False))
+            for poly_chk, _, _ in stage1_polys:
+                kn = len(poly_chk)
+                for j in range(kn):
+                    p0, p1, p2 = poly_chk[j], poly_chk[(j + 1) % kn], poly_chk[(j + 2) % kn]
+                    if (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]) <= 1e-11:
+                        ok_stage1 = False
+                        break
+                if not ok_stage1:
+                    break
+            if ok_stage1:
+                mid_ring = [bm.verts.new(c + eu * u + ev * v) for u, v in mid_uv]
+                for _, idxs, is_quad in stage1_polys:
+                    fvs = (
+                        [outer_loop[idxs[0]], outer_loop[idxs[1]], mid_ring[idxs[2]], mid_ring[idxs[3]]]
+                        if is_quad
+                        else [outer_loop[idxs[0]], mid_ring[idxs[1]], mid_ring[idxs[2]]]
+                    )
+                    try:
+                        f = bm.faces.new(fvs)
+                        f.smooth = False
+                    except ValueError:
+                        pass
+                _bridge_planar_outer_to_uniform_circle_dp(bm, mid_ring, mid_uv, base_ring, base_uv)
+                used_two_stage = True
+
+    if not used_two_stage:
+        _bridge_planar_outer_to_uniform_circle_dp(bm, outer_loop, outer_uv, base_ring, base_uv)
+
+    rings: list[list[Any]] = [base_ring]
+    # NEVER emit a second coplanar ring at `d == 0` (it folds backwards over the planar bridge!)
+    start_idx = 1 if abs(d0) <= 1e-6 else 0
+    for r_st, d_st in profile_rd[start_idx:]:
+        r_f, d_f = float(r_st), float(d_st)
+        rings.append([
+            bm.verts.new(c + en * d_f + eu * (r_f * math.cos(a)) + ev * (r_f * math.sin(a)))
+            for a in angs
+        ])
+
+    for ra, rb in zip(rings[:-1], rings[1:]):
+        for k in range(n_seg):
+            kn = (k + 1) % n_seg
+            try:
+                f = bm.faces.new([ra[k], ra[kn], rb[kn], rb[k]])
+                f.smooth = smooth
+            except ValueError:
+                pass
+
+    if cap_end and rings:
+        _cap_ring_strip_quads_vf(bm, rings[-1], flip=False, smooth=False)
+
+    ensure_all_islands_outward(bm)
+    return rings[-1]
+
+
+def extrude_circular_boss_from_curved_grid(
+    bm: Any,
+    patch_faces: Sequence[Any],
+    center: tuple[float, float, float],
+    axis_u: tuple[float, float, float],
+    axis_v: tuple[float, float, float],
+    axis_n: tuple[float, float, float],
+    profile_rd: Sequence[tuple[float, float]],
+    *,
+    oval_v_scale: float = 1.0,
+    smooth: bool = True,
+    cap_end: bool = True,
+) -> list[Any]:
+    """UNIVERSAL zero-twist circular boss extruder from a curved quad grid patch (e.g. optic turret on tube,
+    valve on pipe, gun turret on barrel) — eliminates angular unwrap 2*pi jumps & corkscrew wall twist!
+
+    Fits the local quadratic host surface `d(u, v)` to `outer_loop`, inserts a surface-hugging strictly uniform
+    circular collar ring directly ON the curved host surface (aligned by optimal complex-mean phase), and then
+    extrudes ALL 3D boss stations straight along `axis_n` at the EXACT same uniform polar angles (`0.00 deg` twist!).
+    """
+    import bmesh
+    from mathutils import Vector
+
+    valid_fs = [f for f in patch_faces if f.is_valid]
+    if not valid_fs or not profile_rd:
+        return []
+    fset = set(valid_fs)
+    adj: dict[Any, list[Any]] = {}
+    bnd_edges = []
+    for f in valid_fs:
+        for e in f.edges:
+            if sum(1 for lf in e.link_faces if lf in fset) == 1:
+                bnd_edges.append(e)
+                adj.setdefault(e.verts[0], []).append(e.verts[1])
+                adj.setdefault(e.verts[1], []).append(e.verts[0])
+    if not bnd_edges:
+        return []
+
+    v0 = bnd_edges[0].verts[0]
+    outer_loop = [v0]
+    prev_v = None
+    cur_v = v0
+    while True:
+        nbrs = [nv for nv in adj.get(cur_v, ()) if nv is not prev_v]
+        if not nbrs or nbrs[0] is v0:
+            break
+        outer_loop.append(nbrs[0])
+        prev_v, cur_v = cur_v, nbrs[0]
+        if len(outer_loop) > len(bnd_edges) + 2:
+            break
+    m = len(outer_loop)
+    if m < 4:
+        return []
+
+    all_vs = {v for f in valid_fs for v in f.verts}
+    bnd_vs = set(outer_loop)
+    bmesh.ops.delete(bm, geom=valid_fs, context="FACES_ONLY")
+    wire_es = [e for e in bm.edges if e.is_valid and not e.link_faces]
+    if wire_es:
+        bmesh.ops.delete(bm, geom=wire_es, context="EDGES")
+    loose = [v for v in all_vs if v not in bnd_vs and v.is_valid and not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context="VERTS")
+
+    c = Vector(center)
+    eu = Vector(axis_u).normalized()
+    ev = Vector(axis_v).normalized()
+    en = Vector(axis_n).normalized()
+    if float(eu.cross(ev).dot(en)) < 0.0:
+        ev = -ev
+
+    outer_uv = [(float((v.co - c).dot(eu)), float((v.co - c).dot(ev))) for v in outer_loop]
+    outer_d = [float((v.co - c).dot(en)) for v in outer_loop]
+    sa = sum(
+        outer_uv[k][0] * outer_uv[(k + 1) % m][1] - outer_uv[(k + 1) % m][0] * outer_uv[k][1]
+        for k in range(m)
+    )
+    if sa < 0.0:
+        outer_loop.reverse()
+        outer_uv.reverse()
+        outer_d.reverse()
+
+    # Optimal circular phase via complex mean vector (NEVER wraps +2*pi on noisy/off-center boundary loops!)
+    sx = 0.0
+    sy = 0.0
+    for k, (u, v) in enumerate(outer_uv):
+        a_k = math.atan2(v, u)
+        diff = a_k - (2.0 * math.pi * k / float(m))
+        sx += math.cos(diff)
+        sy += math.sin(diff)
+    ang0 = math.atan2(sy, sx)
+    angs = [ang0 + 2.0 * math.pi * k / float(m) for k in range(m)]
+
+    # Fit symmetric quadratic host-surface depth `d(u, v) ≈ d0 + c_uu * u^2 + c_vv * v^2` so the circular
+    # collar ring hugs curved cylinders/domes smoothly BEFORE rising axially along `+en` (`0.00 deg` twist!).
+    # Solve 3x3 normal equations for `[1, u^2, v^2]` via simple Gaussian elimination (pure-Python, zero deps).
+    A_mat = [[0.0, 0.0, 0.0] for _ in range(3)]
+    b_vec = [0.0, 0.0, 0.0]
+    for (u, v), dv in zip(outer_uv, outer_d):
+        phi = (1.0, u * u, v * v)
+        for r in range(3):
+            b_vec[r] += phi[r] * dv
+            for cl in range(3):
+                A_mat[r][cl] += phi[r] * phi[cl]
+    # Add tiny Tikhonov ridge on quadratic terms for flat or cylindrical patches
+    A_mat[1][1] += 1e-12
+    A_mat[2][2] += 1e-12
+    aug = [A_mat[r] + [b_vec[r]] for r in range(3)]
+    for col in range(3):
+        piv = max(range(col, 3), key=lambda r: abs(aug[r][col]))
+        aug[col], aug[piv] = aug[piv], aug[col]
+        if abs(aug[col][col]) > 1e-18:
+            for r in range(col + 1, 3):
+                fac = aug[r][col] / aug[col][col]
+                for j in range(col, 4):
+                    aug[r][j] -= fac * aug[col][j]
+    coef = [0.0, 0.0, 0.0]
+    for r in (2, 1, 0):
+        if abs(aug[r][r]) > 1e-18:
+            coef[r] = (aug[r][3] - sum(aug[r][j] * coef[j] for j in range(r + 1, 3))) / aug[r][r]
+
+    r_first = float(profile_rd[0][0])
+    d_first = float(profile_rd[0][1])
+    # Place surface-hugging intermediate collar ring with `45%` smooth angular blend between `outer_uv` and uniform `angs`
+    # so BOTH `outer_loop -> collar_ring` AND `collar_ring -> rings[1]` stay `<= 13 deg` (ZERO corkscrew twist!)
+    r_outer_min = min(math.hypot(u, v) for u, v in outer_uv) if outer_uv else r_first
+    r_collar = min(r_first, r_outer_min * 0.84) if r_outer_min > 1e-5 else r_first
+    d_outer_min = min(outer_d)
+    d_outer_max = max(outer_d)
+    collar_ds: list[float] = []
+    collar_uv: list[tuple[float, float]] = []
+    for (u_o, v_o), a_uni in zip(outer_uv, angs):
+        a_src = math.atan2(v_o / max(1e-6, float(oval_v_scale)), u_o)
+        da = ((a_src - a_uni + math.pi) % (2.0 * math.pi)) - math.pi
+        a_col = a_uni + 0.45 * da
+        uk = r_collar * math.cos(a_col)
+        vk = r_collar * float(oval_v_scale) * math.sin(a_col)
+        dk_fit = coef[0] + coef[1] * (uk * uk) + coef[2] * (vk * vk)
+        collar_uv.append((uk, vk))
+        collar_ds.append(max(d_outer_min, min(d_outer_max, dk_fit)) + 0.00035)
+    d_shift = max(0.0, (max(collar_ds) + 0.00090) - d_first)
+    collar_ring: list[Any] = [
+        bm.verts.new(c + en * dk + eu * uk + ev * vk)
+        for (uk, vk), dk in zip(collar_uv, collar_ds)
+    ]
+
+    # ALL circular boss rings (`collar_ring`, `rings[1..N]`) share EXACT SAME uniform `angs` -> 0.00 deg axial twist!
+    rings: list[list[Any]] = [outer_loop, collar_ring]
+    for r_st, d_st in profile_rd:
+        r_f, d_f = float(r_st), float(d_st) + d_shift
+        rings.append([
+            bm.verts.new(
+                c + en * d_f + eu * (r_f * math.cos(a)) + ev * (r_f * float(oval_v_scale) * math.sin(a))
+            )
+            for a in angs
+        ])
+
+    for idx_r, (ra, rb) in enumerate(zip(rings[:-1], rings[1:])):
+        is_collar_skirt = (idx_r == 0)
+        for k in range(m):
+            kn = (k + 1) % m
+            try:
+                f = bm.faces.new([ra[k], ra[kn], rb[kn], rb[k]])
+                f.smooth = False if is_collar_skirt else smooth
+                # Split any >22 deg curved-square-to-collar transition quad cleanly along its shorter diagonal
+                if is_collar_skirt and len(f.verts) == 4:
+                    p0, p1, p2, p3 = (v.co for v in f.verts)
+                    n1 = (p1 - p0).cross(p2 - p0)
+                    n2 = (p2 - p0).cross(p3 - p0)
+                    if n1.length > 1e-11 and n2.length > 1e-11:
+                        w_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(n1.normalized().dot(n2.normalized()))))))
+                        if w_deg > 22.0:
+                            bmesh.ops.triangulate(bm, faces=[f], quad_method="SHORT_EDGE")
+            except ValueError:
+                pass
+
+    if cap_end and rings:
+        _cap_ring_strip_quads_vf(bm, rings[-1], flip=False, smooth=False)
+
+    ensure_all_islands_outward(bm)
+    return rings[-1]

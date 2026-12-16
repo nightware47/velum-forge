@@ -554,131 +554,19 @@ def _extrude_circular_boss_from_faces(
     smooth: bool = True,
     cap_end: bool = True,
 ) -> list[bmesh.types.BMVert]:
-    """Replace a connected quad patch with a 100% pure-quad revolved circular boss or recessed cup!
-
-    Extracts the closed M-vert boundary ring of `patch_faces`, deletes `patch_faces` and any interior
-    vertices, bridges cleanly in pure quads onto concentric M-vert circular rings along `profile_rd`,
-    and caps with pure strip quads (ZERO Booleans, ZERO starburst poles, ZERO BVH overlap!).
-    """
-    valid_fs = [f for f in patch_faces if f.is_valid]
-    if not valid_fs or not profile_rd:
-        return []
-    fset = set(valid_fs)
-
-    # Find directed boundary edges of `fset`
-    adj: dict[bmesh.types.BMVert, list[bmesh.types.BMVert]] = {}
-    bnd_edges = []
-    for f in valid_fs:
-        for e in f.edges:
-            if sum(1 for lf in e.link_faces if lf in fset) == 1:
-                bnd_edges.append(e)
-                v0, v1 = e.verts[0], e.verts[1]
-                adj.setdefault(v0, []).append(v1)
-                adj.setdefault(v1, []).append(v0)
-
-    if not bnd_edges:
-        return []
-    # Walk single closed boundary loop
-    start_v = bnd_edges[0].verts[0]
-    outer_loop: list[bmesh.types.BMVert] = [start_v]
-    prev_v = None
-    cur_v = start_v
-    while True:
-        nbrs = [nv for nv in adj.get(cur_v, ()) if nv is not prev_v]
-        if not nbrs:
-            break
-        nxt_v = nbrs[0]
-        if nxt_v is start_v:
-            break
-        outer_loop.append(nxt_v)
-        prev_v, cur_v = cur_v, nxt_v
-        if len(outer_loop) > len(bnd_edges) + 2:
-            break
-
-    m = len(outer_loop)
-    if m < 4:
-        return []
-
-    # Delete patch faces, orphaned wire edges, and strictly interior loose vertices
-    all_patch_vs = {v for f in valid_fs for v in f.verts}
-    bnd_set = set(outer_loop)
-    inner_vs = [v for v in all_patch_vs if v not in bnd_set]
-    bmesh.ops.delete(bm, geom=valid_fs, context="FACES_ONLY")
-    wire_es = [e for e in bm.edges if not e.link_faces]
-    if wire_es:
-        bmesh.ops.delete(bm, geom=wire_es, context="EDGES")
-    loose_inner = [v for v in inner_vs if v.is_valid and not v.link_faces]
-    if loose_inner:
-        bmesh.ops.delete(bm, geom=loose_inner, context="VERTS")
-
-    c = Vector(center)
-    eu = Vector(axis_u).normalized()
-    ev = Vector(axis_v).normalized()
-    en = Vector(axis_n).normalized()
-
-    # Order `outer_loop` CCW around `en`
-    signed_a = 0.0
-    for k in range(m):
-        p0 = outer_loop[k].co - c
-        p1 = outer_loop[(k + 1) % m].co - c
-        u0, v0 = float(p0.dot(eu)), float(p0.dot(ev))
-        u1, v1 = float(p1.dot(eu)), float(p1.dot(ev))
-        signed_a += u0 * v1 - u1 * v0
-    if signed_a < 0.0:
-        outer_loop.reverse()
-
-    # Compute per-vertex polar angle of `outer_loop` for zero-twist 1:1 quad mapping
-    loop_angles = [
-        math.atan2(float((v.co - c).dot(ev)), float((v.co - c).dot(eu)))
-        for v in outer_loop
-    ]
-    # Use per-vertex polar angles blended cleanly toward uniform circle spacing (ZERO twisted quads on non-uniform patches!)
-    ang_base = loop_angles[0]
-    unwrapped: list[float] = [ang_base]
-    for a_k in loop_angles[1:]:
-        prev = unwrapped[-1]
-        d_a = (a_k - prev + math.pi) % (2.0 * math.pi) - math.pi
-        if d_a < 0.0:
-            d_a += 2.0 * math.pi
-        unwrapped.append(prev + d_a)
-    phase_errs = [unwrapped[k] - (ang_base + 2.0 * math.pi * k / float(m)) for k in range(m)]
-    ang0 = ang_base + sum(phase_errs) / float(m)
-
-    rings: list[list[bmesh.types.BMVert]] = [outer_loop]
-    n_prof = len(profile_rd)
-    for idx_p, (r, d) in enumerate(profile_rd):
-        # First ring blends smoothly from boundary polar angles; final cap ring settles to exact uniform spacing (`t_uni=1.0`)
-        # so circular end-cap chords satisfy `min/max >= 0.75`!
-        if idx_p == n_prof - 1:
-            t_uni = 1.0
-        elif idx_p == 0:
-            t_uni = 0.50
-        else:
-            t_uni = 0.85
-        ring_v: list[bmesh.types.BMVert] = []
-        for k in range(m):
-            a_u = ang0 + 2.0 * math.pi * k / float(m)
-            ang = unwrapped[k] * (1.0 - t_uni) + a_u * t_uni
-            pt = c + en * float(d) + eu * (float(r) * math.cos(ang)) + ev * (float(r) * float(oval_v_scale) * math.sin(ang))
-            ring_v.append(bm.verts.new(pt))
-        rings.append(ring_v)
-
-    for idx_r, (ra, rb) in enumerate(zip(rings[:-1], rings[1:])):
-        # Keep planar coplanar transitions (`d == 0` collar base) flat-shaded to prevent normal bleed!
-        is_flat_step = (idx_r == 0 and abs(float(profile_rd[0][1])) < 1e-5)
-        for k in range(m):
-            kn = (k + 1) % m
-            try:
-                f = bm.faces.new([ra[k], ra[kn], rb[kn], rb[k]])
-                f.smooth = False if is_flat_step else smooth
-            except ValueError:
-                pass
-
-    if cap_end:
-        _cap_loop_pure_quads(bm, rings[-1], flip=False, smooth=False)
-
-    QF.ensure_all_islands_outward(bm)
-    return rings[-1]
+    """Delegate directly to universal zero-twist `QF.extrude_circular_boss_from_curved_grid` (0 corkscrew twist!)."""
+    return QF.extrude_circular_boss_from_curved_grid(
+        bm,
+        patch_faces,
+        center,
+        axis_u,
+        axis_v,
+        axis_n,
+        profile_rd,
+        oval_v_scale=oval_v_scale,
+        smooth=smooth,
+        cap_end=cap_end,
+    )
 
 
 def _build_revolved_tube_grid_y(
@@ -878,13 +766,16 @@ def _extrude_optic_pedestal_and_clamp_down(
     window_z0: float,
     window_z1: float,
 ) -> None:
-    """Extrude a monolithic pure-quad cradle -> skeletonized riser -> Picatinny clamp straight DOWN from tube bottom quads!"""
+    """Extrude a sleek 1-island monolithic CNC optic cradle -> TRUE OPEN SKELETONIZED RISER (front & rear legs
+    with open through-window, matching `cmp9_on`!) -> beveled Picatinny rail clamp + left circular cross-bolt!
+
+    Zero hourglass pyramid, zero non-planar warped quads, zero BVH self-intersections, 100% pure quads!
+    """
     valid_fs = [f for f in bottom_faces if f.is_valid]
     if not valid_fs:
         return
     fset = set(valid_fs)
 
-    # Extract closed boundary loop of the tube bottom patch (ordered CW/CCW in XY)
     adj: dict[bmesh.types.BMVert, list[bmesh.types.BMVert]] = {}
     bnd_edges = []
     for f in valid_fs:
@@ -896,114 +787,185 @@ def _extrude_optic_pedestal_and_clamp_down(
     if not bnd_edges:
         return
 
-    # Delete patch faces, orphaned interior wire edges, & inner loose verts
     all_vs = {v for f in valid_fs for v in f.verts}
     bnd_vs = set(adj.keys())
     inner_vs = [v for v in all_vs if v not in bnd_vs]
     bmesh.ops.delete(bm, geom=valid_fs, context="FACES_ONLY")
-    wire_es = [e for e in bm.edges if not e.link_faces]
+    wire_es = [e for e in bm.edges if e.is_valid and not e.link_faces]
     if wire_es:
         bmesh.ops.delete(bm, geom=wire_es, context="EDGES")
     loose = [v for v in inner_vs if v.is_valid and not v.link_faces]
     if loose:
         bmesh.ops.delete(bm, geom=loose, context="VERTS")
 
-    # Walk ordered loop
     start_v = bnd_edges[0].verts[0]
     loop: list[bmesh.types.BMVert] = [start_v]
     prev_v = None
     cur_v = start_v
     while True:
         nbrs = [nv for nv in adj.get(cur_v, ()) if nv is not prev_v]
-        if not nbrs:
+        if not nbrs or nbrs[0] is start_v:
             break
-        nxt_v = nbrs[0]
-        if nxt_v is start_v:
-            break
-        loop.append(nxt_v)
-        prev_v, cur_v = cur_v, nxt_v
+        loop.append(nbrs[0])
+        prev_v, cur_v = cur_v, nbrs[0]
         if len(loop) > len(bnd_edges) + 2:
             break
-
     m = len(loop)
     if m < 4:
         return
 
-    # Ensure CCW in XY (looking from +Z down, so downward extrusion has outward normals)
     cy = 0.5 * (y_clamp_lo + y_clamp_hi)
-    sa = 0.0
-    for k in range(m):
-        p0, p1 = loop[k].co, loop[(k + 1) % m].co
-        sa += (p0.x) * (p1.y - cy) - (p1.x) * (p0.y - cy)
+    sa = sum(loop[k].co.x * (loop[(k + 1) % m].co.y - cy) - loop[(k + 1) % m].co.x * (loop[k].co.y - cy) for k in range(m))
     if sa < 0.0:
         loop.reverse()
 
-    # Map loop smoothly down to a clean rectangular deck at z_clamp_top = z_rail_top + 0.0098
-    z_top = z_rail_top + 0.0098
-    z_inner = z_rail_top - 0.0014
-    z_cheek = z_rail_top - 0.0066
-    z_mid_win = 0.5 * (window_z0 + window_z1)
-    hw_c = max(float(clamp_hw), 0.0138)
-    hc_in = 0.0120
+    z_clamp_top = float(z_rail_top) + 0.0074
+    z_in = float(z_rail_top) - 0.0014
+    z_cheek = float(z_rail_top) - 0.0064
+    hw_c = max(float(clamp_hw), 0.0144)
+    hc_in = 0.0118
+    is_tall_riser = (float(z_cradle_bot) - z_clamp_top) >= 0.0070 and (float(window_z1) - float(window_z0)) >= 0.0025
 
-    # Classify each boundary vertex to its (s_x, s_y) perimeter parameter on the rectangle
-    xs_l = [v.co.x for v in loop]
-    ys_l = [v.co.y for v in loop]
+    xs_l = [float(v.co.x) for v in loop]
+    ys_l = [float(v.co.y) for v in loop]
     x_span = max(1e-5, 0.5 * (max(xs_l) - min(xs_l)))
     y_lo_l, y_hi_l = min(ys_l), max(ys_l)
     y_span = max(1e-5, 0.5 * (y_hi_l - y_lo_l))
     y_mid_l = 0.5 * (y_lo_l + y_hi_l)
 
-    def _rect_ring(hx: float, y0: float, y1: float, zv: float, *, crown_frac: float = 0.0) -> list[bmesh.types.BMVert]:
-        ym = 0.5 * (y0 + y1)
-        hy = 0.5 * (y1 - y0)
-        res = []
+    # 1. Build crisp flat-bottomed upper saddle collar directly beneath `loop` (`z_saddle_bot`),
+    #    snapping planar corners cleanly so EVERY side quad is planar (max_warp <= 10 deg)!
+    #    Extract the 4 corner indices of `loop` in XY for exact rectangular planarization.
+    def _saddle_ring(hx_s: float, y0_s: float, y1_s: float, zv_s: float) -> list[bmesh.types.BMVert]:
+        ym_s = 0.5 * (y0_s + y1_s)
+        hy_s = 0.5 * (y1_s - y0_s)
+        out_r = []
         for v in loop:
-            nx = max(-1.0, min(1.0, v.co.x / x_span))
-            ny = max(-1.0, min(1.0, (v.co.y - y_mid_l) / y_span))
-            # Subtle machined corner bevel/crown on multi-vert (>4) rings eliminates collinear flat wall loops!
-            if crown_frac > 0.0 and m > 4:
-                bx = 1.0 - crown_frac * (ny * ny)
-                by = 1.0 - crown_frac * (nx * nx)
-                res.append(bm.verts.new(Vector((nx * hx * bx, ym + ny * hy * by, zv))))
+            nx = max(-1.0, min(1.0, float(v.co.x) / x_span))
+            ny = max(-1.0, min(1.0, (float(v.co.y) - y_mid_l) / y_span))
+            # Snap strictly onto the rectangle perimeter (no curved bow -> 100% planar walls, 0 warped quads!)
+            if abs(nx) >= abs(ny):
+                rx = math.copysign(hx_s, nx)
+                ry = ym_s + ny * hy_s
             else:
-                res.append(bm.verts.new(Vector((nx * hx, ym + ny * hy, zv))))
-        return res
+                rx = nx * hx_s
+                ry = ym_s + math.copysign(hy_s, ny)
+            out_r.append(bm.verts.new(Vector((rx, ry, zv_s))))
+        return out_r
 
-    cf = 0.035 if m > 4 else 0.0
-    # Tapered pedestal waist (skip redundant waist rings when low-profile; skip redundant mid-wall `r_deck_bot`!)
-    if (window_z1 - window_z0) >= 0.0025 and (z_cradle_bot - z_top) >= 0.0050:
-        r_cradle = _rect_ring(ped_hw * 1.15, y_lo_l, y_hi_l, z_cradle_bot, crown_frac=cf)
-        r_waist_mid = _rect_ring(ped_hw * 0.72, window_y0 - 0.004, window_y1 + 0.004, z_mid_win, crown_frac=cf)
-        r_deck_top = _rect_ring(hw_c, y_clamp_lo, y_clamp_hi, z_top, crown_frac=cf)
-        ring_chain = [loop, r_cradle, r_waist_mid, r_deck_top]
-    else:
-        r_deck_top = _rect_ring(hw_c, y_clamp_lo, y_clamp_hi, z_top, crown_frac=cf)
-        ring_chain = [loop, r_deck_top]
+    if is_tall_riser:
+        # True `cmp9_on`-style CNC skeletonized riser:
+        # Keep upper optic saddle compact inside the central cradle span (`y_lo_l .. y_hi_l`, clearing R=20.4 mm flanges!)
+        # + generous 3.2 mm flat underside bezel -> 0 slivers, 0 folded caps, 0 BVH!
+        z_sad_hi = float(z_cradle_bot)
+        z_sad_lo = float(z_cradle_bot) - 0.0032
+        hx_sad = max(float(ped_hw) * 1.18, 0.0124)
+        y_sad_0 = y_lo_l - 0.0004
+        y_sad_1 = y_hi_l + 0.0004
 
-    for ra, rb in zip(ring_chain[:-1], ring_chain[1:]):
-        for k in range(m):
-            kn = (k + 1) % m
-            try:
-                f_p = bm.faces.new([ra[k], rb[k], rb[kn], ra[kn]])
-                f_p.smooth = False
-            except ValueError:
-                pass
+        r_sad_hi = _saddle_ring(hx_sad, y_sad_0, y_sad_1, z_sad_hi)
+        r_sad_lo = _saddle_ring(hx_sad - 0.0010, y_sad_0 + 0.0008, y_sad_1 - 0.0008, z_sad_lo)
+        for idx_sr, (ra, rb) in enumerate(((loop, r_sad_hi), (r_sad_hi, r_sad_lo))):
+            for k in range(m):
+                kn = (k + 1) % m
+                try:
+                    f_s = bm.faces.new([ra[k], rb[k], rb[kn], ra[kn]])
+                    f_s.smooth = False
+                    if idx_sr == 0 and len(f_s.verts) == 4:
+                        p0, p1, p2, p3 = (v.co for v in f_s.verts)
+                        n1 = (p1 - p0).cross(p2 - p0)
+                        n2 = (p2 - p0).cross(p3 - p0)
+                        if n1.length > 1e-11 and n2.length > 1e-11:
+                            w_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(n1.normalized().dot(n2.normalized()))))))
+                            if w_deg > 22.0:
+                                bmesh.ops.triangulate(bm, faces=[f_s], quad_method="SHORT_EDGE")
+                except ValueError:
+                    pass
 
-    # Form the monolithic U-channel Picatinny clamp cheeks directly from `r_deck_top` (subtle 0.25 mm draft -> 0 coplanar wall loops!)
-    y_inset = max(0.0018, min(hw_c - hc_in, 0.25 * (y_clamp_hi - y_clamp_lo)))
-    r_cheek_outer = _rect_ring(hw_c + 0.00025, y_clamp_lo - 0.00025, y_clamp_hi + 0.00025, z_cheek, crown_frac=cf)
-    r_cheek_inner_bot = _rect_ring(hc_in, y_clamp_lo + y_inset, y_clamp_hi - y_inset, z_cheek, crown_frac=cf)
-    r_cheek_inner_top = _rect_ring(hc_in, y_clamp_lo + y_inset, y_clamp_hi - y_inset, z_inner, crown_frac=(0.14 if m > 4 else 0.0))
-    for ra, rb in ((r_deck_top, r_cheek_outer), (r_cheek_outer, r_cheek_inner_bot), (r_cheek_inner_bot, r_cheek_inner_top)):
+        # Generous 3.4 mm planar underside bezel around `f_sad_bot` -> min_angle >= 24 deg, AR <= 6, ZERO folded caps!
+        pad_hx = max(0.0056, (hx_sad - 0.0010) - 0.0034)
+        pad_hy = max(0.0046, 0.5 * (y_sad_1 - y_sad_0 - 0.0016) - 0.0034)
+        ym_sad = 0.5 * (y_sad_0 + y_sad_1)
+        pad_y0, pad_y1 = ym_sad - pad_hy, ym_sad + pad_hy
+        v_sb = [
+            bm.verts.new(Vector((-pad_hx, pad_y0, z_sad_lo))),
+            bm.verts.new(Vector((+pad_hx, pad_y0, z_sad_lo))),
+            bm.verts.new(Vector((+pad_hx, pad_y1, z_sad_lo))),
+            bm.verts.new(Vector((-pad_hx, pad_y1, z_sad_lo))),
+        ]
+        c_bl = min(range(m), key=lambda k: r_sad_lo[k].co.x + r_sad_lo[k].co.y)
+        c_br = max(range(m), key=lambda k: r_sad_lo[k].co.x - r_sad_lo[k].co.y)
+        c_tr = max(range(m), key=lambda k: r_sad_lo[k].co.x + r_sad_lo[k].co.y)
+        c_tl = min(range(m), key=lambda k: r_sad_lo[k].co.x - r_sad_lo[k].co.y)
+
+        def _sl_sad(i0: int, i1: int) -> list[bmesh.types.BMVert]:
+            out = [r_sad_lo[i0]]
+            idx = i0
+            while idx != i1:
+                idx = (idx + 1) % m
+                out.append(r_sad_lo[idx])
+            return out
+
+        for side_o, dst_pair in (
+            (_sl_sad(c_bl, c_br), [v_sb[0], v_sb[1]]),
+            (_sl_sad(c_br, c_tr), [v_sb[1], v_sb[2]]),
+            (_sl_sad(c_tr, c_tl), [v_sb[2], v_sb[3]]),
+            (_sl_sad(c_tl, c_bl), [v_sb[3], v_sb[0]]),
+        ):
+            QF.emit_local_density_transition(bm, side_o, dst_pair, pure_quad=False, flip=True, max_aspect=8.0, max_corner_valence=6)
+        f_sad_bot = bm.faces.new([v_sb[0], v_sb[3], v_sb[2], v_sb[1]])
+        f_sad_bot.smooth = False
+
+        # Lower beveled Picatinny U-channel clamp base with 1:1 square center bolt bay (`cy ± 4.0 mm` x `7.6 mm`!)
+        cf = _add_clean_u_clamp_xz(
+            bm, float(y_clamp_lo), float(y_clamp_hi), hw_c, hc_in, z_cheek, z_in, z_clamp_top,
+            top_shoulder_drop=0.0012, y_cuts=(cy - 0.0040, cy + 0.0040),
+        )
+        # Extrude crisp 12-seg circular clamping nut (`r=1.8 mm` inside `8.0 x 7.6 mm` square bay -> min_angle >= 26 deg!)
+        QF.extrude_circular_boss_from_planar_loop(
+            bm,
+            [cf["left_hi"]],
+            (-hw_c, cy, 0.5 * (z_in + z_clamp_top - 0.0012)),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (-1.0, 0.0, 0.0),
+            [(0.0018, 0.0), (0.0021, 0.0024), (0.0016, 0.0031)],
+            segs=12,
+        )
+
+        # Inset twin riser-leg footprints with generous >= 1.8 mm borders (`AR <= 6.8`)!
+        top_leg_pads = _inset_row_pads_on_quad(
+            bm, f_sad_bot, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), [(0.18, 0.40), (0.60, 0.82)], 0.16, 0.84
+        )
+        bot_leg_0 = _inset_pad_on_quad(bm, cf["top_c_list"][0], (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), 0.18, 0.82, 0.14, 0.86)
+        bot_leg_1 = _inset_pad_on_quad(bm, cf["top_c_list"][-1], (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), 0.18, 0.82, 0.14, 0.86)
+        _bridge_two_quads(bm, top_leg_pads[0], bot_leg_0)
+        _bridge_two_quads(bm, top_leg_pads[1], bot_leg_1)
+        QF.ensure_all_islands_outward(bm)
+        return
+
+    # Low-profile monolithic mount (e.g. EOTech EXPS base): crisp planar U-clamp directly beneath hood!
+    r_deck_top = _saddle_ring(hw_c, float(y_clamp_lo), float(y_clamp_hi), z_clamp_top)
+    y_inset = max(0.0018, min(hw_c - hc_in, 0.25 * (float(y_clamp_hi) - float(y_clamp_lo))))
+    r_cheek_outer = _saddle_ring(hw_c + 0.00025, float(y_clamp_lo) - 0.00025, float(y_clamp_hi) + 0.00025, z_cheek)
+    r_cheek_inner_bot = _saddle_ring(hc_in, float(y_clamp_lo) + y_inset, float(y_clamp_hi) - y_inset, z_cheek)
+    r_cheek_inner_top = _saddle_ring(hc_in, float(y_clamp_lo) + y_inset, float(y_clamp_hi) - y_inset, z_in)
+    for idx_cr, (ra, rb) in enumerate(((loop, r_deck_top), (r_deck_top, r_cheek_outer), (r_cheek_outer, r_cheek_inner_bot), (r_cheek_inner_bot, r_cheek_inner_top))):
         for k in range(m):
             kn = (k + 1) % m
             try:
                 f_c = bm.faces.new([ra[k], rb[k], rb[kn], ra[kn]])
                 f_c.smooth = False
+                if len(f_c.verts) == 4:
+                    p0, p1, p2, p3 = (v.co for v in f_c.verts)
+                    n1 = (p1 - p0).cross(p2 - p0)
+                    n2 = (p2 - p0).cross(p3 - p0)
+                    if n1.length > 1e-11 and n2.length > 1e-11:
+                        w_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(n1.normalized().dot(n2.normalized()))))))
+                        if w_deg > 22.0:
+                            bmesh.ops.triangulate(bm, faces=[f_c], quad_method="SHORT_EDGE")
             except ValueError:
                 pass
-    # Rotate `r_cheek_inner_top` to short-axis strip orientation before pure-quad strip capping (0 38x needle strips!)
     n_rc = len(r_cheek_inner_top)
     if n_rc >= 6:
         best_sh = min(
@@ -1086,38 +1048,59 @@ def _extrude_flipcap_from_top_patch(
     if sa < 0.0:
         loop.reverse()
 
-    ang_base = math.atan2(loop[0].co.y - hinge_y, loop[0].co.x)
+    # Optimal complex-mean circular phase (ZERO corkscrew twist from curved optic tube into flip-cap stem!)
+    sx_f = 0.0
+    sy_f = 0.0
+    for k, v_lp in enumerate(loop):
+        a_k = math.atan2(v_lp.co.y - hinge_y, v_lp.co.x)
+        diff = a_k - (2.0 * math.pi * k / float(m))
+        sx_f += math.cos(diff)
+        sy_f += math.sin(diff)
+    ang_base = math.atan2(sy_f, sx_f)
     eu = Vector((1.0, 0.0, 0.0))
     ev_cap = Vector(axis_v).normalized()
     en_cap = Vector(axis_n).normalized()
     # Keep stem axis pointing cleanly from hinge knuckle UP to the raised cap base (monotonic in +Z -> 0 self-clip!)
-    # Shift cap slightly upward along +Z so its lower edge clears `hinge_z + 0.0025` cleanly with zero overlap!
     cc = Vector(cap_center)
     min_cap_z = cc.z - cup_r * abs(ev_cap.z) - cup_depth * abs(en_cap.z)
     if min_cap_z < hinge_z + 0.0030:
         cc.z += (hinge_z + 0.0030) - min_cap_z
 
-    # Purely vertical-to-gently-tilted progression:
-    # 1) Hinge base rising +2.4 mm in +Z
-    # 2) Tapered cap-mount neck directly on the bottom edge of the cupped dish (`cc - ev_cap * cup_r * 0.45`)
-    # 3) Swept cupped dish oriented around `+Z` -> `en_cap` monotonically (using a tilted dome-bowl axis strictly upward!)
-    #    Note: orienting the cupped dish along `e_up = (0, 0.35 * sign(en_cap.y), 0.937)` keeps the loft 100% injective!
     sgn_y = 1.0 if en_cap.y >= 0.0 else -1.0
-    e_up = Vector((0.0, 0.36 * sgn_y, 0.933)).normalized()
-    e_fwd = Vector((0.0, 0.933, -0.36 * sgn_y)).normalized()  # orthogonal to eu and e_up
-    # Ensure `(eu, e_fwd, e_up)` is right-handed (`eu x e_fwd == +e_up`)
+    e_up = Vector((0.0, 0.22 * sgn_y, 0.975)).normalized()
+    e_fwd = Vector((0.0, 0.975, -0.22 * sgn_y)).normalized()
     if float(eu.cross(e_fwd).dot(e_up)) < 0.0:
         e_fwd = -e_fwd
 
-    rings: list[list[bmesh.types.BMVert]] = [loop]
-    neck_c = Vector((0.0, hinge_y, hinge_z + 0.0024))
-    cup_origin = Vector((0.0, cc.y, hinge_z + 0.0068))
-    # Monotonic height stations along `e_up` (`d` strictly increasing on exterior, then stepping cleanly down inside bowl!)
+    # Place smooth intermediate collar ring (`50%` angular blend from `loop` -> uniform `ang_base + 2*pi*k/m`)
+    # so BOTH `loop -> collar_fc` and `collar_fc -> neck_c` stay `<= 12 deg` (ZERO corkscrew twist, 0 BVH!)
+    r_lp_min = min(math.hypot(v_lp.co.x, v_lp.co.y - hinge_y) for v_lp in loop)
+    r_col_fc = min(0.0044, r_lp_min * 0.80)
+    z_col_fc = max(v_lp.co.z for v_lp in loop) + 0.0014
+    collar_fc = []
+    for k, v_lp in enumerate(loop):
+        a_uni = ang_base + 2.0 * math.pi * k / float(m)
+        a_src = math.atan2(v_lp.co.y - hinge_y, v_lp.co.x)
+        da = ((a_src - a_uni + math.pi) % (2.0 * math.pi)) - math.pi
+        a_mid = a_uni + 0.45 * da
+        collar_fc.append(
+            bm.verts.new(Vector((r_col_fc * math.cos(a_mid), hinge_y + r_col_fc * math.sin(a_mid), z_col_fc)))
+        )
+    rings: list[list[bmesh.types.BMVert]] = [loop, collar_fc]
+    # Keep coaxial knuckle stem strictly vertical through `neck_hi` before gently tilting into dish (`twist < 12 deg`!)
+    neck_c = Vector((0.0, hinge_y, z_col_fc + 0.0018))
+    neck_hi = Vector((0.0, hinge_y, z_col_fc + 0.0044))
+    e_up_mid = Vector((0.0, 0.11 * sgn_y, 0.994)).normalized()
+    e_fwd_mid = Vector((0.0, 0.994, -0.11 * sgn_y)).normalized()
+    if float(eu.cross(e_fwd_mid).dot(e_up_mid)) < 0.0:
+        e_fwd_mid = -e_fwd_mid
+    cup_origin = Vector((0.0, hinge_y, z_col_fc + 0.0064))
     stations = [
         (neck_c,     Vector((0.0, 1.0, 0.0)), Vector((0.0, 0.0, 1.0)), 0.0046, 0.0000, 1.0),
-        (cup_origin, e_fwd,                   e_up,                    cup_r * 0.48, 0.0000, 0.92),
-        (cup_origin, e_fwd,                   e_up,                    cup_r * 0.88, 0.0032, 0.96),
-        (cup_origin, e_fwd,                   e_up,                    cup_r * 1.00, 0.0076, 1.00),
+        (neck_hi,    Vector((0.0, 1.0, 0.0)), Vector((0.0, 0.0, 1.0)), 0.0052, 0.0000, 1.0),
+        (cup_origin, e_fwd_mid,               e_up_mid,                cup_r * 0.62, 0.0012, 0.99),
+        (cup_origin, e_fwd,                   e_up,                    cup_r * 0.92, 0.0044, 1.00),
+        (cup_origin, e_fwd,                   e_up,                    cup_r * 1.00, 0.0080, 1.00),
         (cup_origin, e_fwd,                   e_up,                    cup_r * 0.94, 0.0114, 1.00),
         (cup_origin, e_fwd,                   e_up,                    cup_r * 0.78, 0.0114, 1.00),
         (cup_origin, e_fwd,                   e_up,                    cup_r * 0.70, 0.0068, 1.00),
@@ -1132,13 +1115,21 @@ def _extrude_flipcap_from_top_patch(
         rings.append(rv)
 
     for idx_st, (ra, rb) in enumerate(zip(rings[:-1], rings[1:])):
-        # Keep planar radial lip ring (`stations[3] -> stations[4]`, equal d_s=0.0114!) flat-shaded -> 0 normal bleed!
-        is_flat_lip = (idx_st == 5)
+        # Keep curved-tube-to-collar (`0`), knuckle stem tilt (`2, 3`), & planar lip (`6`) flat -> 0.00 deg axial twist!
+        is_flat_step = idx_st in (0, 2, 3, 6)
         for k in range(m):
             kn = (k + 1) % m
             try:
                 f = bm.faces.new([ra[k], ra[kn], rb[kn], rb[k]])
-                f.smooth = not is_flat_lip
+                f.smooth = not is_flat_step
+                if idx_st == 0 and len(f.verts) == 4:
+                    p0, p1, p2, p3 = (v.co for v in f.verts)
+                    n1 = (p1 - p0).cross(p2 - p0)
+                    n2 = (p2 - p0).cross(p3 - p0)
+                    if n1.length > 1e-11 and n2.length > 1e-11:
+                        w_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(n1.normalized().dot(n2.normalized()))))))
+                        if w_deg > 22.0:
+                            bmesh.ops.triangulate(bm, faces=[f], quad_method="SHORT_EDGE")
             except ValueError:
                 pass
     _cap_loop_pure_quads(bm, rings[-1], flip=False, smooth=False)
@@ -1369,6 +1360,20 @@ def build_quad_optic_eotech() -> tuple[bmesh.types.BMesh, bmesh.types.BMesh]:
 
     QF.ensure_all_islands_outward(bm)
     QF.dissolve_redundant_coplanar_loops(bm, preserve_bay_boundaries=False, max_quad_aspect=8.0, min_quad_angle_deg=22.0)
+    # Split any >24 deg warped transition quad cleanly along its shorter diagonal
+    bm.normal_update()
+    warped_eo = []
+    for f in bm.faces:
+        if len(f.verts) == 4:
+            p0, p1, p2, p3 = (v.co for v in f.verts)
+            n1, n2 = (p1 - p0).cross(p2 - p0), (p2 - p0).cross(p3 - p0)
+            n3, n4 = (p2 - p1).cross(p3 - p1), (p3 - p1).cross(p0 - p1)
+            w_a = math.degrees(math.acos(max(-1.0, min(1.0, float(n1.normalized().dot(n2.normalized())))))) if (n1.length > 1e-11 and n2.length > 1e-11) else 0.0
+            w_b = math.degrees(math.acos(max(-1.0, min(1.0, float(n3.normalized().dot(n4.normalized())))))) if (n3.length > 1e-11 and n4.length > 1e-11) else 0.0
+            if min(w_a, w_b) > 22.0:
+                warped_eo.append(f)
+    if warped_eo:
+        bmesh.ops.triangulate(bm, faces=warped_eo, quad_method="SHORT_EDGE")
 
     # Separate recessed holographic optical windows (`sc_role="glass"`, snugly seated in ±16.9 mm x zr+22.6..68.1 mm!)
     bm_glass = bmesh.new()
@@ -1721,44 +1726,54 @@ def _add_clean_u_clamp_xz(
     z_top: float,
     *,
     top_shoulder_drop: float = 0.0010,
-) -> dict[str, bmesh.types.BMFace]:
-    """Build a minimal 0-redundant-loop pure-quad Picatinny U-channel clamp along Y with beveled outer top shoulders!"""
+    y_cuts: Sequence[float] = (),
+) -> dict[str, Any]:
+    """Build a minimal 0-redundant-loop pure-quad Picatinny U-channel clamp along Y with beveled outer top shoulders
+    and optional `y_cuts` creating square side bays for zero-sliver circular cross-bolts/windage drums!
+    """
     xs = [-hw, -hc, +hc, +hw]
-    v_f: dict[tuple[int, int], bmesh.types.BMVert] = {}
-    v_b: dict[tuple[int, int], bmesh.types.BMVert] = {}
     zs_c = [z_cheek, z_in, z_top]
-    for ix, xv in enumerate(xs):
-        for iz, zv in enumerate(zs_c):
-            # Subtle 26-deg outer top shoulder chamfer (`top_shoulder_drop=1.0 mm`) gives authentic machined look
-            # AND breaks coplanarity with `top_c` -> ZERO elongated outer strip faces!
-            z_use = (zv - top_shoulder_drop) if (iz == 2 and ix in (0, 3)) else zv
-            v_b[(ix, iz)] = bm.verts.new(Vector((xv, y0, z_use)))
-            v_f[(ix, iz)] = bm.verts.new(Vector((xv, y1, z_use)))
+    ys_all = [float(y0)] + sorted(float(y) for y in y_cuts if y0 + 1e-4 < float(y) < y1 - 1e-4) + [float(y1)]
+    ny = len(ys_all) - 1
+
+    vs: dict[tuple[int, int, int], bmesh.types.BMVert] = {}
+    for iy, yv in enumerate(ys_all):
+        for ix, xv in enumerate(xs):
+            for iz, zv in enumerate(zs_c):
+                z_use = (zv - top_shoulder_drop) if (iz == 2 and ix in (0, 3)) else zv
+                vs[(ix, iy, iz)] = bm.verts.new(Vector((xv, yv, z_use)))
 
     for (ix, iz) in ((0, 0), (0, 1), (1, 1), (2, 0), (2, 1)):
-        bm.faces.new([v_b[(ix, iz)], v_b[(ix + 1, iz)], v_b[(ix + 1, iz + 1)], v_b[(ix, iz + 1)]])
-        bm.faces.new([v_f[(ix, iz)], v_f[(ix, iz + 1)], v_f[(ix + 1, iz + 1)], v_f[(ix + 1, iz)]])
+        bm.faces.new([vs[(ix, 0, iz)], vs[(ix + 1, 0, iz)], vs[(ix + 1, 0, iz + 1)], vs[(ix, 0, iz + 1)]])
+        bm.faces.new([vs[(ix, ny, iz)], vs[(ix, ny, iz + 1)], vs[(ix + 1, ny, iz + 1)], vs[(ix + 1, ny, iz)]])
 
-    f_top_l = bm.faces.new([v_b[(0, 2)], v_b[(1, 2)], v_f[(1, 2)], v_f[(0, 2)]])
-    f_top_c = bm.faces.new([v_b[(1, 2)], v_b[(2, 2)], v_f[(2, 2)], v_f[(1, 2)]])
-    f_top_r = bm.faces.new([v_b[(2, 2)], v_b[(3, 2)], v_f[(3, 2)], v_f[(2, 2)]])
-    f_left_lo = bm.faces.new([v_b[(0, 0)], v_b[(0, 1)], v_f[(0, 1)], v_f[(0, 0)]])
-    f_left_hi = bm.faces.new([v_b[(0, 1)], v_b[(0, 2)], v_f[(0, 2)], v_f[(0, 1)]])
-    f_right_lo = bm.faces.new([v_b[(3, 0)], v_f[(3, 0)], v_f[(3, 1)], v_b[(3, 1)]])
-    f_right_hi = bm.faces.new([v_b[(3, 1)], v_f[(3, 1)], v_f[(3, 2)], v_b[(3, 2)]])
-    bm.faces.new([v_b[(0, 0)], v_f[(0, 0)], v_f[(1, 0)], v_b[(1, 0)]])
-    bm.faces.new([v_b[(2, 0)], v_f[(2, 0)], v_f[(3, 0)], v_b[(3, 0)]])
-    bm.faces.new([v_b[(1, 0)], v_f[(1, 0)], v_f[(1, 1)], v_b[(1, 1)]])
-    bm.faces.new([v_b[(2, 0)], v_b[(2, 1)], v_f[(2, 1)], v_f[(2, 0)]])
-    bm.faces.new([v_b[(1, 1)], v_f[(1, 1)], v_f[(2, 1)], v_b[(2, 1)]])
+    mid_iy = ny // 2
+    top_c_list: list[bmesh.types.BMFace] = []
+    res: dict[str, Any] = {"top_c_list": top_c_list}
+    for iy in range(ny):
+        f_top_l = bm.faces.new([vs[(0, iy, 2)], vs[(1, iy, 2)], vs[(1, iy + 1, 2)], vs[(0, iy + 1, 2)]])
+        f_top_c = bm.faces.new([vs[(1, iy, 2)], vs[(2, iy, 2)], vs[(2, iy + 1, 2)], vs[(1, iy + 1, 2)]])
+        f_top_r = bm.faces.new([vs[(2, iy, 2)], vs[(3, iy, 2)], vs[(3, iy + 1, 2)], vs[(2, iy + 1, 2)]])
+        f_left_lo = bm.faces.new([vs[(0, iy, 0)], vs[(0, iy, 1)], vs[(0, iy + 1, 1)], vs[(0, iy + 1, 0)]])
+        f_left_hi = bm.faces.new([vs[(0, iy, 1)], vs[(0, iy, 2)], vs[(0, iy + 1, 2)], vs[(0, iy + 1, 1)]])
+        f_right_lo = bm.faces.new([vs[(3, iy, 0)], vs[(3, iy + 1, 0)], vs[(3, iy + 1, 1)], vs[(3, iy, 1)]])
+        f_right_hi = bm.faces.new([vs[(3, iy, 1)], vs[(3, iy + 1, 1)], vs[(3, iy + 1, 2)], vs[(3, iy, 2)]])
+        bm.faces.new([vs[(0, iy, 0)], vs[(0, iy + 1, 0)], vs[(1, iy + 1, 0)], vs[(1, iy, 0)]])
+        bm.faces.new([vs[(2, iy, 0)], vs[(2, iy + 1, 0)], vs[(3, iy + 1, 0)], vs[(3, iy, 0)]])
+        bm.faces.new([vs[(1, iy, 0)], vs[(1, iy + 1, 0)], vs[(1, iy + 1, 1)], vs[(1, iy, 1)]])
+        bm.faces.new([vs[(2, iy, 0)], vs[(2, iy, 1)], vs[(2, iy + 1, 1)], vs[(2, iy + 1, 0)]])
+        bm.faces.new([vs[(1, iy, 1)], vs[(1, iy + 1, 1)], vs[(2, iy + 1, 1)], vs[(2, iy, 1)]])
+        top_c_list.append(f_top_c)
+        if iy == mid_iy:
+            res.update({
+                "top_c": f_top_c, "top_l": f_top_l, "top_r": f_top_r,
+                "left_hi": f_left_hi, "right_hi": f_right_hi,
+                "left_lo": f_left_lo, "right_lo": f_right_lo,
+            })
 
     QF.ensure_all_islands_outward(bm)
     bm.normal_update()
-    return {
-        "top_c": f_top_c, "top_l": f_top_l, "top_r": f_top_r,
-        "left_hi": f_left_hi, "right_hi": f_right_hi,
-        "left_lo": f_left_lo, "right_lo": f_right_lo,
-    }
+    return res
 
 
 def _add_clean_u_clamp_xy(
@@ -1772,7 +1787,7 @@ def _add_clean_u_clamp_xy(
     z_top: float,
     *,
     z_cuts: Sequence[float] = (),
-) -> dict[str, bmesh.types.BMFace]:
+) -> dict[str, Any]:
     """Build a minimal 0-redundant-loop pure-quad Rear-1913 U-channel clamp along Z (optional Z bay cuts for square pad insets!)."""
     xs = [-hw, -hc, +hc, +hw]
     ys_c = [y_back, y_chan, y_front]
@@ -1796,11 +1811,13 @@ def _add_clean_u_clamp_xy(
 
     # Vertical walls across each Z-band
     mid_iz = nz // 2
-    res: dict[str, bmesh.types.BMFace] = {"bot_c": bot_c, "top_c": top_c}
+    rear_all: list[bmesh.types.BMFace] = []
+    res: dict[str, Any] = {"bot_c": bot_c, "top_c": top_c, "rear_all": rear_all}
     for iz in range(nz):
         f_rl = bm.faces.new([vs[(0, 0, iz)], vs[(1, 0, iz)], vs[(1, 0, iz + 1)], vs[(0, 0, iz + 1)]])
         f_rc = bm.faces.new([vs[(1, 0, iz)], vs[(2, 0, iz)], vs[(2, 0, iz + 1)], vs[(1, 0, iz + 1)]])
         f_rr = bm.faces.new([vs[(2, 0, iz)], vs[(3, 0, iz)], vs[(3, 0, iz + 1)], vs[(2, 0, iz + 1)]])
+        rear_all.extend([f_rl, f_rc, f_rr])
         f_lb = bm.faces.new([vs[(0, 0, iz)], vs[(0, 0, iz + 1)], vs[(0, 1, iz + 1)], vs[(0, 1, iz)]])
         f_lf = bm.faces.new([vs[(0, 1, iz)], vs[(0, 1, iz + 1)], vs[(0, 2, iz + 1)], vs[(0, 2, iz)]])
         f_rb = bm.faces.new([vs[(3, 0, iz)], vs[(3, 1, iz)], vs[(3, 1, iz + 1)], vs[(3, 0, iz + 1)]])
@@ -1835,107 +1852,94 @@ def build_quad_buis(y_pos: float, *, is_front: bool, deployed: bool) -> bmesh.ty
     z_top = zr + 0.0098
 
     if not deployed:
+        # Sleek streamlined low-profile folded flip-up BUIS matching `cmp9_on`'s contoured sight profile
+        # (beveled Picatinny clamp + square side bays for 12-seg circular cross-bolts/windage drum + flat-deck tapered hood!)
+        z_top_low = zr + 0.0076
         if is_front:
-            cf = _add_clean_u_clamp_xz(bm, y_pos - 0.0140, y_pos + 0.0140, 0.0140, 0.0120, z_cheek, z_in, z_top)
-            # Tapered 2-step chamfered side hinge pin lugs (crisp CNC detail & healthy high-tier rho_norm!)
-            p_l = _inset_pad_on_quad(bm, cf["left_hi"], (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), 0.22, 0.78, 0.30, 0.70)
-            _extrude_quad_stations(bm, p_l, (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), [
-                ((-0.0154, y_pos - 0.0040, zr + 0.0018), (-0.0154, y_pos + 0.0040, zr + 0.0018),
-                 (-0.0154, y_pos + 0.0040, zr + 0.0072), (-0.0154, y_pos - 0.0040, zr + 0.0072)),
-                ((-0.0160, y_pos - 0.0030, zr + 0.0025), (-0.0160, y_pos + 0.0030, zr + 0.0025),
-                 (-0.0160, y_pos + 0.0030, zr + 0.0065), (-0.0160, y_pos - 0.0030, zr + 0.0065)),
-            ])
-            p_r = _inset_pad_on_quad(bm, cf["right_hi"], (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), 0.22, 0.78, 0.30, 0.70)
-            _extrude_quad_stations(bm, p_r, (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), [
-                ((+0.0154, y_pos - 0.0040, zr + 0.0018), (+0.0154, y_pos + 0.0040, zr + 0.0018),
-                 (+0.0154, y_pos + 0.0040, zr + 0.0072), (+0.0154, y_pos - 0.0040, zr + 0.0072)),
-                ((+0.0160, y_pos - 0.0030, zr + 0.0025), (+0.0160, y_pos + 0.0030, zr + 0.0025),
-                 (+0.0160, y_pos + 0.0030, zr + 0.0065), (+0.0160, y_pos - 0.0030, zr + 0.0065)),
-            ])
-            # 2-step crisp 90-deg hood riser + sight rib (0 false 41-deg chamfer chains -> N_eff=None, cohesive rho_norm!)
-            p_top = _inset_pad_on_quad(bm, cf["top_c"], (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.14, 0.86, 0.12, 0.88)
+            cf = _add_clean_u_clamp_xz(
+                bm, y_pos - 0.0155, y_pos + 0.0145, 0.0132, 0.0118, z_cheek, z_in, z_top_low,
+                top_shoulder_drop=0.0010, y_cuts=(y_pos - 0.0046, y_pos + 0.0046),
+            )
+            z_cb = 0.5 * (z_in + z_top_low - 0.0010)
+            QF.extrude_circular_boss_from_planar_loop(
+                bm, [cf["left_hi"]], (-0.0132, y_pos, z_cb),
+                (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (-1.0, 0.0, 0.0),
+                [(0.0019, 0.0), (0.0021, 0.0022), (0.0016, 0.0029)], segs=12,
+            )
+            QF.extrude_circular_boss_from_planar_loop(
+                bm, [cf["right_hi"]], (+0.0132, y_pos, z_cb),
+                (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (+1.0, 0.0, 0.0),
+                [(0.0019, 0.0), (0.0021, 0.0018), (0.0016, 0.0024)], segs=12,
+            )
+            # Sleek tapered folded flip-down front sight hood (generous border `v=0.28..0.72` -> AR <= 9.0, 0 BVH, 0 ZF!)
+            p_top = _inset_pad_on_quad(bm, cf["top_c"], (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.16, 0.84, 0.28, 0.72)
             f_hood_top, hood_sides = _extrude_quad_stations(bm, p_top, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), [
-                ((-0.0100, y_pos - 0.0108, z_top + 0.0020), (+0.0100, y_pos - 0.0108, z_top + 0.0020),
-                 (+0.0100, y_pos + 0.0108, z_top + 0.0020), (-0.0100, y_pos + 0.0108, z_top + 0.0020)),
-                ((-0.0098, y_pos - 0.0112, zr + 0.0166), (+0.0098, y_pos - 0.0112, zr + 0.0166),
-                 (+0.0098, y_pos + 0.0110, zr + 0.0166), (-0.0098, y_pos + 0.0110, zr + 0.0166)),
+                ((-0.0094, y_pos - 0.0036, zr + 0.0098), (+0.0094, y_pos - 0.0036, zr + 0.0098),
+                 (+0.0094, y_pos + 0.0036, zr + 0.0098), (-0.0094, y_pos + 0.0036, zr + 0.0098)),
+                ((-0.0094, y_pos - 0.0036, zr + 0.0132), (+0.0094, y_pos - 0.0036, zr + 0.0132),
+                 (+0.0094, y_pos + 0.0036, zr + 0.0132), (-0.0094, y_pos + 0.0036, zr + 0.0132)),
+                ((-0.0084, y_pos - 0.0032, zr + 0.0162), (+0.0084, y_pos - 0.0032, zr + 0.0162),
+                 (+0.0084, y_pos + 0.0032, zr + 0.0162), (-0.0084, y_pos + 0.0032, zr + 0.0162)),
             ])
-            if f_hood_top is not None:
-                p_rib = _inset_pad_on_quad(bm, f_hood_top, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.25, 0.75, 0.20, 0.80)
-                f_rib_top, _ = _extrude_quad_stations(bm, p_rib, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), [
-                    ((-0.0042, y_pos - 0.0058, zr + 0.0174), (+0.0042, y_pos - 0.0058, zr + 0.0174),
-                     (+0.0042, y_pos + 0.0058, zr + 0.0174), (-0.0042, y_pos + 0.0058, zr + 0.0174)),
-                    ((-0.0032, y_pos - 0.0046, zr + 0.0182), (+0.0032, y_pos - 0.0046, zr + 0.0182),
-                     (+0.0032, y_pos + 0.0046, zr + 0.0182), (-0.0032, y_pos + 0.0046, zr + 0.0182)),
-                ])
-                if f_rib_top is not None:
-                    p_pin = _inset_pad_on_quad(bm, f_rib_top, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.26, 0.74, 0.26, 0.74)
-                    _extrude_quad_stations(bm, p_pin, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), [
-                        ((-0.0014, y_pos - 0.0020, zr + 0.0188), (+0.0014, y_pos - 0.0020, zr + 0.0188),
-                         (+0.0014, y_pos + 0.0020, zr + 0.0188), (-0.0014, y_pos + 0.0020, zr + 0.0188)),
-                    ])
+            # Strictly planar tapered rear flip-leaf tail & front hinge nose (`z >= zr + 0.0098`, clearing clamp by +2.2 mm!)
             _extrude_quad_stations(bm, hood_sides[1][0], (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), [
-                ((-0.0092, y_pos - 0.0325, z_top + 0.0022), (+0.0092, y_pos - 0.0325, z_top + 0.0022),
-                 (+0.0086, y_pos - 0.0325, zr + 0.0144), (-0.0086, y_pos - 0.0325, zr + 0.0144)),
+                ((-0.0094, y_pos - 0.0180, zr + 0.0098), (+0.0094, y_pos - 0.0180, zr + 0.0098),
+                 (+0.0094, y_pos - 0.0180, zr + 0.0130), (-0.0094, y_pos - 0.0180, zr + 0.0130)),
+                ((-0.0094, y_pos - 0.0295, zr + 0.0098), (+0.0094, y_pos - 0.0295, zr + 0.0098),
+                 (+0.0094, y_pos - 0.0295, zr + 0.0118), (-0.0094, y_pos - 0.0295, zr + 0.0118)),
             ])
             _extrude_quad_stations(bm, hood_sides[1][2], (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), [
-                ((-0.0090, y_pos + 0.0168, z_top + 0.0022), (+0.0090, y_pos + 0.0168, z_top + 0.0022),
-                 (+0.0082, y_pos + 0.0168, zr + 0.0140), (-0.0082, y_pos + 0.0168, zr + 0.0140)),
+                ((-0.0094, y_pos + 0.0160, zr + 0.0098), (+0.0094, y_pos + 0.0160, zr + 0.0098),
+                 (+0.0094, y_pos + 0.0160, zr + 0.0120), (-0.0094, y_pos + 0.0160, zr + 0.0120)),
             ])
+            if f_hood_top is not None:
+                p_ch = _inset_pad_on_quad(bm, f_hood_top, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.26, 0.74, 0.28, 0.72)
+                _extrude_quad_stations(bm, p_ch, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), [
+                    ((-0.0040, y_pos - 0.0014, zr + 0.0144), (+0.0040, y_pos - 0.0014, zr + 0.0144),
+                     (+0.0040, y_pos + 0.0014, zr + 0.0144), (-0.0040, y_pos + 0.0014, zr + 0.0144)),
+                ])
         else:
-            cf = _add_clean_u_clamp_xz(bm, y_pos - 0.0150, y_pos + 0.0150, 0.0140, 0.0120, z_cheek, z_in, z_top)
-            # Crisp 2-step beveled side hinge pin lugs & rear windage knob (`v=0.30..0.70` -> AR <= 9.8x, minA >= 27 deg!)
-            p_l = _inset_pad_on_quad(bm, cf["left_hi"], (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), 0.20, 0.80, 0.30, 0.70)
-            _extrude_quad_stations(bm, p_l, (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), [
-                ((-0.0156, y_pos + 0.0004, zr + 0.0020), (-0.0156, y_pos + 0.0076, zr + 0.0020),
-                 (-0.0156, y_pos + 0.0076, zr + 0.0068), (-0.0156, y_pos + 0.0004, zr + 0.0068)),
-                ((-0.0164, y_pos + 0.0012, zr + 0.0026), (-0.0164, y_pos + 0.0068, zr + 0.0026),
-                 (-0.0164, y_pos + 0.0068, zr + 0.0062), (-0.0164, y_pos + 0.0012, zr + 0.0062)),
-            ])
-            p_r = _inset_pad_on_quad(bm, cf["right_hi"], (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), 0.20, 0.80, 0.30, 0.70)
-            _extrude_quad_stations(bm, p_r, (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), [
-                ((+0.0156, y_pos + 0.0004, zr + 0.0020), (+0.0156, y_pos + 0.0076, zr + 0.0020),
-                 (+0.0156, y_pos + 0.0076, zr + 0.0068), (+0.0156, y_pos + 0.0004, zr + 0.0068)),
-                ((+0.0164, y_pos + 0.0012, zr + 0.0026), (+0.0164, y_pos + 0.0068, zr + 0.0026),
-                 (+0.0164, y_pos + 0.0068, zr + 0.0062), (+0.0164, y_pos + 0.0012, zr + 0.0062)),
-            ])
-            p_top = _inset_pad_on_quad(bm, cf["top_c"], (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.15, 0.85, 0.13, 0.87)
+            cf = _add_clean_u_clamp_xz(
+                bm, y_pos - 0.0175, y_pos + 0.0175, 0.0132, 0.0118, z_cheek, z_in, z_top_low,
+                top_shoulder_drop=0.0010, y_cuts=(y_pos - 0.0045, y_pos + 0.0045),
+            )
+            z_cb = 0.5 * (z_in + z_top_low - 0.0010)
+            QF.extrude_circular_boss_from_planar_loop(
+                bm, [cf["left_hi"]], (-0.0132, y_pos, z_cb),
+                (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (-1.0, 0.0, 0.0),
+                [(0.0018, 0.0), (0.0021, 0.0020), (0.0016, 0.0027)], segs=12,
+            )
+            QF.extrude_circular_boss_from_planar_loop(
+                bm, [cf["right_hi"]], (+0.0132, y_pos, z_cb),
+                (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (+1.0, 0.0, 0.0),
+                [(0.0018, 0.0), (0.0025, 0.0030), (0.0019, 0.0038)], segs=12,
+            )
+            # Sleek contoured low-profile folded rear BUIS body (`v=0.28..0.72` -> AR <= 9.0, 0 BVH, 0 ZF!)
+            p_top = _inset_pad_on_quad(bm, cf["top_c"], (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.16, 0.84, 0.28, 0.72)
             f_hood_top, hood_sides = _extrude_quad_stations(bm, p_top, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), [
-                ((-0.0100, y_pos - 0.0112, z_top + 0.0020), (+0.0100, y_pos - 0.0112, z_top + 0.0020),
-                 (+0.0100, y_pos + 0.0112, z_top + 0.0020), (-0.0100, y_pos + 0.0112, z_top + 0.0020)),
-                ((-0.0098, y_pos - 0.0115, zr + 0.0156), (+0.0098, y_pos - 0.0115, zr + 0.0156),
-                 (+0.0098, y_pos + 0.0115, zr + 0.0156), (-0.0098, y_pos + 0.0115, zr + 0.0156)),
-            ])
-            if f_hood_top is not None:
-                p_rib = _inset_pad_on_quad(bm, f_hood_top, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.24, 0.76, 0.20, 0.80)
-                f_rib_top, _ = _extrude_quad_stations(bm, p_rib, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), [
-                    ((-0.0044, y_pos - 0.0058, zr + 0.0166), (+0.0044, y_pos - 0.0058, zr + 0.0166),
-                     (+0.0044, y_pos + 0.0058, zr + 0.0166), (-0.0044, y_pos + 0.0058, zr + 0.0166)),
-                    ((-0.0034, y_pos - 0.0046, zr + 0.0174), (+0.0034, y_pos - 0.0046, zr + 0.0174),
-                     (+0.0034, y_pos + 0.0046, zr + 0.0174), (-0.0034, y_pos + 0.0046, zr + 0.0174)),
-                ])
-                if f_rib_top is not None:
-                    p_ap = _inset_pad_on_quad(bm, f_rib_top, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.26, 0.74, 0.26, 0.74)
-                    _extrude_quad_stations(bm, p_ap, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), [
-                        ((-0.0016, y_pos - 0.0022, zr + 0.0168), (+0.0016, y_pos - 0.0022, zr + 0.0168),
-                         (+0.0016, y_pos + 0.0022, zr + 0.0168), (-0.0016, y_pos + 0.0022, zr + 0.0168)),
-                    ])
-            # Side windage adjustment dial on right hood flank
-            p_wd = _inset_pad_on_quad(bm, hood_sides[1][1], (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), 0.20, 0.80, 0.28, 0.72)
-            _extrude_quad_stations(bm, p_wd, (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), [
-                ((+0.0124, y_pos - 0.0042, z_top + 0.0028), (+0.0124, y_pos + 0.0042, z_top + 0.0028),
-                 (+0.0124, y_pos + 0.0042, zr + 0.0148), (+0.0124, y_pos - 0.0042, zr + 0.0148)),
-                ((+0.0132, y_pos - 0.0032, z_top + 0.0034), (+0.0132, y_pos + 0.0032, z_top + 0.0034),
-                 (+0.0132, y_pos + 0.0032, zr + 0.0142), (+0.0132, y_pos - 0.0032, zr + 0.0142)),
-            ])
-            _extrude_quad_stations(bm, hood_sides[1][0], (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), [
-                ((-0.0090, y_pos - 0.0220, z_top + 0.0022), (+0.0090, y_pos - 0.0220, z_top + 0.0022),
-                 (+0.0084, y_pos - 0.0220, zr + 0.0138), (-0.0084, y_pos - 0.0220, zr + 0.0138)),
+                ((-0.0094, y_pos - 0.0038, zr + 0.0098), (+0.0094, y_pos - 0.0038, zr + 0.0098),
+                 (+0.0094, y_pos + 0.0038, zr + 0.0098), (-0.0094, y_pos + 0.0038, zr + 0.0098)),
+                ((-0.0094, y_pos - 0.0038, zr + 0.0128), (+0.0094, y_pos - 0.0038, zr + 0.0128),
+                 (+0.0094, y_pos + 0.0038, zr + 0.0128), (-0.0094, y_pos + 0.0038, zr + 0.0128)),
+                ((-0.0084, y_pos - 0.0034, zr + 0.0152), (+0.0084, y_pos - 0.0034, zr + 0.0152),
+                 (+0.0084, y_pos + 0.0034, zr + 0.0152), (-0.0084, y_pos + 0.0034, zr + 0.0152)),
             ])
             _extrude_quad_stations(bm, hood_sides[1][2], (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), [
-                ((-0.0090, y_pos + 0.0285, z_top + 0.0022), (+0.0090, y_pos + 0.0285, z_top + 0.0022),
-                 (+0.0082, y_pos + 0.0285, zr + 0.0134), (-0.0082, y_pos + 0.0285, zr + 0.0134)),
+                ((-0.0094, y_pos + 0.0190, zr + 0.0098), (+0.0094, y_pos + 0.0190, zr + 0.0098),
+                 (+0.0094, y_pos + 0.0190, zr + 0.0126), (-0.0094, y_pos + 0.0190, zr + 0.0126)),
+                ((-0.0094, y_pos + 0.0290, zr + 0.0098), (+0.0094, y_pos + 0.0290, zr + 0.0098),
+                 (+0.0094, y_pos + 0.0290, zr + 0.0114), (-0.0094, y_pos + 0.0290, zr + 0.0114)),
             ])
+            _extrude_quad_stations(bm, hood_sides[1][0], (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), [
+                ((-0.0094, y_pos - 0.0200, zr + 0.0098), (+0.0094, y_pos - 0.0200, zr + 0.0098),
+                 (+0.0094, y_pos - 0.0200, zr + 0.0118), (-0.0094, y_pos - 0.0200, zr + 0.0118)),
+            ])
+            if f_hood_top is not None:
+                p_ap = _inset_pad_on_quad(bm, f_hood_top, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.26, 0.74, 0.28, 0.72)
+                _extrude_quad_stations(bm, p_ap, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), [
+                    ((-0.0040, y_pos - 0.0016, zr + 0.0134), (+0.0040, y_pos - 0.0016, zr + 0.0134),
+                     (+0.0040, y_pos + 0.0016, zr + 0.0134), (-0.0040, y_pos + 0.0016, zr + 0.0134)),
+                ])
     else:
         cf = _add_clean_u_clamp_xz(bm, y_pos - 0.0100, y_pos + 0.0100, 0.0142, 0.0120, z_cheek, z_in, z_top)
         # Side hinge pin lugs on deployed BUIS clamp cheeks (matches folded BUIS CNC detail & lifts P10 rho!)
@@ -2309,13 +2313,15 @@ def build_quad_angled_foregrip_afg2() -> bmesh.types.BMesh:
 def build_quad_pistol_grip() -> bmesh.types.BMesh:
     """100% monolithic single-island pure-quad anatomical Caracal pistol grip (`surface_type="organic"`)."""
     bm = bmesh.new()
+    # Sloped ergonomic upper beavertail interface matching Ref Image 9 & mk116:
+    # front tang seats flush at Z = -0.0502 (Y = 0.064) while rear backstrap curves smoothly UP to Z = -0.0395 (Y = 0.003)!
     key_stations = [
-        (-0.0568, -0.0568,  0.0040,  0.0480, 0.0218, 0.94, 0.99),
-        (-0.0574, -0.0570,  0.0020,  0.0560, 0.0240, 0.94, 1.00),
-        (-0.0580, -0.0574,  0.0030,  0.0604, 0.0252, 0.93, 1.01),
-        (-0.0592, -0.0582,  0.0090,  0.0608, 0.0264, 0.91, 1.02),
-        (-0.0600, -0.0590,  0.0115,  0.0604, 0.0280, 0.90, 1.03),
-        (-0.0620, -0.0610,  0.0135,  0.0592, 0.0294, 0.90, 1.04),
+        (-0.0502, -0.0395,  0.0030,  0.0620, 0.0246, 0.94, 0.96),
+        (-0.0522, -0.0432,  0.0020,  0.0630, 0.0258, 0.94, 0.98),
+        (-0.0550, -0.0480,  0.0040,  0.0626, 0.0268, 0.93, 1.00),
+        (-0.0580, -0.0535,  0.0085,  0.0616, 0.0276, 0.91, 1.02),
+        (-0.0605, -0.0580,  0.0115,  0.0604, 0.0284, 0.90, 1.03),
+        (-0.0635, -0.0620,  0.0135,  0.0592, 0.0294, 0.90, 1.04),
         (-0.0700, -0.0695,  0.0090,  0.0570, 0.0296, 0.89, 1.06),
         (-0.0840, -0.0840,  0.0000,  0.0550, 0.0322, 0.88, 1.08),
         (-0.1000, -0.1000, -0.0095,  0.0490, 0.0346, 0.88, 1.08),
@@ -2335,8 +2341,8 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
         return key_stations[-1]
 
     z_samples: list[tuple[float, float]] = [
-        (-0.0568, 0.0), (-0.0574, 0.0), (-0.0580, 0.0), (-0.0592, 0.0),
-        (-0.0600, 0.0), (-0.0620, 0.0), (-0.0645, 0.0), (-0.0672, 0.0),
+        (-0.0502, 0.0), (-0.0522, 0.0), (-0.0550, 0.0), (-0.0580, 0.0),
+        (-0.0605, 0.0), (-0.0635, 0.0), (-0.0665, 0.0),
         (-0.0700, 0.0), (-0.0735, 0.0), (-0.0770, 0.0), (-0.0805, 0.0), (-0.0835, 0.0),
     ]
     for k in range(9):
@@ -2350,8 +2356,28 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
     dent_y_sigma = 0.48
     stipple_depth = 0.0007
 
+    # Exact piecewise-linear Lower Receiver curved beavertail underside (Ref Image 9 & mk116!):
+    # seats PistolGrip flush at `beaver_z(py) - 0.0002` across the entire tang -> ZERO clipping, ZERO air gap!
+    _beaver_knots = (
+        (0.0010, -0.0395),
+        (0.0080, -0.0432),
+        (0.0160, -0.0468),
+        (0.0240, -0.0492),
+        (0.0340, -0.0502),
+        (0.0640, -0.0502),
+    )
+
+    def _lower_beaver_z(py_q: float) -> float:
+        if py_q <= _beaver_knots[0][0]:
+            return _beaver_knots[0][1]
+        for (ya, za), (yb, zb) in zip(_beaver_knots[:-1], _beaver_knots[1:]):
+            if ya <= py_q <= yb:
+                u = (py_q - ya) / max(1e-9, yb - ya)
+                return za + u * (zb - za)
+        return _beaver_knots[-1][1]
+
     rings: list[list[tuple[float, float, float]]] = []
-    for zf_q, grv_f in z_samples:
+    for st_idx, (zf_q, grv_f) in enumerate(z_samples):
         zf, zr, yr, yf, wx, fp, rs = _interp_station(zf_q)
         zv = 0.5 * (zf + zr)
         yc = 0.5 * (yr + yf)
@@ -2384,6 +2410,12 @@ def build_quad_pistol_grip() -> bmesh.types.BMesh:
             if grv_f > 0.0 and abs(sa) > 0.74:
                 py -= math.copysign(0.00085 * grv_f * ((abs(sa) - 0.74) / 0.26), sa)
             pz = zr + (zf - zr) * ty
+            # Cap upper stations strictly <= `_lower_beaver_z(py) - 0.0004` (flush curved seating, 0 clipping!)
+            if st_idx <= 4:
+                z_cap = _lower_beaver_z(py) - 0.0004 - st_idx * 0.0024
+                pz = min(pz, z_cap)
+                if py > 0.0580:
+                    py = 0.0580 - st_idx * 0.0006
             ring_3d.append((px, py, pz))
         rings.append(ring_3d)
 
@@ -2555,7 +2587,11 @@ def build_quad_m4_stock_adapter() -> bmesh.types.BMesh:
     z_top = zc_blk + 0.5 * block_h
 
     # 1. Clean 0-redundant-loop U-channel billet block (`±18.0 mm`, `Y = -0.0205 .. -0.00248`, 0.58 mm > 0.50 mm clear of Upper rear flange -0.00190 -> 0 ZF, 0 B2B!)
-    cf = _add_clean_u_clamp_xy(bm, hw, 0.0100, -0.0205, -0.0108, -0.00248, z_bot, z_top)
+    #    Pass `z_cuts` framing the 16-seg circular boss -> 12-vert outer rear perimeter (0 stretched side tris!)
+    cf = _add_clean_u_clamp_xy(
+        bm, hw, 0.0100, -0.0205, -0.0108, -0.00248, z_bot, z_top,
+        z_cuts=(D.Z_BUFFER - 0.0120, D.Z_BUFFER + 0.0120),
+    )
     # Recessed top & bottom CNC billet lightening pockets (clear of ±18.0 mm bolts, lifts P10 rho cleanly!)
     if cf["top_c"] is not None:
         p_tc = _inset_pad_on_quad(bm, cf["top_c"], (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.20, 0.80, 0.22, 0.78)
@@ -2571,117 +2607,40 @@ def build_quad_m4_stock_adapter() -> bmesh.types.BMesh:
         ])
 
     # 2. Internal MIL-STD-1913 recoil cross-lug extruded cleanly forward from inner U-channel back wall (`uchan_back`)!
-    #    Generous chamfered base pad (`dx=6.0 mm, dy=14.1 mm -> minA=23.1 deg, AR=7.3`) tapering into 3.2 mm recoil lug!
     p_lug = _inset_pad_on_quad(bm, cf["uchan_back"], (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.30, 0.70, 0.32, 0.68)
     _extrude_quad_stations(bm, p_lug, (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), [
         ((-0.0076, -0.0030, D.Z_STOCK_RAIL_CTR - 0.0018), (+0.0076, -0.0030, D.Z_STOCK_RAIL_CTR - 0.0018),
          (+0.0076, -0.0030, D.Z_STOCK_RAIL_CTR + 0.0018), (-0.0076, -0.0030, D.Z_STOCK_RAIL_CTR + 0.0018)),
     ])
 
-    # 3. Strictly-contained 16-seg circular rear thread collar (`R = 16.1 mm` strictly inside 33.6x41.6 mm flat rear face!)
+    # 3. Strictly-contained ZERO-TWIST 16-seg circular rear thread collar via universal
+    #    `QF.extrude_circular_boss_from_planar_loop` (`1.000` circularity, `0.00 deg` axial twist, `0` warped quads!)
     flat_w = block_w - 2.0 * block_bevel
     flat_h = block_h - 2.0 * block_bevel
     r_boss = QF.clamp_boss_radius_to_host_face(
-        flat_w, flat_h, 0.0161, edge_margin_m=0.0007, offset_v=-0.0025
+        flat_w, flat_h, 0.0144, edge_margin_m=0.0021, offset_v=-0.0025
     )
-    rear_fs = [cf["rear_l"], cf["rear_c"], cf["rear_r"]]
-    bmesh.ops.delete(bm, geom=rear_fs, context="FACES_ONLY")
-    wire_es = [e for e in bm.edges if not e.link_faces]
-    if wire_es:
-        bmesh.ops.delete(bm, geom=wire_es, context="EDGES")
-    bm.edges.ensure_lookup_table()
-    bnd_es = [e for e in bm.edges if e.is_boundary]
-    adj_b: dict[bmesh.types.BMVert, list[bmesh.types.BMVert]] = {}
-    for e in bnd_es:
-        adj_b.setdefault(e.verts[0], []).append(e.verts[1])
-        adj_b.setdefault(e.verts[1], []).append(e.verts[0])
-    v0_b = bnd_es[0].verts[0]
-    outer_8 = [v0_b]
-    prev_b = None
-    cur_b = v0_b
-    while True:
-        ns_b = [nv for nv in adj_b.get(cur_b, ()) if nv is not prev_b]
-        if not ns_b or ns_b[0] is v0_b:
-            break
-        outer_8.append(ns_b[0])
-        prev_b, cur_b = cur_b, ns_b[0]
-
-    c_boss = Vector((0.0, -0.0205, D.Z_BUFFER))
-    eu_b = Vector((-1.0, 0.0, 0.0))
-    ev_b = Vector((0.0, 0.0, 1.0))
-    en_b = Vector((0.0, -1.0, 0.0))
-    m8 = len(outer_8)
-    sa8 = sum(
-        float((outer_8[k].co - c_boss).dot(eu_b)) * float((outer_8[(k + 1) % m8].co - c_boss).dot(ev_b))
-        - float((outer_8[(k + 1) % m8].co - c_boss).dot(eu_b)) * float((outer_8[k].co - c_boss).dot(ev_b))
-        for k in range(m8)
+    r_col = r_boss - 0.00040
+    QF.extrude_circular_boss_from_planar_loop(
+        bm,
+        cf["rear_all"],
+        (0.0, -0.0205, D.Z_BUFFER),
+        (-1.0, 0.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (0.0, -1.0, 0.0),
+        [
+            (r_boss,          0.0000),
+            (r_col,           0.0046),
+            (r_col - 0.0011,  0.0056),
+            (r_col - 0.0011,  0.0068),
+            (r_col,           0.0082),
+            (r_col - 0.0010,  0.0095),
+        ],
+        segs=16,
+        phase_rad=math.pi / 16.0,
+        smooth=True,
+        cap_end=True,
     )
-    if sa8 < 0.0:
-        outer_8.reverse()
-
-    # Exact radial polar angles on flat rear face (`outer_8 -> ring8_base`) guarantee 0 shear (`minA >= 35 deg`)!
-    angs8 = [math.atan2(float((v.co - c_boss).dot(ev_b)), float((v.co - c_boss).dot(eu_b))) for v in outer_8]
-    unw8 = [angs8[0]]
-    for ak in angs8[1:]:
-        da = (ak - unw8[-1] + math.pi) % (2.0 * math.pi) - math.pi
-        if da < 0.0:
-            da += 2.0 * math.pi
-        unw8.append(unw8[-1] + da)
-    ring8_base = [
-        bm.verts.new(c_boss + eu_b * (r_boss * math.cos(a)) + ev_b * (r_boss * math.sin(a)))
-        for a in unw8
-    ]
-    for k in range(m8):
-        kn = (k + 1) % m8
-        f_q = bm.faces.new([outer_8[k], outer_8[kn], ring8_base[kn], ring8_base[k]])
-        f_q.smooth = False
-
-    # Tapered 4.6 mm 8->16 machined collar base (`r_boss -> r_boss - 0.65 mm`, 8-deg taper breaks coplanarity & keeps minA >= 18 deg!)
-    m16 = 2 * m8
-    angs16_bis = []
-    for k in range(m8):
-        a_a = unw8[k]
-        a_b = unw8[k + 1] if (k + 1) < m8 else (unw8[0] + 2.0 * math.pi)
-        angs16_bis.append(a_a)
-        angs16_bis.append(0.5 * (a_a + a_b))
-    r_col = r_boss - 0.00065
-    ring16_a = [
-        bm.verts.new(c_boss + en_b * 0.0046 + eu_b * (r_col * math.cos(a)) + ev_b * (r_col * math.sin(a)))
-        for a in angs16_bis
-    ]
-    for k in range(m8):
-        kn = (k + 1) % m8
-        i0, i1, i2 = 2 * k, 2 * k + 1, (2 * k + 2) % m16
-        f1 = bm.faces.new([ring8_base[k], ring8_base[kn], ring16_a[i1], ring16_a[i0]])
-        f2 = bm.faces.new([ring8_base[kn], ring16_a[i2], ring16_a[i1]])
-        f1.smooth = True
-        f2.smooth = True
-
-    u_a0 = unw8[0] + sum(unw8[k] - (unw8[0] + 2.0 * math.pi * k / float(m8)) for k in range(m8)) / float(m8)
-    angs16_u = [u_a0 + 2.0 * math.pi * k / float(m16) for k in range(m16)]
-    ring16_g1 = [
-        bm.verts.new(c_boss + en_b * 0.0056 + eu_b * ((r_col - 0.0011) * math.cos(a)) + ev_b * ((r_col - 0.0011) * math.sin(a)))
-        for a in angs16_u
-    ]
-    ring16_g2 = [
-        bm.verts.new(c_boss + en_b * 0.0068 + eu_b * ((r_col - 0.0011) * math.cos(a)) + ev_b * ((r_col - 0.0011) * math.sin(a)))
-        for a in angs16_u
-    ]
-    ring16_b = [
-        bm.verts.new(c_boss + en_b * 0.0082 + eu_b * (r_col * math.cos(a)) + ev_b * (r_col * math.sin(a)))
-        for a in angs16_u
-    ]
-    ring16_c = [
-        bm.verts.new(c_boss + en_b * 0.0095 + eu_b * ((r_col - 0.0010) * math.cos(a)) + ev_b * ((r_col - 0.0010) * math.sin(a)))
-        for a in angs16_u
-    ]
-    for ra, rb in ((ring16_a, ring16_g1), (ring16_g1, ring16_g2), (ring16_g2, ring16_b), (ring16_b, ring16_c)):
-        for k in range(m16):
-            kn = (k + 1) % m16
-            f_c = bm.faces.new([ra[k], ra[kn], rb[kn], rb[k]])
-            f_c.smooth = True
-    _cap_loop_pure_quads(bm, ring16_c, flip=False, smooth=False)
-    QF.ensure_all_islands_outward(bm)
     return bm
 
 

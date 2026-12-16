@@ -3669,11 +3669,13 @@ def add_quad_milled_wall_yz(
         (not use_outer_tb_stepdown)
         and (_outer_tb_u is not None)
         and (_inner_u_bounds is not None)
-        and (not cap_ny)
-        and (not cap_py)
     ):
         outer_u_set = [float(u) for u in _outer_tb_u]
-        for bh_u in _inner_u_bounds:
+        for idx_bh, bh_u in enumerate(_inner_u_bounds):
+            if idx_bh == 0 and cap_ny:
+                continue
+            if idx_bh == 1 and cap_py:
+                continue
             bh_f = float(bh_u)
             if any(abs(bh_f - ou) <= merge_tol * 1.5 for ou in outer_u_set):
                 continue

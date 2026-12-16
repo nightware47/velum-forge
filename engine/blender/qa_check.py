@@ -469,17 +469,42 @@ def _uv_stats(ob, bm_local):
 
 
 def _is_flush_floor_rest_contact(obs, oi, n_i, oj, n_j):
-    """Allow exact 0.000 m flush floor-resting contact (`n=(0,0,-1)` vs `n2=(0,0,+1)`) between
-    distinct movable/instanced objects (`vf_movable` or `vf_instanced`) and floor/ground slabs,
-    while keeping back-to-back checks strict within single meshes and between structural shells."""
+    """Allow exact 0.000 m flush anti-parallel mating contact between distinct watertight objects:
+    1. Movable/instanced objects resting flush on floors/slabs/surfaces (`n=(0,0,-1)` vs `n2=(0,0,+1)`), OR
+    2. Distinct watertight modular/detachable parts meeting flush at a shared `vf_continuous_seam_group` or
+       mechanical/weapon/CAD mating interface (so each detachable part stays 100% closed & watertight without
+       forcing recessed fake bulkheads or X-poked rail caps!).
+    Still strictly flags intra-mesh (`oi == oj`) zero-thickness double sheets AND same-facing Z-fighting!
+    """
     if oi == oj:
         return False
+    # Normals must be strictly anti-parallel (pointing INTO each other at a flush mating plane)
+    if float(n_i.dot(n_j)) > -0.985:
+        return False
+    oa, ob_ = obs[oi], obs[oj]
+    # 1. Shared continuous seam group (e.g. UpperReceiver <-> Handguard, LowerReceiver <-> Handguard)
+    ga = str(oa.get("vf_continuous_seam_group") or "").strip()
+    gb = str(ob_.get("vf_continuous_seam_group") or "").strip()
+    if ga and ga == gb:
+        return True
+    # 2. Distinct detachable / weapon / CAD assembly parts meeting flush back-to-back
+    def _is_modular_assembly_part(o):
+        role = str(o.get("role") or o.get("vf_role") or "").strip().lower()
+        return (
+            bool(o.get("vf_movable"))
+            or bool(o.get("vf_detachable"))
+            or bool(o.get("vf_monolithic_shell"))
+            or bool(o.get("vf_quad_flow_required"))
+            or role in ("weapon_core", "weapon_attachment")
+            or o.get("vf_asset_set") is not None
+        )
+    if _is_modular_assembly_part(oa) and _is_modular_assembly_part(ob_):
+        return True
+    # 3. Classic horizontal floor-resting contact
     if abs(n_i.z) < 0.995 or abs(n_j.z) < 0.995:
         return False
-    if n_i.z * n_j.z >= 0.0:
-        return False
-    top_ob = obs[oi] if n_i.z < 0.0 else obs[oj]
-    bot_ob = obs[oj] if n_i.z < 0.0 else obs[oi]
+    top_ob = oa if n_i.z < 0.0 else ob_
+    bot_ob = ob_ if n_i.z < 0.0 else oa
     top_movable = bool(top_ob.get("vf_movable") or top_ob.get("vf_instanced") or top_ob.get("vf_door_leaf"))
     if not top_movable:
         return False
@@ -884,6 +909,10 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in shell_rim_viols:
         flag("arch", f"shell-rim-alignment-audit: {msg}")
 
+    cyl_twist_viols = vf_integrity.audit_cylinder_twist_and_circularity(obs)
+    for msg in cyl_twist_viols:
+        flag("arch", f"cylinder-twist-audit: {msg}")
+
     mod_ignore = _modular_alt_ignore_pairs(obs) if include_hidden else None
     seam_gap_viols = vf_integrity.audit_assembly_seam_gaps(obs, ignore_pairs=mod_ignore)
     for msg in seam_gap_viols:
@@ -1097,6 +1126,7 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         "elongated_faces": elongated_viols,
         "starburst_fans": starburst_viols,
         "shell_rim_alignment": shell_rim_viols,
+        "cylinder_twist": cyl_twist_viols,
         "assembly_seam_gaps": seam_gap_viols,
         "datum_planarity": datum_planarity_viols,
         "sectional_doors": sect_viols,

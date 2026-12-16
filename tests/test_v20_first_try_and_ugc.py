@@ -584,7 +584,7 @@ with open(r"{str(out_json)}", "w", encoding="utf-8") as fh:
             self.assertTrue(all(data["ugc_export_files"].values()), msg=str(data["ugc_export_files"]))
             ugc_rt = data["ugc_roundtrip"]
             self.assertTrue(ugc_rt["pass"], msg=f"ugc_roundtrip errors={ugc_rt.get('errors')}")
-            for _k in ("intra_mesh_clipping", "elongated_faces", "starburst_fans", "shell_rim_alignment"):
+            for _k in ("intra_mesh_clipping", "elongated_faces", "starburst_fans", "shell_rim_alignment", "cylinder_twist"):
                 self.assertEqual(ugc_rt["blend"].get(_k), [], msg=f"ugc_roundtrip blend.{_k} not empty")
 
             self.assertTrue(any("clipping" in e.lower() for e in data["ugc_clip_errors"]), msg=str(data["ugc_clip_errors"]))
@@ -610,13 +610,14 @@ with open(r"{str(out_json)}", "w", encoding="utf-8") as fh:
                 # `examples/miami_supermarket` local binaries are pre-v2.5 baked fixtures; verify all 4 v2.5
                 # universal topology audits execute on buildings (zero genre silos) while enforcing 0 v2.0
                 # export-roundtrip regressions (zero-byte, workspaces, scale, UVs, glass, single-mat, bay rig).
-                for _k in ("intra_mesh_clipping", "elongated_faces", "starburst_fans", "shell_rim_alignment"):
+                for _k in ("intra_mesh_clipping", "elongated_faces", "starburst_fans", "shell_rim_alignment", "cylinder_twist"):
                     self.assertIn(_k, miami["blend"])
                 v25_blend_prefixes = (
                     "blend intra-mesh-clipping-audit:",
                     "blend elongated-face-audit:",
                     "blend starburst-fan-audit:",
                     "blend shell-rim-alignment-audit:",
+                    "blend cylinder-twist-audit:",
                 )
                 v20_errs = [
                     e for e in (miami.get("errors") or ())
