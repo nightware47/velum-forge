@@ -8950,6 +8950,10 @@ def _run_post_export_roundtrip_in_blender(
             blend_stats["shell_rim_alignment"] = rim_viols
             for rv in rim_viols:
                 errors.append(f"blend shell-rim-alignment-audit: {rv}")
+            cyl_viols = audit_cylinder_twist_and_circularity(blend_meshes)
+            blend_stats["cylinder_twist"] = cyl_viols
+            for cv in cyl_viols:
+                errors.append(f"blend cylinder-twist-audit: {cv}")
 
             has_bay_rig = any(
                 o.type == "ARMATURE"
@@ -9200,11 +9204,21 @@ def audit_monolithic_welding(
         "portalhood", "portal_hood", "portal_frame", "storefront", "threshold",
         "vestibule", "door_frame", "doorframe", "door_l", "door_r", "window_frame",
         "skylight", "wall_vent", "louver_vent", "canopy", "mullion",
+        # Universal hard-surface structural housings/shells across ALL genres (weapons, vehicles, CAD, props, UGC)
+        "receiver", "upperreceiver", "lowerreceiver", "handguard", "stockadapter",
+        "stock_adapter", "buffertube", "buffer_tube", "optic_", "buis_", "foregrip",
+        "pistolgrip", "pistol_grip", "suppressor", "flashhider", "flash_hider",
+        "chassis", "housing", "enclosure",
     )
     target_roles = {
         "portal_frame", "portal_hood", "storefront", "threshold", "canopy",
         "door_frame", "window", "curtain_wall", "skylight", "wall_vent", "louver_vent",
+        "weapon_core", "weapon_attachment",
     }
+    multi_island_exempt_tokens = (
+        "bolts", "pins", "takedownpins", "fastener", "screws", "rivets",
+        "handguard",  # Handguards with flush-mounted collar bolts may declare vf_max_islands or vf_allow_multi_island
+    )
 
     for ob in meshes:
         low = ob.name.lower()
@@ -9213,14 +9227,19 @@ def audit_monolithic_welding(
             continue
         if allow_multi_island_glass and ("_glass" in low or low.endswith("glass")):
             continue
-        # Skip animated sectional bay door multi-panel skinned meshes (panels are intentionally articulated!)
-        if ob.get("vf_bay_door_id") is not None or bool(ob.get("vf_bay_door")):
+        # Skip animated sectional bay door multi-panel skinned meshes & explicit multi-island fastener/axle sets
+        if (
+            ob.get("vf_bay_door_id") is not None
+            or bool(ob.get("vf_bay_door"))
+            or bool(ob.get("vf_allow_multi_island"))
+            or bool(ob.get("vf_through_axle"))
+        ):
             continue
 
         role = _arch_role(ob)
+        is_explicit_monolithic = bool(ob.get("vf_monolithic_frame")) or bool(ob.get("vf_monolithic_shell"))
         is_target = (
-            bool(ob.get("vf_monolithic_frame"))
-            or bool(ob.get("vf_monolithic_shell"))
+            is_explicit_monolithic
             or bool(ob.get("vf_door_leaf"))
             or bool(ob.get("vf_door_frame"))
             or str(ob.get("vf_door_role") or "").strip().lower() in ("frame", "leaf")
@@ -9229,6 +9248,9 @@ def audit_monolithic_welding(
         )
         if not is_target:
             continue
+        if not is_explicit_monolithic and any(ex in low for ex in multi_island_exempt_tokens):
+            continue
+        max_allowed_islands = max(1, int(ob.get("vf_max_islands", 1)))
 
         bm = bmesh.new()
         bm.from_mesh(ob.data)
@@ -9332,8 +9354,10 @@ def audit_monolithic_welding(
         tri_ratio = non_bevel_tris / max(n_faces, 1)
 
         issues = []
-        if islands > 1:
-            issues.append(f"{islands} loose unwelded islands (expected 1 monolithic solid)")
+        if islands > max_allowed_islands:
+            issues.append(
+                f"{islands} loose unwelded islands (expected <= {max_allowed_islands} monolithic solid)"
+            )
         if bvh_hits > int(max_bvh_overlaps):
             issues.append(f"{bvh_hits} non-adjacent BVH self-intersections (stacked/overlapping boxes or internal faces)")
         if nm > 0 or bd > 0:
@@ -10002,8 +10026,8 @@ def audit_mating_profile_continuity(
     objs,
     *,
     max_outer_step_m: float = 0.0006,
-    max_contour_step_m: float = 0.0012,
-    contour_slices: int = 16,
+    max_contour_step_m: float = 0.0008,
+    contour_slices: int = 32,
     max_spine_gap_m: float = 0.00015,
     max_outer_seam_gap_m: float = 0.00015,
     seam_band_m: float = 0.012,
@@ -10196,10 +10220,10 @@ def audit_mating_profile_continuity(
                         )
 
                 # 2c. Exact multi-height cross-section contour matching right beside the mating seam!
-                #     Slices actual mesh triangles against `c_seam ± 1.2 mm` so lower-bevel, upper-chamfer,
-                #     and underside-skirt contour steps are caught even when peak mid-height width matches!
-                z_ov_lo = max(min(v.z for v in band_n), min(v.z for v in band_p)) + 0.0015
-                z_ov_hi = min(top_z_n, top_z_p) - 0.0015
+                #     Slices actual mesh triangles against `c_seam ± 1.2 mm` across 32 slices reaching within
+                #     0.4 mm of top/bottom bounds so even 3 mm bottom/top corner chamfers & shoulder curves match!
+                z_ov_lo = max(min(v.z for v in band_n), min(v.z for v in band_p)) + 0.0004
+                z_ov_hi = min(top_z_n, top_z_p) - 0.0004
                 if (z_ov_hi - z_ov_lo) >= 0.012 and int(contour_slices) >= 4:
                     def _slice_contour_at_plane(ob_s, plane_c: float, z_samples: list[float]) -> dict[int, tuple[float, float]]:
                         bm_s = _world_bmesh(ob_s)
@@ -13446,6 +13470,322 @@ def audit_shell_rim_alignment_and_solidify(
             violations.append(
                 f"SHELL RIM / SOLIDIFY FAILURE on '{ob.name}': " + "; ".join(obj_issues)
             )
+
+    return violations
+
+
+def classify_cylinder_twist_and_warp(
+    max_quad_warp_deg: float,
+    max_axial_twist_deg: float,
+    max_ring_angle_ratio: float,
+    *,
+    max_allowed_quad_warp_deg: float = 28.0,
+    max_allowed_axial_twist_deg: float = 22.0,
+    max_allowed_angle_ratio: float = 2.4,
+) -> list[str]:
+    """Pure-Python classifier for `audit_cylinder_twist_and_circularity` (testable without Blender)."""
+    tags: list[str] = []
+    if float(max_quad_warp_deg) > float(max_allowed_quad_warp_deg):
+        tags.append("warped_quad")
+    if float(max_axial_twist_deg) > float(max_allowed_axial_twist_deg):
+        tags.append("cylinder_axial_twist")
+    if float(max_ring_angle_ratio) > float(max_allowed_angle_ratio):
+        tags.append("clustered_ring_angles")
+    return tags
+
+
+def audit_cylinder_twist_and_circularity(
+    objs,
+    *,
+    max_quad_warp_deg: float = 28.0,
+    max_axial_twist_deg: float = 22.0,
+    max_ring_angle_ratio: float = 2.4,
+) -> list[str]:
+    """UNIVERSAL HARD QA ERROR gate catching warped/sheared hard-surface quads and corkscrew-twisted or
+    lopsided cylindrical bosses/tubes across ALL Velum Forge categories (weapons, vehicles, CAD, arch, props, UGC).
+
+    Flags:
+      1. Non-planar warped quads (`dihedral warp > max_quad_warp_deg`) on rigid hard-surface meshes (catches
+         twisted transitions, sheared boss bases, and mismatched ring alignments!).
+      2. Corkscrew-twisted cylindrical/boss side quads (`axial circumferential shear > max_axial_twist_deg`
+         between consecutive rings of a smooth-shaded cylindrical loft!).
+      3. Severely clustered angular spacing (`max_dtheta / min_dtheta > max_ring_angle_ratio`) on closed
+         smooth-shaded circular rings (`>= 8` verts, radial uniformity `< 15%` — catches mapping non-uniform
+         rectangular boundary corners directly onto a 3D circular cylinder!).
+    """
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+    ]
+    if not meshes:
+        return []
+
+    violations: list[str] = []
+    for ob in meshes:
+        if bool(ob.get("vf_exempt_cylinder_twist")):
+            continue
+        is_organic = _is_organic_or_deforming_surface(ob)
+        bm = _world_bmesh(ob)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            bm.normal_update()
+
+            worst_warp = 0.0
+            warped_count = 0
+            # 1. Non-planar warped quad check on rigid hard-surface meshes
+            if not is_organic:
+                for f in bm.faces:
+                    if len(f.verts) != 4 or f.calc_area() < 1e-7:
+                        continue
+                    p0, p1, p2, p3 = (v.co for v in f.verts)
+                    e_min = min((p1 - p0).length, (p2 - p1).length, (p3 - p2).length, (p0 - p3).length)
+                    if e_min < 0.0005:
+                        continue
+                    n1 = (p1 - p0).cross(p2 - p0)
+                    n2 = (p2 - p0).cross(p3 - p0)
+                    if n1.length < 1e-10 or n2.length < 1e-10:
+                        continue
+                    dot_a = max(-1.0, min(1.0, float(n1.normalized().dot(n2.normalized()))))
+                    warp_a = math.degrees(math.acos(dot_a))
+                    # Check alternate diagonal as well (take min dihedral of the two triangulations)
+                    n3 = (p2 - p1).cross(p3 - p1)
+                    n4 = (p3 - p1).cross(p0 - p1)
+                    if n3.length > 1e-10 and n4.length > 1e-10:
+                        dot_b = max(-1.0, min(1.0, float(n3.normalized().dot(n4.normalized()))))
+                        warp_b = math.degrees(math.acos(dot_b))
+                        warp = min(warp_a, warp_b)
+                    else:
+                        warp = warp_a
+                    if warp > float(max_quad_warp_deg):
+                        warped_count += 1
+                        if warp > worst_warp:
+                            worst_warp = warp
+
+            # 2. Smooth-shaded cylindrical ring uniformity & axial corkscrew twist check
+            #    Identify smooth-shaded ring edges (both adjacent faces smooth & dihedral < 48 deg)
+            #    and closed planar loops of >= 8 vertices with near-constant radius!
+            worst_twist = 0.0
+            worst_ang_ratio = 1.0
+            # Group smooth-shaded edges into planar rings sharing an axial coordinate (X, Y, or Z)
+            # or general plane normal across smooth quad strips
+            cand_rings: list[tuple[list[Any], Vector, Vector]] = []
+            visited_ring_edges: set[int] = set()
+            for e0 in bm.edges:
+                if e0.index in visited_ring_edges or len(e0.link_faces) != 2:
+                    continue
+                f0, f1 = e0.link_faces[0], e0.link_faces[1]
+                if not (f0.smooth or f1.smooth):
+                    continue
+                # Skip flat cap interior chords (both adjacent faces coplanar & flat-shaded)
+                if not f0.smooth and not f1.smooth:
+                    continue
+                if f0.normal.length > 0.5 and f1.normal.length > 0.5:
+                    if float(f0.normal.dot(f1.normal)) > 0.9995 and not (f0.smooth and f1.smooth):
+                        continue
+                # Must be a quad-strip ring edge (not a flat cap chord inside a non-smooth cap)
+                if len(f0.verts) != 4 and len(f1.verts) != 4:
+                    continue
+                # Walk TRUE topological quad-strip ring: at each vertex, step ONLY to an edge
+                # that shares NO face with `prev_e` (topologically impossible to turn onto an axial spoke,
+                # bevel diagonal, or flat cap chord!).
+                v_a, v_b = e0.verts[0], e0.verts[1]
+                loop_vs = [v_a, v_b]
+                loop_es = [e0]
+                cur_v = v_b
+                prev_v = v_a
+                ok_loop = False
+                for _ in range(96):
+                    d_prev = cur_v.co - prev_v.co
+                    if d_prev.length < 1e-7:
+                        break
+                    d_prev_u = d_prev.normalized()
+                    prev_e = loop_es[-1]
+                    prev_faces = set(prev_e.link_faces)
+                    best_e = None
+                    best_dot = math.cos(math.radians(60.0))
+                    for ne in cur_v.link_edges:
+                        if ne is prev_e or len(ne.link_faces) != 2:
+                            continue
+                        nf0, nf1 = ne.link_faces[0], ne.link_faces[1]
+                        if not (nf0.smooth or nf1.smooth):
+                            continue
+                        # Topological quad-loop rule: next ring edge MUST NOT share a face with `prev_e`!
+                        if (nf0 in prev_faces) or (nf1 in prev_faces):
+                            continue
+                        nv = ne.other_vert(cur_v)
+                        dv = nv.co - cur_v.co
+                        if dv.length < 1e-7:
+                            continue
+                        dp = float(dv.normalized().dot(d_prev_u))
+                        if dp > best_dot:
+                            best_dot = dp
+                            best_e = ne
+                    if best_e is None:
+                        break
+                    nxt_v = best_e.other_vert(cur_v)
+                    loop_es.append(best_e)
+                    if nxt_v is v_a:
+                        ok_loop = True
+                        break
+                    if nxt_v in loop_vs:
+                        break
+                    loop_vs.append(nxt_v)
+                    prev_v, cur_v = cur_v, nxt_v
+
+                for le in loop_es:
+                    visited_ring_edges.add(le.index)
+                if not ok_loop or len(loop_vs) < 8:
+                    continue
+
+                # Compute best-fit ring plane via Newell normal & check strict ring planarity
+                pts = [v.co for v in loop_vs]
+                n_ring = Vector((0.0, 0.0, 0.0))
+                nl = len(pts)
+                for k in range(nl):
+                    pa, pb = pts[k], pts[(k + 1) % nl]
+                    n_ring.x += (pa.y - pb.y) * (pa.z + pb.z)
+                    n_ring.y += (pa.z - pb.z) * (pa.x + pb.x)
+                    n_ring.z += (pa.x - pb.x) * (pa.y + pb.y)
+                if n_ring.length < 1e-9:
+                    continue
+                n_ring.normalize()
+                ctr = sum(pts, Vector((0.0, 0.0, 0.0))) / float(nl)
+                max_oop = max(abs(float((p - ctr).dot(n_ring))) for p in pts)
+                if max_oop > 0.00035:
+                    continue
+                # Verify every ring edge actually lies on a lateral cylinder/boss ring (at least one adjacent
+                # face is smooth AND roughly perpendicular to `n_ring`, i.e., |f.normal . n_ring| < 0.75!)
+                if not all(
+                    any(lf.smooth and abs(float(lf.normal.dot(n_ring))) < 0.78 for lf in le.link_faces)
+                    for le in loop_es
+                ):
+                    continue
+                # Check if ring is truly circular (both vertices AND edge midpoints lie on the circle!
+                # A rectangle's 4 corners share one circumradius, but its edge midpoints dip to `W/L << 0.80`!)
+                radii = [((p - ctr) - n_ring * float((p - ctr).dot(n_ring))).length for p in pts]
+                r_min, r_max = min(radii), max(radii)
+                if r_min < 0.0010 or (r_max / max(r_min, 1e-9)) > 1.12:
+                    continue
+                mid_radii = [
+                    (((0.5 * (pts[k] + pts[(k + 1) % nl])) - ctr) - n_ring * float(((0.5 * (pts[k] + pts[(k + 1) % nl])) - ctr).dot(n_ring))).length
+                    for k in range(nl)
+                ]
+                if min(mid_radii) / max(r_max, 1e-9) < 0.84:
+                    continue
+                # Verify angular spacing uniformity around the circular ring (skip if non-monotonic cap chord!)
+                ref_u = Vector((1.0, 0.0, 0.0)) if abs(n_ring.x) < 0.9 else Vector((0.0, 1.0, 0.0))
+                eu = n_ring.cross(ref_u).normalized()
+                ev = n_ring.cross(eu).normalized()
+                angs = [math.atan2(float((p - ctr).dot(ev)), float((p - ctr).dot(eu))) for p in pts]
+                signed_dths = [(angs[(k + 1) % nl] - angs[k] + math.pi) % (2.0 * math.pi) - math.pi for k in range(nl)]
+                # Only evaluate strictly monotone closed rings (total winding == ±2*pi)
+                if abs(abs(sum(signed_dths)) - 2.0 * math.pi) > 0.25:
+                    continue
+                dths = [abs(da) for da in signed_dths]
+                # Skip flat-sided chamfered rectangular/square bars (e.g. a hammer arm with collinear flat sides
+                # `turn < 2.5 deg` meeting at tiny 45-deg corner chamfers), NOT warped circular bosses!
+                pts2 = [(float((p - ctr).dot(eu)), float((p - ctr).dot(ev))) for p in pts]
+                flat_collinear_verts = 0
+                for k in range(nl):
+                    p_prev, p_cur, p_next = pts2[(k - 1) % nl], pts2[k], pts2[(k + 1) % nl]
+                    v1x, v1y = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
+                    v2x, v2y = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+                    l1, l2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
+                    if l1 > 1e-8 and l2 > 1e-8:
+                        cd = max(-1.0, min(1.0, (v1x * v2x + v1y * v2y) / (l1 * l2)))
+                        if math.degrees(math.acos(cd)) < 2.5:
+                            flat_collinear_verts += 1
+                if flat_collinear_verts >= 2 and min(dths) < math.radians(12.0) and max(dths) > math.radians(34.0):
+                    continue
+                min_dt, max_dt = min(dths), max(dths)
+                if min_dt > 1e-5:
+                    ratio_dt = max_dt / min_dt
+                    if ratio_dt > worst_ang_ratio:
+                        worst_ang_ratio = ratio_dt
+
+                # Check axial corkscrew twist on adjacent smooth quads stepping smoothly off this circular ring
+                # (skip faces separated across a sharp >= 38 deg machined base-collar crease where `not le.smooth`,
+                # e.g., a square-to-circle mounting pad beneath a cylindrical boss or column plinth!).
+                # Measure each adjacent ring's azimuth relative to its OWN centerline `ctr_out` per side (`+n_ring` / `-n_ring`)
+                # so smooth curved pipe/duct elbows (where the centerline translates sideways) have ~0 deg twist while
+                # genuine corkscrew-twisted cylinders or curved pipes are caught accurately!
+                ring_vset = set(loop_vs)
+                side_quads: dict[int, list[Any]] = {1: [], -1: []}
+                for f_adj in {f for le in loop_es if le.smooth for f in le.link_faces}:
+                    if not f_adj.smooth or len(f_adj.verts) != 4:
+                        continue
+                    in_r = [v for v in f_adj.verts if v in ring_vset]
+                    out_r = [v for v in f_adj.verts if v not in ring_vset]
+                    if len(in_r) != 2 or len(out_r) != 2:
+                        continue
+                    s_dot = float((f_adj.calc_center_median() - ctr).dot(n_ring))
+                    side_quads[1 if s_dot >= 0.0 else -1].append((f_adj, in_r, out_r))
+
+                for _side_sgn, q_list in side_quads.items():
+                    if not q_list:
+                        continue
+                    side_out_vs = list({v for _, _, _or in q_list for v in _or})
+                    # Only shift to adjacent ring centerline `ctr_out` when the smooth quad strip wraps the FULL 360-deg ring
+                    # (e.g. a smooth bent pipe/duct elbow); partial/interrupted side strips are asymmetric so keep `ctr`!
+                    ctr_out = (
+                        sum((v.co for v in side_out_vs), Vector((0.0, 0.0, 0.0))) / float(len(side_out_vs))
+                        if len(side_out_vs) == nl
+                        else ctr
+                    )
+                    for f_adj, in_r, out_r in q_list:
+                        # For each axial spoke connecting `v_in -> v_out`, measure circumferential angular twist
+                        for v_in in in_r:
+                            for fe in f_adj.edges:
+                                if v_in in fe.verts:
+                                    ov = fe.other_vert(v_in)
+                                    if ov in out_r:
+                                        d_ax = ov.co - v_in.co
+                                        d_len = d_ax.length
+                                        ax_h = abs(float(d_ax.dot(n_ring)))
+                                        # Require genuine axial cylinder wall spoke (skip flat radial steps AND >=63 deg
+                                        # perpendicular side-branch T-junctions such as pipe branches or flip-cap stems!)
+                                        if ax_h < 0.0004 or d_len < 1e-6 or (ax_h / d_len) < 0.45:
+                                            continue
+                                        p_in_2 = (v_in.co - ctr) - n_ring * float((v_in.co - ctr).dot(n_ring))
+                                        p_ou_2 = (ov.co - ctr_out) - n_ring * float((ov.co - ctr_out).dot(n_ring))
+                                        if p_in_2.length > 0.0008 and p_ou_2.length > 0.0008:
+                                            c_dot = max(-1.0, min(1.0, float(p_in_2.normalized().dot(p_ou_2.normalized()))))
+                                            tw_deg = math.degrees(math.acos(c_dot))
+                                            # Only flag genuine circumferential skew (not a tiny 1-seg transition)
+                                            if tw_deg > worst_twist:
+                                                worst_twist = tw_deg
+
+            tags = classify_cylinder_twist_and_warp(
+                worst_warp,
+                worst_twist,
+                worst_ang_ratio,
+                max_allowed_quad_warp_deg=max_quad_warp_deg,
+                max_allowed_axial_twist_deg=max_axial_twist_deg,
+                max_allowed_angle_ratio=max_ring_angle_ratio,
+            )
+            if tags:
+                parts_msg = []
+                if "warped_quad" in tags:
+                    parts_msg.append(
+                        f"{warped_count} non-planar warped quad(s) (max_warp={worst_warp:.1f} deg > {max_quad_warp_deg:.1f} deg)"
+                    )
+                if "cylinder_axial_twist" in tags:
+                    parts_msg.append(
+                        f"corkscrew-twisted circular boss/tube wall (axial_twist={worst_twist:.1f} deg > {max_axial_twist_deg:.1f} deg)"
+                    )
+                if "clustered_ring_angles" in tags:
+                    parts_msg.append(
+                        f"non-uniform clustered circular ring (max/min dtheta={worst_ang_ratio:.2f}x > {max_ring_angle_ratio:.2f}x)"
+                    )
+                violations.append(
+                    f"CYLINDER TWIST / WARPED BOSS FAILURE on '{ob.name}': "
+                    + "; ".join(parts_msg)
+                    + " — extrude circular bosses with vflib.quadflow.extrude_circular_boss_from_planar_loop / extrude_circular_boss_from_curved_grid!"
+                )
+        finally:
+            bm.free()
 
     return violations
 

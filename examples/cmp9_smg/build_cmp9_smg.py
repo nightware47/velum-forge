@@ -261,6 +261,7 @@ def build_scene(save_blend: bool = True, show_all_modular: bool = False) -> dict
     MONOLITHIC_SHELL_PARTS = {
         "CMP9_UpperReceiver",
         "CMP9_UpperReceiver_Original",
+        "CMP9_LowerReceiver",
     }
     ORGANIC_SURFACE_PARTS = {
         "CMP9_PistolGrip",

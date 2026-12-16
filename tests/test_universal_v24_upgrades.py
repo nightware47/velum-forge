@@ -209,7 +209,8 @@ class TestUniversalV24Upgrades(unittest.TestCase):
         self.assertIn("def audit_through_seam_light_leaks(", int_src)
         self.assertIn("SEAM AIR-SLIT GAP", int_src)
         self.assertIn("MATING CROSS-SECTION CONTOUR STEP", int_src)
-        self.assertIn("max_contour_step_m: float = 0.0012", int_src)
+        self.assertIn("max_contour_step_m: float = 0.0008", int_src)
+        self.assertIn("contour_slices: int = 32", int_src)
         self.assertIn("max_spine_gap_m: float = 0.00015", int_src)
         self.assertIn("max_outer_seam_gap_m: float = 0.00015", int_src)
 
