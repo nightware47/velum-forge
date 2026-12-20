@@ -856,6 +856,7 @@ def export_roblox_ugc(
     attachment_loc=(0.0, 0.0, 0.0),
     attachment_rot=(0.0, 0.0, 0.0),
     attachment_ob=None,
+    dummy_obs=None,
     textures=None,
     scale_mode="normal",
     spm=ugc.UGC_STUDS_PER_METER,
@@ -1022,12 +1023,21 @@ def export_roblox_ugc(
             glb_path = os.path.join(out_dir, f"{asset_name}.glb")
             export_animated_glb(glb_path, [mesh_ob], export_animations=False, export_skins=False)
 
+        eff_dummy_obs = dummy_obs
+        if eff_dummy_obs is None:
+            dcol = bpy.data.collections.get("VF_UGC_Dummy_ref")
+            if dcol is not None and str(dcol.get("vf_ugc_dummy_scale") or "").lower() == str(scale_mode or "").lower():
+                eff_dummy_obs = [
+                    o for o in dcol.objects
+                    if o is not None and o.type == "MESH" and not o.get("vf_ugc_bounds_cage")
+                ]
         ugc_audit = ugc.audit_ugc_compliance_and_fit(
             [mesh_ob],
             ugc_type=spec["subcategory"],
             attachment_ob=attachment_ob,
             attachment_name=att_name,
             attachment_loc=tuple(att_mw.translation),
+            dummy_obs=eff_dummy_obs,
             scale_mode=scale_mode,
         )
 

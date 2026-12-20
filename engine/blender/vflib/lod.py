@@ -72,6 +72,21 @@ def build_lod_chain(
                 cp["vf_asset_set"] = asset_set
             if src.get("vf_instanced"):
                 cp["vf_instanced"] = True
+            for prop_k in (
+                "vf_assembly_mode",
+                "vf_assembly_role",
+                "vf_ugc_type",
+                "vf_seated_subparts_json",
+                "vf_dynamic_hero_segs",
+                "vf_dynamic_min_hw_segs",
+                "vf_dynamic_density_version",
+                "vf_dynamic_plan_json",
+                "vf_budget_max_tris",
+                "vf_budget_scope",
+                "vf_ref_curved_frac",
+            ):
+                if src.get(prop_k) is not None:
+                    cp[prop_k] = src.get(prop_k)
 
             ptr = src.data.as_pointer()
             if ptr in mesh_cache and not is_decal:

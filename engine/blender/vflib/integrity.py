@@ -219,6 +219,230 @@ def classify_shell_rim_alignment(
     return tags
 
 
+_TIER1_MONOLITHIC_ARCH_TOKENS = (
+    "portalhood", "portal_hood", "portal_frame", "storefront", "threshold",
+    "vestibule", "door_frame", "doorframe", "door_l", "door_r", "window_frame",
+    "skylight", "wall_vent", "louver_vent", "mullion",
+)
+_TIER1_MONOLITHIC_WEAPON_TOKENS = (
+    "receiver", "upperreceiver", "lowerreceiver", "handguard", "stockadapter",
+    "stock_adapter", "buffertube", "buffer_tube", "optic_", "buis_", "foregrip",
+    "pistolgrip", "pistol_grip", "suppressor", "flashhider", "flash_hider",
+)
+_TIER1_MONOLITHIC_GENERIC_TOKENS = ("canopy", "chassis", "housing", "enclosure")
+
+
+def _is_tier1_hard_monolithic_object(ob) -> tuple[bool, str]:
+    """Return `(True, reason)` iff `ob` is hard-locked to `"monolithic"` mode (NEVER overridable
+    by `vf_assembly_mode='hybrid'`, protecting all architectural frames/walls/doors/windows/vents,
+    weapon receivers/handguards/housings/`vf_monolithic_shell`, and continuous-seam parts).
+    """
+    if ob is None:
+        return True, "none"
+    if ob.get("vf_arch_role"):
+        return True, f"vf_arch_role={ob.get('vf_arch_role')!r}"
+    if bool(ob.get("vf_monolithic_frame")):
+        return True, "vf_monolithic_frame=True"
+    if bool(ob.get("vf_monolithic_shell")):
+        return True, "vf_monolithic_shell=True"
+    if (
+        bool(ob.get("vf_door_leaf"))
+        or bool(ob.get("vf_door_frame"))
+        or bool(ob.get("vf_door_role"))
+        or bool(ob.get("vf_door_id"))
+        or bool(ob.get("vf_window_role"))
+        or bool(ob.get("vf_window_id"))
+        or bool(ob.get("vf_bay_door"))
+        or ob.get("vf_bay_door_id") is not None
+        or bool(ob.get("vf_bay_role"))
+    ):
+        return True, "arch_opening_or_door_tag"
+    if str(ob.get("vf_continuous_seam_group") or "").strip():
+        return True, f"vf_continuous_seam_group={ob.get('vf_continuous_seam_group')!r}"
+    if _is_wall_shell_candidate(ob):
+        return True, "wall_shell_candidate"
+
+    low = str(getattr(ob, "name", "") or "").lower()
+    is_ugc_handle = bool(ob.get("vf_ugc_type")) or str(ob.get("vf_asset_set") or "").strip().lower() == "ugc_handle"
+
+    for tok in _TIER1_MONOLITHIC_ARCH_TOKENS:
+        if tok in low:
+            return True, f"arch_token:{tok}"
+    for tok in _TIER1_MONOLITHIC_WEAPON_TOKENS:
+        if tok in low:
+            return True, f"weapon_token:{tok}"
+    if not is_ugc_handle:
+        for tok in _TIER1_MONOLITHIC_GENERIC_TOKENS:
+            if tok in low:
+                return True, f"structural_token:{tok}"
+    return False, ""
+
+
+def resolve_assembly_mode(ob, *, profile: str | None = None) -> str:
+    """Single-source-of-truth assembly mode resolver (`"monolithic"` | `"hybrid"`).
+
+    Un-overridable 3-tier precedence:
+      1. **Tier 1 (Hard-Locked `"monolithic"`):** ALL architectural roles/frames/walls/doors/windows/
+         bay-doors, weapon receivers/handguards/housings/`vf_monolithic_shell`, and
+         `vf_continuous_seam_group` meshes ALWAYS resolve to `"monolithic"` even if a caller
+         erroneously stamps `vf_assembly_mode="hybrid"`.
+      2. **Tier 2 (`"hybrid"`):** Explicit `vf_assembly_mode="hybrid"` OR `vf_ugc_type` OR
+         `vf_asset_set=="ugc_handle"` OR `profile=="roblox-ugc"` (unless explicitly set to `"monolithic"`).
+      3. **Tier 3 (Safe Default):** Untagged meshes default strictly to `"monolithic"`
+         (`cross_island_bvh == 0`, 100% backward-compatible).
+    """
+    if ob is None:
+        return "monolithic"
+    is_locked, _reason = _is_tier1_hard_monolithic_object(ob)
+    if is_locked:
+        return "monolithic"
+    explicit = str(ob.get("vf_assembly_mode") or "").strip().lower()
+    if explicit == "monolithic":
+        return "monolithic"
+    if explicit == "hybrid":
+        return "hybrid"
+    if (
+        bool(ob.get("vf_ugc_type"))
+        or str(ob.get("vf_asset_set") or "").strip().lower() == "ugc_handle"
+        or str(profile or "").strip().lower() == "roblox-ugc"
+    ):
+        return "hybrid"
+    return "monolithic"
+
+
+def audit_assembly_mode_conflicts(objs, *, profile: str | None = None) -> list[str]:
+    """Emit QA warnings when a Tier-1 monolithic architectural/weapon object carries a contradictory
+    `vf_assembly_mode='hybrid'` tag (which is strictly ignored by `resolve_assembly_mode`)."""
+    warnings: list[str] = []
+    for ob in (objs or ()):
+        if ob is None or getattr(ob, "type", None) != "MESH":
+            continue
+        if str(ob.get("vf_assembly_mode") or "").strip().lower() != "hybrid":
+            continue
+        is_locked, reason = _is_tier1_hard_monolithic_object(ob)
+        if is_locked:
+            warnings.append(
+                f"'{ob.name}': contradictory vf_assembly_mode='hybrid' ignored — object is Tier-1 "
+                f"hard-locked 'monolithic' ({reason})"
+            )
+    return warnings
+
+
+def classify_intra_mesh_island_seating(
+    *,
+    is_watertight_outward: bool,
+    vol_sub: float,
+    vol_host: float,
+    min_dim_sub_m: float,
+    f_ortho_sub: float,
+    r_razor_sub: float,
+    genus_sub: int,
+    subpart_role_code: int,
+    max_penetration_m: float,
+    t_stack_local_m: float,
+    t_sub_normal_m: float,
+    out_components: int,
+    buried_area_frac: float,
+    max_wedge_gap_m: float,
+    max_obj_dim_m: float = 0.35,
+    max_wedge_gap_limit_m: float = 0.0008,
+    max_direct_host_pen_m: float | None = None,
+    max_back_cantilever_gap_m: float = 0.0,
+    max_back_cantilever_limit_m: float = 0.0008,
+    max_collar_gap_m: float = 0.0,
+    max_collar_gap_limit_m: float = 0.0012,
+) -> list[str]:
+    """Pure-Python 6-gate seating classifier (S1-S6 + S6-B/C anti-floating) distinguishing CLEAN
+    intentional hybrid assembly seating (`[]`) from BAD intra-mesh clipping, box-stacking,
+    through-wall poke-through, buried junk, flared wedge gaps, or cantilevered floating hardware
+    (non-empty list of violation reason tags).
+
+    Gates:
+      - S1: Watertight outward closed solids (`bd==0, nm==0, ngons==0, vol>0, 0 folded caps`).
+      - S2: Anti-box-stacking role asymmetry (rejects equal-scale stacked planks/boxes even when beveled!).
+      - S3: Shallow scale-aware penetration depth `<= min(d_cap, 0.48 * t_stack_local, 0.50 * t_sub_normal)`
+            checked against BOTH combined host_stack AND direct primary host (prevents thin intermediate
+            layers from masking deep wall stabbing!).
+      - S4: Topological exterior-component theorem (`connected_components(V_sub^out) == 1` against
+            `host_stack(sub)` — catches ANY through-wall inner-cavity poke-through while allowing
+            genus-1 wrap-around keepers and 3-layer `band -> strap -> button` stacks!).
+      - S5: Anti-swallowed-junk buried surface fraction (`<= 0.65`).
+      - S6: Zero flared wedge air gap (`<= 0.80 mm`), zero cantilevered floating back-face gap
+            (`S6-B <= 0.80 mm` across ALL exposed host-facing faces — catches buttons hovering off a
+            band behind a narrow strap!), and tight wrap-around collar fit (`S6-C <= 1.20 mm`).
+    """
+    reasons: list[str] = []
+
+    # S1: Both sub-part & host must be closed outward-normal manifolds
+    if not is_watertight_outward:
+        reasons.append("S1_not_watertight_outward")
+
+    # S2: Anti-box-stacking & role asymmetry
+    v_sub = max(0.0, float(vol_sub))
+    v_host = max(1e-12, float(vol_host))
+    vol_ratio = v_sub / v_host
+    is_sharp_cube = (int(genus_sub) == 0 and float(f_ortho_sub) >= 0.95 and float(r_razor_sub) >= 0.85)
+    d_cap = 0.0022 if float(max_obj_dim_m) <= 0.75 else 0.0030
+    if is_sharp_cube:
+        reasons.append("S2_sharp_box_stacking")
+    else:
+        small_ratio_ok = (vol_ratio <= 0.45)
+        thin_wrap_ok = (
+            float(min_dim_sub_m) <= 0.025
+            and vol_ratio <= 0.55
+            and (
+                float(f_ortho_sub) < 0.80
+                or int(genus_sub) >= 1
+                or (int(subpart_role_code) in (1, 2, 3) and float(max_penetration_m) <= d_cap)
+            )
+        )
+        if not (small_ratio_ok or thin_wrap_ok):
+            reasons.append(f"S2_equal_scale_stacking(vol_ratio={vol_ratio:.2f}, f_ortho={float(f_ortho_sub):.2f})")
+
+    # S3: Shallow scale-aware penetration depth against contiguous backed host stack AND direct primary host
+    t_stack = max(0.0005, float(t_stack_local_m))
+    t_sub_n = max(0.0005, float(t_sub_normal_m))
+    eff_pen = max(float(max_penetration_m), float(max_direct_host_pen_m or 0.0))
+    eff_pen_limit = min(d_cap, 0.42 * t_stack, 0.50 * t_sub_n)
+    if eff_pen > eff_pen_limit + 1e-6:
+        reasons.append(
+            f"S3_deep_penetration({eff_pen * 1000.0:.2f}mm > {eff_pen_limit * 1000.0:.2f}mm "
+            f"[stack={t_stack * 1000.0:.2f}mm, sub={t_sub_n * 1000.0:.2f}mm])"
+        )
+
+    # S4: Topological exterior-component theorem (0 cavity poke-through, not 100% swallowed)
+    if int(out_components) == 0:
+        reasons.append("S4_fully_buried_inside_host")
+    elif int(out_components) != 1:
+        reasons.append(f"S4_through_wall_poke_through(out_components={int(out_components)} != 1)")
+
+    # S5: Anti-swallowed-junk buried area fraction
+    if float(buried_area_frac) > 0.65:
+        reasons.append(f"S5_excessive_buried_area({float(buried_area_frac) * 100.0:.0f}% > 65%)")
+
+    # S6-A: Flared wedge air-gap along exposed host-facing seam faces
+    if float(max_wedge_gap_m) > float(max_wedge_gap_limit_m):
+        reasons.append(
+            f"S6_flared_wedge_gap({float(max_wedge_gap_m) * 1000.0:.2f}mm > {float(max_wedge_gap_limit_m) * 1000.0:.2f}mm)"
+        )
+
+    # S6-B: Exposed host-facing floating/cantilever back-face gap (e.g. button hovering above band off a narrow strap!)
+    if float(max_back_cantilever_gap_m) > float(max_back_cantilever_limit_m):
+        reasons.append(
+            f"S6_floating_cantilever_back_gap({float(max_back_cantilever_gap_m) * 1000.0:.2f}mm > "
+            f"{float(max_back_cantilever_limit_m) * 1000.0:.2f}mm)"
+        )
+
+    # S6-C: Loose wrap-around collar/keeper air gap around wrapped strap/host
+    if float(max_collar_gap_m) > float(max_collar_gap_limit_m):
+        reasons.append(
+            f"S6_loose_collar_gap({float(max_collar_gap_m) * 1000.0:.2f}mm > "
+            f"{float(max_collar_gap_limit_m) * 1000.0:.2f}mm)"
+        )
+
+    return reasons
+
+
 _NATURE_CLOTH_ORGANIC_SUBSTRS = (
     "foliage", "canopy", "frond", "terrain", "boulder", "creature", "animal",
     "pastry", "character", "human", "fabric", "cloth", "curtain", "awning_fabric",
@@ -6285,7 +6509,49 @@ def _weighted_median(values, weights) -> float:
     return float(vals[min(idx, len(vals) - 1)])
 
 
-def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
+def _is_hybrid_assembly_hint(ob, *, profile: str = "") -> bool:
+    """Resolve whether `ob` is allowed hybrid seated sub-parts (delegates to `resolve_assembly_mode` if present)."""
+    resolver = globals().get("resolve_assembly_mode")
+    if callable(resolver):
+        try:
+            return str(resolver(ob, profile=profile)).strip().lower() == "hybrid"
+        except TypeError:
+            return str(resolver(ob)).strip().lower() == "hybrid"
+    if ob is None:
+        return False
+    # Tier-1 monolithic lock fallback (matches resolve_assembly_mode precedence)
+    if (
+        ob.get("vf_arch_role")
+        or ob.get("vf_monolithic_frame")
+        or ob.get("vf_monolithic_shell")
+        or ob.get("vf_door_leaf")
+        or ob.get("vf_door_role")
+        or ob.get("vf_bay_door")
+        or ob.get("vf_bay_role")
+        or ob.get("vf_continuous_seam_group")
+        or _is_wall_shell_candidate(ob)
+    ):
+        return False
+    mode = str(ob.get("vf_assembly_mode") or "").strip().lower()
+    if mode == "hybrid":
+        return True
+    if mode == "monolithic":
+        return False
+    return bool(
+        ob.get("vf_ugc_type")
+        or str(ob.get("vf_asset_set") or "").strip().lower() == "ugc_handle"
+        or str(profile or "").strip().lower() == "roblox-ugc"
+    )
+
+
+def _compute_mesh_detail_metrics(
+    bm: bmesh.types.BMesh,
+    *,
+    is_hybrid_assembly: bool = False,
+    is_cnc_billet: bool = False,
+    is_faceted_prism: bool = False,
+    max_allowed_ring_segs: int | None = None,
+) -> dict:
     """Compute triangulation-invariant & rotation-invariant detail metrics for a world-space BMesh."""
     import numpy as np
 
@@ -6304,10 +6570,22 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
             "r_razor": 0.0,
             "n_eff": None,
             "max_ring_segs": None,
+            "min_exterior_ring_segs": None,
+            "exterior_rings_summary": [],
+            "starved_boxy_subparts": 0,
             "f_ortho_obb": 0.0,
             "islands": 0,
             "intra_mesh_spread": 1.0,
         }
+
+    # Mesh world diagonal for scale-aware minimum exterior ring diameter
+    if bm.verts:
+        xs_m = [v.co.x for v in bm.verts]
+        ys_m = [v.co.y for v in bm.verts]
+        zs_m = [v.co.z for v in bm.verts]
+        mesh_diag = math.sqrt((max(xs_m) - min(xs_m)) ** 2 + (max(ys_m) - min(ys_m)) ** 2 + (max(zs_m) - min(zs_m)) ** 2)
+    else:
+        mesh_diag = 0.0
 
     # Per-face area, tri count & normals
     tris = 0
@@ -6398,11 +6676,15 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
         if med_theta > 1e-3:
             n_eff = round(360.0 / med_theta, 2)
 
-    # Exact closed 360-deg circular/revolved radial ring segment count (`max_ring_segs`).
-    # Walks logical quad strips across smooth dihedral creases (skipping open 90-deg wall fillets
-    # and flat box bevels) so hardcoded 24/28/32/36-seg cylinders/collars in a lower Detail Tier
-    # are caught cleanly even when they occupy < 8% of total object surface area!
+    # Exact closed 360-deg circular/revolved radial ring segment counts (`max_ring_segs` + v2.7 `min_exterior_ring_segs`).
+    # Walks logical quad strips across smooth dihedral creases (3.5..65 deg -> detects up to 96-seg rings!)
+    # and classifies each closed ring as exterior convex vs interior concave + smooth-circular vs flat hex/octagon prism.
     max_ring_segs = None
+    min_exterior_ring_segs = None
+    exterior_rings_summary: list[dict] = []
+    isl_max_ring: dict[int, int] = {}
+    vert_isl_pre, isls = _connected_islands_data(bm)
+    face_isl = [vert_isl_pre[f.verts[0].index] if f.verts else 0 for f in bm.faces]
     ring_cand: dict[int, tuple[float, float, int, int, tuple[int, int]]] = {}
     for e in bm.edges:
         if len(e.link_faces) != 2:
@@ -6414,7 +6696,7 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
         dot = max(-1.0, min(1.0, float(n0.dot(n1))))
         th = math.degrees(math.acos(dot))
         elen = float(e.calc_length())
-        if elen < 1e-7 or not (4.5 < th < 65.0):
+        if elen < 1e-7 or not (3.5 < th < 65.0):
             continue
         a0, a1 = areas[f0.index], areas[f1.index]
         mn_a, mx_a = min(a0, a1), max(a0, a1)
@@ -6424,6 +6706,7 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
     if ring_cand:
         lf_of: dict[int, int] = {}
         lf_norm: dict[int, Vector] = {}
+        lf_faces: dict[int, list[int]] = {}
         for fi in range(n_faces):
             if fi in lf_of:
                 continue
@@ -6442,6 +6725,7 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
             for g in grp:
                 lf_of[g] = lid
             lf_norm[lid] = nsum
+            lf_faces[lid] = grp
 
         lf_edges: dict[int, list[tuple[int, int, float, float, tuple[int, int]]]] = {}
         edge_info: dict[int, tuple[int, int, float, float, tuple[int, int]]] = {}
@@ -6453,8 +6737,10 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
             lf_edges.setdefault(l0, []).append((ei, l1, th, elen, vpair))
             lf_edges.setdefault(l1, []).append((ei, l0, th, elen, vpair))
 
+        min_ext_diam = max(0.006, 0.02 * mesh_diag)
         used_ring_edges: set[int] = set()
         found_rings: list[int] = []
+        ext_ring_segs: list[int] = []
         for ei, (l0, l1, th0, elen0, vp0) in edge_info.items():
             if ei in used_ring_edges:
                 continue
@@ -6463,6 +6749,7 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
                 continue
             ax_prev.normalize()
             path_edges = [ei]
+            path_lfs = [l0, l1]
             visited_lf = {l0, l1}
             cur_lf = l1
             prev_vp = vp0
@@ -6504,16 +6791,113 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
                 if nlf in visited_lf:
                     break
                 visited_lf.add(nlf)
+                path_lfs.append(nlf)
                 cur_lf = nlf
                 prev_vp = nvp
                 prev_th = nth
                 prev_len = nlen
                 ax_prev = ax_nxt
             if closed_ring and 6 <= len(path_edges) <= 96 and 335.0 <= tot_th <= 385.0:
-                found_rings.append(len(path_edges))
+                r_segs = len(path_edges)
+                found_rings.append(r_segs)
                 used_ring_edges.update(path_edges)
+
+                # Track max ring segs per island & classify smooth circular exterior vs concave/prism rings
+                ring_f_idxs = [fi for lid in path_lfs for fi in lf_faces.get(lid, ())]
+                if ring_f_idxs:
+                    r_isl = face_isl[ring_f_idxs[0]]
+                    isl_max_ring[r_isl] = max(isl_max_ring.get(r_isl, 0), r_segs)
+                    path_edge_set = set(path_edges)
+                    r_fset = set(ring_f_idxs)
+                    bm_ring_fs = [bm.faces[fi] for fi in ring_f_idxs]
+                    f_ctrs = [f.calc_center_median() for f in bm_ring_fs]
+                    ring_ctr = sum(f_ctrs, Vector((0.0, 0.0, 0.0))) / float(len(f_ctrs))
+
+                    # Convex exterior check: outward normals point away from ring axis center
+                    out_dots = [float((fc - ring_ctr).dot(f.normal)) for fc, f in zip(f_ctrs, bm_ring_fs)]
+                    mean_out = sum(out_dots) / max(len(out_dots), 1)
+                    is_convex_ext = mean_out > 0.0
+
+                    # Circularity & diameter in plane perpendicular to ring axis
+                    # Estimate ring axis from mean cross product of adjacent ring normals
+                    ax_acc = Vector((0.0, 0.0, 0.0))
+                    for ii in range(len(path_lfs)):
+                        na = lf_norm[path_lfs[ii]]
+                        nb = lf_norm[path_lfs[(ii + 1) % len(path_lfs)]]
+                        cr = na.cross(nb)
+                        if cr.length > 1e-6:
+                            if ax_acc.length > 1e-6 and float(cr.dot(ax_acc)) < 0.0:
+                                cr = -cr
+                            ax_acc += cr
+                    r_axis = ax_acc.normalized() if ax_acc.length > 1e-6 else Vector((0.0, 0.0, 1.0))
+
+                    # Measure radial distances of ring edge midpoints and face centers perpendicular to r_axis
+                    edge_mids = []
+                    for re_idx in path_edges:
+                        re = bm.edges[re_idx]
+                        em = 0.5 * (re.verts[0].co + re.verts[1].co)
+                        d_v = em - ring_ctr
+                        d_p = d_v - r_axis * float(d_v.dot(r_axis))
+                        edge_mids.append(d_p.length)
+                    face_rads = []
+                    for fc in f_ctrs:
+                        d_v = fc - ring_ctr
+                        d_p = d_v - r_axis * float(d_v.dot(r_axis))
+                        face_rads.append(d_p.length)
+                    r_max = max(edge_mids) if edge_mids else 0.0
+                    r_min = min(edge_mids) if edge_mids else 0.0
+                    mid_r = (sum(face_rads) / len(face_rads)) if face_rads else 0.0
+                    diam = 2.0 * r_max
+                    is_circular = (
+                        r_min > 1e-6
+                        and (r_max / r_min) <= 1.15
+                        and (mid_r / max(r_max, 1e-6)) >= 0.84
+                    )
+
+                    # Smooth-shading + hex-nut / octagonal cnc_billet prism exemption (v2.7 #103 A.1 + #106)
+                    smooth_face_frac = sum(1 for f in bm_ring_fs if f.smooth) / float(len(bm_ring_fs))
+                    radial_smooth_frac = sum(1 for re_idx in path_edges if bm.edges[re_idx].smooth) / float(len(path_edges))
+                    axial_total = 0
+                    axial_smooth = 0
+                    for f in bm_ring_fs:
+                        for fe in f.edges:
+                            if fe.index in path_edge_set:
+                                continue
+                            if len(fe.link_faces) == 2:
+                                of = fe.link_faces[0] if fe.link_faces[1].index in r_fset else fe.link_faces[1]
+                                if of.index not in r_fset:
+                                    axial_total += 1
+                                    a_dot = max(-1.0, min(1.0, float(fe.link_faces[0].normal.dot(fe.link_faces[1].normal))))
+                                    a_deg = math.degrees(math.acos(a_dot))
+                                    if fe.smooth or a_deg < 35.0:
+                                        axial_smooth += 1
+                    axial_smooth_frac = (axial_smooth / float(axial_total)) if axial_total > 0 else 0.0
+
+                    # Exempt flat-capped 6/8-gon hex nuts & cnc_billet octagonal handguards while catching
+                    # smooth-shaded domed 8-seg brass buttons (even after set_sharp_from_angle(35 deg)!)
+                    is_faceted_hex_or_oct = (
+                        is_faceted_prism
+                        or (
+                            r_segs in (6, 8)
+                            and radial_smooth_frac < 0.50
+                            and (is_cnc_billet or axial_smooth_frac < 0.50)
+                        )
+                    )
+
+                    if is_convex_ext and is_circular and diam >= min_ext_diam and smooth_face_frac >= 0.75 and not is_faceted_hex_or_oct:
+                        ext_ring_segs.append(r_segs)
+                        if len(exterior_rings_summary) < 16:
+                            exterior_rings_summary.append(
+                                {
+                                    "segs": int(r_segs),
+                                    "diam_mm": round(diam * 1000.0, 2),
+                                    "island_id": int(r_isl),
+                                }
+                            )
         if found_rings:
             max_ring_segs = int(max(found_rings))
+        if ext_ring_segs:
+            min_exterior_ring_segs = int(min(ext_ring_segs))
 
     # Rotation-invariant PCA / Dominant-Normal OBB boxiness f_ortho_obb
     cos_3deg = math.cos(math.radians(3.0))
@@ -6603,18 +6987,82 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
         f_ortho_obb = 0.0
 
     # Intra-mesh island density spread (catches CAD props merged with crude primitive props!)
-    _, isls = _connected_islands_data(bm)
+    # v2.7: In explicit hybrid assemblies (`resolve_assembly_mode(ob) == "hybrid"`), exempt small smooth
+    # seated sub-parts (e.g. 20-seg buttons, wrapped keepers, tucked medallions) from inflating spread,
+    # while detecting starved unbeveled boxy hardware islands (`i_tris <= 48`, `f_ortho > 0.90`, `r_razor > 0.50`).
     n_isl = len(isls)
     intra_spread = 1.0
+    starved_boxy_subparts = 0
+    subpart_role_lay = bm.faces.layers.int.get("vf_subpart_role")
     if n_isl >= 2:
         subst_rhos = []
         max_isl_tris = 0
         for isl in isls:
             if not isl["faces"]:
                 continue
-            i_tris = sum(max(0, len(bm.faces[fi].verts) - 2) for fi in isl["faces"])
-            i_area = float(sum(areas[fi] for fi in isl["faces"]))
-            if i_area >= 0.08:
+            i_faces = isl["faces"]
+            i_tris = sum(max(0, len(bm.faces[fi].verts) - 2) for fi in i_faces)
+            i_area = float(sum(areas[fi] for fi in i_faces))
+            i_id = int(isl["id"])
+            i_role = 0
+            if subpart_role_lay is not None:
+                i_role = max((int(bm.faces[fi][subpart_role_lay]) for fi in i_faces), default=0)
+
+            # Starved boxy sub-part detector (small crisp unbeveled brick hardware inside hybrid assemblies)
+            if is_hybrid_assembly and not is_cnc_billet and 6 <= i_tris <= 48 and i_area > 1e-6 and i_area < 0.05 * safe_area:
+                i_fset = set(i_faces)
+                i_len_gt1 = 0.0
+                i_len_gt65 = 0.0
+                seen_ie: set[int] = set()
+                for fi in i_faces:
+                    for fe in bm.faces[fi].edges:
+                        if fe.index in seen_ie or len(fe.link_faces) != 2:
+                            continue
+                        seen_ie.add(fe.index)
+                        if fe.link_faces[0].index in i_fset and fe.link_faces[1].index in i_fset:
+                            n0, n1 = fe.link_faces[0].normal, fe.link_faces[1].normal
+                            if n0.length > 1e-8 and n1.length > 1e-8:
+                                th_i = math.degrees(math.acos(max(-1.0, min(1.0, float(n0.dot(n1))))))
+                                el_i = float(fe.calc_length())
+                                if th_i > 1.0:
+                                    i_len_gt1 += el_i
+                                if th_i > 65.0:
+                                    i_len_gt65 += el_i
+                i_razor = (i_len_gt65 / i_len_gt1) if i_len_gt1 > 1e-9 else 0.0
+                if i_razor > 0.50:
+                    # Quick local dominant-normal OBB boxiness on island faces
+                    i_n = normals[i_faces]
+                    i_a = areas[i_faces]
+                    i_tot = float(i_a.sum())
+                    if i_tot > 1e-9:
+                        top_i = int(np.argmax(i_a))
+                        e1_i = i_n[top_i]
+                        l1_i = float(np.linalg.norm(e1_i))
+                        if l1_i > 0.5:
+                            e1_i = e1_i / l1_i
+                            perp_i = np.abs(i_n @ e1_i) < 0.26
+                            if np.any(perp_i):
+                                np_i = i_n[perp_i]
+                                ap_i = i_a[perp_i]
+                                e2_raw = np_i[int(np.argmax(ap_i))]
+                                e2_raw = e2_raw - float(np.dot(e2_raw, e1_i)) * e1_i
+                                l2_i = float(np.linalg.norm(e2_raw))
+                                if l2_i > 0.5:
+                                    e2_i = e2_raw / l2_i
+                                    e3_i = np.cross(e1_i, e2_i)
+                                    e3_i /= max(float(np.linalg.norm(e3_i)), 1e-12)
+                                    b3 = np.column_stack((e1_i, e2_i, e3_i))
+                                    i_ortho = float(i_a[np.any(np.abs(i_n @ b3) >= cos_3deg, axis=1)].sum()) / i_tot
+                                    if i_ortho > 0.90:
+                                        starved_boxy_subparts += 1
+
+            is_exempt_seated_subpart = False
+            if is_hybrid_assembly:
+                i_ring_ok = (max_allowed_ring_segs is None) or (isl_max_ring.get(i_id, 0) <= int(max_allowed_ring_segs))
+                if (i_role in (1, 2, 3) and i_tris <= 800) or (i_area < 0.04 * safe_area and i_tris <= 800 and i_ring_ok):
+                    is_exempt_seated_subpart = True
+
+            if i_area >= 0.08 and not is_exempt_seated_subpart:
                 subst_rhos.append(float(i_tris) / (i_area ** 0.75))
                 max_isl_tris = max(max_isl_tris, i_tris)
         if len(subst_rhos) >= 2 and max_isl_tris >= 500:
@@ -6630,6 +7078,9 @@ def _compute_mesh_detail_metrics(bm: bmesh.types.BMesh) -> dict:
         "r_razor": round(r_razor, 4),
         "n_eff": n_eff,
         "max_ring_segs": max_ring_segs,
+        "min_exterior_ring_segs": min_exterior_ring_segs,
+        "exterior_rings_summary": exterior_rings_summary,
+        "starved_boxy_subparts": int(starved_boxy_subparts),
         "f_ortho_obb": round(f_ortho_obb, 4),
         "islands": int(n_isl),
         "intra_mesh_spread": round(intra_spread, 2),
@@ -6642,21 +7093,44 @@ def audit_detail_consistency(
     detail_overrides: dict | None = None,
     *,
     high_poly: bool = False,
+    max_tris: int | None = None,
+    profile: str = "game",
+    ref_curved_frac: float | None = None,
+    asset_dir: str | None = None,
 ) -> dict:
     """Audit asset/scene detail consistency against `vflib.detail` tier thresholds.
 
     Computes per-object `area_m2`, scale-normalized density `rho_norm = tris / (area_m2 ** 0.75)`,
     length-weighted razor-edge ratio `R_razor` (`theta > 65 deg`), effective curved-loop segment
     count `N_eff`, rotation-invariant PCA/OBB boxiness `f_ortho_obb`, cross-asset cohesion spread
-    (`P90 / P10`), and intra-mesh island density mixing (`> 15x`).
+    (`P90 / P10`), intra-mesh island density mixing (`> 15x`), and v2.7 `min_exterior_ring_segs`.
 
-    Returns a structured dict containing `"enabled"`, `"tier"`, `"errors"`, `"warnings"`,
-    `"spread_p90_p10"`, `"pool_count"`, `"class_counts"`, and per-object `"objects"` metrics.
+    Velum Forge v2.7 Dynamic Budget-Aware Density (Strict Arch/Weapon Non-Regression):
+      - Architectural scenes (`has_arch == True`) keep 100% strict `--detail-tier` `max_ring_segs`,
+        `P90/P10`, `intra_mesh_spread`, and CAD caps untouched.
+      - Non-arch assets (`not has_arch`) dynamically lift `max_ring_segs` ONLY when within budget
+        and carrying explicit `vf_dynamic_hero_segs > 0` (up to `56` UGC / `64` hero) or untagged
+        within-budget `roblox-ugc` single handles (fallback `48`).
+      - Small smooth seated sub-parts inside `hybrid` assemblies (`vf_subpart_role in (1,2,3)` or
+        `i_area < 4%` & `i_tris <= 800`) and explicitly tagged small fasteners/controls (`<= 800` tris)
+        are exempt from `intra_mesh_spread` and `P90/P10` ratio distortion.
     """
     import numpy as np
     from . import detail as vf_detail
 
     spec = vf_detail.resolve_detail_tier(detail_tier, overrides=detail_overrides, high_poly=high_poly)
+    ref_sig = vf_detail.read_reference_curvature_signal(asset_dir) if asset_dir else {}
+    eff_ref_curved = (
+        float(ref_curved_frac)
+        if ref_curved_frac is not None
+        else (float(ref_sig["ref_curved_frac"]) if ref_sig.get("ref_curved_frac") is not None else 0.0)
+    )
+    eff_profile = str(profile or ref_sig.get("profile") or "game").strip().lower()
+    eff_max_tris = (
+        int(max_tris)
+        if (max_tris is not None and int(max_tris) > 0)
+        else (int(ref_sig["max_tris"]) if ref_sig.get("max_tris") else (4000 if eff_profile == "roblox-ugc" else 0))
+    )
     if not spec.enabled:
         return {
             "enabled": False,
@@ -6704,14 +7178,12 @@ def audit_detail_consistency(
         class_counts[cls] = class_counts.get(cls, 0) + 1
 
     # Determine whether this is an architectural / multi-prop scene vs a small standalone single asset
-    # (prevents false-failing simple untagged 1-2 mesh test primitives, fish, or boat hulls while
-    # strictly enforcing ALL detail gates on multi-prop/building scenes and explicitly tagged assets!)
     has_arch = any(c in ("arch_shell", "site_ground", "glazing") for c in obj_class.values())
     cohesion_classes = ("hero_prop", "furniture", "cad_hardware")
     prop_obj_count = sum(1 for c in obj_class.values() if c in cohesion_classes)
     enforce_per_object = bool(has_arch or prop_obj_count >= 3 or has_explicit_class)
 
-    # Cache metrics by `(mesh_ptr, rounded_scale)` so linked instances stay blazing fast!
+    # Cache metrics by `(mesh_ptr, rounded_scale, hybrid_flag, billet_flag, prism_flag)` so linked instances stay fast!
     proto_cache: dict[tuple, dict] = {}
     per_obj: dict[str, dict] = {}
     errors: list[str] = []
@@ -6723,11 +7195,24 @@ def audit_detail_consistency(
     seen_cohesion_proto: set[tuple] = set()
     reported_proto_errs: set[tuple] = set()
 
+    _EXEMPT_P90_ROLES = {"fastened_hardware", "wrapped_collar", "tucked_trim", "control", "fastener", "hardware", "keeper", "emblem", "trim"}
+
     for ob in meshes:
         cls = obj_class[ob.name]
+        is_hybrid_ob = (not has_arch) and _is_hybrid_assembly_hint(ob, profile=eff_profile)
+        is_billet_ob = str(ob.get("vf_material_class") or "").strip().lower() == "cnc_billet"
+        is_prism_ob = bool(ob.get("vf_faceted_prism"))
+        ob_dyn_segs_pre = int(ob.get("vf_dynamic_hero_segs") or 0)
+        hard_cap_pre = 56 if eff_profile == "roblox-ugc" else 64
+        max_ring_hint = min(hard_cap_pre, max(int(spec.hero_segs), ob_dyn_segs_pre)) if (not has_arch and ob_dyn_segs_pre > 0) else (48 if (not has_arch and eff_profile == "roblox-ugc") else int(spec.hero_segs))
+
         me_ptr = ob.data.as_pointer() if ob.data is not None else 0
         s = ob.scale
-        pkey = (me_ptr, round(float(s.x), 4), round(float(s.y), 4), round(float(s.z), 4)) if (me_ptr and not ob.modifiers) else None
+        pkey = (
+            (me_ptr, round(float(s.x), 4), round(float(s.y), 4), round(float(s.z), 4), is_hybrid_ob, is_billet_ob, is_prism_ob)
+            if (me_ptr and not ob.modifiers)
+            else None
+        )
 
         cached = proto_cache.get(pkey) if pkey is not None else None
         if cached is not None:
@@ -6735,7 +7220,13 @@ def audit_detail_consistency(
         else:
             bm = _world_bmesh(ob, dg=dg, evaluated=True)
             try:
-                metrics = _compute_mesh_detail_metrics(bm)
+                metrics = _compute_mesh_detail_metrics(
+                    bm,
+                    is_hybrid_assembly=is_hybrid_ob,
+                    is_cnc_billet=is_billet_ob,
+                    is_faceted_prism=is_prism_ob,
+                    max_allowed_ring_segs=max_ring_hint,
+                )
             finally:
                 bm.free()
             if pkey is not None:
@@ -6775,8 +7266,21 @@ def audit_detail_consistency(
         # Deduplicate error spam across identical linked instances (report once per mesh prototype)
         err_key_base = pkey if pkey is not None else ob.name
 
-        # Collect into cross-asset cohesion pool (unique prototypes in hero_prop/furniture/cad_hardware)
-        if cls in cohesion_classes:
+        # Collect into cross-asset cohesion pool (unique prototypes in hero_prop/furniture/cad_hardware).
+        # v2.7 (#103 A.2): On non-arch assemblies, exempt explicitly tagged small fasteners/controls (`<= 800` tris)
+        # so high-rho small hardware (triggers, pins, buttons, keepers) does not distort P90/P10.
+        ob_asm_role = str(ob.get("vf_assembly_role") or "").strip().lower()
+        is_exempt_small_hw_obj = (
+            (not has_arch)
+            and int(metrics["tris"]) <= 800
+            and (
+                ob_asm_role in _EXEMPT_P90_ROLES
+                or bool(ob.get("vf_weapon_control"))
+                or bool(ob.get("vf_through_axle"))
+                or bool(ob.get("vf_fastener"))
+            )
+        )
+        if cls in cohesion_classes and not is_exempt_small_hw_obj:
             cp_key = (cls, err_key_base)
             if cp_key not in seen_cohesion_proto:
                 seen_cohesion_proto.add(cp_key)
@@ -6845,17 +7349,37 @@ def audit_detail_consistency(
                             f"(N_eff={metrics['n_eff']:.1f} < tier '{spec.name}' min {eff_min_n_eff})"
                         )
 
-            # (c0) Universal closed-360-deg circular loop upper bound (blocks hardcoded 24/28/32/36-seg
-            #      rings in lower Detail Tiers like `low=8` or `standard=16`; B-Rep CAD uses deflection caps)
+            # (c0) Universal closed-360-deg circular loop upper bound (v2.7 calibrated):
+            #      - `has_arch == True`: 100% strict tier bound (`eff_max_ring_segs`).
+            #      - `not has_arch` with explicit `vf_dynamic_hero_segs > 0` & within budget:
+            #        unlocks `min(hard_cap, max(eff_max_ring_segs, ob_dyn_segs))` (56 UGC / 64 hero;
+            #        no `len(meshes) <= 4` cliff so multi-part weapons/props can opt in cleanly!).
+            #      - Untagged `profile == "roblox-ugc"` within-budget single handle: fallback ceiling 48.
+            #      - Untagged `roblox`/`game` meshes (`ob_dyn_segs == 0`): strictly tier-bound (`weapons.tier_segs()` safe!).
             max_ring = metrics.get("max_ring_segs")
-            if cls != "cad_hardware" and max_ring is not None and int(max_ring) > eff_max_ring_segs:
+            dyn_ring_ceiling = eff_max_ring_segs
+            ob_dyn_segs = int(ob.get("vf_dynamic_hero_segs") or 0)
+            ob_budget_cap = int(ob.get("vf_budget_max_tris") or 0)
+            part_budget = (
+                4000
+                if eff_profile == "roblox-ugc"
+                else (20000 if eff_profile == "roblox" else (ob_budget_cap or eff_max_tris))
+            )
+            within_budget = (part_budget <= 0) or (int(metrics["tris"]) <= part_budget)
+            if (not has_arch) and within_budget:
+                hard_cap = 56 if eff_profile == "roblox-ugc" else 64
+                if ob_dyn_segs > 0:
+                    dyn_ring_ceiling = min(hard_cap, max(eff_max_ring_segs, ob_dyn_segs))
+                elif eff_profile == "roblox-ugc" and len(meshes) <= 2:
+                    dyn_ring_ceiling = min(48, max(eff_max_ring_segs, 48))
+            if cls != "cad_hardware" and max_ring is not None and int(max_ring) > dyn_ring_ceiling:
                 ek = ("max_ring_segs", err_key_base)
                 if ek not in reported_proto_errs:
                     reported_proto_errs.add(ek)
                     errors.append(
                         f"{ob.name} [{cls}]: over-segmented closed circular loop "
-                        f"(max_ring_segs={int(max_ring)} > tier '{spec.name}' hero_segs {eff_max_ring_segs} — "
-                        f"remove hardcoded radial segment counts and bind to active Detail Tier)"
+                        f"(max_ring_segs={int(max_ring)} > tier '{spec.name}' ceiling {dyn_ring_ceiling} — "
+                        f"remove hardcoded radial segment counts and bind to active Detail Tier or detail.compute_dynamic_density_plan)"
                     )
 
         # (d) Intra-mesh island density mixing (> 15x on prop/furniture/hardware/secondary meshes)
@@ -6901,6 +7425,231 @@ def audit_detail_consistency(
         "pool_count": len(cohesion_pool),
         "class_counts": class_counts,
         "objects": per_obj,
+    }
+
+
+def audit_budget_density_vs_reference(
+    objs,
+    *,
+    detail_result: dict | None = None,
+    max_tris: int | None = None,
+    profile: str = "game",
+    ref_curved_frac: float | None = None,
+    asset_dir: str | None = None,
+) -> dict:
+    """Velum Forge v2.7 HARD QA gate catching visibly faceted curved silhouettes AND starved sub-parts
+    (e.g., 8-seg octagonal buttons or 1-quad boxy keepers) that leave polygon budget unused while
+    references show smooth curved 3D surfaces.
+
+    Strict Non-Regression Scope:
+      - Disabled on architectural scenes (`arch_shell` / `site_ground` / `glazing`).
+      - On `len(meshes) <= 6`: runs on finite budgets `<= 25,000` tris (e.g. `roblox-ugc` `4,000`).
+      - On `len(meshes) > 6`: runs ONLY when an explicit whole-asset budget (`vf_budget_max_tris <= 60,000`
+        with `vf_budget_scope == "whole_asset"`) is stamped — NEVER compares a multi-part Roblox weapon
+        against the `20,000` per-MeshPart limit!
+    """
+    from . import detail as vf_detail
+
+    disabled_res = {
+        "enabled": False,
+        "errors": [],
+        "warnings": [],
+        "underbudget_faceted": False,
+        "starved_subpart_faceted": False,
+    }
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    if not meshes:
+        return disabled_res
+
+    det_objs = (detail_result or {}).get("objects") or {}
+    class_counts = (detail_result or {}).get("class_counts") or {}
+    if any(class_counts.get(k, 0) > 0 for k in ("arch_shell", "site_ground", "glazing")):
+        return disabled_res
+
+    ref_sig = vf_detail.read_reference_curvature_signal(asset_dir) if asset_dir else {}
+    eff_profile = str(profile or ref_sig.get("profile") or "game").strip().lower()
+
+    explicit_whole_budgets = [
+        int(o.get("vf_budget_max_tris") or 0)
+        for o in meshes
+        if int(o.get("vf_budget_max_tris") or 0) > 0
+        and str(o.get("vf_budget_scope") or "").strip().lower() == "whole_asset"
+    ]
+
+    if len(meshes) > 6:
+        if not explicit_whole_budgets:
+            return disabled_res
+        eff_max_tris = max(explicit_whole_budgets)
+        if eff_max_tris > 60000:
+            return disabled_res
+    else:
+        if explicit_whole_budgets and eff_profile != "roblox-ugc":
+            eff_max_tris = max(explicit_whole_budgets)
+        elif max_tris is not None and int(max_tris) > 0:
+            eff_max_tris = int(max_tris)
+        elif ref_sig.get("max_tris") is not None and int(ref_sig["max_tris"]) > 0:
+            eff_max_tris = int(ref_sig["max_tris"])
+        elif eff_profile == "roblox-ugc":
+            eff_max_tris = 4000
+        else:
+            return disabled_res
+        # Skip 300k full-scene caps unless explicit whole-asset cap <= 60k
+        if eff_max_tris > (60000 if explicit_whole_budgets else 25000):
+            return disabled_res
+
+    ob_curved = max((float(o.get("vf_ref_curved_frac") or 0.0) for o in meshes), default=0.0)
+    eff_curved = (
+        float(ref_curved_frac)
+        if ref_curved_frac is not None
+        else max(float(ref_sig.get("ref_curved_frac") or 0.0), ob_curved)
+    )
+    total_tris = sum(int((det_objs.get(o.name) or {}).get("tris") or 0) for o in meshes)
+    if total_tris <= 0:
+        total_tris = sum(sum(max(0, len(p.vertices) - 2) for p in o.data.polygons) for o in meshes)
+
+    ring_vals = [
+        int(m["max_ring_segs"])
+        for m in det_objs.values()
+        if isinstance(m, dict) and m.get("max_ring_segs") is not None
+    ]
+    ext_ring_vals = [
+        int(m["min_exterior_ring_segs"])
+        for m in det_objs.values()
+        if isinstance(m, dict) and m.get("min_exterior_ring_segs") is not None
+    ]
+    neff_vals = [
+        float(m["n_eff"])
+        for m in det_objs.values()
+        if isinstance(m, dict) and m.get("n_eff") is not None
+    ]
+    starved_boxy_count = sum(
+        int(m.get("starved_boxy_subparts") or 0)
+        for m in det_objs.values()
+        if isinstance(m, dict)
+    )
+    max_ring = max(ring_vals) if ring_vals else None
+    min_ext_ring = min(ext_ring_vals) if ext_ring_vals else None
+    min_neff = min(neff_vals) if neff_vals else None
+
+    tier_name = str((detail_result or {}).get("tier") or ref_sig.get("detail_tier") or "standard").strip().lower()
+    is_low_tier = tier_name == "low"
+    utilization = float(total_tris) / max(float(eff_max_tris), 1.0)
+    unused_tris = max(0, int(eff_max_tris) - int(total_tris))
+    plan = vf_detail.compute_dynamic_density_plan(
+        asset_dir=asset_dir,
+        base_tier=(detail_result or {}).get("tier"),
+        max_tris=eff_max_tris,
+        base_tris=total_tris,
+        ref_curved_frac=eff_curved if eff_curved > 0.0 else None,
+        profile=eff_profile,
+        current_hero_segs=max_ring,
+        current_min_ring_segs=min_ext_ring,
+    )
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    underbudget_faceted = False
+    starved_subpart_faceted = False
+    is_coarse = ((max_ring is not None and max_ring <= 28) or (min_neff is not None and min_neff < 28.0))
+    is_ugc_budget = (eff_profile == "roblox-ugc") or (eff_max_tris <= 4500)
+
+    # Gate 1 (existing v2.6): Global coarse silhouette leaving large unused polygon budget
+    if eff_curved >= 0.45 and is_coarse and not is_low_tier:
+        if utilization < 0.58:
+            underbudget_faceted = True
+            errors.append(
+                f"UNDER-BUDGET FACETED SILHOUETTE: asset uses only {total_tris:,}/{eff_max_tris:,} tris "
+                f"({utilization * 100.0:.1f}% of budget, {unused_tris:,} tris unused) while reference normal "
+                f"analysis shows {eff_curved * 100.0:.0f}% curved surfaces and mesh silhouette is coarse "
+                f"(max_ring_segs={max_ring}, N_eff={round(min_neff, 1) if min_neff else 'n/a'}) — "
+                f"call vflib.detail.compute_dynamic_density_plan(...) to escalate to hero_segs={plan['hero_segs']}, "
+                f"roll_rings={plan['roll_rings']}, arc_segs={plan['arc_segs']} (~{plan['target_tris_range'][0]:,}-{plan['target_tris_range'][1]:,} tris)!"
+            )
+        elif utilization < 0.72:
+            warnings.append(
+                f"UNDER-UTILIZED CURVED BUDGET: asset uses {total_tris:,}/{eff_max_tris:,} tris "
+                f"({utilization * 100.0:.1f}%, {unused_tris:,} tris unused) with ref_curved={eff_curved * 100.0:.0f}% "
+                f"and max_ring_segs={max_ring} — consider escalating via vflib.detail.compute_dynamic_density_plan(...) "
+                f"to hero_segs={plan['hero_segs']} for smoother silhouette curves."
+            )
+
+    # Gate 2 (v2.7): Starved small curved sub-part / blocky hardware while significant budget sits unused
+    unused_gate_min = max(300, int(round(0.10 * eff_max_tris)))
+    if eff_curved >= 0.40 and unused_tris >= unused_gate_min and not is_low_tier:
+        if min_ext_ring is not None and min_ext_ring < 12:
+            starved_subpart_faceted = True
+            errors.append(
+                f"STARVED SUB-PART FACETED SILHOUETTE: smallest smooth exterior circular hardware has only "
+                f"min_exterior_ring_segs={min_ext_ring} (< 12 min) while {unused_tris:,}/{eff_max_tris:,} tris "
+                f"({100.0 - utilization * 100.0:.1f}%) remain unused (ref_curved={eff_curved * 100.0:.0f}%) — "
+                f"reallocate via vflib.detail.allocate_component_budgets / solve_density_plan_closed_loop "
+                f"(and clean seated sub-part fallback if host grid caps boss segs) so hero hardware reaches >= 16-20 segs!"
+            )
+        elif min_ext_ring is not None and min_ext_ring < 16 and utilization < 0.80:
+            warnings.append(
+                f"UNDER-SEGMENTED HARDWARE SUB-PART: min_exterior_ring_segs={min_ext_ring} (< 16) with "
+                f"{unused_tris:,}/{eff_max_tris:,} tris unused ({utilization * 100.0:.1f}% used) — "
+                f"upgrade circular hardware via vflib.detail.allocate_component_budgets to >= 16-20 segs."
+            )
+
+        if starved_boxy_count > 0 and unused_tris >= int(round(0.15 * eff_max_tris)):
+            if utilization < 0.75 and eff_curved >= 0.50:
+                starved_subpart_faceted = True
+                errors.append(
+                    f"STARVED BOXY HARDWARE SUB-PART: found {starved_boxy_count} crisp unbeveled boxy hardware "
+                    f"sub-part(s) (<=48 tris, ortho>90%, razor>50%) while {unused_tris:,}/{eff_max_tris:,} tris remain "
+                    f"unused on a curved asset (ref_curved={eff_curved * 100.0:.0f}%) — bevel/round strap keepers, "
+                    f"buckles, and hardware using unused polygon budget!"
+                )
+            else:
+                warnings.append(
+                    f"BOXY HARDWARE SUB-PART HEADROOM: found {starved_boxy_count} unbeveled boxy hardware sub-part(s) "
+                    f"with {unused_tris:,} unused tris — consider adding smooth bevels/rounded profiles."
+                )
+
+    # Gate 3 (v2.7): Smart under-utilized budget warning ONLY when tangible quality headroom exists
+    util_warn_thr = 0.78 if is_ugc_budget else 0.72
+    norm_p90_err = ref_sig.get("normal_p90_angular_err_deg")
+    has_quality_headroom = (
+        (max_ring is not None and max_ring < 44)
+        or (min_ext_ring is not None and min_ext_ring < 20)
+        or (min_neff is not None and min_neff < 36.0)
+        or (starved_boxy_count > 0)
+        or (norm_p90_err is not None and float(norm_p90_err) > 35.0)
+    )
+    if (
+        not errors
+        and not warnings
+        and not is_low_tier
+        and eff_curved >= 0.45
+        and utilization < util_warn_thr
+        and unused_tris >= unused_gate_min
+        and has_quality_headroom
+    ):
+        warnings.append(
+            f"UNDER-UTILIZED CURVED BUDGET WITH QUALITY HEADROOM: asset uses {total_tris:,}/{eff_max_tris:,} tris "
+            f"({utilization * 100.0:.1f}%, {unused_tris:,} tris unused; max_ring={max_ring}, "
+            f"min_ext_ring={min_ext_ring}, N_eff={round(min_neff, 1) if min_neff else 'n/a'}) — "
+            f"use vflib.detail.solve_density_plan_closed_loop to invest remaining budget in smoother hardware/curves."
+        )
+
+    return {
+        "enabled": True,
+        "profile": eff_profile,
+        "total_tris": int(total_tris),
+        "max_tris": int(eff_max_tris),
+        "utilization_pct": round(utilization * 100.0, 1),
+        "unused_tris": int(unused_tris),
+        "ref_curved_frac": round(eff_curved, 4),
+        "max_ring_segs": max_ring,
+        "min_exterior_ring_segs": min_ext_ring,
+        "starved_boxy_subparts": int(starved_boxy_count),
+        "min_n_eff": round(min_neff, 2) if min_neff is not None else None,
+        "underbudget_faceted": underbudget_faceted,
+        "starved_subpart_faceted": starved_subpart_faceted,
+        "recommended_plan": plan,
+        "errors": errors,
+        "warnings": warnings,
     }
 
 
@@ -8931,7 +9680,8 @@ def _run_post_export_roundtrip_in_blender(
             for tw in topo_res.get("warnings") or ():
                 warnings.append(f"blend topology-hygiene-audit: {tw}")
 
-            intra_clip_viols = audit_intra_mesh_clipping(blend_meshes)
+            eff_blend_profile = "roblox-ugc" if (eff_ugc_type or kind == "ugc") else None
+            intra_clip_viols = audit_intra_mesh_clipping(blend_meshes, profile=eff_blend_profile)
             blend_stats["intra_mesh_clipping"] = intra_clip_viols
             for ic in intra_clip_viols:
                 errors.append(f"blend intra-mesh-clipping-audit: {ic}")
@@ -9238,13 +9988,19 @@ def audit_monolithic_welding(
 
         role = _arch_role(ob)
         is_explicit_monolithic = bool(ob.get("vf_monolithic_frame")) or bool(ob.get("vf_monolithic_shell"))
+        is_ugc_handle = bool(ob.get("vf_ugc_type")) or str(ob.get("vf_asset_set") or "").strip().lower() == "ugc_handle"
+        eff_target_tokens = (
+            tuple(t for t in target_tokens if t not in ("housing", "canopy", "chassis", "enclosure"))
+            if (is_ugc_handle and not is_explicit_monolithic and not role)
+            else target_tokens
+        )
         is_target = (
             is_explicit_monolithic
             or bool(ob.get("vf_door_leaf"))
             or bool(ob.get("vf_door_frame"))
             or str(ob.get("vf_door_role") or "").strip().lower() in ("frame", "leaf")
             or role in target_roles
-            or any(tok in low for tok in target_tokens)
+            or any(tok in low for tok in eff_target_tokens)
         )
         if not is_target:
             continue
@@ -9426,6 +10182,45 @@ def audit_assembly_seam_gaps(
         key=lambda o: o.name,
     )
     if len(meshes) < 2:
+        # Also audit multi-island single-mesh assemblies (e.g. unified Roblox UGC Handles) for
+        # floating disconnected sub-part islands sitting 0.25 mm .. max_gap_m away from the main body!
+        if len(meshes) == 1 and not _is_exempt_organic_nature_or_cloth(meshes[0]) and not bool(meshes[0].get("vf_allow_floating_islands")):
+            o0 = meshes[0]
+            bm0 = _world_bmesh(o0, evaluated=False)
+            try:
+                _vi0, isls0 = _connected_islands_data(bm0)
+                if len(isls0) >= 2:
+                    bvhs0 = [_bvh_from_island(bm0, it["faces"]) for it in isls0]
+                    vols0 = [_island_seating_metrics(bm0, it)["vol"] for it in isls0]
+                    prim0 = max(range(len(isls0)), key=lambda idx: vols0[idx])
+                    float_viols: list[str] = []
+                    for s_idx, s_isl in enumerate(isls0):
+                        if s_idx == prim0 or bvhs0[s_idx] is None:
+                            continue
+                        # Check if s_idx overlaps ANY other island
+                        overlaps_any = any(
+                            j != s_idx and bvhs0[j] is not None and bool(bvhs0[s_idx].overlap(bvhs0[j]))
+                            for j in range(len(isls0))
+                        )
+                        if overlaps_any:
+                            continue
+                        d_min_isl = float("inf")
+                        for j, obvh in enumerate(bvhs0):
+                            if j == s_idx or obvh is None:
+                                continue
+                            for vi in s_isl["verts"]:
+                                _l, _n, _fi, d = obvh.find_nearest(bm0.verts[vi].co, float(max_gap_m) + 0.002)
+                                if d is not None and d < d_min_isl:
+                                    d_min_isl = float(d)
+                        if max(float(min_gap_m), 0.00025) < d_min_isl <= float(max_gap_m):
+                            float_viols.append(
+                                f"SEAM GAP / FLOATING SUB-PART on '{o0.name}' (island {s_idx}): "
+                                f"disconnected sub-part hovers {d_min_isl * 1000.0:.2f} mm off assembly "
+                                f"(limit <= 0.25 mm) — seat flush via vflib.quadflow.seat_subpart_on_host_bmesh or weld!"
+                            )
+                    return float_viols
+            finally:
+                bm0.free()
         return []
 
     bpy.context.view_layer.update()
@@ -11814,6 +12609,71 @@ def audit_boss_host_containment(
                 ov_v = max(0.0, hp["v_min"] - (cv - r_b), (cv + r_b) - hp["v_max"])
                 overhang = max(ov_u, ov_v)
                 if overhang > float(max_overhang_m):
+                    # Backed-by-solid check: if every overhanging rim point of this circular boss/button
+                    # is backed within <= 2.0 mm along -n_h by another solid island of the assembly
+                    # (e.g. a 11.8 mm brass button on a 10 mm tapered strap backed directly by the hatband!),
+                    # it is NOT overhanging into open air — exempt without needing blanket vf_allow_boss_overhang!
+                    overhang_pts = []
+                    for vi_r in (ring.get("vert_ids") or ()):
+                        pr = bm_b.verts[vi_r].co
+                        pu = float((pr - c_h).dot(u_h))
+                        pv = float((pr - c_h).dot(v_h))
+                        if (
+                            pu < hp["u_min"] - float(max_overhang_m)
+                            or pu > hp["u_max"] + float(max_overhang_m)
+                            or pv < hp["v_min"] - float(max_overhang_m)
+                            or pv > hp["v_max"] + float(max_overhang_m)
+                        ):
+                            overhang_pts.append(pr)
+                    if overhang_pts:
+                        backed_all = True
+                        # Check whether overhanging rim points are backed by:
+                        # (a) another solid island within <= 3.5 mm along -n_h (e.g. hatband behind strap), OR
+                        # (b) neighboring smooth curved faces of the SAME host island `h_isl` (e.g. a curved
+                        #     cylindrical strap whose single flat 5-deg segment is narrower than the button,
+                        #     while adjacent strap segments seamlessly back the button rim!)
+                        cand_bvhs = []
+                        host_self_bvh = _bvh_from_island(bms[h_ob], islands_map[h_ob][h_isl]["faces"])
+                        if host_self_bvh is not None:
+                            cand_bvhs.append((True, host_self_bvh))
+                        for _o_nm, _o_bm in bms.items():
+                            for _k_isl, _k_dat in enumerate(islands_map[_o_nm]):
+                                if (_o_nm == b_ob and _k_isl == b_isl) or (_o_nm == h_ob and _k_isl == h_isl):
+                                    continue
+                                if (
+                                    c_r.x + r_b + 0.006 < _k_dat["lo"].x or _k_dat["hi"].x + 0.006 < c_r.x - r_b
+                                    or c_r.y + r_b + 0.006 < _k_dat["lo"].y or _k_dat["hi"].y + 0.006 < c_r.y - r_b
+                                    or c_r.z + r_b + 0.006 < _k_dat["lo"].z or _k_dat["hi"].z + 0.006 < c_r.z - r_b
+                                ):
+                                    continue
+                                _kb = _bvh_from_island(_o_bm, _k_dat["faces"])
+                                if _kb is not None:
+                                    cand_bvhs.append((False, _kb))
+                        if cand_bvhs:
+                            for op in overhang_pts:
+                                # Project point onto host plane, then cast <= 3.5 mm inward along -n_h
+                                op_plane = op - n_h * float((op - c_h).dot(n_h))
+                                pt_backed = False
+                                for is_self_host, cb in cand_bvhs:
+                                    # Real "backed by solid" requires the overhanging rim to sit flush
+                                    # (<= 1.8 mm self-host chord / <= 1.5 mm adjacent solid) — NEVER hovering
+                                    # 2.5-7.0 mm in mid-air above a band behind a narrower strap!
+                                    max_back_d = 0.0018 if is_self_host else 0.0015
+                                    loc_bk, _nbk, _ibk, d_bk = cb.ray_cast(op_plane + n_h * 0.0005, -n_h, max_back_d)
+                                    if loc_bk is not None and d_bk is not None and d_bk <= max_back_d:
+                                        pt_backed = True
+                                        break
+                                    if _is_point_strictly_inside_bvh(op_plane - n_h * 0.0005, cb):
+                                        pt_backed = True
+                                        break
+                                if not pt_backed:
+                                    backed_all = False
+                                    break
+                        else:
+                            backed_all = False
+                        if backed_all:
+                            continue
+
                     rkey = (b_ob, h_ob, b_isl)
                     if rkey in reported_boss_keys:
                         continue
@@ -11840,6 +12700,13 @@ def audit_boss_host_containment(
                 if (ob.name, i_idx) in boss_isl_keys:
                     continue
                 if len(rib["verts"]) > 128 or len(rib["verts"]) < 8:
+                    continue
+                # Euler characteristic genus guard: skip closed wrap-around hollow collars/keepers
+                # (genus g >= 1 -> V - E + F <= 0), keeping solid gusset ribs (g == 0 -> V-E+F == 2) 100% strict!
+                r_faces = [bm.faces[fi] for fi in rib["faces"] if 0 <= fi < len(bm.faces)]
+                r_edge_ids = {e.index for f in r_faces for e in f.edges}
+                euler_chi = len(rib["verts"]) - len(r_edge_ids) + len(r_faces)
+                if euler_chi <= 0:
                     continue
                 rd = rib["dims"]
                 if min(rd.x, rd.y, rd.z) > 0.015 or max(rd.x, rd.y, rd.z) > 0.12:
@@ -12695,23 +13562,591 @@ def _faces_2d_overlap_ratio(f0, f1) -> float:
     return min(1.0, ov_area / min_a)
 
 
+def _island_seating_metrics(bm, isl: dict, role_lay=None) -> dict:
+    """Compute closedness, signed volume, Euler genus, OBB boxiness, razor ratio, and face subpart role."""
+    ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+    if not ifaces:
+        return {
+            "closed": False, "vol": 0.0, "genus": 0, "f_ortho": 0.0,
+            "r_razor": 0.0, "role_code": 0, "area": 0.0,
+        }
+    edge_set = {}
+    is_closed = True
+    has_ngon = False
+    area_tot = 0.0
+    for f in ifaces:
+        if len(f.verts) > 4:
+            has_ngon = True
+        area_tot += max(0.0, float(f.calc_area()))
+        for e in f.edges:
+            edge_set[e.index] = e
+            if len(e.link_faces) != 2:
+                is_closed = False
+
+    ref_p = ifaces[0].verts[0].co
+    vol = 0.0
+    for f in ifaces:
+        vs = [v.co - ref_p for v in f.verts]
+        v0 = vs[0]
+        for k in range(1, len(vs) - 1):
+            vol += float(v0.dot(vs[k].cross(vs[k + 1]))) / 6.0
+
+    n_v = len(isl["verts"])
+    n_e = len(edge_set)
+    n_f = len(ifaces)
+    euler_chi = n_v - n_e + n_f
+    genus = max(0, (2 - euler_chi) // 2) if is_closed else 0
+
+    # Orthogonal area fraction (f_ortho) & razor-edge ratio (r_razor)
+    valid_fs = [f for f in ifaces if f.normal.length > 0.5]
+    f_ortho = 0.0
+    if valid_fs and area_tot > 1e-10:
+        areas = [max(0.0, float(f.calc_area())) for f in valid_fs]
+        best_f = max(range(len(valid_fs)), key=lambda k: areas[k])
+        e1 = valid_fs[best_f].normal.normalized()
+        cos3 = math.cos(math.radians(3.0))
+        perp = [valid_fs[k].normal.normalized() for k in range(len(valid_fs)) if abs(float(valid_fs[k].normal.dot(e1))) < 0.25]
+        if perp:
+            e2 = (perp[0] - e1 * float(perp[0].dot(e1))).normalized()
+            e3 = e1.cross(e2).normalized()
+            ortho_a = sum(
+                areas[k] for k in range(len(valid_fs))
+                if max(abs(float(valid_fs[k].normal.dot(e1))), abs(float(valid_fs[k].normal.dot(e2))), abs(float(valid_fs[k].normal.dot(e3)))) >= cos3
+            )
+        else:
+            ortho_a = sum(areas[k] for k in range(len(valid_fs)) if abs(float(valid_fs[k].normal.dot(e1))) >= cos3)
+        f_ortho = ortho_a / area_tot
+
+    len_gt1 = 0.0
+    len_gt65 = 0.0
+    for e in edge_set.values():
+        if len(e.link_faces) != 2:
+            continue
+        th = _edge_dihedral_deg(e)
+        el = float(e.calc_length())
+        if th > 1.0:
+            len_gt1 += el
+        if th > 65.0:
+            len_gt65 += el
+    r_razor = (len_gt65 / len_gt1) if len_gt1 > 1e-9 else 0.0
+
+    role_code = 0
+    if role_lay is not None:
+        role_counts: dict[int, int] = {}
+        for f in ifaces:
+            rc = int(f[role_lay])
+            if rc > 0:
+                role_counts[rc] = role_counts.get(rc, 0) + 1
+        if role_counts:
+            role_code = max(role_counts.items(), key=lambda kv: kv[1])[0]
+
+    return {
+        "closed": bool(is_closed and not has_ngon and vol > 1e-12),
+        "vol": float(vol),
+        "genus": int(genus),
+        "f_ortho": float(f_ortho),
+        "r_razor": float(r_razor),
+        "role_code": int(role_code),
+        "area": float(area_tot),
+    }
+
+
+def _evaluate_hybrid_island_seating(
+    bm,
+    isls: list[dict],
+    cross_pairs: set[tuple[int, int]],
+    max_obj_dim: float,
+) -> list[str]:
+    """Evaluate all overlapping cross-island pairs in a `'hybrid'` assembly object against Gates S1-S6.
+
+    Supports 3-layer stacked assemblies (`band -> strap -> button` / `keeper`):
+    - Groups overlapping islands into directed `sub -> host_stack(sub)` relationships (smaller volume
+      seated onto union of overlapping larger islands + contiguous backed host layers within `<= 0.5 mm`).
+    - Runs S1..S6 via `classify_intra_mesh_island_seating`, returning violation strings for any failing sub-part.
+    """
+    role_lay = bm.faces.layers.int.get("vf_subpart_role")
+    n_isl = len(isls)
+    meta = [_island_seating_metrics(bm, isl, role_lay=role_lay) for isl in isls]
+    isl_bvhs = [_bvh_from_island(bm, isl["faces"]) for isl in isls]
+
+    # Build adjacency of overlapping island pairs
+    ov_adj: dict[int, set[int]] = {i: set() for i in range(n_isl)}
+    for ia, ib in cross_pairs:
+        ov_adj[ia].add(ib)
+        ov_adj[ib].add(ia)
+
+    # Identify each sub-part island: smaller volume than at least one overlapping sibling
+    # (For equal-volume pairs `vol_a == vol_b`, treat higher index as sub so S2 catches equal-scale box-stacking!)
+    sub_to_hosts: dict[int, set[int]] = {}
+    for ia, ib in sorted(cross_pairs):
+        va, vb = meta[ia]["vol"], meta[ib]["vol"]
+        if va < vb or (abs(va - vb) <= 1e-12 and ia > ib):
+            sub_i, host_i = ia, ib
+        else:
+            sub_i, host_i = ib, ia
+        sub_to_hosts.setdefault(sub_i, set()).add(host_i)
+
+    def _expand_host_stack(sub_i: int, direct_hosts: set[int]) -> set[int]:
+        """Include direct larger hosts PLUS any larger contiguous backing islands within <= 0.5 mm
+        (handles 3-layer `band -> strap -> button` stacks!)."""
+        stack_ids = set(direct_hosts)
+        queue = list(direct_hosts)
+        while queue:
+            hi = queue.pop()
+            h_isl = isls[hi]
+            h_bvh = isl_bvhs[hi]
+            if h_bvh is None:
+                continue
+            for cand in range(n_isl):
+                if cand == sub_i or cand in stack_ids:
+                    continue
+                if meta[cand]["vol"] <= meta[sub_i]["vol"]:
+                    continue
+                c_isl = isls[cand]
+                if not _aabb_overlap(h_isl["lo"], h_isl["hi"], c_isl["lo"], c_isl["hi"], margin=0.0006):
+                    continue
+                c_bvh = isl_bvhs[cand]
+                if c_bvh is None:
+                    continue
+                if h_bvh.overlap(c_bvh):
+                    stack_ids.add(cand)
+                    queue.append(cand)
+                else:
+                    # Check <= 0.5 mm surface backing
+                    h_pts = [bm.verts[vi].co for vi in h_isl["verts"]]
+                    step_h = max(1, len(h_pts) // 40)
+                    for hp in h_pts[::step_h]:
+                        _loc, _nrm, _idx, d_c = c_bvh.find_nearest(hp, 0.00055)
+                        if d_c is not None and d_c <= 0.0005:
+                            stack_ids.add(cand)
+                            queue.append(cand)
+                            break
+        return stack_ids
+
+    seating_issues: list[str] = []
+    for sub_i, direct_hosts in sorted(sub_to_hosts.items()):
+        host_ids = _expand_host_stack(sub_i, direct_hosts)
+        sub_isl = isls[sub_i]
+        sub_m = meta[sub_i]
+        # Primary host volume = sum of host_stack volumes; max single direct host volume for ratio
+        host_vol_sum = sum(meta[hi]["vol"] for hi in host_ids)
+        all_watertight = sub_m["closed"] and all(meta[hi]["closed"] for hi in host_ids)
+
+        host_bvhs = [(hi, isl_bvhs[hi]) for hi in host_ids if isl_bvhs[hi] is not None]
+        if not host_bvhs:
+            continue
+
+        def _inside_host_stack(pt: Vector) -> bool:
+            for hi, hb in host_bvhs:
+                h_lo, h_hi = isls[hi]["lo"], isls[hi]["hi"]
+                if (
+                    h_lo.x - 1e-4 <= pt.x <= h_hi.x + 1e-4
+                    and h_lo.y - 1e-4 <= pt.y <= h_hi.y + 1e-4
+                    and h_lo.z - 1e-4 <= pt.z <= h_hi.z + 1e-4
+                ):
+                    if _is_point_strictly_inside_bvh(pt, hb):
+                        return True
+            return False
+
+        def _min_dist_host_stack(pt: Vector) -> tuple[float | None, Vector | None]:
+            best_d = None
+            best_n = None
+            for _hi, hb in host_bvhs:
+                loc, nrm, _idx, d = hb.find_nearest(pt)
+                if d is not None and (best_d is None or d < best_d):
+                    best_d = float(d)
+                    best_n = nrm.copy() if nrm is not None else None
+            return best_d, best_n
+
+        # Build union BVH of host_stack for ray-casting local contiguous thickness & wedge gaps
+        stack_faces = [fi for hi in host_ids for fi in isls[hi]["faces"]]
+        bvh_stack = _bvh_from_island(bm, stack_faces)
+        if bvh_stack is None:
+            continue
+
+        # Sample verts, edge midpoints, and face centers of sub_i for S3 (penetration) & S4 (exterior components)
+        sub_vset = set(sub_isl["verts"])
+        sub_faces = [bm.faces[fi] for fi in sub_isl["faces"] if 0 <= fi < len(bm.faces)]
+
+        v_out_ids: set[int] = set()
+        inside_pts: list[tuple[Vector, float, Vector | None]] = []
+        for vi in sub_isl["verts"]:
+            co = bm.verts[vi].co
+            if _inside_host_stack(co):
+                d_s, n_s = _min_dist_host_stack(co)
+                if d_s is not None:
+                    inside_pts.append((co, d_s, n_s))
+            else:
+                d_s, _ = _min_dist_host_stack(co)
+                if d_s is None or d_s > 0.00015:
+                    v_out_ids.add(vi)
+
+        # Also sample face centers and edge midpoints for penetration accuracy
+        seen_e_s: set[int] = set()
+        for f in sub_faces:
+            fc = f.calc_center_median()
+            if _inside_host_stack(fc):
+                d_s, n_s = _min_dist_host_stack(fc)
+                if d_s is not None:
+                    inside_pts.append((fc, d_s, n_s))
+            for e in f.edges:
+                if e.index in seen_e_s:
+                    continue
+                seen_e_s.add(e.index)
+                em = 0.5 * (e.verts[0].co + e.verts[1].co)
+                if _inside_host_stack(em):
+                    d_s, n_s = _min_dist_host_stack(em)
+                    if d_s is not None:
+                        inside_pts.append((em, d_s, n_s))
+
+        # S4: Connected components of induced subgraph V_sub^out, severing any edge that pierces through host_stack
+        #     (guarantees 100% poke-through detection even for coarse 1-segment pins with zero interior vertices!)
+        def _edge_pierces_host_stack(p0: Vector, p1: Vector) -> bool:
+            dv = p1 - p0
+            elen = float(dv.length)
+            if elen <= 2e-4:
+                return False
+            if _inside_host_stack(0.5 * (p0 + p1)):
+                return True
+            ed = dv / elen
+            for _hi, hbvh in host_bvhs:
+                loc_h, _nh, _ih, dh = hbvh.ray_cast(p0 + ed * 1e-4, ed, elen - 2e-4)
+                if loc_h is not None and dh is not None and dh < elen - 2e-4:
+                    probe = loc_h + ed * min(2e-4, 0.5 * max(0.0, elen - dh))
+                    if _inside_host_stack(probe):
+                        return True
+            return False
+
+        if not v_out_ids:
+            out_components = 0
+        else:
+            seen_out: set[int] = set()
+            out_components = 0
+            for sv_i in v_out_ids:
+                if sv_i in seen_out:
+                    continue
+                out_components += 1
+                st = [sv_i]
+                seen_out.add(sv_i)
+                while st:
+                    cur_i = st.pop()
+                    cur_v = bm.verts[cur_i]
+                    for e in cur_v.link_edges:
+                        ov_v = e.other_vert(cur_v)
+                        ov_i = ov_v.index
+                        if ov_i in v_out_ids and ov_i not in seen_out:
+                            if not _edge_pierces_host_stack(cur_v.co, ov_v.co):
+                                seen_out.add(ov_i)
+                                st.append(ov_i)
+
+        # S3: Max penetration depth, local contiguous stack thickness t_stack_local, and t_sub_normal.
+        #     Compute PER-POINT local outward surface normal `_ray_dir` (handles curved 150-deg straps &
+        #     genus-1 wrap-around keepers!) while checking BOTH entry and exit along `_ray_dir` so ANY
+        #     penetration past 50% of a thin hollow wall (51%..99.9% where undirected `find_nearest` flips
+        #     to the inner cavity wall!) is accurately measured from the true outer entry face!
+        out_centroid = (
+            sum((bm.verts[vi].co for vi in v_out_ids), Vector((0.0, 0.0, 0.0))) / float(len(v_out_ids))
+            if v_out_ids
+            else sub_isl["center"]
+        )
+        in_centroid = (
+            sum((p[0] for p in inside_pts), Vector((0.0, 0.0, 0.0))) / float(len(inside_pts))
+            if inside_pts
+            else sub_isl["center"]
+        )
+        dv_out = out_centroid - in_centroid
+        n_seat = dv_out.normalized() if dv_out.length > 1e-6 else None
+        if n_seat is None:
+            h_ctr = sum((isls[hi]["center"] for hi in direct_hosts), Vector((0.0, 0.0, 0.0))) / max(1, len(direct_hosts))
+            dv_c = sub_isl["center"] - h_ctr
+            n_seat = dv_c.normalized() if dv_c.length > 1e-6 else Vector((0.0, 1.0, 0.0))
+
+        # Per-point local outward direction `out_dir(qp)` from `qp` toward the NEAREST exterior vertex of sub_i!
+        # Works identically for planar medallions, 150-deg curved straps, and genus-1 wrap-around keepers.
+        out_v_cos = [bm.verts[vi].co for vi in v_out_ids]
+        sub_projs = [float(bm.verts[vi].co.dot(n_seat)) for vi in sub_isl["verts"]]
+        t_sub_normal = max(0.0005, max(sub_projs) - min(sub_projs)) if sub_projs else 0.005
+
+        max_pen = max((d_in for _pt, d_in, _n in inside_pts), default=0.0)
+        t_stack_samples: list[float] = []
+        t_sub_local_samples: list[float] = []
+        probe_items: list[tuple[Vector, float, Vector | None]] = []
+        if inside_pts:
+            deepest_along_n = min(inside_pts, key=lambda item: float(item[0].dot(n_seat)))
+            deepest_undir = max(inside_pts, key=lambda item: item[1])
+            probe_items.append(deepest_along_n)
+            if (deepest_undir[0] - deepest_along_n[0]).length > 1e-5:
+                probe_items.append(deepest_undir)
+            if len(inside_pts) > 2:
+                stride_p = max(1, len(inside_pts) // 24)
+                probe_items.extend(inside_pts[::stride_p][:24])
+
+        for qp, d_undir, n_nearest in probe_items:
+            if qp is None:
+                continue
+            # Local direction pointing strictly OUTWARD toward the nearest exposed part of sub_i
+            local_out_dir = n_seat
+            if out_v_cos:
+                near_out = min(out_v_cos, key=lambda oc: (oc - qp).length_squared)
+                dv_loc = near_out - qp
+                if dv_loc.length > 1e-6:
+                    local_out_dir = dv_loc.normalized()
+            # Choose the local wall normal `_ray_dir` (parallel to `n_nearest`, oriented toward `local_out_dir`!):
+            # - Shallow (<50% wall): `n_nearest` is already the OUTER entry wall (`n_nearest . local_out_dir > 0`)
+            #   -> true entry depth IS `d_undir` (NEVER ray-cast sideways along a top/bottom cap face into a 65mm wall!).
+            # - Deep (>50% wall): `n_nearest` is the INNER cavity wall (`n_nearest . local_out_dir < 0`),
+            #   so flipping `-n_nearest` shoots straight across the thin wall back to the OUTER entry face!
+            if n_nearest is not None and n_nearest.length > 0.5:
+                n_near_u = n_nearest.normalized()
+                if float(n_near_u.dot(local_out_dir)) < -0.25:
+                    _ray_dir = -n_near_u
+                    is_flipped_deep = True
+                else:
+                    _ray_dir = n_near_u
+                    is_flipped_deep = False
+            else:
+                _ray_dir = local_out_dir
+                is_flipped_deep = False
+
+            # Find the host wall boundary IMMEDIATELY ahead of `qp` along `+_ray_dir` and behind along `-_ray_dir`
+            loc_up, n_up, _iu, d_up = bvh_stack.ray_cast(qp + _ray_dir * 1e-5, _ray_dir, 0.25)
+            loc_dn, n_dn, _id, d_dn = bvh_stack.ray_cast(qp - _ray_dir * 1e-5, -_ray_dir, 0.25)
+
+            if loc_up is not None and d_up is not None:
+                wall_entry_d = float(d_up)
+                wall_exit_d = float(d_dn) if (loc_dn is not None and d_dn is not None) else 0.0
+                if loc_dn is not None and d_dn is not None:
+                    # Bridge contiguous backed solid layers behind `qp` (<= 0.5 mm gap, e.g. strap backed by band)
+                    cur_dn = loc_dn - _ray_dir * 1e-4
+                    for _ in range(6):
+                        loc_g, _, _, d_g = bvh_stack.ray_cast(cur_dn, -_ray_dir, 0.00055)
+                        if loc_g is None or d_g is None or d_g > 0.0005:
+                            break
+                        loc_x2, _, _, d_x2 = bvh_stack.ray_cast(loc_g - _ray_dir * 1e-4, -_ray_dir, 0.25)
+                        if loc_x2 is None:
+                            break
+                        wall_exit_d = float((qp - loc_x2).dot(_ray_dir))
+                        cur_dn = loc_x2 - _ray_dir * 1e-4
+                t_s = wall_entry_d + wall_exit_d
+                # Only accept `t_s` and directional penetration when the entry face genuinely matches `+_ray_dir`
+                # (prevents sideways cap normals from shooting 65mm down a cylinder height!)
+                if t_s > 0.0004 and n_up is not None and float(n_up.dot(_ray_dir)) > 0.35:
+                    # If `qp` is shallow (`not is_flipped_deep`), `wall_entry_d` must stay close to `d_undir`
+                    # (if `wall_entry_d` is wildly larger than `d_undir`, `qp` was actually near a side cap!)
+                    if is_flipped_deep:
+                        t_stack_samples.append(t_s)
+                        if wall_entry_d > max_pen:
+                            max_pen = wall_entry_d
+                    elif wall_entry_d <= d_undir * 1.35 + 0.0005:
+                        t_stack_samples.append(t_s)
+                        if wall_entry_d > max_pen:
+                            max_pen = wall_entry_d
+                    # Local sub-part thickness along `_ray_dir`
+                    sp_loc = [float(bm.verts[vi].co.dot(_ray_dir)) for vi in sub_isl["verts"]]
+                    if sp_loc:
+                        t_sub_local_samples.append(max(0.0005, max(sp_loc) - min(sp_loc)))
+
+        if t_sub_local_samples:
+            t_sub_normal = min(t_sub_normal, min(t_sub_local_samples))
+
+        if t_stack_samples:
+            t_stack_local = max(t_stack_samples)
+        else:
+            # Conservative fallback: smallest host dimension along n_seat
+            h_dims = [isls[hi]["dims"] for hi in host_ids]
+            t_stack_local = max(0.001, max(min(d.x, d.y, d.z) for d in h_dims))
+
+        # Fix S3 multi-layer depth masking: ALSO measure direct penetration into each direct host
+        # individually (so an intermediate strap's back wall NEVER masks a 4 mm keeper stabbing into the band!).
+        max_direct_host_pen = 0.0
+        for hi in direct_hosts:
+            hb_dir = isl_bvhs[hi]
+            if hb_dir is None:
+                continue
+            for pt_in, _d_in_s, _n_in_s in inside_pts:
+                if _is_point_strictly_inside_bvh(pt_in, hb_dir):
+                    _lh_d, _nh_d, _ih_d, d_dir = hb_dir.find_nearest(pt_in)
+                    if d_dir is not None and float(d_dir) > max_direct_host_pen:
+                        max_direct_host_pen = float(d_dir)
+
+        # S5: Buried surface area fraction of sub_i inside host_stack
+        buried_area = 0.0
+        total_sub_area = max(1e-12, sub_m["area"])
+        for f in sub_faces:
+            fa = max(0.0, float(f.calc_area()))
+            if fa <= 1e-12:
+                continue
+            if _inside_host_stack(f.calc_center_median()):
+                buried_area += fa
+        buried_area_frac = buried_area / total_sub_area
+
+        # S6-A: Flared wedge air-gap along exposed host-facing seam faces of sub_i
+        # S6-B: Island-wide cantilevered/floating back-face gap (catches buttons hovering 2-7 mm off a band
+        #       behind a narrower strap even when 0 single faces touch both surfaces!)
+        # S6-C: Wrap-around collar/keeper inner fit check (catches loose 2-5 mm floating keeper loops!)
+        max_wedge_gap = 0.0
+        max_back_cantilever_gap = 0.0
+        max_collar_gap = 0.0
+        wedge_floor = 0.0008
+        wedge_ceil = 0.015
+        touch_eps = 0.00025
+        if sub_m["genus"] == 0 and sub_m["role_code"] != 2:
+            cantilever_hits: list[tuple[float, float]] = []
+            for f in sub_faces:
+                fa_f = float(f.calc_area())
+                if f.normal.length < 0.5 or fa_f < 1e-8:
+                    continue
+                fc = f.calc_center_median()
+                if _inside_host_stack(fc):
+                    continue
+                fn = f.normal.normalized()
+                # S6-B: Check if this exposed host-facing back face hovers > 0.80 mm directly opposite host_stack
+                if fa_f >= 1e-7:
+                    loc_near, _nn_near, _in_near, d_near = bvh_stack.find_nearest(fc, wedge_ceil + 0.002)
+                    if loc_near is not None and d_near is not None and d_near > wedge_floor:
+                        to_host = loc_near - fc
+                        if to_host.length > 1e-6:
+                            to_host_u = to_host.normalized()
+                            if float(fn.dot(-n_seat)) > 0.30 or float(fn.dot(to_host_u)) > 0.55:
+                                loc_c, n_c, _ic, d_c = bvh_stack.ray_cast(fc + fn * 1e-4, fn, wedge_ceil)
+                                if (
+                                    loc_c is not None
+                                    and n_c is not None
+                                    and d_c is not None
+                                    and wedge_floor < float(d_c) <= wedge_ceil
+                                    and float(n_c.dot(fn)) < -0.55
+                                ):
+                                    cantilever_hits.append((float(d_c), fa_f))
+
+                f_pts = [v.co for v in f.verts]
+                touch_locs: list[Vector] = []
+                gap_cands: list[Vector] = []
+                for p in f_pts:
+                    if _inside_host_stack(p):
+                        loc_t, _, _, _ = bvh_stack.find_nearest(p)
+                        if loc_t is not None:
+                            touch_locs.append(loc_t)
+                        continue
+                    loc_n, _nn, _in, d_n = bvh_stack.find_nearest(p, wedge_ceil + 0.002)
+                    if loc_n is None or d_n is None:
+                        continue
+                    if d_n <= touch_eps:
+                        touch_locs.append(loc_n)
+                    elif wedge_floor < d_n <= wedge_ceil:
+                        gap_cands.append(p)
+                if not (touch_locs and gap_cands):
+                    continue
+                for p in gap_cands:
+                    loc_r, n_hit, _ir, d_ray = bvh_stack.ray_cast(p + fn * 1e-4, fn, wedge_ceil)
+                    if loc_r is not None and n_hit is not None and d_ray is not None:
+                        if wedge_floor < d_ray <= wedge_ceil and float(n_hit.dot(fn)) < -0.90:
+                            if any(abs(float((loc_r - tl).dot(n_hit))) <= 0.0008 for tl in touch_locs):
+                                if d_ray > max_wedge_gap:
+                                    max_wedge_gap = float(d_ray)
+            if cantilever_hits:
+                cant_area = sum(a for _d, a in cantilever_hits)
+                if len(cantilever_hits) >= 2 or cant_area >= 0.015 * total_sub_area:
+                    max_back_cantilever_gap = max(d for d, _a in cantilever_hits)
+        else:
+            # S6-C: Genus >= 1 / wrapped_collar inner-ring tightness check against wrapped host_stack
+            collar_hits: list[tuple[float, float]] = []
+            for f in sub_faces:
+                fa_f = float(f.calc_area())
+                if f.normal.length < 0.5 or fa_f < 1e-7:
+                    continue
+                fc = f.calc_center_median()
+                if _inside_host_stack(fc):
+                    continue
+                fn = f.normal.normalized()
+                loc_near, _nn_near, _in_near, d_near = bvh_stack.find_nearest(fc, wedge_ceil + 0.002)
+                if loc_near is not None and d_near is not None and d_near > 0.0012:
+                    to_host = loc_near - fc
+                    if to_host.length > 1e-6 and float(fn.dot(to_host.normalized())) > 0.65:
+                        loc_c, n_c, _ic, d_c = bvh_stack.ray_cast(fc + fn * 1e-4, fn, wedge_ceil)
+                        if (
+                            loc_c is not None
+                            and n_c is not None
+                            and d_c is not None
+                            and 0.0012 < float(d_c) <= wedge_ceil
+                            and float(n_c.dot(fn)) < -0.65
+                        ):
+                            collar_hits.append((float(d_c), fa_f))
+            if collar_hits and (len(collar_hits) >= 3 or sum(a for _d, a in collar_hits) >= 0.03 * total_sub_area):
+                max_collar_gap = max(d for d, _a in collar_hits)
+
+        sd = sub_isl["dims"]
+        min_dim_sub = min(float(sd.x), float(sd.y), float(sd.z))
+        fail_reasons = classify_intra_mesh_island_seating(
+            is_watertight_outward=all_watertight,
+            vol_sub=sub_m["vol"],
+            vol_host=host_vol_sum,
+            min_dim_sub_m=min_dim_sub,
+            f_ortho_sub=sub_m["f_ortho"],
+            r_razor_sub=sub_m["r_razor"],
+            genus_sub=sub_m["genus"],
+            subpart_role_code=sub_m["role_code"],
+            max_penetration_m=max_pen,
+            t_stack_local_m=t_stack_local,
+            t_sub_normal_m=t_sub_normal,
+            out_components=out_components,
+            buried_area_frac=buried_area_frac,
+            max_wedge_gap_m=max_wedge_gap,
+            max_obj_dim_m=max_obj_dim,
+            max_direct_host_pen_m=max_direct_host_pen,
+            max_back_cantilever_gap_m=max_back_cantilever_gap,
+            max_collar_gap_m=max_collar_gap,
+        )
+        if fail_reasons:
+            seating_issues.append(
+                f"hybrid seated sub-part isl {sub_i} -> host {sorted(host_ids)} failed "
+                + ", ".join(fail_reasons)
+            )
+
+    # S0: Also catch completely disconnected / floating secondary islands (`0` overlaps!) inside a hybrid mesh!
+    prim_i = max(range(n_isl), key=lambda k: meta[k]["vol"])
+    for sub_i in range(n_isl):
+        if sub_i == prim_i or sub_i in sub_to_hosts:
+            continue
+        sub_isl = isls[sub_i]
+        sub_m = meta[sub_i]
+        larger_ids = [k for k in range(n_isl) if k != sub_i and meta[k]["vol"] > sub_m["vol"] and isl_bvhs[k] is not None]
+        if not larger_ids:
+            continue
+        d_min_sep = float("inf")
+        for vi in sub_isl["verts"]:
+            p = bm.verts[vi].co
+            for li in larger_ids:
+                _loc, _nrm, _idx, d_l = isl_bvhs[li].find_nearest(p)
+                if d_l is not None and float(d_l) < d_min_sep:
+                    d_min_sep = float(d_l)
+        if d_min_sep > 0.00025:
+            seating_issues.append(
+                f"hybrid disconnected sub-part isl {sub_i} failed S0_floating_disconnected_island({d_min_sep * 1000.0:.2f}mm > 0.25mm)"
+            )
+    return seating_issues
+
+
 def audit_intra_mesh_clipping(
     objs,
     *,
     max_bvh_overlaps: int = 0,
     check_open_boundaries: bool = True,
     check_folded_caps: bool = True,
+    profile: str | None = None,
 ) -> list[str]:
     """UNIVERSAL HARD QA ERROR gate (ALL non-glass/non-organic meshes, ALL genres, ALL scales)
     rejecting:
-      (a) non-adjacent intra-mesh BVH self-intersections (`bvh.overlap(bvh)` — catches clipping
-          loose rails/lugs/brackets/stacked boxes inside a single mesh!),
-      (b) adjacent folded inverted-normal cap faces (edge-sharing faces with dihedral >= 175 deg
-          overlapping in 2D — catches concave `BEAUTY`-triangulated outside-poking rail caps!),
-      (c) open boundary holes (`boundary_edges > 0` unless `vf_open_shell=True`), non-manifold
+      (a) SAME-ISLAND non-adjacent BVH self-intersections (`0` tolerance across ALL genres & modes!),
+      (b) CROSS-ISLAND overlaps:
+          - On `'monolithic'` objects (ALL arch/buildings/frames/doors/windows/vents, weapon receivers/
+            handguards/housings/`vf_monolithic_shell`, and untagged meshes): `0` tolerance (HARD ERROR!).
+          - On `'hybrid'` assembly objects (`vf_assembly_mode='hybrid'` or `vf_ugc_type` / `roblox-ugc`
+            without Tier-1 monolithic locks): clean watertight seated sub-parts MUST pass ALL 6
+            mathematical seating gates S1-S6 (`classify_intra_mesh_island_seating`, including S4
+            zero inner-cavity poke-through & S6 zero flared wedge gap!).
+      (c) adjacent folded inverted-normal cap faces (dihedral >= 175 deg + 2D overlap),
+      (d) open boundary holes (`boundary_edges > 0` unless `vf_open_shell=True`), non-manifold
           edges (`>2` faces or wire edges), and n-gons (`>4` verts).
-
-    Multi-island non-overlapping hardware (e.g. 4 separate bolts/pins) passes cleanly (`0` errors).
     """
     meshes = [
         o for o in (objs or [])
@@ -12728,26 +14163,46 @@ def audit_intra_mesh_clipping(
     violations: list[str] = []
 
     for ob in meshes:
+        assembly_mode = resolve_assembly_mode(ob, profile=profile)
         bm = _world_bmesh(ob, evaluated=False)
         try:
             if len(bm.faces) == 0:
                 continue
 
-            # (a) Non-adjacent intra-mesh BVH self-intersections (deduplicated face pairs)
+            vert_isl, isls = _connected_islands_data(bm)
+            face_isl = [vert_isl[f.verts[0].index] if f.verts else 0 for f in bm.faces]
+            xs = [v.co.x for v in bm.verts]
+            ys = [v.co.y for v in bm.verts]
+            zs = [v.co.z for v in bm.verts]
+            max_obj_dim = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)) if xs else 0.35
+
+            # (a) Non-adjacent intra-mesh BVH intersections, split into same-island vs cross-island
             bvh = BVHTree.FromBMesh(bm)
-            seen_bvh: set[tuple[int, int]] = set()
+            same_isl_bvh: set[tuple[int, int]] = set()
+            cross_isl_bvh: set[tuple[int, int]] = set()
+            cross_isl_pairs: set[tuple[int, int]] = set()
             for i, j in bvh.overlap(bvh):
                 if i >= j:
                     continue
                 pair = (i, j)
-                if pair in seen_bvh:
+                if pair in same_isl_bvh or pair in cross_isl_bvh:
                     continue
                 fa, fb = bm.faces[i], bm.faces[j]
                 va = {v.index for v in fa.verts}
                 if any(v.index in va for v in fb.verts):
                     continue
-                seen_bvh.add(pair)
-            bvh_hits = len(seen_bvh)
+                gi, gj = face_isl[i], face_isl[j]
+                if gi == gj:
+                    same_isl_bvh.add(pair)
+                else:
+                    cross_isl_bvh.add(pair)
+                    cross_isl_pairs.add((gi, gj) if gi < gj else (gj, gi))
+
+            same_hits = len(same_isl_bvh)
+            cross_hits = len(cross_isl_bvh)
+            seating_issues: list[str] = []
+            if assembly_mode == "hybrid" and len(isls) >= 2:
+                seating_issues = _evaluate_hybrid_island_seating(bm, isls, cross_isl_pairs, max_obj_dim)
 
             # (b) Adjacent folded inverted-normal cap faces (dihedral >= 175 deg + 2D overlap)
             folded_pairs: set[tuple[int, int]] = set()
@@ -12774,10 +14229,19 @@ def audit_intra_mesh_clipping(
             bm.free()
 
         issues: list[str] = []
-        if bvh_hits > int(max_bvh_overlaps):
+        if same_hits > int(max_bvh_overlaps):
             issues.append(
-                f"{bvh_hits} non-adjacent intra-mesh BVH self-intersection(s) (clipping loose islands/rails/lugs/stacked boxes)"
+                f"{same_hits} same-island non-adjacent BVH self-intersection(s)"
             )
+        if cross_hits > int(max_bvh_overlaps):
+            if assembly_mode != "hybrid":
+                issues.append(
+                    f"{cross_hits} non-adjacent intra-mesh BVH self-intersection(s) (clipping loose islands/rails/lugs/stacked boxes)"
+                )
+            elif seating_issues:
+                issues.extend(seating_issues)
+        elif assembly_mode == "hybrid" and seating_issues:
+            issues.extend(seating_issues)
         if folded_pairs:
             issues.append(
                 f"{len(folded_pairs)} folded inverted-normal cap face pair(s) (dihedral >= 175 deg with 2D overlap — concave cap triangulation bug!)"
@@ -12790,10 +14254,15 @@ def audit_intra_mesh_clipping(
             issues.append(f"{ngons} n-gon face(s) (>4 verts)")
 
         if issues:
+            hint = (
+                " — seat closed watertight sub-parts cleanly via vflib.quadflow.seat_subpart_on_host_bmesh "
+                "(0.4-1.5 mm shallow tuck, 0 cavity poke-through, 0 wedge gaps) or weld monolithic shells!"
+                if assembly_mode == "hybrid"
+                else " — weld into clean shared-vertex manifolds (vflib.quadflow.weld_mesh_islands_manifold / "
+                "cap_concave_rail_profile_2quads / add_welded_picatinny_rail_on_shell_y)!"
+            )
             violations.append(
-                f"INTRA-MESH CLIPPING / MANIFOLD FAILURE on '{ob.name}': " + "; ".join(issues)
-                + " — weld into clean shared-vertex manifolds (vflib.quadflow.weld_mesh_islands_manifold / "
-                + "cap_concave_rail_profile_2quads / add_welded_picatinny_rail_on_shell_y)!"
+                f"INTRA-MESH CLIPPING / MANIFOLD FAILURE on '{ob.name}': " + "; ".join(issues) + hint
             )
 
     return violations

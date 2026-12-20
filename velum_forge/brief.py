@@ -505,6 +505,572 @@ def _derive_opengl_normal_from_depth(
     return nrm_rgb, energy
 
 
+def _gaussian_blur_2d_np(arr: np.ndarray, sigma: float) -> np.ndarray:
+    """Pure-NumPy separable 2D Gaussian blur (zero scipy dependency, identical to Gaussian filter)."""
+    s = float(sigma)
+    if s <= 0.15:
+        return arr.astype(np.float32, copy=True)
+    r = max(1, int(math.ceil(3.0 * s)))
+    k_x = np.arange(-r, r + 1, dtype=np.float32)
+    kern = np.exp(-0.5 * (k_x / s) ** 2)
+    kern /= float(np.sum(kern))
+    h, w = arr.shape
+    a = arr.astype(np.float32)
+    # Separable X pass
+    px = np.pad(a, ((0, 0), (r, r)), mode="edge")
+    tmp = np.zeros_like(a, dtype=np.float32)
+    for i, kv in enumerate(kern):
+        tmp += float(kv) * px[:, i : i + w]
+    # Separable Y pass
+    py = np.pad(tmp, ((r, r), (0, 0)), mode="edge")
+    out = np.zeros_like(a, dtype=np.float32)
+    for i, kv in enumerate(kern):
+        out += float(kv) * py[i : i + h, :]
+    return out
+
+
+def _erode_mask_np(mask: np.ndarray, iterations: int = 1) -> np.ndarray:
+    """Pure-NumPy 4-connected morphological erosion."""
+    m = mask.astype(bool, copy=True)
+    for _ in range(max(0, int(iterations))):
+        p = np.pad(m, ((1, 1), (1, 1)), mode="constant", constant_values=False)
+        m = p[1:-1, 1:-1] & p[:-2, 1:-1] & p[2:, 1:-1] & p[1:-1, :-2] & p[1:-1, 2:]
+        if not np.any(m):
+            break
+    return m
+
+
+def _connected_components_np(mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """4-connected component labeling (scipy fast path + pure-NumPy BFS fallback)."""
+    m = mask.astype(bool)
+    if not np.any(m):
+        return np.zeros(m.shape, dtype=np.int32), 0
+    try:
+        from scipy import ndimage as _ndi  # type: ignore
+
+        labeled, n_comp = _ndi.label(m)
+        return labeled.astype(np.int32), int(n_comp)
+    except Exception:
+        pass
+    h, w = m.shape
+    labeled = np.zeros((h, w), dtype=np.int32)
+    visited = np.zeros((h, w), dtype=bool)
+    n_comp = 0
+    ys, xs = np.where(m)
+    for sy, sx in zip(ys.tolist(), xs.tolist()):
+        if visited[sy, sx]:
+            continue
+        n_comp += 1
+        stack = [(sy, sx)]
+        visited[sy, sx] = True
+        while stack:
+            cy, cx = stack.pop()
+            labeled[cy, cx] = n_comp
+            for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                if 0 <= ny < h and 0 <= nx < w and m[ny, nx] and not visited[ny, nx]:
+                    visited[ny, nx] = True
+                    stack.append((ny, nx))
+    return labeled, n_comp
+
+
+def _decode_opengl_normal_unit(normal_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Decode uint8 OpenGL (+X right, +Y up, +Z out) normal RGB into unit `(nx, ny, nz)` float32 arrays."""
+    f = normal_rgb[..., :3].astype(np.float32) / 127.5 - 1.0
+    nx, ny, nz = f[..., 0], f[..., 1], f[..., 2]
+    n_len = np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    return nx / n_len, ny / n_len, nz / n_len
+
+
+def integrate_opengl_normal_to_height(
+    normal_rgb: np.ndarray,
+    fg_mask: np.ndarray,
+    *,
+    px_per_mm: float | None = None,
+    nz_min: float = 0.30,
+) -> dict[str, Any]:
+    """Integrate an OpenGL camera/tangent-space normal map into a glare-free 3D height field via Mirror-DCT Poisson.
+
+    Uses Neumann zero-slope mirror padding + 2D FFT Frankot-Chellappa integration (pure NumPy, zero scipy,
+    zero wrap-around boundary artifacts). Because `(p, q) = (-nx/nz, +ny/nz)` are dimensionless slopes `dZ/dX`,
+    dividing `height_px` by `px_per_mm` directly yields physical millimeter relative surface relief `height_mm`.
+    """
+    m = fg_mask.astype(bool)
+    h, w = m.shape[:2]
+    if h < 4 or w < 4 or not np.any(m):
+        zeros_u8 = np.zeros((h, w), dtype=np.uint8)
+        zeros_f = np.zeros((h, w), dtype=np.float32)
+        return {
+            "depth_u8": zeros_u8,
+            "height_px": zeros_f,
+            "height_mm": zeros_f if (px_per_mm and px_per_mm > 1e-6) else None,
+            "height_span_px": 0.0,
+            "height_span_mm": 0.0 if (px_per_mm and px_per_mm > 1e-6) else None,
+        }
+
+    nx, ny, nz = _decode_opengl_normal_unit(normal_rgb)
+    nz_safe = np.maximum(nz, float(nz_min))
+    # OpenGL +Y is UP (opposite image-down row index y_img), so dz/dy_img = -(-ny/nz) = +ny/nz
+    p = np.where(m, -nx / nz_safe, 0.0).astype(np.float64)
+    q = np.where(m, ny / nz_safe, 0.0).astype(np.float64)
+
+    # Mirror-pad to (2H, 2W) for exact Neumann boundary conditions (no periodic wrap-around ramp!)
+    p_pad = np.block([[p, -p[:, ::-1]], [p[::-1, :], -p[::-1, ::-1]]])
+    q_pad = np.block([[q, q[:, ::-1]], [-q[::-1, :], -q[::-1, ::-1]]])
+    fy = np.fft.fftfreq(2 * h)[:, None] * (2.0 * math.pi)
+    fx = np.fft.fftfreq(2 * w)[None, :] * (2.0 * math.pi)
+    P_hat = np.fft.fft2(p_pad)
+    Q_hat = np.fft.fft2(q_pad)
+    denom = fx * fx + fy * fy
+    denom[0, 0] = 1.0
+    Z_hat = (-1j * fx * P_hat - 1j * fy * Q_hat) / denom
+    Z_hat[0, 0] = 0.0
+    z_px = np.real(np.fft.ifft2(Z_hat))[:h, :w].astype(np.float32)
+
+    fg_vals = z_px[m]
+    fg_med = float(np.median(fg_vals))
+    z_px = np.where(m, z_px - fg_med, 0.0).astype(np.float32)
+
+    z_lo = float(np.percentile(z_px[m], 2))
+    z_hi = float(np.percentile(z_px[m], 98))
+    z_p05 = float(np.percentile(z_px[m], 5))
+    z_p95 = float(np.percentile(z_px[m], 95))
+    span_px = max(0.0, z_p95 - z_p05)
+
+    z_norm = np.clip((z_px - z_lo) / max(z_hi - z_lo, 1e-4), 0.0, 1.0)
+    depth_u8 = np.where(m, np.clip(16.0 + z_norm * 234.0 + 0.5, 16.0, 250.0), 0.0).astype(np.uint8)
+
+    ppm = float(px_per_mm) if (px_per_mm is not None and float(px_per_mm) > 1e-6) else None
+    z_mm = (z_px / ppm).astype(np.float32) if ppm is not None else None
+    span_mm = round(span_px / ppm, 2) if ppm is not None else None
+
+    return {
+        "depth_u8": depth_u8,
+        "height_px": z_px,
+        "height_mm": z_mm,
+        "height_span_px": round(span_px, 3),
+        "height_span_mm": span_mm,
+    }
+
+
+def fuse_depth_and_normal_screened_poisson(
+    depth_u8: np.ndarray,
+    normal_rgb: np.ndarray,
+    fg_mask: np.ndarray,
+    *,
+    lam: float = 0.04,
+    px_per_mm: float | None = None,
+    nz_min: float = 0.30,
+) -> dict[str, Any]:
+    """Fuse an external NB3 Depth Map with a verified NB3 Normal Map via detrended Screened Poisson.
+
+    1. Integrates the NB3 Normal Map into a pure normal-consistent baseline height `z_nrm`.
+    2. Scales `depth_u8` to match `z_nrm`'s foreground IQR, fits the spurious global planar ramp
+       `diff = z_dep - z_nrm ~= gx*x + gy*y + c`, and subtracts ONLY that global ramp (eliminating
+       NB3's false 62-level L->R perspective tilt while keeping true occlusion depth steps!).
+    3. Solves Screened Poisson `(omega_x^2 + omega_y^2 + lam) Z_hat = -i*wx*P_hat - i*wy*Q_hat + lam*Z_dep_hat`
+       with Neumann mirror padding in pure NumPy.
+    """
+    m = fg_mask.astype(bool)
+    h, w = m.shape[:2]
+    integ = integrate_opengl_normal_to_height(normal_rgb, m, px_per_mm=px_per_mm, nz_min=nz_min)
+    if h < 4 or w < 4 or int(m.sum()) < 24:
+        integ["detrend_plane"] = [0.0, 0.0, 0.0]
+        return integ
+
+    z_nrm = integ["height_px"].astype(np.float64)
+    d_f = depth_u8.astype(np.float64)
+    d_fg = d_f[m]
+    n_fg = z_nrm[m]
+    d_iqr = max(float(np.percentile(d_fg, 90) - np.percentile(d_fg, 10)), 1e-4)
+    n_iqr = max(float(np.percentile(n_fg, 90) - np.percentile(n_fg, 10)), 1e-4)
+    d_scaled = (d_f - float(np.median(d_fg))) * (n_iqr / d_iqr)
+
+    # Fit and subtract ONLY the spurious global planar tilt difference vs normal-integrated height
+    ys, xs = np.where(m)
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    bw = max(1.0, float(x1 - x0))
+    bh = max(1.0, float(y1 - y0))
+    cx = 0.5 * (x0 + x1)
+    cy = 0.5 * (y0 + y1)
+    xn = (xs.astype(np.float64) - cx) / bw
+    yn = (ys.astype(np.float64) - cy) / bh
+    diff_fg = d_scaled[m] - n_fg
+    A = np.column_stack([xn, yn, np.ones_like(xn)])
+    try:
+        coef, _, _, _ = np.linalg.lstsq(A, diff_fg, rcond=None)
+        gx_c, gy_c, gc_c = float(coef[0]), float(coef[1]), float(coef[2])
+    except Exception:
+        gx_c, gy_c, gc_c = 0.0, 0.0, 0.0
+
+    yy_grid, xx_grid = np.mgrid[0:h, 0:w].astype(np.float64)
+    plane = gx_c * ((xx_grid - cx) / bw) + gy_c * ((yy_grid - cy) / bh) + gc_c
+    z_dep_det = np.where(m, d_scaled - plane, 0.0)
+
+    nx, ny, nz = _decode_opengl_normal_unit(normal_rgb)
+    nz_safe = np.maximum(nz, float(nz_min))
+    p = np.where(m, -nx / nz_safe, 0.0).astype(np.float64)
+    q = np.where(m, ny / nz_safe, 0.0).astype(np.float64)
+
+    # Mirror-pad (p, q) odd/even and z_dep even/even for exact Neumann Screened Poisson
+    p_pad = np.block([[p, -p[:, ::-1]], [p[::-1, :], -p[::-1, ::-1]]])
+    q_pad = np.block([[q, q[:, ::-1]], [-q[::-1, :], -q[::-1, ::-1]]])
+    z_pad = np.block([[z_dep_det, z_dep_det[:, ::-1]], [z_dep_det[::-1, :], z_dep_det[::-1, ::-1]]])
+
+    fy = np.fft.fftfreq(2 * h)[:, None] * (2.0 * math.pi)
+    fx = np.fft.fftfreq(2 * w)[None, :] * (2.0 * math.pi)
+    P_hat = np.fft.fft2(p_pad)
+    Q_hat = np.fft.fft2(q_pad)
+    Zd_hat = np.fft.fft2(z_pad)
+    lam_v = max(1e-5, float(lam))
+    denom = fx * fx + fy * fy + lam_v
+    Z_hat = (-1j * fx * P_hat - 1j * fy * Q_hat + lam_v * Zd_hat) / denom
+    z_fused = np.real(np.fft.ifft2(Z_hat))[:h, :w].astype(np.float32)
+
+    z_fused = np.where(m, z_fused - float(np.median(z_fused[m])), 0.0).astype(np.float32)
+    z_lo = float(np.percentile(z_fused[m], 2))
+    z_hi = float(np.percentile(z_fused[m], 98))
+    z_p05 = float(np.percentile(z_fused[m], 5))
+    z_p95 = float(np.percentile(z_fused[m], 95))
+    span_px = max(0.0, z_p95 - z_p05)
+
+    z_norm = np.clip((z_fused - z_lo) / max(z_hi - z_lo, 1e-4), 0.0, 1.0)
+    depth_fused_u8 = np.where(m, np.clip(16.0 + z_norm * 234.0 + 0.5, 16.0, 250.0), 0.0).astype(np.uint8)
+
+    ppm = float(px_per_mm) if (px_per_mm is not None and float(px_per_mm) > 1e-6) else None
+    z_mm = (z_fused / ppm).astype(np.float32) if ppm is not None else None
+    span_mm = round(span_px / ppm, 2) if ppm is not None else None
+
+    return {
+        "depth_u8": depth_fused_u8,
+        "height_px": z_fused,
+        "height_mm": z_mm,
+        "height_span_px": round(span_px, 3),
+        "height_span_mm": span_mm,
+        "detrend_plane": [round(gx_c, 4), round(gy_c, 4), round(gc_c, 4)],
+    }
+
+
+def extract_3d_relief_guide(
+    normal_rgb: np.ndarray,
+    height_px_or_depth: np.ndarray,
+    mask: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    *,
+    target_span_m: float | None = None,
+    facing_right: bool = True,
+    depth_source: str = "",
+    normal_source: str = "",
+    n_stations: int = 20,
+) -> dict[str, Any]:
+    """Extract Stage 0 quantitative 3D cross-sections, interior structural seams, and protrusion/recess features.
+
+    Gives Stage 2 builders exact normalized & millimeter elevations, surface slopes (`pitch_deg`/`yaw_deg`),
+    and protrusion depths (`mm`) directly from the reference Depth + Normal maps BEFORE writing geometry.
+    """
+    x0, y0, x1, y1 = [int(v) for v in bbox]
+    sub_m = mask[y0:y1, x0:x1].astype(bool)
+    bh, bw = sub_m.shape[:2]
+    if bw < 8 or bh < 8 or int(sub_m.sum()) < 48:
+        return {"available": False, "reason": "Insufficient foreground pixels for 3D relief guide."}
+
+    sub_n = normal_rgb[y0:y1, x0:x1, :3].copy()
+    sub_h = height_px_or_depth[y0:y1, x0:x1].astype(np.float32)
+    if not facing_right:
+        sub_m = sub_m[:, ::-1]
+        sub_n = sub_n[:, ::-1, :].copy()
+        # Mirroring horizontally flips nx sign!
+        sub_n[..., 0] = (255 - sub_n[..., 0]).astype(np.uint8)
+        sub_h = sub_h[:, ::-1]
+
+    nx, ny, nz = _decode_opengl_normal_unit(sub_n)
+    sig = max(1.2, min(2.5, max(bw, bh) * 0.0028))
+    nx_s = _gaussian_blur_2d_np(nx, sig)
+    ny_s = _gaussian_blur_2d_np(ny, sig)
+    nz_s = _gaussian_blur_2d_np(nz, sig)
+    n_len = np.sqrt(nx_s * nx_s + ny_s * ny_s + nz_s * nz_s + 1e-8)
+    nx_s, ny_s, nz_s = nx_s / n_len, ny_s / n_len, nz_s / n_len
+
+    span_m = float(target_span_m) if (target_span_m is not None and float(target_span_m) > 1e-4) else None
+    mm_per_px = (span_m * 1000.0 / float(bw)) if span_m is not None else None
+    px_per_mm = (1.0 / mm_per_px) if (mm_per_px is not None and mm_per_px > 1e-9) else None
+    width_mm = round(span_m * 1000.0, 2) if span_m is not None else None
+    height_mm = round(float(bh) * mm_per_px, 2) if mm_per_px is not None else None
+
+    # Ensure height array is relative to foreground median and converted to mm when calibrated
+    h_rel_px = np.where(sub_m, sub_h - float(np.median(sub_h[sub_m])), 0.0).astype(np.float32)
+    h_span_px = max(float(np.percentile(h_rel_px[sub_m], 95) - np.percentile(h_rel_px[sub_m], 5)), 1e-4)
+    h_rel_mm = (h_rel_px * mm_per_px).astype(np.float32) if mm_per_px is not None else None
+    h_span_mm = round(h_span_px * mm_per_px, 2) if mm_per_px is not None else None
+
+    # Overall curved fraction (consistent with ref_audit.py `rnz < 0.86`)
+    overall_curved_frac = round(float(np.mean(nz[sub_m] < 0.86)), 4)
+
+    nst = max(6, min(32, int(n_stations)))
+
+    # 1. Vertical cross-sections at u = 0.25, 0.50, 0.75 (bottom v=0 -> top v=1)
+    v_sections: dict[str, list[dict[str, Any]]] = {}
+    band_hw = max(1, bw // 60)
+    for u_val in (0.25, 0.50, 0.75):
+        cx = max(0, min(bw - 1, int(round(u_val * (bw - 1)))))
+        xa, xb = max(0, cx - band_hw), min(bw, cx + band_hw + 1)
+        pts: list[dict[str, Any]] = []
+        for k in range(nst):
+            v_up = (k + 0.5) / float(nst)
+            r_img = max(0, min(bh - 1, int(round((1.0 - v_up) * (bh - 1)))))
+            ya, yb = max(0, r_img - 1), min(bh, r_img + 2)
+            pm = sub_m[ya:yb, xa:xb]
+            if not np.any(pm):
+                continue
+            vx = float(np.mean(nx_s[ya:yb, xa:xb][pm]))
+            vy = float(np.mean(ny_s[ya:yb, xa:xb][pm]))
+            vz = float(np.mean(nz_s[ya:yb, xa:xb][pm]))
+            vl = max(math.sqrt(vx * vx + vy * vy + vz * vz), 1e-6)
+            vx, vy, vz = vx / vl, vy / vl, vz / vl
+            hp = float(np.mean(h_rel_px[ya:yb, xa:xb][pm]))
+            pt: dict[str, Any] = {
+                "v_norm": round(v_up, 4),
+                "nx": round(vx, 3),
+                "ny": round(vy, 3),
+                "nz": round(vz, 3),
+                "pitch_deg": round(math.degrees(math.atan2(vy, max(vz, 0.05))), 1),
+                "yaw_deg": round(math.degrees(math.atan2(vx, max(vz, 0.05))), 1),
+                "rel_height_norm": round(hp / h_span_px, 4),
+            }
+            if mm_per_px is not None and height_mm is not None:
+                pt["z_mm"] = round(v_up * height_mm, 1)
+                pt["rel_height_mm"] = round(hp * mm_per_px, 2)
+            pts.append(pt)
+        v_sections[f"u_{int(round(u_val * 100)):02d}"] = pts
+
+    # 2. Horizontal cross-sections at v = 0.20, 0.45, 0.70 (left u=0 -> right u=1)
+    h_sections: dict[str, list[dict[str, Any]]] = {}
+    band_hh = max(1, bh // 60)
+    for v_up in (0.20, 0.45, 0.70):
+        cy = max(0, min(bh - 1, int(round((1.0 - v_up) * (bh - 1)))))
+        ya, yb = max(0, cy - band_hh), min(bh, cy + band_hh + 1)
+        pts = []
+        for k in range(nst):
+            u_val = (k + 0.5) / float(nst)
+            c_img = max(0, min(bw - 1, int(round(u_val * (bw - 1)))))
+            xa, xb = max(0, c_img - 1), min(bw, c_img + 2)
+            pm = sub_m[ya:yb, xa:xb]
+            if not np.any(pm):
+                continue
+            vx = float(np.mean(nx_s[ya:yb, xa:xb][pm]))
+            vy = float(np.mean(ny_s[ya:yb, xa:xb][pm]))
+            vz = float(np.mean(nz_s[ya:yb, xa:xb][pm]))
+            vl = max(math.sqrt(vx * vx + vy * vy + vz * vz), 1e-6)
+            vx, vy, vz = vx / vl, vy / vl, vz / vl
+            hp = float(np.mean(h_rel_px[ya:yb, xa:xb][pm]))
+            pt = {
+                "u_norm": round(u_val, 4),
+                "nx": round(vx, 3),
+                "ny": round(vy, 3),
+                "nz": round(vz, 3),
+                "pitch_deg": round(math.degrees(math.atan2(vy, max(vz, 0.05))), 1),
+                "yaw_deg": round(math.degrees(math.atan2(vx, max(vz, 0.05))), 1),
+                "rel_height_norm": round(hp / h_span_px, 4),
+            }
+            if mm_per_px is not None and width_mm is not None:
+                pt["x_mm"] = round(u_val * width_mm, 1)
+                pt["rel_height_mm"] = round(hp * mm_per_px, 2)
+            pts.append(pt)
+        h_sections[f"v_{int(round(v_up * 100)):02d}"] = pts
+
+    # 3. Auto-detected interior 3D structural seams (horizontal & vertical peaks of ||grad(N)||)
+    erode_it = max(3, min(7, int(round(min(bw, bh) * 0.012))))
+    m_in = _erode_mask_np(sub_m, iterations=erode_it)
+    if int(m_in.sum()) < 32:
+        m_in = sub_m
+
+    def _diff_y(a: np.ndarray) -> np.ndarray:
+        return np.abs(np.diff(a, axis=0, prepend=a[:1, :]))
+
+    def _diff_x(a: np.ndarray) -> np.ndarray:
+        return np.abs(np.diff(a, axis=1, prepend=a[:, :1]))
+
+    g_horiz = np.sqrt(_diff_y(nx_s) ** 2 + _diff_y(ny_s) ** 2 + _diff_y(nz_s) ** 2)
+    g_vert = np.sqrt(_diff_x(nx_s) ** 2 + _diff_x(ny_s) ** 2 + _diff_x(nz_s) ** 2)
+
+    seams: list[dict[str, Any]] = []
+    # Horizontal seams (elevation bands: crown rim, braid, strap, visor brow, belt course)
+    row_e = np.zeros(bh, dtype=np.float32)
+    min_row_px = max(8, int(bw * 0.04))
+    for r in range(bh):
+        rm = m_in[r, :]
+        if int(rm.sum()) >= min_row_px:
+            row_e[r] = float(np.percentile(g_horiz[r, rm], 85))
+    # Smooth 1D energy profile
+    row_e_sm = _gaussian_blur_2d_np(row_e[:, None], 1.8)[:, 0]
+    nz_rows = row_e_sm[row_e_sm > 1e-4]
+    h_thr = max(0.055, float(np.percentile(nz_rows, 72)) if nz_rows.size else 0.055)
+    win_r = max(4, bh // 48)
+    h_cands: list[tuple[float, int]] = []
+    for r in range(win_r, bh - win_r):
+        v_cur = float(row_e_sm[r])
+        if v_cur >= h_thr and v_cur >= float(np.max(row_e_sm[r - win_r : r + win_r + 1])) - 1e-7:
+            if not h_cands or (r - h_cands[-1][1]) >= win_r:
+                h_cands.append((v_cur, r))
+            elif v_cur > h_cands[-1][0]:
+                h_cands[-1] = (v_cur, r)
+    h_cands.sort(key=lambda t: t[0], reverse=True)
+    for en, r in sorted(h_cands[:10], key=lambda t: t[1]):
+        v_up = 1.0 - (float(r) / float(max(bh - 1, 1)))
+        ra0, ra1 = max(0, r - max(3, win_r)), max(1, r - 1)
+        rb0, rb1 = min(bh - 1, r + 1), min(bh, r + max(3, win_r) + 1)
+        ma = m_in[ra0:ra1, :]
+        mb = m_in[rb0:rb1, :]
+        pa = (
+            float(np.degrees(np.arctan2(np.mean(ny_s[ra0:ra1, :][ma]), max(float(np.mean(nz_s[ra0:ra1, :][ma])), 0.05))))
+            if np.any(ma)
+            else 0.0
+        )
+        pb = (
+            float(np.degrees(np.arctan2(np.mean(ny_s[rb0:rb1, :][mb]), max(float(np.mean(nz_s[rb0:rb1, :][mb])), 0.05))))
+            if np.any(mb)
+            else 0.0
+        )
+        dh_px = (
+            float(np.mean(h_rel_px[rb0:rb1, :][mb]) - np.mean(h_rel_px[ra0:ra1, :][ma]))
+            if (np.any(ma) and np.any(mb))
+            else 0.0
+        )
+        s_item: dict[str, Any] = {
+            "axis": "horizontal",
+            "pos_norm": round(v_up, 4),
+            "energy": round(en, 4),
+            "pitch_above_deg": round(pa, 1),
+            "pitch_below_deg": round(pb, 1),
+            "step_delta_deg": round(abs(pa - pb), 1),
+        }
+        if mm_per_px is not None and height_mm is not None:
+            s_item["pos_mm"] = round(v_up * height_mm, 1)
+            s_item["height_step_mm"] = round(dh_px * mm_per_px, 2)
+        seams.append(s_item)
+
+    # Vertical seams (receiver-to-handguard split, pilasters, keepers, buckles)
+    col_e = np.zeros(bw, dtype=np.float32)
+    min_col_px = max(8, int(bh * 0.04))
+    for c in range(bw):
+        cm = m_in[:, c]
+        if int(cm.sum()) >= min_col_px:
+            col_e[c] = float(np.percentile(g_vert[cm, c], 85))
+    col_e_sm = _gaussian_blur_2d_np(col_e[None, :], 1.8)[0, :]
+    nz_cols = col_e_sm[col_e_sm > 1e-4]
+    v_thr = max(0.06, float(np.percentile(nz_cols, 78)) if nz_cols.size else 0.06)
+    win_c = max(4, bw // 48)
+    v_cands: list[tuple[float, int]] = []
+    for c in range(win_c, bw - win_c):
+        v_cur = float(col_e_sm[c])
+        if v_cur >= v_thr and v_cur >= float(np.max(col_e_sm[c - win_c : c + win_c + 1])) - 1e-7:
+            if not v_cands or (c - v_cands[-1][1]) >= win_c:
+                v_cands.append((v_cur, c))
+            elif v_cur > v_cands[-1][0]:
+                v_cands[-1] = (v_cur, c)
+    v_cands.sort(key=lambda t: t[0], reverse=True)
+    for en, c in sorted(v_cands[:6], key=lambda t: t[1]):
+        u_val = float(c) / float(max(bw - 1, 1))
+        ca0, ca1 = max(0, c - max(3, win_c)), max(1, c - 1)
+        cb0, cb1 = min(bw - 1, c + 1), min(bw, c + max(3, win_c) + 1)
+        ma = m_in[:, ca0:ca1]
+        mb = m_in[:, cb0:cb1]
+        yl = (
+            float(np.degrees(np.arctan2(np.mean(nx_s[:, ca0:ca1][ma]), max(float(np.mean(nz_s[:, ca0:ca1][ma])), 0.05))))
+            if np.any(ma)
+            else 0.0
+        )
+        yr = (
+            float(np.degrees(np.arctan2(np.mean(nx_s[:, cb0:cb1][mb]), max(float(np.mean(nz_s[:, cb0:cb1][mb])), 0.05))))
+            if np.any(mb)
+            else 0.0
+        )
+        dh_px = (
+            float(np.mean(h_rel_px[:, cb0:cb1][mb]) - np.mean(h_rel_px[:, ca0:ca1][ma]))
+            if (np.any(ma) and np.any(mb))
+            else 0.0
+        )
+        s_item = {
+            "axis": "vertical",
+            "pos_norm": round(u_val, 4),
+            "energy": round(en, 4),
+            "yaw_left_deg": round(yl, 1),
+            "yaw_right_deg": round(yr, 1),
+            "step_delta_deg": round(abs(yr - yl), 1),
+        }
+        if mm_per_px is not None and width_mm is not None:
+            s_item["pos_mm"] = round(u_val * width_mm, 1)
+            s_item["height_step_mm"] = round(dh_px * mm_per_px, 2)
+        seams.append(s_item)
+
+    # 4. Protruding & recessed local 3D sub-features (high-pass residual of height map)
+    lp_rad = max(5, int(round(min(bw, bh) * 0.045)))
+    h_filled = np.where(sub_m, h_rel_px, 0.0)
+    w_blur = np.maximum(_box_blur_f32(sub_m.astype(np.float32), lp_rad), 1e-4)
+    h_local_bg = _box_blur_f32(h_filled, lp_rad) / w_blur
+    h_resid = np.where(m_in, h_rel_px - h_local_bg, 0.0)
+
+    step_thr_px = max(h_span_px * 0.045, (2.0 * px_per_mm) if px_per_mm is not None else 1.5)
+    min_feat_px = max(24, int(round(float(sub_m.sum()) * 0.0025)))
+    features: list[dict[str, Any]] = []
+    for f_kind, f_mask in (
+        ("protrusion", m_in & (h_resid >= step_thr_px)),
+        ("recess", m_in & (h_resid <= -step_thr_px)),
+    ):
+        lbl, n_c = _connected_components_np(f_mask)
+        if n_c <= 0:
+            continue
+        cnts = np.bincount(lbl.ravel())
+        for cid in range(1, n_c + 1):
+            area_px = int(cnts[cid])
+            if area_px < min_feat_px:
+                continue
+            cm = lbl == cid
+            fys, fxs = np.where(cm)
+            fx0, fx1 = int(fxs.min()), int(fxs.max()) + 1
+            fy0, fy1 = int(fys.min()), int(fys.max()) + 1
+            u0_f, u1_f = fx0 / float(bw), fx1 / float(bw)
+            v0_f = 1.0 - (fy1 / float(bh))
+            v1_f = 1.0 - (fy0 / float(bh))
+            peak_px = float(np.percentile(h_resid[cm], 90) if f_kind == "protrusion" else np.percentile(h_resid[cm], 10))
+            f_entry: dict[str, Any] = {
+                "kind": f_kind,
+                "bbox_norm": [round(u0_f, 4), round(v0_f, 4), round(u1_f, 4), round(v1_f, 4)],
+                "center_norm": [round(0.5 * (u0_f + u1_f), 4), round(0.5 * (v0_f + v1_f), 4)],
+                "area_frac": round(float(area_px) / float(max(int(sub_m.sum()), 1)), 4),
+                "peak_step_norm": round(peak_px / h_span_px, 4),
+                "mean_normal_xyz": [
+                    round(float(np.mean(nx_s[cm])), 3),
+                    round(float(np.mean(ny_s[cm])), 3),
+                    round(float(np.mean(nz_s[cm])), 3),
+                ],
+            }
+            if mm_per_px is not None and width_mm is not None and height_mm is not None:
+                f_entry["center_mm"] = [round(0.5 * (u0_f + u1_f) * width_mm, 1), round(0.5 * (v0_f + v1_f) * height_mm, 1)]
+                f_entry["size_mm"] = [round((u1_f - u0_f) * width_mm, 1), round((v1_f - v0_f) * height_mm, 1)]
+                f_entry["peak_step_mm"] = round(peak_px * mm_per_px, 2)
+            features.append(f_entry)
+
+    features.sort(key=lambda item: abs(float(item.get("peak_step_norm", 0.0))) * float(item.get("area_frac", 0.0)), reverse=True)
+
+    return {
+        "available": True,
+        "facing_right": bool(facing_right),
+        "depth_source": depth_source,
+        "normal_source": normal_source,
+        "overall_curved_frac": overall_curved_frac,
+        "width_mm": width_mm,
+        "height_mm": height_mm,
+        "px_per_mm": round(px_per_mm, 4) if px_per_mm is not None else None,
+        "height_span_px": round(h_span_px, 3),
+        "height_span_mm": h_span_mm,
+        "vertical_cross_sections": v_sections,
+        "horizontal_cross_sections": h_sections,
+        "structural_seams": seams,
+        "protrusion_and_recess_features": features[:10],
+    }
+
+
 def register_external_map_to_ref_bbox(
     ext_img_or_path: str | Path | Image.Image,
     ref_size: tuple[int, int],
@@ -912,14 +1478,19 @@ def synthesize_depth_and_normal_maps(
     external_depth_path: str | Path | None = None,
     external_normal_path: str | Path | None = None,
     include_depth_panel: bool | None = None,
+    px_per_mm: float | None = None,
 ) -> dict[str, Any]:
-    """Produce high-fidelity OpenGL Tangent-Space Normal (`*_normal.png`) & optional Depth (`*_depth.png`) maps.
+    """Produce high-fidelity OpenGL Tangent-Space Normal (`*_normal.png`) & True-3D Depth/Height (`*_depth.png`) maps.
 
-    **Normal-Map-First Standard (Verified by A/B Benchmark):**
-    Nano Banana 3 OpenGL Tangent-Space Normal Maps scored 7/7 (100%) on 3D surface curvature, 45-deg chamfers,
-    cylindrical roundness, and flat planes, whereas Nano Banana 3 Depth Maps alone scored 1/7 (14%) with a
-    62-level false left-to-right perspective ramp. Therefore, Normal Map is primary (`2-panel RGB | NORMAL`
-    by default when NB3 Normal is present without explicit opt-in depth), while Depth Map is strictly opt-in.
+    **v2.7 True-3D Depth + Normal Standard:**
+    1. When a verified Nano Banana 3 OpenGL Normal Map exists WITHOUT an external NB3 Depth Map, NEVER fall back
+       to raw grayscale photo luminance (which turns specular glare into false depth spikes!). Instead, automatically
+       integrate the NB3 Normal Map via pure-NumPy Mirror-DCT Frankot-Chellappa Poisson integration into a glare-free,
+       millimeter-calibrated 3D height map (`depth_source = "integrated_from_nanobanana_normal"`).
+    2. When BOTH NB3 Normal and NB3 Depth are supplied, fuse them via planar-detrended Screened Poisson
+       (`lam=0.04`, removing false global ramps while keeping occlusion depth steps + exact normal bevels,
+       preserving `depth_source = "nanobanana"` + `depth_fusion_mode = "screened_poisson"`).
+    3. Display the 3-panel relief sheet (`RGB | 3D DEPTH/HEIGHT | NB3 NORMAL`) by default whenever NB3 Normal or Depth exists.
     """
     rgb_full = np.asarray(pil_img.convert("RGB"), dtype=np.float32)
     h, w = rgb_full.shape[:2]
@@ -946,11 +1517,15 @@ def synthesize_depth_and_normal_maps(
     ext_n = Path(external_normal_path) if external_normal_path else _find_nanobanana_external_map(np_p.parent, stem_base, "normal")
 
     depth_source = "local_fallback"
+    depth_fusion_mode = "luminance_fallback"
     normal_source = "local_fallback"
     depth_reg_iou: float | None = None
     normal_reg_iou: float | None = None
     depth_u8: np.ndarray | None = None
     normal_rgb: np.ndarray | None = None
+    height_px_arr: np.ndarray | None = None
+    height_mm_arr: np.ndarray | None = None
+    height_span_mm: float | None = None
     relief_energy = 0.0
 
     # 1. Ingest & 1:1 register Nano Banana 3 Normal Map FIRST (primary 3D curvature & bevel authority)
@@ -964,19 +1539,41 @@ def synthesize_depth_and_normal_maps(
             )
         normal_source = "nanobanana"
 
-    # 2. Ingest & 1:1 register opt-in Nano Banana 3 Depth Map when explicitly supplied
+    # 2. Ingest & 1:1 register Nano Banana 3 Depth Map when supplied
     if ext_d is not None and ext_d.is_file():
         depth_u8, depth_reg_iou = register_external_map_to_ref_bbox(
             ext_d, (w, h), eff_bbox, fg, mode="depth"
         )
         depth_source = "nanobanana"
+        depth_fusion_mode = "nb3_depth_raw"
+
+    # 2b. v2.7 Dual-Map Screened Poisson Fusion (when BOTH NB3 Normal & NB3 Depth exist!)
+    if normal_rgb is not None and depth_u8 is not None and normal_source == "nanobanana" and depth_source == "nanobanana":
+        fused = fuse_depth_and_normal_screened_poisson(
+            depth_u8, normal_rgb, fg, lam=0.04, px_per_mm=px_per_mm
+        )
+        depth_u8 = fused["depth_u8"]
+        height_px_arr = fused["height_px"]
+        height_mm_arr = fused["height_mm"]
+        height_span_mm = fused["height_span_mm"]
+        depth_fusion_mode = "screened_poisson"
+
+    # 2c. v2.7 Automatic Glare-Free Mirror-DCT Poisson Height Integration (when NB3 Normal exists without NB3 Depth!)
+    elif normal_rgb is not None and depth_u8 is None and normal_source == "nanobanana":
+        integ = integrate_opengl_normal_to_height(normal_rgb, fg, px_per_mm=px_per_mm)
+        depth_u8 = integ["depth_u8"]
+        height_px_arr = integ["height_px"]
+        height_mm_arr = integ["height_mm"]
+        height_span_mm = integ["height_span_mm"]
+        depth_source = "integrated_from_nanobanana_normal"
+        depth_fusion_mode = "frankot_chellappa_mirror_dct"
 
     # 3. If Nano Banana Depth is present without separate Normal, derive OpenGL Normal from Nano Banana Depth
     if depth_u8 is not None and normal_rgb is None:
         normal_rgb, relief_energy = _derive_opengl_normal_from_depth(depth_u8, fg, strength=5.0)
         normal_source = "derived_from_nanobanana_depth"
 
-    # 4. Flat-plane-safe offline fallback ONLY for whichever map wasn't supplied by Nano Banana
+    # 4. Flat-plane-safe offline fallback ONLY when NEITHER NB3 Normal NOR NB3 Depth was supplied
     if depth_u8 is None or normal_rgb is None:
         work_scale = min(1.0, 960.0 / float(max(h, w, 1)))
         if work_scale < 0.99:
@@ -1029,6 +1626,9 @@ def synthesize_depth_and_normal_maps(
             else:
                 normal_rgb = nrm_rgb_w
 
+    if height_px_arr is None and depth_u8 is not None:
+        height_px_arr = depth_u8.astype(np.float32)
+
     if relief_energy <= 0.0 and depth_u8 is not None and np.any(fg):
         _, relief_energy = _derive_opengl_normal_from_depth(depth_u8, fg, strength=4.2)
 
@@ -1040,18 +1640,29 @@ def synthesize_depth_and_normal_maps(
     depth_im.save(dp, format="PNG")
     normal_im.save(np_p, format="PNG")
 
-    # Show 2-panel (RGB | NORMAL) by default when Normal-only mode is active; 3-panel when depth is explicitly included
-    show_depth = bool(include_depth_panel) if include_depth_panel is not None else (depth_source == "nanobanana")
+    # v2.7: Default to 3-panel (RGB | 3D HEIGHT/DEPTH | NORMAL) whenever NB3 Normal or NB3 Depth exists!
+    show_depth = (
+        bool(include_depth_panel)
+        if include_depth_panel is not None
+        else (depth_source in ("nanobanana", "integrated_from_nanobanana_normal") or normal_source == "nanobanana")
+    )
 
     sheet_str: str | None = None
     if out_relief_sheet_path is not None:
         sp = Path(out_relief_sheet_path)
         sp.parent.mkdir(parents=True, exist_ok=True)
         n_tag = "NANO BANANA 3" if normal_source == "nanobanana" else ("FROM NB DEPTH" if normal_source == "derived_from_nanobanana_depth" else "LOCAL FALLBACK")
-        d_tag = "NANO BANANA 3 (OPT-IN — RELATIVE ONLY)" if depth_source == "nanobanana" else "LOCAL FALLBACK"
+        if depth_source == "nanobanana" and depth_fusion_mode == "screened_poisson":
+            d_tag = "SCREENED POISSON FUSED (NB3 DEPTH+NORMAL)"
+        elif depth_source == "nanobanana":
+            d_tag = "NANO BANANA 3 DEPTH"
+        elif depth_source == "integrated_from_nanobanana_normal":
+            d_tag = "POISSON HEIGHT (FROM NB3 NORMAL)"
+        else:
+            d_tag = "LOCAL FALLBACK"
         panels = [("1. REFERENCE RGB (COUNT & PROPORTION AUTHORITY)", pil_img.convert("RGB"))]
         if show_depth:
-            panels.append((f"2. DEPTH MAP ({d_tag})", depth_im.convert("RGB")))
+            panels.append((f"2. 3D HEIGHT / DEPTH ({d_tag})", depth_im.convert("RGB")))
             panels.append((f"3. TANGENT-SPACE NORMAL ({n_tag})", normal_im))
         else:
             panels.append((f"2. TANGENT-SPACE NORMAL ({n_tag} — 3D FORM/BEVELS)", normal_im))
@@ -1071,9 +1682,10 @@ def synthesize_depth_and_normal_maps(
         draw.rectangle([0, 0, cw, hdr_h], fill=(24, 33, 49))
         best_iou = normal_reg_iou if normal_reg_iou is not None else depth_reg_iou
         iou_tag = f" | reg_iou={best_iou:.3f}" if best_iou is not None else ""
+        span_tag = f" | relief={height_span_mm:.1f}mm" if height_span_mm is not None else ""
         hdr_line = (
-            f"STAGE 0 3D RELIEF ANALYSIS | NORMAL: {n_tag}{iou_tag} | mode={seg_mode or 'auto'}"
-            + (f" | DEPTH: {d_tag}" if show_depth else " | DEPTH: OFF (normal-first)")
+            f"STAGE 0 3D RELIEF ANALYSIS | NORMAL: {n_tag}{iou_tag}{span_tag} | mode={seg_mode or 'auto'}"
+            + (f" | DEPTH: {d_tag}" if show_depth else " | DEPTH: OFF")
         )
         draw.text((pad, 14), hdr_line, fill=(241, 245, 249), font=f_hdr)
         for idx, (lbl, im_p) in enumerate(panels):
@@ -1097,12 +1709,16 @@ def synthesize_depth_and_normal_maps(
         "normal_path": str(np_p.resolve()),
         "relief_sheet_path": sheet_str,
         "depth_source": depth_source,
+        "depth_fusion_mode": depth_fusion_mode,
         "normal_source": normal_source,
         "depth_reg_iou": depth_reg_iou,
         "normal_reg_iou": normal_reg_iou,
         "show_depth_panel": show_depth,
         "relief_gradient_mean": round(relief_energy, 5),
+        "height_span_mm": height_span_mm,
         "depth_array": depth_u8,
+        "height_px_array": height_px_arr,
+        "height_mm_array": height_mm_arr,
         "normal_array": normal_rgb,
     }
 
@@ -1368,9 +1984,20 @@ def extract_per_part_feature_cards(
     return part_cards, sig
 
 
-def _is_detail_or_oblique_ref_name(filename: str) -> bool:
+def _is_closeup_or_detail_ref_name(filename: str) -> bool:
+    """True strictly for close-up / macro / detail / internal crops (NEVER promoted to canonical_studio)."""
     sl = filename.lower()
-    return any(tok in sl for tok in ("closeup", "close_up", "detail", "field_strip", "quarter", "_3q", "macro", "bcg", "internal"))
+    return any(tok in sl for tok in ("closeup", "close_up", "detail", "field_strip", "macro", "bcg", "internal"))
+
+
+def _is_oblique_angle_ref_name(filename: str) -> bool:
+    """True for 3/4 or oblique perspective full-subject hero angles."""
+    sl = filename.lower()
+    return any(tok in sl for tok in ("quarter", "_3q"))
+
+
+def _is_detail_or_oblique_ref_name(filename: str) -> bool:
+    return _is_closeup_or_detail_ref_name(filename) or _is_oblique_angle_ref_name(filename)
 
 
 def reconcile_cross_reference_variants(
@@ -1389,13 +2016,23 @@ def reconcile_cross_reference_variants(
             "per_ref_roles": {},
         }
 
-    # Compute median studio aspect ONLY across full-profile studio views (exclude closeups/3-4 details!)
+    # Determine whether ANY non-closeup, non-oblique clean full-profile studio view exists.
+    # If none exist (e.g., a sole clean studio hero 3/4 photo like `ref_hero_3q.jpg`), promote full-subject
+    # clean studio `_3q`/`quarter` views to `canonical_studio` — NEVER promoting closeups/macros/details!
+    has_non_oblique_clean_profile = any(
+        str(r.get("segmentation_mode") or "") in ("alpha", "studio_backdrop", "nanobanana_normal_mask")
+        and not _is_detail_or_oblique_ref_name(Path(str(r.get("source") or "")).name)
+        for r in ref_results
+    )
+
+    # Compute median studio aspect ONLY across full-profile studio views (exclude closeups/details!)
     studio_aspects = [
         float(r["subject_aspect_w_over_h"])
         for r in ref_results
         if r.get("subject_aspect_w_over_h") is not None
         and str(r.get("segmentation_mode") or "") in ("alpha", "studio_backdrop", "nanobanana_normal_mask")
-        and not _is_detail_or_oblique_ref_name(Path(str(r.get("source") or "")).name)
+        and not _is_closeup_or_detail_ref_name(Path(str(r.get("source") or "")).name)
+        and (not _is_oblique_angle_ref_name(Path(str(r.get("source") or "")).name) or not has_non_oblique_clean_profile)
     ]
     med_aspect = float(np.median(studio_aspects)) if studio_aspects else None
 
@@ -1415,10 +2052,14 @@ def reconcile_cross_reference_variants(
         seg_mode = str(item.get("segmentation_mode") or "")
         sig = item.get("profile_signature") or {}
         aspect = item.get("subject_aspect_w_over_h")
-        is_detail = _is_detail_or_oblique_ref_name(src_name)
+        is_closeup = _is_closeup_or_detail_ref_name(src_name)
+        is_oblique = _is_oblique_angle_ref_name(src_name)
         is_clean_seg = seg_mode in ("alpha", "studio_backdrop", "nanobanana_normal_mask")
+        is_detail = is_closeup or (is_oblique and has_non_oblique_clean_profile)
 
-        if is_detail:
+        if is_closeup:
+            role = "oblique_detail"
+        elif is_oblique and has_non_oblique_clean_profile:
             role = "oblique_detail"
         elif seg_mode == "outdoor_perspective":
             role = "hero_perspective"
@@ -1499,7 +2140,8 @@ def reconcile_cross_reference_variants(
     # Universal Cross-Reference Variant Option Matrix (ALL 3D categories — buildings, vehicles, props, weapons, UGC!)
     clean_profile_refs = [
         item for item in ref_results
-        if not _is_detail_or_oblique_ref_name(Path(str(item.get("source") or "")).name)
+        if not _is_closeup_or_detail_ref_name(Path(str(item.get("source") or "")).name)
+        and (not _is_oblique_angle_ref_name(Path(str(item.get("source") or "")).name) or not has_non_oblique_clean_profile)
         and str(item.get("segmentation_mode") or "") in ("alpha", "studio_backdrop", "nanobanana_normal_mask")
         and (item.get("part_breakdown") or [])
     ]
@@ -2021,6 +2663,9 @@ def generate_ref_measurement_sheet(
         relief_info: dict[str, Any] = {}
         part_cards: list[dict[str, Any]] = []
         profile_sig: dict[str, Any] = {}
+        px_per_mm_est: float | None = None
+        if target_length_m is not None and float(target_length_m) > 1e-4 and seg["bbox_width_px"] > 0:
+            px_per_mm_est = float(seg["bbox_width_px"]) / (float(target_length_m) * 1000.0)
         if relief_dir is not None or parts_dir is not None:
             rdir = Path(relief_dir) if relief_dir is not None else (out_grid.parent / "depth_normal")
             relief_info = synthesize_depth_and_normal_maps(
@@ -2034,6 +2679,7 @@ def generate_ref_measurement_sheet(
                 external_depth_path=external_depth_path,
                 external_normal_path=external_normal_path,
                 include_depth_panel=include_depth_panel,
+                px_per_mm=px_per_mm_est,
             )
             if parts_dir is not None:
                 part_cards, profile_sig = extract_per_part_feature_cards(
@@ -2055,6 +2701,7 @@ def generate_ref_measurement_sheet(
             else True
         )
         profile_table: dict[str, Any] = {}
+        relief_3d_guide: dict[str, Any] = {}
         if seg["segmentation_mode"] in ("alpha", "studio_backdrop", "nanobanana_normal_mask"):
             profile_table = extract_calibrated_profile_table(
                 seg["mask"],
@@ -2064,6 +2711,18 @@ def generate_ref_measurement_sheet(
                 n_rows=10,
                 facing_right=facing_r_cal,
             )
+            if relief_info.get("normal_array") is not None and relief_info.get("height_px_array") is not None:
+                relief_3d_guide = extract_3d_relief_guide(
+                    relief_info["normal_array"],
+                    relief_info["height_px_array"],
+                    seg["mask"],
+                    seg["bbox"],
+                    target_span_m=target_length_m,
+                    facing_right=facing_r_cal,
+                    depth_source=str(relief_info.get("depth_source") or ""),
+                    normal_source=str(relief_info.get("normal_source") or ""),
+                    n_stations=20,
+                )
             # Enrich each detected part card with exact millimeter bounding box when calibrated span is known
             if profile_table.get("width_mm") and profile_table.get("height_mm"):
                 w_mm = float(profile_table["width_mm"])
@@ -2092,14 +2751,18 @@ def generate_ref_measurement_sheet(
         "normal_path": relief_info.get("normal_path"),
         "relief_sheet_path": relief_info.get("relief_sheet_path"),
         "depth_source": relief_info.get("depth_source"),
+        "depth_fusion_mode": relief_info.get("depth_fusion_mode"),
         "normal_source": relief_info.get("normal_source"),
         "depth_reg_iou": relief_info.get("depth_reg_iou"),
         "normal_reg_iou": relief_info.get("normal_reg_iou"),
         "relief_gradient_mean": relief_info.get("relief_gradient_mean"),
+        "height_span_mm": relief_info.get("height_span_mm"),
+        "overall_curved_frac": relief_3d_guide.get("overall_curved_frac") if isinstance(relief_3d_guide, dict) else None,
         "crops": crop_paths,
         "part_breakdown": part_cards,
         "profile_signature": profile_sig,
         "profile_table": profile_table,
+        "relief_3d_guide": relief_3d_guide,
         "bbox": list(seg["bbox"]),
         "bbox_width_px": seg["bbox_width_px"],
         "bbox_height_px": seg["bbox_height_px"],
@@ -2336,6 +2999,56 @@ def _render_proportion_sheet_md(brief: dict[str, Any]) -> str:
                     for c in sample_cols
                 )
                 lines.append(f"  - **Calibrated Profile Scan ({cal_tag}):** {col_str}")
+            r3d = r.get("relief_3d_guide") or {}
+            if isinstance(r3d, dict) and r3d.get("available"):
+                h_seams = [s for s in (r3d.get("structural_seams") or []) if s.get("axis") == "horizontal"]
+                v_seams = [s for s in (r3d.get("structural_seams") or []) if s.get("axis") == "vertical"]
+                feats = list(r3d.get("protrusion_and_recess_features") or [])
+                span_lbl = f"relief_span={r3d['height_span_mm']:.1f}mm" if r3d.get("height_span_mm") is not None else f"relief_span={r3d.get('height_span_px', 0):.1f}px"
+                lines.append(
+                    f"  - **Section 3B — Depth+Normal 3D Geometry Guide (`depth={r3d.get('depth_source')}`, `curved={float(r3d.get('overall_curved_frac') or 0)*100:.0f}%`, `{span_lbl}`):**"
+                )
+                if h_seams:
+                    hs_txt = ", ".join(
+                        (
+                            f"v={s['pos_norm']:.3f} ({s['pos_mm']:.0f}mm, {s['pitch_above_deg']:+.0f}°->{s['pitch_below_deg']:+.0f}°)"
+                            if "pos_mm" in s
+                            else f"v={s['pos_norm']:.3f} ({s['pitch_above_deg']:+.0f}°->{s['pitch_below_deg']:+.0f}°)"
+                        )
+                        for s in h_seams[:7]
+                    )
+                    lines.append(f"    - *Horizontal 3D Structural Seams / Shelves:* {hs_txt}")
+                if v_seams:
+                    vs_txt = ", ".join(
+                        (
+                            f"u={s['pos_norm']:.3f} ({s['pos_mm']:.0f}mm, yaw {s['yaw_left_deg']:+.0f}°->{s['yaw_right_deg']:+.0f}°)"
+                            if "pos_mm" in s
+                            else f"u={s['pos_norm']:.3f}"
+                        )
+                        for s in v_seams[:5]
+                    )
+                    lines.append(f"    - *Vertical 3D Splits / Steps:* {vs_txt}")
+                if feats:
+                    ft_txt = ", ".join(
+                        (
+                            f"{f['kind']}@({f['center_mm'][0]:.0f},{f['center_mm'][1]:.0f})mm [{f['size_mm'][0]:.0f}x{f['size_mm'][1]:.0f}mm, step={f['peak_step_mm']:+.1f}mm]"
+                            if "center_mm" in f
+                            else f"{f['kind']}@u={f['center_norm'][0]:.2f},v={f['center_norm'][1]:.2f}"
+                        )
+                        for f in feats[:6]
+                    )
+                    lines.append(f"    - *Protrusions & Recesses (`>= 2mm` 3D features):* {ft_txt}")
+                c50 = (r3d.get("vertical_cross_sections") or {}).get("u_50") or []
+                if c50:
+                    s_pts = ", ".join(
+                        (
+                            f"z={p['z_mm']:.0f}mm:h={p['rel_height_mm']:+.1f}mm/pitch={p['pitch_deg']:+.0f}°"
+                            if "z_mm" in p
+                            else f"v={p['v_norm']:.2f}:pitch={p['pitch_deg']:+.0f}°"
+                        )
+                        for p in c50[::4]
+                    )
+                    lines.append(f"    - *Centerline Vertical Slope & Relief (`u=0.50`):* {s_pts}")
         recon = ref_an.get("cross_ref_reconciliation") or {}
         diffs = recon.get("detected_differences") or []
         if diffs:

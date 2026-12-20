@@ -18,11 +18,19 @@ import math
 import os
 from typing import Any
 
-import bmesh
-import bpy
-from mathutils import Vector
+try:
+    import bmesh
+    import bpy
+    from mathutils import Vector
+except ImportError:  # Pure-Python import path (e.g. unit testing `load_depth_normal_guide` outside Blender)
+    bmesh = None  # type: ignore
+    bpy = None  # type: ignore
+    Vector = None  # type: ignore
 
-from . import core
+if bpy is not None:
+    from . import core
+else:
+    core = None  # type: ignore
 
 ORTHO_VIEWS = {"ortho_side", "ortho_front", "ortho_back", "ortho_top", "side", "front", "back", "top"}
 
@@ -316,3 +324,216 @@ def load_references(
 
 # Backward-compatible alias for all existing Velum Forge scripts
 load_reference_planes = load_references
+
+
+# ---------------------------------------------------------------------------
+# Velum Forge v2.7 — Stage 0 Depth + Normal 3D Geometry Guide Loader
+# ---------------------------------------------------------------------------
+
+class DepthNormalGuide:
+    """Query interface over Stage 0 calibrated Depth+Normal 3D relief guide (`asset_brief.json` / `ref_analysis.json`).
+
+    Allows Stage 2 geometry builders to read millimeter seam elevations, cross-section slope curves,
+    protrusion/recess dimensions, and continuous `(u, v)` surface normals & heights BEFORE writing BMesh code.
+    """
+
+    def __init__(
+        self,
+        ref_entry: dict[str, Any] | None = None,
+        *,
+        asset_dir: str = "",
+        ref_index: int = 0,
+    ) -> None:
+        self.asset_dir = str(asset_dir or "")
+        self.ref_index = int(ref_index)
+        self.raw_ref: dict[str, Any] = dict(ref_entry or {})
+        self.guide: dict[str, Any] = dict(self.raw_ref.get("relief_3d_guide") or self.raw_ref.get("relief_guide") or {})
+        self.profile_table: dict[str, Any] = dict(self.raw_ref.get("profile_table") or {})
+        self.part_breakdown: list[dict[str, Any]] = list(self.raw_ref.get("part_breakdown") or [])
+        self.available: bool = bool(self.guide.get("available"))
+        self.depth_source: str = str(self.guide.get("depth_source") or self.raw_ref.get("depth_source") or "")
+        self.normal_source: str = str(self.guide.get("normal_source") or self.raw_ref.get("normal_source") or "")
+        self.width_mm: float | None = self._opt_float(self.guide.get("width_mm") or self.profile_table.get("width_mm"))
+        self.height_mm: float | None = self._opt_float(self.guide.get("height_mm") or self.profile_table.get("height_mm"))
+        self.px_per_mm: float | None = self._opt_float(self.guide.get("px_per_mm") or self.profile_table.get("px_per_mm"))
+        self.height_span_mm: float | None = self._opt_float(self.guide.get("height_span_mm") or self.raw_ref.get("height_span_mm"))
+        self.overall_curved_frac: float = float(self.guide.get("overall_curved_frac") or self.raw_ref.get("overall_curved_frac") or 0.0)
+        self.bbox: tuple[int, int, int, int] = tuple(int(v) for v in (self.raw_ref.get("bbox") or (0, 0, 1, 1)))  # type: ignore[assignment]
+        self._normal_arr = None
+        self._depth_arr = None
+
+    @staticmethod
+    def _opt_float(val: Any) -> float | None:
+        if val is None:
+            return None
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return None
+
+    def seams(self, axis: str | None = None) -> list[dict[str, Any]]:
+        """Return auto-detected interior 3D structural seams (`axis='horizontal'`, `'vertical'`, or `None` for all)."""
+        all_seams = list(self.guide.get("structural_seams") or [])
+        if axis is None:
+            return all_seams
+        ax = str(axis).strip().lower()
+        return [s for s in all_seams if str(s.get("axis") or "").lower() == ax]
+
+    def vertical_profile(self, u: float = 0.50) -> list[dict[str, Any]]:
+        """Return nearest calibrated vertical cross-section (`u=0.25, 0.50, 0.75`) sorted bottom-to-top."""
+        vsecs = self.guide.get("vertical_cross_sections") or {}
+        if not vsecs:
+            return []
+        target = int(round(float(u) * 100.0))
+        best_k = min(
+            vsecs.keys(),
+            key=lambda k: abs(int(k.split("_")[-1]) - target) if k.split("_")[-1].isdigit() else 999,
+        )
+        return list(vsecs.get(best_k) or [])
+
+    def horizontal_profile(self, v: float = 0.45) -> list[dict[str, Any]]:
+        """Return nearest calibrated horizontal cross-section (`v=0.20, 0.45, 0.70`) sorted left-to-right."""
+        hsecs = self.guide.get("horizontal_cross_sections") or {}
+        if not hsecs:
+            return []
+        target = int(round(float(v) * 100.0))
+        best_k = min(
+            hsecs.keys(),
+            key=lambda k: abs(int(k.split("_")[-1]) - target) if k.split("_")[-1].isdigit() else 999,
+        )
+        return list(hsecs.get(best_k) or [])
+
+    def protrusions(self, *, min_mm: float = 2.0, kind: str | None = None) -> list[dict[str, Any]]:
+        """Return detected 3D protrusions/recesses (`kind='protrusion'|'recess'|None`) with `|peak_step_mm| >= min_mm`."""
+        feats = list(self.guide.get("protrusion_and_recess_features") or [])
+        out: list[dict[str, Any]] = []
+        for f in feats:
+            if kind is not None and str(f.get("kind") or "").lower() != str(kind).lower():
+                continue
+            step_mm = self._opt_float(f.get("peak_step_mm"))
+            if step_mm is not None and abs(step_mm) < float(min_mm):
+                continue
+            out.append(f)
+        return out
+
+    def part_geometry(self, part_id: str) -> dict[str, Any] | None:
+        """Return Stage 0 decoded normal_geometry + bounds_mm for a specific `part_id`."""
+        pid_l = str(part_id).strip().lower()
+        for p in self.part_breakdown:
+            if str(p.get("part_id") or p.get("id") or "").strip().lower() == pid_l:
+                return dict(p)
+        return None
+
+    def _ensure_maps_loaded(self) -> None:
+        if self._normal_arr is not None or self._depth_arr is not None:
+            return
+        import numpy as np
+
+        def _load_rgba(p: str) -> np.ndarray:
+            try:
+                from . import ref_audit as _ra
+                return _ra._load_image_rgba(p)
+            except Exception:
+                from PIL import Image
+                return np.asarray(Image.open(p).convert("RGBA"), dtype=np.uint8)
+
+        n_path = str(self.raw_ref.get("normal_path") or "")
+        d_path = str(self.raw_ref.get("depth_path") or "")
+        if n_path and os.path.isfile(n_path):
+            try:
+                self._normal_arr = _load_rgba(n_path)[..., :3]
+            except Exception:
+                self._normal_arr = None
+        if d_path and os.path.isfile(d_path):
+            try:
+                self._depth_arr = _load_rgba(d_path)[..., 0].astype(np.float32) / 255.0
+            except Exception:
+                self._depth_arr = None
+
+    def sample(self, u: float, v: float) -> dict[str, Any]:
+        """Sample continuous normalized bbox coordinates `u in [0,1]` (L->R), `v in [0,1]` (bottom->top).
+
+        Returns `{nx, ny, nz, pitch_deg, yaw_deg, depth_norm, rel_height_mm}` directly from the registered
+        Stage 0 normal & depth maps (falling back to nearest vertical cross-section if image maps are absent).
+        """
+        u_c = max(0.0, min(1.0, float(u)))
+        v_c = max(0.0, min(1.0, float(v)))
+        self._ensure_maps_loaded()
+        if self._normal_arr is not None:
+            h, w = self._normal_arr.shape[:2]
+            x0, y0, x1, y1 = self.bbox
+            if x1 <= x0 or y1 <= y0 or x1 > w or y1 > h:
+                x0, y0, x1, y1 = 0, 0, w, h
+            facing_r = bool(self.guide.get("facing_right", True))
+            u_eff = u_c if facing_r else (1.0 - u_c)
+            px = max(0, min(w - 1, int(round(x0 + u_eff * max(1, x1 - x0 - 1)))))
+            py = max(0, min(h - 1, int(round(y0 + (1.0 - v_c) * max(1, y1 - y0 - 1)))))
+            rgb = self._normal_arr[py, px].astype(float) / 127.5 - 1.0
+            nx, ny, nz = float(rgb[0]), float(rgb[1]), float(rgb[2])
+            if not facing_r:
+                nx = -nx
+            nl = max(math.sqrt(nx * nx + ny * ny + nz * nz), 1e-6)
+            nx, ny, nz = nx / nl, ny / nl, nz / nl
+            d_norm = float(self._depth_arr[py, px]) if self._depth_arr is not None else 0.5
+            rel_mm = (d_norm - 0.5) * self.height_span_mm if self.height_span_mm is not None else None
+            return {
+                "u_norm": round(u_c, 4),
+                "v_norm": round(v_c, 4),
+                "nx": round(nx, 3),
+                "ny": round(ny, 3),
+                "nz": round(nz, 3),
+                "pitch_deg": round(math.degrees(math.atan2(ny, max(nz, 0.05))), 1),
+                "yaw_deg": round(math.degrees(math.atan2(nx, max(nz, 0.05))), 1),
+                "depth_norm": round(d_norm, 4),
+                "rel_height_mm": round(rel_mm, 2) if rel_mm is not None else None,
+            }
+
+        # Fallback: interpolate nearest station from vertical_profile
+        prof = self.vertical_profile(u_c)
+        if prof:
+            best = min(prof, key=lambda p: abs(float(p.get("v_norm", 0.5)) - v_c))
+            return dict(best)
+        return {
+            "u_norm": round(u_c, 4),
+            "v_norm": round(v_c, 4),
+            "nx": 0.0,
+            "ny": 0.0,
+            "nz": 1.0,
+            "pitch_deg": 0.0,
+            "yaw_deg": 0.0,
+            "depth_norm": 0.5,
+            "rel_height_mm": None,
+        }
+
+
+def load_depth_normal_guide(asset_dir: str, ref_index: int = 0) -> DepthNormalGuide:
+    """Load the Stage 0 calibrated Depth + Normal 3D Geometry Guide for Stage 2 builders.
+
+    Reads `<asset_dir>/references/ref_analysis.json` (or `<asset_dir>/asset_brief.json` fallback)
+    and returns a `DepthNormalGuide` object (`guide.available == False` cleanly if Stage 0 wasn't run).
+    """
+    ad = os.path.abspath(str(asset_dir))
+    ref_list: list[dict[str, Any]] = []
+    for cand in (
+        os.path.join(ad, "references", "ref_analysis.json"),
+        os.path.join(ad, "asset_brief.json"),
+    ):
+        if not os.path.isfile(cand):
+            continue
+        try:
+            with open(cand, "r", encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+            if isinstance(data.get("references"), list) and data["references"]:
+                ref_list = list(data["references"])
+                break
+            ra_blk = data.get("reference_analysis")
+            if isinstance(ra_blk, dict) and isinstance(ra_blk.get("references"), list) and ra_blk["references"]:
+                ref_list = list(ra_blk["references"])
+                break
+        except Exception:
+            continue
+
+    if not ref_list:
+        return DepthNormalGuide(None, asset_dir=ad, ref_index=ref_index)
+    idx = max(0, min(len(ref_list) - 1, int(ref_index)))
+    return DepthNormalGuide(ref_list[idx], asset_dir=ad, ref_index=idx)

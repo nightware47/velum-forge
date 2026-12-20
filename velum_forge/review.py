@@ -359,33 +359,151 @@ def _apply_normal_surface_cap(
     sub_val: float | None,
     ref_audit: dict[str, Any] | None,
 ) -> tuple[float, str, float | None]:
-    """Enforce 3D Asset Normal Surface Audit caps (catches flat-box/wrong-curvature meshes even when 2D IoU passes!)."""
+    """Enforce v2.7 3D Asset Normal + Depth + Localized Hotspot Audit caps (backward-compatible with legacy reports).
+
+    - Role-aware: when `canonical` sub-block exists with `count > 0`, gates strictly on canonical studio refs;
+      when only `secondary` (outdoor/variant) refs exist, uses relaxed localized thresholds.
+    - Jitter-immune: prefers `macro_tol_*` (`LP_tol2px`) metrics when present so clean billet firearms with crisp
+      1px Picatinny/slot edges pass `10.0/10` while localized 60+ deg red bands cap hard at `<= 7.0/10` or `<= 8.5/10`.
+    - Backward-compatible: omits checks whose optional keys are absent (`None`) and defaults `pass_all_3d_form=True`.
+    """
     if not isinstance(ref_audit, dict):
         return cap_val, reason_txt, sub_val
     nsa = ref_audit.get("normal_surface_audit")
     if not isinstance(nsa, dict) or not int(nsa.get("count") or 0):
         return cap_val, reason_txt, sub_val
 
-    mean_ang = float(nsa.get("mean_angular_err_deg", 0.0))
-    med_ang = float(nsa.get("median_angular_err_deg", mean_ang))
-    mean_cos = float(nsa.get("mean_cosine_sim", 1.0))
-    flat_box = bool(nsa.get("any_flat_box_defect", False))
-    min_cr = float(nsa.get("min_curved_coverage_ratio", 1.0))
+    canon_blk = nsa.get("canonical") if isinstance(nsa.get("canonical"), dict) else None
+    sec_blk = nsa.get("secondary") if isinstance(nsa.get("secondary"), dict) else None
+    has_canon = bool(canon_blk and int(canon_blk.get("count") or 0) > 0)
+    is_secondary_only = bool(
+        (not has_canon)
+        and (
+            (sec_blk and int(sec_blk.get("count") or 0) > 0)
+            or (nsa.get("canonical_count") == 0 and int(nsa.get("secondary_count") or 0) > 0)
+        )
+    )
+    src = canon_blk if has_canon else (sec_blk if (is_secondary_only and sec_blk) else nsa)
+
+    def _opt_f(d: dict[str, Any], key: str) -> float | None:
+        v = d.get(key)
+        if v is None:
+            return None
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    mean_ang = float(src.get("mean_angular_err_deg", nsa.get("mean_angular_err_deg", 0.0)))
+    med_ang = float(src.get("median_angular_err_deg", nsa.get("median_angular_err_deg", mean_ang)))
+    mean_cos = float(src.get("mean_cosine_sim", nsa.get("mean_cosine_sim", 1.0)))
+    flat_box = bool(src.get("any_flat_box_defect", nsa.get("any_flat_box_defect", False)))
+    min_cr = float(src.get("min_curved_coverage_ratio", nsa.get("min_curved_coverage_ratio", 1.0)))
+    pass_all_3d = src.get("pass_all_3d_form", nsa.get("pass_all_3d_form", True))
+
+    mt_mean = _opt_f(src, "macro_tol_mean_deg")
+    mt_med = _opt_f(src, "macro_tol_med_deg")
+    mt_p90 = _opt_f(src, "macro_tol_p90_deg")
+    mt_cos = _opt_f(src, "macro_tol_cos")
+    mt_gt45 = _opt_f(src, "macro_tol_severe_gt45_pct")
+    max_blob = _opt_f(src, "max_severe_cluster_pct")
+    wt_gt45 = _opt_f(src, "worst_tile_macro_tol_gt45_pct")
+    wt_mean = _opt_f(src, "worst_tile_macro_tol_mean_deg")
+    p_flip = _opt_f(src, "pitch_sign_flip_pct")
+    cr_f1 = _opt_f(src, "interior_crease_f1")
+    d_corr = _opt_f(src, "depth_detrended_corr")
+    d_p90 = _opt_f(src, "depth_detrended_p90_err")
+
+    has_macro_tol = (mt_mean is not None or mt_cos is not None or max_blob is not None)
     extra_reason = ""
 
-    if flat_box or med_ang > 28.0 or mean_ang > 34.0 or mean_cos < 0.78:
+    # Relax localized thresholds slightly when ONLY secondary/outdoor/variant refs exist (no canonical studio ref)
+    sev_blob_lim = 3.5 if is_secondary_only else 2.0
+    loc_blob_lim = 2.5 if is_secondary_only else 1.0
+    sev_wt_lim = 35.0 if is_secondary_only else 25.0
+    loc_wt_lim = 25.0 if is_secondary_only else 15.0
+    # Strict Z-depth gating applies when an independent depth map (e.g. NB3 Depth vs Blender linear Z-depth)
+    # was compared; normal-integrated height (depth_is_independent=False) only caps on gross inversion (< 0.45)
+    # so flat/thin orthographic silhouettes never false-cap on Poisson boundary drift.
+    depth_indep = bool(nsa.get("depth_is_independent", True))
+
+    severe_hit = bool(
+        flat_box
+        or (max_blob is not None and max_blob > sev_blob_lim)
+        or (mt_gt45 is not None and mt_gt45 > (6.0 if is_secondary_only else 4.0))
+        or (wt_gt45 is not None and wt_gt45 > sev_wt_lim)
+        or (depth_indep and d_corr is not None and d_corr < 0.78)
+        or (
+            (mt_mean is not None and mt_mean > 24.0)
+            or (mt_cos is not None and mt_cos < 0.85)
+            if has_macro_tol
+            else (med_ang > 28.0 or mean_ang > 34.0 or mean_cos < 0.78)
+        )
+    )
+
+    localized_hit = bool(
+        (not is_secondary_only and pass_all_3d is False)
+        or (max_blob is not None and max_blob > loc_blob_lim)
+        or (mt_gt45 is not None and mt_gt45 > (4.0 if is_secondary_only else 2.5))
+        or (wt_gt45 is not None and wt_gt45 > loc_wt_lim)
+        or (wt_mean is not None and wt_mean > (32.0 if is_secondary_only else 26.0))
+        or (not is_secondary_only and cr_f1 is not None and cr_f1 < 0.48)
+        or (not is_secondary_only and p_flip is not None and p_flip > 6.0)
+        or (depth_indep and d_p90 is not None and d_p90 > 0.22)
+        or (not depth_indep and d_corr is not None and d_corr < 0.45)
+    )
+
+    polish_hit = bool(
+        (not is_secondary_only)
+        and (
+            min_cr < 0.45
+            or (max_blob is not None and max_blob > 0.6)
+            or (mt_gt45 is not None and mt_gt45 > 1.5)
+            or (wt_gt45 is not None and wt_gt45 > 14.0)
+            or (cr_f1 is not None and cr_f1 < 0.52)
+            or (p_flip is not None and p_flip > 5.5)
+            or (depth_indep and d_p90 is not None and d_p90 > 0.18)
+            or (
+                (
+                    (mt_mean is not None and mt_mean > 16.0)
+                    or (mt_med is not None and mt_med > 14.5)
+                    or (mt_p90 is not None and mt_p90 > 32.0)
+                    or (mt_cos is not None and mt_cos < 0.93)
+                )
+                if has_macro_tol
+                else (med_ang > 22.0 or mean_ang > 28.5 or mean_cos < 0.82)
+            )
+        )
+    )
+
+    def _fmt_diag() -> str:
+        bits = [f"med_ang_err={med_ang:.1f}deg", f"mean={mean_ang:.1f}deg", f"cos_sim={mean_cos:.3f}"]
+        if mt_mean is not None:
+            bits.append(f"macro_tol={mt_mean:.1f}deg")
+        if max_blob is not None:
+            bits.append(f"max_blob={max_blob:.2f}%")
+        if wt_gt45 is not None:
+            bits.append(f"worst_tile>45={wt_gt45:.1f}%")
+        if cr_f1 is not None:
+            bits.append(f"crease_F1={cr_f1:.3f}")
+        if d_corr is not None:
+            bits.append(f"depth_corr={d_corr:.3f}")
+        bits.append(f"curved_ratio={min_cr:.2f}")
+        bits.append(f"flat_box_defect={flat_box}")
+        return ", ".join(bits)
+
+    if severe_hit:
         cap_val = min(cap_val, 7.0)
         sub_val = min(sub_val if sub_val is not None else 10.0, 6.5)
-        extra_reason = (
-            f"3D asset normal/curvature mismatch (med_ang_err={med_ang:.1f}deg, mean={mean_ang:.1f}deg, "
-            f"cos_sim={mean_cos:.3f}, curved_ratio={min_cr:.2f}, flat_box_defect={flat_box})"
-        )
-    elif med_ang > 22.0 or mean_ang > 28.5 or mean_cos < 0.82 or min_cr < 0.45:
+        extra_reason = f"3D asset normal/depth severe form mismatch ({_fmt_diag()})"
+    elif localized_hit:
+        cap_val = min(cap_val, 8.5)
+        sub_val = min(sub_val if sub_val is not None else 10.0, 8.2)
+        extra_reason = f"3D asset localized normal/depth/crease mismatch ({_fmt_diag()})"
+    elif polish_hit:
         cap_val = min(cap_val, 9.5)
         sub_val = min(sub_val if sub_val is not None else 10.0, 9.2)
-        extra_reason = (
-            f"3D asset normal/bevel refinement needed (med_ang_err={med_ang:.1f}deg, mean={mean_ang:.1f}deg, cos_sim={mean_cos:.3f})"
-        )
+        extra_reason = f"3D asset normal/bevel refinement needed ({_fmt_diag()})"
 
     if extra_reason:
         if reason_txt:
@@ -689,6 +807,41 @@ def score_qa_report(
         cap_reason = f"{cap_reason} {ref_reason}".strip() if cap_reason else ref_reason
     elif ref_cap < 10.0 and ref_reason and ref_cap == rating_cap:
         cap_reason = f"{cap_reason} {ref_reason}".strip() if cap_reason else ref_reason
+
+    # Velum Forge v2.6/v2.7: Under-budget faceted curved silhouette & starved-subpart cap
+    # (blocks 10/10 on visibly low-poly assets or starved blocky exterior hardware that leave unused budget!)
+    bd_blk = qa.get("budget_density") if isinstance(qa, dict) else None
+    if isinstance(bd_blk, dict) and bd_blk.get("enabled"):
+        if bd_blk.get("underbudget_faceted") or bd_blk.get("starved_subpart_faceted"):
+            bd_cap = 8.0
+            min_ext = bd_blk.get("min_exterior_ring_segs")
+            min_ext_str = f", min_exterior_ring_segs={min_ext}" if min_ext is not None else ""
+            starved_note = (
+                " / starved blocky exterior hardware"
+                if bd_blk.get("starved_subpart_faceted")
+                else ""
+            )
+            bd_msg = (
+                f"Capped at 8.0/10 due to under-budget faceted silhouette{starved_note} "
+                f"({bd_blk.get('total_tris', 0):,}/{bd_blk.get('max_tris', 0):,} tris = "
+                f"{bd_blk.get('utilization_pct', 0)}%, ref_curved={float(bd_blk.get('ref_curved_frac') or 0)*100:.0f}%, "
+                f"max_ring_segs={bd_blk.get('max_ring_segs')}{min_ext_str})."
+            )
+            if bd_cap < rating_cap:
+                rating_cap = bd_cap
+                cap_reason = bd_msg
+            elif bd_cap == rating_cap:
+                cap_reason = f"{cap_reason} {bd_msg}".strip() if cap_reason else bd_msg
+        elif bd_blk.get("warnings"):
+            bd_cap = 9.2
+            bd_msg = (
+                f"Capped at 9.2/10 due to under-utilized curved budget "
+                f"({bd_blk.get('total_tris', 0):,}/{bd_blk.get('max_tris', 0):,} tris = "
+                f"{bd_blk.get('utilization_pct', 0)}%)."
+            )
+            if bd_cap < rating_cap:
+                rating_cap = bd_cap
+                cap_reason = bd_msg
 
     ref_audit_blk = qa.get("reference_audit") if isinstance(qa, dict) else None
     ref_iou_val: float | None = None
@@ -1701,7 +1854,7 @@ def compute_iteration_part_diff(
             elif delta_pct >= 15.0:
                 improvements.append(f"`{name}` gained +{delta_pct:.1f}% geometric detail ({p_tris} -> {c_tris} tris).")
 
-    # Compare 3D Asset Normal Surface curvature ratio & angular error across iterations
+    # Compare 3D Asset Normal Surface curvature ratio, hotspot clusters & interior creases across iterations
     p_nsa = ((prev_qa.get("reference_audit") or {}).get("normal_surface_audit") or {})
     c_nsa = ((curr_qa.get("reference_audit") or {}).get("normal_surface_audit") or {})
     if p_nsa.get("count") and c_nsa.get("count"):
@@ -1714,6 +1867,34 @@ def compute_iteration_part_diff(
             )
         elif (c_cr - p_cr) >= 0.05:
             improvements.append(f"3D curvature coverage improved ({p_cr:.3f} -> {c_cr:.3f}).")
+
+        p_blob = p_nsa.get("max_severe_cluster_pct")
+        c_blob = c_nsa.get("max_severe_cluster_pct")
+        if p_blob is not None and c_blob is not None:
+            d_blob = float(c_blob) - float(p_blob)
+            if d_blob >= 0.5:
+                regressions.append(
+                    f"3D HOTSPOT REGRESSION: max_severe_cluster_pct grew from {float(p_blob):.2f}% -> {float(c_blob):.2f}% "
+                    f"(+{d_blob:.2f}% — localized >45deg normal error band worsened!)"
+                )
+            elif d_blob <= -0.5:
+                improvements.append(
+                    f"3D localized normal hotspot shrunk ({float(p_blob):.2f}% -> {float(c_blob):.2f}%)."
+                )
+
+        p_cf1 = p_nsa.get("interior_crease_f1")
+        c_cf1 = c_nsa.get("interior_crease_f1")
+        if p_cf1 is not None and c_cf1 is not None:
+            d_cf1 = float(c_cf1) - float(p_cf1)
+            if d_cf1 <= -0.06:
+                regressions.append(
+                    f"3D CREASE REGRESSION: interior_crease_f1 dropped from {float(p_cf1):.3f} -> {float(c_cf1):.3f} "
+                    "(interior 3D structural seams/ridges degraded!)"
+                )
+            elif d_cf1 >= 0.05:
+                improvements.append(
+                    f"3D interior crease alignment improved ({float(p_cf1):.3f} -> {float(c_cf1):.3f})."
+                )
 
     # Compare canonical silhouette IoU
     p_iou = (prev_qa.get("reference_audit") or {}).get("canonical_min_iou")

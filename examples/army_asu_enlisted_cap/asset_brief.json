@@ -1,0 +1,2213 @@
+{
+  "schema": "velum-forge/asset-brief/v2",
+  "slug": "army_asu_enlisted_cap",
+  "title": "U.S. Army ASU Enlisted Service Cap",
+  "category": "ugc",
+  "subcategory": "hat",
+  "ugc_type": "hat",
+  "prompt": "U.S. Army Dress Blue (ASU) Male Enlisted Service Cap Roblox UGC Hat (<=4,000 tris, 1 unified watertight Handle + HatAttachment, 1024x1024 PBR): midnight-navy wool/serge saucer crown with smooth horizontal rear shelf and subtle stitched piping, rimless 38.1mm 22k gold Enlisted Coat of Arms disk (texture-only die-struck relief at 9-10 px/mm) and 11.8mm elevated side buttons, 1/2-inch matte-satin two-vellum gold lace braid with sawtooth lower seam over dark espresso-charcoal coarse mohair band, 1/2-inch glossy black patent chin strap angling down through twin keepers with pointed overlap tabs, compact glossy black patent visor with bound edge welt and dotted perimeter stitching, and hollow wearable Rthro/R15 interior with stitched leatherette sweatband and diamond-quilted midnight-navy satin U.S. Army crest liner.",
+  "real_world_specs": {
+    "target_length_m": 0.35,
+    "reference_urls": [],
+    "allow_web_research": false
+  },
+  "anchor_datum": {
+    "authoring_scale": "1:1 m (NEVER ARCH_SCALE 4.0x)",
+    "export_scale_studs_per_m": 3.5714,
+    "r15_head_studs": [
+      1.2,
+      1.2,
+      1.2
+    ],
+    "r15_upper_torso_studs": [
+      2.0,
+      2.0,
+      1.0
+    ],
+    "ugc_type": "hat"
+  },
+  "measured_proportions": {
+    "reference_subject_aspect_w_over_h": 1.388
+  },
+  "feature_inventory": [
+    "Lock `crown_width_m` (Left-to-right crown width (1:1 m))",
+    "Lock `total_length_m` (Front-to-back span including visor/brim)",
+    "Lock `crown_height_m` (Sweatband-to-apex height & side slope angle deg)",
+    "Lock `brim_projection_m` (Visor/brim forward projection & downward droop deg)",
+    "Lock `head_cavity_diameter_m` (Inner sweatband opening matching 1.20-stud (0.336 m) R15 head)"
+  ],
+  "detail_strategy": {
+    "detail_tier": "high",
+    "geometry_threshold_mm": 2.0,
+    "texture_only_below_mm": 2.0,
+    "default_max_tris": 4000,
+    "default_bake_res": 1024
+  },
+  "methodology": {
+    "kind": "ugc",
+    "subcategory": "hat",
+    "label": "UGC Hat / Cap / Helmet",
+    "description": "Roblox Marketplace rigid UGC accessory (hat); Attachment: HatAttachment; Bounds: Classic 3x3x3 | Normal 3.5x3.5x3.5 | Slender 3.5x3.5x3.5 studs.",
+    "proportion_grammar": {
+      "crown_width_m": "Left-to-right crown width (1:1 m)",
+      "total_length_m": "Front-to-back span including visor/brim",
+      "crown_height_m": "Sweatband-to-apex height & side slope angle deg",
+      "brim_projection_m": "Visor/brim forward projection & downward droop deg",
+      "head_cavity_diameter_m": "Inner sweatband opening matching 1.20-stud (0.336 m) R15 head"
+    },
+    "construction_rules": [
+      "Author & QA strictly in 1:1 m real physical meters (NEVER apply ARCH_SCALE = 4.0x); export_roblox_ugc converts to 3.5714 studs/m (1 stud = 0.28 m).",
+      "Allocate triangles within 1,200-3,800 tris (hard cap <= 4,000 tris) to smooth primary silhouette curves and bevels.",
+      "Enforce single watertight exported mesh (1 Handle mesh, 0 boundary/non-manifold edges, 0 ngons), 1 material slot, and 1 UVMap in [0, 1].",
+      "Model real physical wall thickness (>= 2.5 mm) and hollow avatar fit cavity via vflib.ugc primitives (zero single-sided paper planes).",
+      "Keep < 2 mm relief details (embroidery, crests, stitching, rivets) strictly texture-only on a hero-weighted 1024x1024 SurfaceAppearance atlas (8-10 px/mm) instead of 3D Z-fighting decals.",
+      "Use planar (X, Y) UVs on flat horizontal caps (zero polar-fan starbursts) and isotropic cylindrical strip UVs on bands/piping, keeping visible UV coverage >= 45%.",
+      "Mount canonical case-sensitive Attachment empty via vflib.ugc.add_ugc_attachment and verify zero R15/Rthro avatar head/torso clipping and legal bounding-box cage compliance.",
+      "Check crown-to-visor plumb line and 10-slice silhouette profile against reference photo at blockout via vforge verify-ref before detailing.",
+      "Keep embroidered crests, rank insignia, hatband cords, and button hardware texture-only (< 2 mm relief) on the 1024x1024 UV atlas or cleanly beveled low-tri collars."
+    ],
+    "anti_pattern_banlist": [
+      "NEVER exceed 4,000 triangles or split into multiple Handle MeshParts.",
+      "NEVER apply ARCH_SCALE = 4.0x to UGC assets.",
+      "NEVER model 3D embossed badges/emblems < 2 mm proud over curved crowns (causes Z-fighting & tri bloat).",
+      "NEVER use polar-fan UVs on flat circular caps or uv.pack_islands strip collapse (< 45% UV coverage).",
+      "NEVER ship single-sided zero-thickness shells or clip through the R15 Classic / Rthro Normal avatar dummy."
+    ],
+    "recommended_skills": [
+      "velum-3d-workflow",
+      "velum-ugc-accessories",
+      "velum-pbr-bake-lods"
+    ],
+    "qa_profile": "roblox-ugc",
+    "enabled_audits": [
+      "intra-mesh-clipping-audit",
+      "elongated-face-audit",
+      "starburst-fan-audit",
+      "shell-rim-alignment-audit",
+      "roblox-ugc",
+      "ugc-bounds-cage",
+      "ugc-avatar-fit",
+      "uv-budget-audit",
+      "island-normal-uv-audit",
+      "z-fighting",
+      "ref-audit"
+    ],
+    "macro_camera_recipe": [
+      "contact_sheet_ugc_audit.png: 6-view isolated + wireframe",
+      "R15 Classic dummy fit overlay (1.20x1.20x1.20 stud head / torso)",
+      "Rthro Normal dummy fit overlay + translucent legal bounds cage",
+      "Underside / inner cavity close-up + 15 cm crown/trim/emblem macro",
+      "4-Panel Quantitative Ref Diff (ref_comparison.png) + paired crop_audit.png"
+    ],
+    "post_export_verifiers": [
+      "audit_ugc_compliance_and_fit (<=4000 tris, 1 watertight Handle, bounds cage, R15/Rthro fit)",
+      "audit_post_export_roundtrip (ZERO_UV=0, NEG_VOL=0, 1 mat, 1 UV, 3.5714 studs/m Accessory Luau)"
+    ],
+    "scale_export_contract": {
+      "authoring_unit": "1:1 m (+Y forward, +Z up, NO ARCH_SCALE)",
+      "blend_scale_factor": 1.0,
+      "roblox_studs_per_meter": 3.571428571428571,
+      "export_formats": [
+        "blend",
+        "fbx",
+        "glb",
+        "ugc_manifest.json",
+        "studio_setup.luau"
+      ],
+      "attachment_names": "HatAttachment",
+      "bounds_studs": "Classic 3x3x3 | Normal 3.5x3.5x3.5 | Slender 3.5x3.5x3.5 studs"
+    },
+    "default_max_tris": 4000,
+    "default_bake_res": 1024,
+    "default_length_m": 0.32
+  },
+  "reference_analysis": {
+    "asset_dir": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap",
+    "kind": "ugc",
+    "references_dir": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references",
+    "crops_dir": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\crops",
+    "depth_normal_dir": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\depth_normal",
+    "parts_dir": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\parts",
+    "count": 1,
+    "extracted_palette": [
+      "#2D2825",
+      "#BDA579",
+      "#201F1A",
+      "#44403B",
+      "#D3C6B1"
+    ],
+    "cross_ref_reconciliation": {
+      "count": 1,
+      "canonical_refs": [
+        "ref_hero_3q.jpg"
+      ],
+      "variant_refs": [],
+      "detected_differences": [],
+      "per_ref_roles": {
+        "ref_hero_3q.jpg": {
+          "role": "canonical_studio",
+          "segmentation_mode": "studio_backdrop",
+          "aspect_w_over_h": 1.388,
+          "has_top_optic": false,
+          "optic_x_norm": null,
+          "has_rear_stock": false,
+          "has_foregrip": true,
+          "facing_right": true
+        }
+      },
+      "variant_option_matrix": {
+        "clean_profile_refs_analyzed": 1,
+        "invariant_core_zones": [
+          "crown_top_silhouette",
+          "front_emblem_visor",
+          "strap_buckle_hardware",
+          "lower_rim_cavity"
+        ],
+        "varying_slots": {}
+      }
+    },
+    "nanobanana": null,
+    "references": [
+      {
+        "source": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\ref_hero_3q.jpg",
+        "grid_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\grid_ref_hero_3q.png",
+        "depth_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\depth_normal\\ref_hero_3q_depth.png",
+        "normal_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\depth_normal\\ref_hero_3q_normal.png",
+        "relief_sheet_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\depth_normal\\ref_hero_3q_relief_sheet.png",
+        "depth_source": "integrated_from_nanobanana_normal",
+        "depth_fusion_mode": "frankot_chellappa_mirror_dct",
+        "normal_source": "nanobanana",
+        "depth_reg_iou": null,
+        "normal_reg_iou": 0.9608,
+        "relief_gradient_mean": 0.00655,
+        "height_span_mm": 72.97,
+        "overall_curved_frac": 0.6091,
+        "crops": [
+          {
+            "quadrant": "top_left",
+            "bbox": [
+              0,
+              89,
+              405,
+              389
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\crops\\crop_ref_hero_3q_top_left.png"
+          },
+          {
+            "quadrant": "top_right",
+            "bbox": [
+              303,
+              89,
+              700,
+              389
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\crops\\crop_ref_hero_3q_top_right.png"
+          },
+          {
+            "quadrant": "bottom_left",
+            "bbox": [
+              0,
+              317,
+              405,
+              617
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\crops\\crop_ref_hero_3q_bottom_left.png"
+          },
+          {
+            "quadrant": "bottom_right",
+            "bbox": [
+              303,
+              317,
+              700,
+              617
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\crops\\crop_ref_hero_3q_bottom_right.png"
+          },
+          {
+            "quadrant": "center_detail",
+            "bbox": [
+              145,
+              203,
+              564,
+              503
+            ],
+            "path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\crops\\crop_ref_hero_3q_center_detail.png"
+          }
+        ],
+        "part_breakdown": [
+          {
+            "part_id": "crown_top_silhouette",
+            "label": "Top Crown / Primary Shell",
+            "present": true,
+            "bbox": [
+              70,
+              117,
+              639,
+              394
+            ],
+            "bbox_norm": [
+              0.0506,
+              -0.0175,
+              0.9494,
+              0.5899
+            ],
+            "fg_fill_frac": 0.7131,
+            "depth_contrast": 0.2438,
+            "mean_hex": "#51493E",
+            "normal_geometry": {
+              "surface_form": "vertical_curved_ergonomic",
+              "px": 112394,
+              "flatness_frac": 0.095,
+              "up_bevel_frac": 0.174,
+              "down_bevel_frac": 0.527,
+              "cyl_horiz_corr": 0.19,
+              "cyl_vert_corr": 0.791,
+              "ny_top_bot": [
+                0.107,
+                -0.217
+              ],
+              "nx_left_right": [
+                -0.403,
+                0.353
+              ],
+              "mean_normal_xyz": [
+                -0.033,
+                -0.214,
+                0.706
+              ],
+              "upper_bevel_deg": 36.8,
+              "lower_bevel_deg": -38.5,
+              "left_slope_deg": -32.9,
+              "right_slope_deg": 38.4,
+              "curved_area_pct": 81.9,
+              "section_hint": "curved ergonomic wrap \u2014 smooth elliptical loft (p=2.0, tier_segs, never squircle or faceted slab)"
+            },
+            "card_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\parts\\ref_hero_3q\\crown_top_silhouette_card.png",
+            "bounds_mm": {
+              "x0_mm": 17.7,
+              "x1_mm": 332.3,
+              "len_mm": 314.6,
+              "z0_mm": 103.4,
+              "z1_mm": 256.5,
+              "height_mm": 153.1
+            }
+          },
+          {
+            "part_id": "front_emblem_visor",
+            "label": "Front Emblem / Visor / Bill",
+            "present": true,
+            "bbox": [
+              158,
+              239,
+              649,
+              572
+            ],
+            "bbox_norm": [
+              0.1896,
+              0.25,
+              0.9652,
+              0.9803
+            ],
+            "fg_fill_frac": 0.8093,
+            "depth_contrast": 0.1891,
+            "mean_hex": "#575046",
+            "normal_geometry": {
+              "surface_form": "vertical_curved_ergonomic",
+              "px": 132320,
+              "flatness_frac": 0.077,
+              "up_bevel_frac": 0.322,
+              "down_bevel_frac": 0.388,
+              "cyl_horiz_corr": -0.66,
+              "cyl_vert_corr": 0.841,
+              "ny_top_bot": [
+                -0.431,
+                0.341
+              ],
+              "nx_left_right": [
+                -0.374,
+                0.442
+              ],
+              "mean_normal_xyz": [
+                -0.002,
+                -0.103,
+                0.769
+              ],
+              "upper_bevel_deg": 24.9,
+              "lower_bevel_deg": -35.3,
+              "left_slope_deg": -26.7,
+              "right_slope_deg": 33.9,
+              "curved_area_pct": 72.5,
+              "section_hint": "curved ergonomic wrap \u2014 smooth elliptical loft (p=2.0, tier_segs, never squircle or faceted slab)"
+            },
+            "card_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\parts\\ref_hero_3q\\front_emblem_visor_card.png",
+            "bounds_mm": {
+              "x0_mm": 66.4,
+              "x1_mm": 337.8,
+              "len_mm": 271.5,
+              "z0_mm": 5.0,
+              "z1_mm": 189.1,
+              "height_mm": 184.1
+            }
+          },
+          {
+            "part_id": "strap_buckle_hardware",
+            "label": "Band, Chinstrap & Hardware Trim",
+            "present": true,
+            "bbox": [
+              123,
+              330,
+              649,
+              559
+            ],
+            "bbox_norm": [
+              0.1343,
+              0.4496,
+              0.9652,
+              0.9518
+            ],
+            "fg_fill_frac": 0.7615,
+            "depth_contrast": 0.1269,
+            "mean_hex": "#534F48",
+            "normal_geometry": {
+              "surface_form": "vertical_curved_ergonomic",
+              "px": 91729,
+              "flatness_frac": 0.096,
+              "up_bevel_frac": 0.432,
+              "down_bevel_frac": 0.208,
+              "cyl_horiz_corr": -0.525,
+              "cyl_vert_corr": 0.896,
+              "ny_top_bot": [
+                -0.131,
+                0.351
+              ],
+              "nx_left_right": [
+                -0.513,
+                0.439
+              ],
+              "mean_normal_xyz": [
+                -0.002,
+                0.065,
+                0.804
+              ],
+              "upper_bevel_deg": 24.7,
+              "lower_bevel_deg": -25.1,
+              "left_slope_deg": -27.5,
+              "right_slope_deg": 32.6,
+              "curved_area_pct": 63.9,
+              "section_hint": "curved ergonomic wrap \u2014 smooth elliptical loft (p=2.0, tier_segs, never squircle or faceted slab)"
+            },
+            "card_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\parts\\ref_hero_3q\\strap_buckle_hardware_card.png",
+            "bounds_mm": {
+              "x0_mm": 47.0,
+              "x1_mm": 337.8,
+              "len_mm": 290.8,
+              "z0_mm": 12.2,
+              "z1_mm": 138.8,
+              "height_mm": 126.6
+            }
+          },
+          {
+            "part_id": "lower_rim_cavity",
+            "label": "Lower Rim & Avatar Fit Edge",
+            "present": true,
+            "bbox": [
+              144,
+              403,
+              649,
+              589
+            ],
+            "bbox_norm": [
+              0.1675,
+              0.6096,
+              0.9652,
+              1.0175
+            ],
+            "fg_fill_frac": 0.6356,
+            "depth_contrast": 0.1125,
+            "mean_hex": "#545554",
+            "normal_geometry": {
+              "surface_form": "vertical_curved_ergonomic",
+              "px": 59704,
+              "flatness_frac": 0.092,
+              "up_bevel_frac": 0.616,
+              "down_bevel_frac": 0.133,
+              "cyl_horiz_corr": -0.343,
+              "cyl_vert_corr": 0.899,
+              "ny_top_bot": [
+                -0.009,
+                0.23
+              ],
+              "nx_left_right": [
+                -0.368,
+                0.418
+              ],
+              "mean_normal_xyz": [
+                0.079,
+                0.178,
+                0.835
+              ],
+              "upper_bevel_deg": 24.7,
+              "lower_bevel_deg": -20.5,
+              "left_slope_deg": -21.5,
+              "right_slope_deg": 30.2,
+              "curved_area_pct": 57.2,
+              "section_hint": "curved ergonomic wrap \u2014 smooth elliptical loft (p=2.0, tier_segs, never squircle or faceted slab)"
+            },
+            "card_path": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\parts\\ref_hero_3q\\lower_rim_cavity_card.png",
+            "bounds_mm": {
+              "x0_mm": 58.6,
+              "x1_mm": 337.8,
+              "len_mm": 279.2,
+              "z0_mm": 0.0,
+              "z1_mm": 98.4,
+              "height_mm": 98.4
+            }
+          }
+        ],
+        "profile_signature": {
+          "facing_right": true,
+          "aspect_w_over_h": 1.3882,
+          "deck_y_frac": 0.0932,
+          "top_peaks": [
+            {
+              "x_start_norm": 0.8657,
+              "x_end_norm": 0.9589,
+              "x_center_norm": 0.9123,
+              "width_frac": 0.0932,
+              "height_above_deck_frac": 0.0932
+            }
+          ],
+          "has_top_optic": false,
+          "optic_x_norm": null,
+          "optic_width_frac": null,
+          "rear_stock_fill": 0.3862,
+          "has_rear_stock": false,
+          "foregrip_zone_fill": 1.0,
+          "has_foregrip": true,
+          "muzzle_zone_fill": 0.3316
+        },
+        "profile_table": {
+          "available": true,
+          "facing_right": true,
+          "bbox_px": [
+            38,
+            125,
+            671,
+            581
+          ],
+          "bbox_wh_px": [
+            633,
+            456
+          ],
+          "aspect_w_over_h": 1.3882,
+          "calibrated_span_m": 0.35,
+          "width_mm": 350.0,
+          "height_mm": 252.13,
+          "px_per_mm": 1.8086,
+          "columns": [
+            {
+              "u_norm": 0.0253,
+              "present": true,
+              "v_bot_norm": 0.5658,
+              "v_top_norm": 0.7281,
+              "height_frac": 0.1623,
+              "fill_frac": 0.1184,
+              "x_mm": 8.8,
+              "z_bot_mm": 142.7,
+              "z_top_mm": 183.6,
+              "height_mm": 40.9
+            },
+            {
+              "u_norm": 0.075,
+              "present": true,
+              "v_bot_norm": 0.5658,
+              "v_top_norm": 0.7456,
+              "height_frac": 0.1798,
+              "fill_frac": 0.1727,
+              "x_mm": 26.3,
+              "z_bot_mm": 142.7,
+              "z_top_mm": 188.0,
+              "height_mm": 45.3
+            },
+            {
+              "u_norm": 0.1248,
+              "present": true,
+              "v_bot_norm": 0.5241,
+              "v_top_norm": 0.7654,
+              "height_frac": 0.2412,
+              "fill_frac": 0.1924,
+              "x_mm": 43.7,
+              "z_bot_mm": 132.1,
+              "z_top_mm": 193.0,
+              "height_mm": 60.8
+            },
+            {
+              "u_norm": 0.1754,
+              "present": true,
+              "v_bot_norm": 0.3684,
+              "v_top_norm": 0.7829,
+              "height_frac": 0.4145,
+              "fill_frac": 0.3716,
+              "x_mm": 61.4,
+              "z_bot_mm": 92.9,
+              "z_top_mm": 197.4,
+              "height_mm": 104.5
+            },
+            {
+              "u_norm": 0.2251,
+              "present": true,
+              "v_bot_norm": 0.3443,
+              "v_top_norm": 0.8004,
+              "height_frac": 0.4561,
+              "fill_frac": 0.436,
+              "x_mm": 78.8,
+              "z_bot_mm": 86.8,
+              "z_top_mm": 201.8,
+              "height_mm": 115.0
+            },
+            {
+              "u_norm": 0.2749,
+              "present": true,
+              "v_bot_norm": 0.3092,
+              "v_top_norm": 0.8202,
+              "height_frac": 0.511,
+              "fill_frac": 0.4822,
+              "x_mm": 96.2,
+              "z_bot_mm": 78.0,
+              "z_top_mm": 206.8,
+              "height_mm": 128.8
+            },
+            {
+              "u_norm": 0.3254,
+              "present": true,
+              "v_bot_norm": 0.2303,
+              "v_top_norm": 0.8377,
+              "height_frac": 0.6075,
+              "fill_frac": 0.5573,
+              "x_mm": 113.9,
+              "z_bot_mm": 58.1,
+              "z_top_mm": 211.2,
+              "height_mm": 153.2
+            },
+            {
+              "u_norm": 0.3752,
+              "present": true,
+              "v_bot_norm": 0.1623,
+              "v_top_norm": 0.8553,
+              "height_frac": 0.693,
+              "fill_frac": 0.6541,
+              "x_mm": 131.3,
+              "z_bot_mm": 40.9,
+              "z_top_mm": 215.6,
+              "height_mm": 174.7
+            },
+            {
+              "u_norm": 0.425,
+              "present": true,
+              "v_bot_norm": 0.1096,
+              "v_top_norm": 0.8728,
+              "height_frac": 0.7632,
+              "fill_frac": 0.731,
+              "x_mm": 148.7,
+              "z_bot_mm": 27.6,
+              "z_top_mm": 220.1,
+              "height_mm": 192.4
+            },
+            {
+              "u_norm": 0.4747,
+              "present": true,
+              "v_bot_norm": 0.068,
+              "v_top_norm": 0.8904,
+              "height_frac": 0.8224,
+              "fill_frac": 0.7951,
+              "x_mm": 166.2,
+              "z_bot_mm": 17.1,
+              "z_top_mm": 224.5,
+              "height_mm": 207.3
+            },
+            {
+              "u_norm": 0.5245,
+              "present": true,
+              "v_bot_norm": 0.0373,
+              "v_top_norm": 0.9057,
+              "height_frac": 0.8684,
+              "fill_frac": 0.8466,
+              "x_mm": 183.6,
+              "z_bot_mm": 9.4,
+              "z_top_mm": 228.4,
+              "height_mm": 219.0
+            },
+            {
+              "u_norm": 0.575,
+              "present": true,
+              "v_bot_norm": 0.0154,
+              "v_top_norm": 0.9211,
+              "height_frac": 0.9057,
+              "fill_frac": 0.889,
+              "x_mm": 201.3,
+              "z_bot_mm": 3.9,
+              "z_top_mm": 232.2,
+              "height_mm": 228.4
+            },
+            {
+              "u_norm": 0.6248,
+              "present": true,
+              "v_bot_norm": 0.0022,
+              "v_top_norm": 0.9386,
+              "height_frac": 0.9364,
+              "fill_frac": 0.9204,
+              "x_mm": 218.7,
+              "z_bot_mm": 0.6,
+              "z_top_mm": 236.6,
+              "height_mm": 236.1
+            },
+            {
+              "u_norm": 0.6746,
+              "present": true,
+              "v_bot_norm": 0.0,
+              "v_top_norm": 0.9496,
+              "height_frac": 0.9496,
+              "fill_frac": 0.9431,
+              "x_mm": 236.1,
+              "z_bot_mm": 0.0,
+              "z_top_mm": 239.4,
+              "height_mm": 239.4
+            },
+            {
+              "u_norm": 0.7251,
+              "present": true,
+              "v_bot_norm": 0.0,
+              "v_top_norm": 0.9627,
+              "height_frac": 0.9627,
+              "fill_frac": 0.9557,
+              "x_mm": 253.8,
+              "z_bot_mm": 0.0,
+              "z_top_mm": 242.7,
+              "height_mm": 242.7
+            },
+            {
+              "u_norm": 0.7749,
+              "present": true,
+              "v_bot_norm": 0.0066,
+              "v_top_norm": 0.9759,
+              "height_frac": 0.9693,
+              "fill_frac": 0.959,
+              "x_mm": 271.2,
+              "z_bot_mm": 1.7,
+              "z_top_mm": 246.0,
+              "height_mm": 244.4
+            },
+            {
+              "u_norm": 0.8246,
+              "present": true,
+              "v_bot_norm": 0.0219,
+              "v_top_norm": 0.989,
+              "height_frac": 0.9671,
+              "fill_frac": 0.9522,
+              "x_mm": 288.6,
+              "z_bot_mm": 5.5,
+              "z_top_mm": 249.4,
+              "height_mm": 243.8
+            },
+            {
+              "u_norm": 0.8752,
+              "present": true,
+              "v_bot_norm": 0.0439,
+              "v_top_norm": 1.0,
+              "height_frac": 0.9561,
+              "fill_frac": 0.8583,
+              "x_mm": 306.3,
+              "z_bot_mm": 11.1,
+              "z_top_mm": 252.1,
+              "height_mm": 241.1
+            },
+            {
+              "u_norm": 0.925,
+              "present": true,
+              "v_bot_norm": 0.0921,
+              "v_top_norm": 1.0,
+              "height_frac": 0.9079,
+              "fill_frac": 0.503,
+              "x_mm": 323.7,
+              "z_bot_mm": 23.2,
+              "z_top_mm": 252.1,
+              "height_mm": 228.9
+            },
+            {
+              "u_norm": 0.9747,
+              "present": true,
+              "v_bot_norm": 0.1952,
+              "v_top_norm": 0.9978,
+              "height_frac": 0.8026,
+              "fill_frac": 0.1305,
+              "x_mm": 341.2,
+              "z_bot_mm": 49.2,
+              "z_top_mm": 251.6,
+              "height_mm": 202.4
+            }
+          ],
+          "rows": [
+            {
+              "v_norm": 0.05,
+              "present": true,
+              "u_left_norm": 0.4581,
+              "u_right_norm": 0.9068,
+              "span_frac": 0.4487,
+              "filled_width_frac": 0.31,
+              "z_mm": 12.6,
+              "x_left_mm": 160.3,
+              "x_right_mm": 317.4,
+              "span_mm": 157.0,
+              "filled_width_mm": 108.5
+            },
+            {
+              "v_norm": 0.15,
+              "present": true,
+              "u_left_norm": 0.3712,
+              "u_right_norm": 0.951,
+              "span_frac": 0.5798,
+              "filled_width_frac": 0.5237,
+              "z_mm": 37.8,
+              "x_left_mm": 129.9,
+              "x_right_mm": 332.9,
+              "span_mm": 202.9,
+              "filled_width_mm": 183.3
+            },
+            {
+              "v_norm": 0.25,
+              "present": true,
+              "u_left_norm": 0.3112,
+              "u_right_norm": 0.9526,
+              "span_frac": 0.6414,
+              "filled_width_frac": 0.6128,
+              "z_mm": 63.0,
+              "x_left_mm": 108.9,
+              "x_right_mm": 333.4,
+              "span_mm": 224.5,
+              "filled_width_mm": 214.5
+            },
+            {
+              "v_norm": 0.35,
+              "present": true,
+              "u_left_norm": 0.1722,
+              "u_right_norm": 0.9463,
+              "span_frac": 0.7741,
+              "filled_width_frac": 0.6952,
+              "z_mm": 88.2,
+              "x_left_mm": 60.3,
+              "x_right_mm": 331.2,
+              "span_mm": 270.9,
+              "filled_width_mm": 243.3
+            },
+            {
+              "v_norm": 0.45,
+              "present": true,
+              "u_left_norm": 0.1501,
+              "u_right_norm": 0.9163,
+              "span_frac": 0.7662,
+              "filled_width_frac": 0.7578,
+              "z_mm": 113.5,
+              "x_left_mm": 52.5,
+              "x_right_mm": 320.7,
+              "span_mm": 268.2,
+              "filled_width_mm": 265.2
+            },
+            {
+              "v_norm": 0.55,
+              "present": true,
+              "u_left_norm": 0.0158,
+              "u_right_norm": 0.9163,
+              "span_frac": 0.9005,
+              "filled_width_frac": 0.7967,
+              "z_mm": 138.7,
+              "x_left_mm": 5.5,
+              "x_right_mm": 320.7,
+              "span_mm": 315.2,
+              "filled_width_mm": 278.8
+            },
+            {
+              "v_norm": 0.65,
+              "present": true,
+              "u_left_norm": 0.0,
+              "u_right_norm": 0.8815,
+              "span_frac": 0.8815,
+              "filled_width_frac": 0.8677,
+              "z_mm": 163.9,
+              "x_left_mm": 0.0,
+              "x_right_mm": 308.5,
+              "span_mm": 308.5,
+              "filled_width_mm": 303.7
+            },
+            {
+              "v_norm": 0.75,
+              "present": true,
+              "u_left_norm": 0.0126,
+              "u_right_norm": 0.94,
+              "span_frac": 0.9273,
+              "filled_width_frac": 0.7964,
+              "z_mm": 189.1,
+              "x_left_mm": 4.4,
+              "x_right_mm": 329.0,
+              "span_mm": 324.6,
+              "filled_width_mm": 278.8
+            },
+            {
+              "v_norm": 0.85,
+              "present": true,
+              "u_left_norm": 0.2512,
+              "u_right_norm": 1.0,
+              "span_frac": 0.7488,
+              "filled_width_frac": 0.5922,
+              "z_mm": 214.3,
+              "x_left_mm": 87.9,
+              "x_right_mm": 350.0,
+              "span_mm": 262.1,
+              "filled_width_mm": 207.3
+            },
+            {
+              "v_norm": 0.95,
+              "present": true,
+              "u_left_norm": 0.534,
+              "u_right_norm": 1.0,
+              "span_frac": 0.466,
+              "filled_width_frac": 0.2846,
+              "z_mm": 239.5,
+              "x_left_mm": 186.9,
+              "x_right_mm": 350.0,
+              "span_mm": 163.1,
+              "filled_width_mm": 99.6
+            }
+          ]
+        },
+        "relief_3d_guide": {
+          "available": true,
+          "facing_right": true,
+          "depth_source": "integrated_from_nanobanana_normal",
+          "normal_source": "nanobanana",
+          "overall_curved_frac": 0.6091,
+          "width_mm": 350.0,
+          "height_mm": 252.13,
+          "px_per_mm": 1.8086,
+          "height_span_px": 131.98,
+          "height_span_mm": 72.97,
+          "vertical_cross_sections": {
+            "u_25": [
+              {
+                "v_norm": 0.375,
+                "nx": -0.633,
+                "ny": -0.116,
+                "nz": 0.766,
+                "pitch_deg": -8.6,
+                "yaw_deg": -39.6,
+                "rel_height_norm": -0.3487,
+                "z_mm": 94.5,
+                "rel_height_mm": -25.44
+              },
+              {
+                "v_norm": 0.425,
+                "nx": -0.661,
+                "ny": -0.127,
+                "nz": 0.739,
+                "pitch_deg": -9.7,
+                "yaw_deg": -41.8,
+                "rel_height_norm": -0.3128,
+                "z_mm": 107.2,
+                "rel_height_mm": -22.83
+              },
+              {
+                "v_norm": 0.475,
+                "nx": -0.685,
+                "ny": 0.1,
+                "nz": 0.721,
+                "pitch_deg": 7.9,
+                "yaw_deg": -43.5,
+                "rel_height_norm": -0.3096,
+                "z_mm": 119.8,
+                "rel_height_mm": -22.59
+              },
+              {
+                "v_norm": 0.525,
+                "nx": -0.711,
+                "ny": -0.003,
+                "nz": 0.703,
+                "pitch_deg": -0.3,
+                "yaw_deg": -45.3,
+                "rel_height_norm": -0.2875,
+                "z_mm": 132.4,
+                "rel_height_mm": -20.98
+              },
+              {
+                "v_norm": 0.575,
+                "nx": -0.643,
+                "ny": -0.071,
+                "nz": 0.763,
+                "pitch_deg": -5.3,
+                "yaw_deg": -40.1,
+                "rel_height_norm": -0.266,
+                "z_mm": 145.0,
+                "rel_height_mm": -19.41
+              },
+              {
+                "v_norm": 0.625,
+                "nx": -0.01,
+                "ny": -0.965,
+                "nz": 0.261,
+                "pitch_deg": -74.8,
+                "yaw_deg": -2.2,
+                "rel_height_norm": 0.0076,
+                "z_mm": 157.6,
+                "rel_height_mm": 0.56
+              },
+              {
+                "v_norm": 0.675,
+                "nx": -0.272,
+                "ny": -0.714,
+                "nz": 0.645,
+                "pitch_deg": -47.9,
+                "yaw_deg": -22.9,
+                "rel_height_norm": 0.3958,
+                "z_mm": 170.2,
+                "rel_height_mm": 28.88
+              },
+              {
+                "v_norm": 0.725,
+                "nx": -0.544,
+                "ny": 0.073,
+                "nz": 0.836,
+                "pitch_deg": 5.0,
+                "yaw_deg": -33.0,
+                "rel_height_norm": 0.4401,
+                "z_mm": 182.8,
+                "rel_height_mm": 32.11
+              },
+              {
+                "v_norm": 0.775,
+                "nx": -0.217,
+                "ny": 0.92,
+                "nz": 0.326,
+                "pitch_deg": 70.5,
+                "yaw_deg": -33.6,
+                "rel_height_norm": 0.2389,
+                "z_mm": 195.4,
+                "rel_height_mm": 17.43
+              }
+            ],
+            "u_50": [
+              {
+                "v_norm": 0.075,
+                "nx": -0.302,
+                "ny": -0.144,
+                "nz": 0.942,
+                "pitch_deg": -8.7,
+                "yaw_deg": -17.8,
+                "rel_height_norm": -0.0107,
+                "z_mm": 18.9,
+                "rel_height_mm": -0.78
+              },
+              {
+                "v_norm": 0.125,
+                "nx": -0.18,
+                "ny": 0.362,
+                "nz": 0.915,
+                "pitch_deg": 21.6,
+                "yaw_deg": -11.2,
+                "rel_height_norm": -0.0353,
+                "z_mm": 31.5,
+                "rel_height_mm": -2.57
+              },
+              {
+                "v_norm": 0.175,
+                "nx": -0.201,
+                "ny": 0.336,
+                "nz": 0.92,
+                "pitch_deg": 20.1,
+                "yaw_deg": -12.3,
+                "rel_height_norm": -0.0718,
+                "z_mm": 44.1,
+                "rel_height_mm": -5.24
+              },
+              {
+                "v_norm": 0.225,
+                "nx": -0.196,
+                "ny": 0.343,
+                "nz": 0.919,
+                "pitch_deg": 20.5,
+                "yaw_deg": -12.1,
+                "rel_height_norm": -0.1133,
+                "z_mm": 56.7,
+                "rel_height_mm": -8.27
+              },
+              {
+                "v_norm": 0.275,
+                "nx": -0.216,
+                "ny": -0.109,
+                "nz": 0.97,
+                "pitch_deg": -6.4,
+                "yaw_deg": -12.6,
+                "rel_height_norm": -0.1378,
+                "z_mm": 69.3,
+                "rel_height_mm": -10.05
+              },
+              {
+                "v_norm": 0.325,
+                "nx": -0.255,
+                "ny": -0.249,
+                "nz": 0.934,
+                "pitch_deg": -14.9,
+                "yaw_deg": -15.3,
+                "rel_height_norm": -0.0917,
+                "z_mm": 81.9,
+                "rel_height_mm": -6.69
+              },
+              {
+                "v_norm": 0.375,
+                "nx": -0.353,
+                "ny": -0.207,
+                "nz": 0.912,
+                "pitch_deg": -12.8,
+                "yaw_deg": -21.1,
+                "rel_height_norm": -0.0861,
+                "z_mm": 94.5,
+                "rel_height_mm": -6.29
+              },
+              {
+                "v_norm": 0.425,
+                "nx": -0.344,
+                "ny": -0.176,
+                "nz": 0.922,
+                "pitch_deg": -10.8,
+                "yaw_deg": -20.4,
+                "rel_height_norm": -0.0477,
+                "z_mm": 107.2,
+                "rel_height_mm": -3.48
+              },
+              {
+                "v_norm": 0.475,
+                "nx": -0.332,
+                "ny": -0.219,
+                "nz": 0.917,
+                "pitch_deg": -13.4,
+                "yaw_deg": -19.9,
+                "rel_height_norm": -0.0296,
+                "z_mm": 119.8,
+                "rel_height_mm": -2.16
+              },
+              {
+                "v_norm": 0.525,
+                "nx": -0.366,
+                "ny": -0.307,
+                "nz": 0.878,
+                "pitch_deg": -19.3,
+                "yaw_deg": -22.7,
+                "rel_height_norm": 0.0022,
+                "z_mm": 132.4,
+                "rel_height_mm": 0.16
+              },
+              {
+                "v_norm": 0.575,
+                "nx": -0.25,
+                "ny": -0.788,
+                "nz": 0.563,
+                "pitch_deg": -54.5,
+                "yaw_deg": -23.9,
+                "rel_height_norm": 0.0692,
+                "z_mm": 145.0,
+                "rel_height_mm": 5.05
+              },
+              {
+                "v_norm": 0.625,
+                "nx": -0.216,
+                "ny": -0.666,
+                "nz": 0.714,
+                "pitch_deg": -43.0,
+                "yaw_deg": -16.9,
+                "rel_height_norm": 0.2101,
+                "z_mm": 157.6,
+                "rel_height_mm": 15.33
+              },
+              {
+                "v_norm": 0.675,
+                "nx": -0.142,
+                "ny": -0.714,
+                "nz": 0.686,
+                "pitch_deg": -46.2,
+                "yaw_deg": -11.7,
+                "rel_height_norm": 0.3502,
+                "z_mm": 170.2,
+                "rel_height_mm": 25.56
+              },
+              {
+                "v_norm": 0.725,
+                "nx": -0.061,
+                "ny": -0.755,
+                "nz": 0.653,
+                "pitch_deg": -49.2,
+                "yaw_deg": -5.3,
+                "rel_height_norm": 0.507,
+                "z_mm": 182.8,
+                "rel_height_mm": 37.0
+              },
+              {
+                "v_norm": 0.775,
+                "nx": -0.101,
+                "ny": -0.49,
+                "nz": 0.866,
+                "pitch_deg": -29.5,
+                "yaw_deg": -6.6,
+                "rel_height_norm": 0.6392,
+                "z_mm": 195.4,
+                "rel_height_mm": 46.65
+              },
+              {
+                "v_norm": 0.825,
+                "nx": -0.162,
+                "ny": 0.195,
+                "nz": 0.967,
+                "pitch_deg": 11.4,
+                "yaw_deg": -9.5,
+                "rel_height_norm": 0.6349,
+                "z_mm": 208.0,
+                "rel_height_mm": 46.33
+              },
+              {
+                "v_norm": 0.875,
+                "nx": -0.095,
+                "ny": 0.812,
+                "nz": 0.577,
+                "pitch_deg": 54.6,
+                "yaw_deg": -9.4,
+                "rel_height_norm": 0.4205,
+                "z_mm": 220.6,
+                "rel_height_mm": 30.69
+              }
+            ],
+            "u_75": [
+              {
+                "v_norm": 0.025,
+                "nx": 0.242,
+                "ny": 0.327,
+                "nz": 0.913,
+                "pitch_deg": 19.7,
+                "yaw_deg": 14.9,
+                "rel_height_norm": 0.0869,
+                "z_mm": 6.3,
+                "rel_height_mm": 6.34
+              },
+              {
+                "v_norm": 0.075,
+                "nx": 0.225,
+                "ny": 0.393,
+                "nz": 0.891,
+                "pitch_deg": 23.8,
+                "yaw_deg": 14.2,
+                "rel_height_norm": 0.054,
+                "z_mm": 18.9,
+                "rel_height_mm": 3.94
+              },
+              {
+                "v_norm": 0.125,
+                "nx": 0.232,
+                "ny": 0.408,
+                "nz": 0.883,
+                "pitch_deg": 24.8,
+                "yaw_deg": 14.7,
+                "rel_height_norm": 0.0177,
+                "z_mm": 31.5,
+                "rel_height_mm": 1.29
+              },
+              {
+                "v_norm": 0.175,
+                "nx": 0.256,
+                "ny": 0.411,
+                "nz": 0.875,
+                "pitch_deg": 25.2,
+                "yaw_deg": 16.3,
+                "rel_height_norm": -0.0254,
+                "z_mm": 44.1,
+                "rel_height_mm": -1.85
+              },
+              {
+                "v_norm": 0.225,
+                "nx": 0.278,
+                "ny": 0.425,
+                "nz": 0.862,
+                "pitch_deg": 26.2,
+                "yaw_deg": 17.9,
+                "rel_height_norm": -0.0736,
+                "z_mm": 56.7,
+                "rel_height_mm": -5.37
+              },
+              {
+                "v_norm": 0.275,
+                "nx": 0.318,
+                "ny": 0.399,
+                "nz": 0.86,
+                "pitch_deg": 24.9,
+                "yaw_deg": 20.3,
+                "rel_height_norm": -0.1339,
+                "z_mm": 69.3,
+                "rel_height_mm": -9.77
+              },
+              {
+                "v_norm": 0.325,
+                "nx": 0.32,
+                "ny": -0.317,
+                "nz": 0.893,
+                "pitch_deg": -19.5,
+                "yaw_deg": 19.7,
+                "rel_height_norm": -0.0977,
+                "z_mm": 81.9,
+                "rel_height_mm": -7.13
+              },
+              {
+                "v_norm": 0.375,
+                "nx": 0.331,
+                "ny": 0.255,
+                "nz": 0.908,
+                "pitch_deg": 15.7,
+                "yaw_deg": 20.0,
+                "rel_height_norm": -0.0729,
+                "z_mm": 94.5,
+                "rel_height_mm": -5.32
+              },
+              {
+                "v_norm": 0.425,
+                "nx": 0.354,
+                "ny": -0.348,
+                "nz": 0.868,
+                "pitch_deg": -21.8,
+                "yaw_deg": 22.2,
+                "rel_height_norm": -0.0176,
+                "z_mm": 107.2,
+                "rel_height_mm": -1.28
+              },
+              {
+                "v_norm": 0.475,
+                "nx": 0.38,
+                "ny": -0.314,
+                "nz": 0.87,
+                "pitch_deg": -19.8,
+                "yaw_deg": 23.6,
+                "rel_height_norm": 0.0402,
+                "z_mm": 119.8,
+                "rel_height_mm": 2.94
+              },
+              {
+                "v_norm": 0.525,
+                "nx": 0.331,
+                "ny": -0.329,
+                "nz": 0.884,
+                "pitch_deg": -20.4,
+                "yaw_deg": 20.5,
+                "rel_height_norm": 0.0961,
+                "z_mm": 132.4,
+                "rel_height_mm": 7.02
+              },
+              {
+                "v_norm": 0.575,
+                "nx": 0.274,
+                "ny": -0.675,
+                "nz": 0.685,
+                "pitch_deg": -44.6,
+                "yaw_deg": 21.8,
+                "rel_height_norm": 0.1502,
+                "z_mm": 145.0,
+                "rel_height_mm": 10.96
+              },
+              {
+                "v_norm": 0.625,
+                "nx": 0.127,
+                "ny": -0.49,
+                "nz": 0.863,
+                "pitch_deg": -29.6,
+                "yaw_deg": 8.4,
+                "rel_height_norm": 0.2722,
+                "z_mm": 157.6,
+                "rel_height_mm": 19.87
+              },
+              {
+                "v_norm": 0.675,
+                "nx": 0.131,
+                "ny": -0.22,
+                "nz": 0.967,
+                "pitch_deg": -12.8,
+                "yaw_deg": 7.7,
+                "rel_height_norm": 0.3388,
+                "z_mm": 170.2,
+                "rel_height_mm": 24.72
+              },
+              {
+                "v_norm": 0.725,
+                "nx": 0.034,
+                "ny": -0.28,
+                "nz": 0.96,
+                "pitch_deg": -16.2,
+                "yaw_deg": 2.1,
+                "rel_height_norm": 0.3903,
+                "z_mm": 182.8,
+                "rel_height_mm": 28.49
+              },
+              {
+                "v_norm": 0.775,
+                "nx": 0.233,
+                "ny": 0.011,
+                "nz": 0.972,
+                "pitch_deg": 0.6,
+                "yaw_deg": 13.5,
+                "rel_height_norm": 0.4095,
+                "z_mm": 195.4,
+                "rel_height_mm": 29.88
+              },
+              {
+                "v_norm": 0.825,
+                "nx": 0.245,
+                "ny": -0.539,
+                "nz": 0.806,
+                "pitch_deg": -33.8,
+                "yaw_deg": 16.9,
+                "rel_height_norm": 0.4766,
+                "z_mm": 208.0,
+                "rel_height_mm": 34.78
+              },
+              {
+                "v_norm": 0.875,
+                "nx": 0.284,
+                "ny": -0.118,
+                "nz": 0.952,
+                "pitch_deg": -7.1,
+                "yaw_deg": 16.6,
+                "rel_height_norm": 0.555,
+                "z_mm": 220.6,
+                "rel_height_mm": 40.5
+              },
+              {
+                "v_norm": 0.925,
+                "nx": 0.248,
+                "ny": 0.604,
+                "nz": 0.757,
+                "pitch_deg": 38.6,
+                "yaw_deg": 18.1,
+                "rel_height_norm": 0.506,
+                "z_mm": 233.2,
+                "rel_height_mm": 36.93
+              }
+            ]
+          },
+          "horizontal_cross_sections": {
+            "v_20": [
+              {
+                "u_norm": 0.375,
+                "nx": -0.441,
+                "ny": 0.072,
+                "nz": 0.895,
+                "pitch_deg": 4.6,
+                "yaw_deg": -26.2,
+                "rel_height_norm": -0.2154,
+                "x_mm": 131.2,
+                "rel_height_mm": -15.72
+              },
+              {
+                "u_norm": 0.425,
+                "nx": -0.329,
+                "ny": 0.302,
+                "nz": 0.895,
+                "pitch_deg": 18.6,
+                "yaw_deg": -20.2,
+                "rel_height_norm": -0.1635,
+                "x_mm": 148.8,
+                "rel_height_mm": -11.93
+              },
+              {
+                "u_norm": 0.475,
+                "nx": -0.239,
+                "ny": 0.328,
+                "nz": 0.914,
+                "pitch_deg": 19.8,
+                "yaw_deg": -14.7,
+                "rel_height_norm": -0.1119,
+                "x_mm": 166.2,
+                "rel_height_mm": -8.17
+              },
+              {
+                "u_norm": 0.525,
+                "nx": -0.152,
+                "ny": 0.353,
+                "nz": 0.923,
+                "pitch_deg": 20.9,
+                "yaw_deg": -9.3,
+                "rel_height_norm": -0.0746,
+                "x_mm": 183.8,
+                "rel_height_mm": -5.44
+              },
+              {
+                "u_norm": 0.575,
+                "nx": -0.061,
+                "ny": 0.366,
+                "nz": 0.929,
+                "pitch_deg": 21.5,
+                "yaw_deg": -3.7,
+                "rel_height_norm": -0.0496,
+                "x_mm": 201.2,
+                "rel_height_mm": -3.62
+              },
+              {
+                "u_norm": 0.625,
+                "nx": 0.042,
+                "ny": 0.381,
+                "nz": 0.924,
+                "pitch_deg": 22.4,
+                "yaw_deg": 2.6,
+                "rel_height_norm": -0.0351,
+                "x_mm": 218.8,
+                "rel_height_mm": -2.56
+              },
+              {
+                "u_norm": 0.675,
+                "nx": 0.127,
+                "ny": 0.395,
+                "nz": 0.91,
+                "pitch_deg": 23.5,
+                "yaw_deg": 7.9,
+                "rel_height_norm": -0.031,
+                "x_mm": 236.3,
+                "rel_height_mm": -2.26
+              },
+              {
+                "u_norm": 0.725,
+                "nx": 0.218,
+                "ny": 0.414,
+                "nz": 0.884,
+                "pitch_deg": 25.1,
+                "yaw_deg": 13.8,
+                "rel_height_norm": -0.0387,
+                "x_mm": 253.8,
+                "rel_height_mm": -2.82
+              },
+              {
+                "u_norm": 0.775,
+                "nx": 0.323,
+                "ny": 0.426,
+                "nz": 0.845,
+                "pitch_deg": 26.7,
+                "yaw_deg": 20.9,
+                "rel_height_norm": -0.0631,
+                "x_mm": 271.2,
+                "rel_height_mm": -4.6
+              },
+              {
+                "u_norm": 0.825,
+                "nx": 0.433,
+                "ny": 0.447,
+                "nz": 0.783,
+                "pitch_deg": 29.7,
+                "yaw_deg": 28.9,
+                "rel_height_norm": -0.1142,
+                "x_mm": 288.8,
+                "rel_height_mm": -8.34
+              },
+              {
+                "u_norm": 0.875,
+                "nx": 0.578,
+                "ny": 0.453,
+                "nz": 0.679,
+                "pitch_deg": 33.7,
+                "yaw_deg": 40.4,
+                "rel_height_norm": -0.2198,
+                "x_mm": 306.2,
+                "rel_height_mm": -16.04
+              },
+              {
+                "u_norm": 0.925,
+                "nx": 0.499,
+                "ny": 0.636,
+                "nz": 0.588,
+                "pitch_deg": 47.2,
+                "yaw_deg": 40.3,
+                "rel_height_norm": -0.402,
+                "x_mm": 323.8,
+                "rel_height_mm": -29.33
+              }
+            ],
+            "v_45": [
+              {
+                "u_norm": 0.175,
+                "nx": -0.844,
+                "ny": 0.021,
+                "nz": 0.537,
+                "pitch_deg": 2.2,
+                "yaw_deg": -57.5,
+                "rel_height_norm": -0.4304,
+                "x_mm": 61.2,
+                "rel_height_mm": -31.41
+              },
+              {
+                "u_norm": 0.225,
+                "nx": -0.178,
+                "ny": 0.118,
+                "nz": 0.977,
+                "pitch_deg": 6.9,
+                "yaw_deg": -10.3,
+                "rel_height_norm": -0.3154,
+                "x_mm": 78.8,
+                "rel_height_mm": -23.02
+              },
+              {
+                "u_norm": 0.275,
+                "nx": -0.619,
+                "ny": 0.145,
+                "nz": 0.772,
+                "pitch_deg": 10.6,
+                "yaw_deg": -38.7,
+                "rel_height_norm": -0.2803,
+                "x_mm": 96.3,
+                "rel_height_mm": -20.46
+              },
+              {
+                "u_norm": 0.325,
+                "nx": -0.616,
+                "ny": -0.058,
+                "nz": 0.785,
+                "pitch_deg": -4.2,
+                "yaw_deg": -38.1,
+                "rel_height_norm": -0.2227,
+                "x_mm": 113.8,
+                "rel_height_mm": -16.25
+              },
+              {
+                "u_norm": 0.375,
+                "nx": -0.558,
+                "ny": -0.08,
+                "nz": 0.826,
+                "pitch_deg": -5.5,
+                "yaw_deg": -34.0,
+                "rel_height_norm": -0.1697,
+                "x_mm": 131.2,
+                "rel_height_mm": -12.38
+              },
+              {
+                "u_norm": 0.425,
+                "nx": -0.477,
+                "ny": -0.108,
+                "nz": 0.872,
+                "pitch_deg": -7.0,
+                "yaw_deg": -28.7,
+                "rel_height_norm": -0.1204,
+                "x_mm": 148.8,
+                "rel_height_mm": -8.78
+              },
+              {
+                "u_norm": 0.475,
+                "nx": -0.388,
+                "ny": -0.096,
+                "nz": 0.917,
+                "pitch_deg": -6.0,
+                "yaw_deg": -22.9,
+                "rel_height_norm": -0.0635,
+                "x_mm": 166.2,
+                "rel_height_mm": -4.63
+              },
+              {
+                "u_norm": 0.525,
+                "nx": -0.292,
+                "ny": -0.137,
+                "nz": 0.946,
+                "pitch_deg": -8.2,
+                "yaw_deg": -17.2,
+                "rel_height_norm": -0.0093,
+                "x_mm": 183.8,
+                "rel_height_mm": -0.68
+              },
+              {
+                "u_norm": 0.575,
+                "nx": -0.219,
+                "ny": -0.218,
+                "nz": 0.951,
+                "pitch_deg": -12.9,
+                "yaw_deg": -13.0,
+                "rel_height_norm": 0.0403,
+                "x_mm": 201.2,
+                "rel_height_mm": 2.94
+              },
+              {
+                "u_norm": 0.625,
+                "nx": -0.079,
+                "ny": -0.28,
+                "nz": 0.957,
+                "pitch_deg": -16.3,
+                "yaw_deg": -4.7,
+                "rel_height_norm": 0.0743,
+                "x_mm": 218.8,
+                "rel_height_mm": 5.42
+              },
+              {
+                "u_norm": 0.675,
+                "nx": 0.078,
+                "ny": -0.32,
+                "nz": 0.944,
+                "pitch_deg": -18.7,
+                "yaw_deg": 4.7,
+                "rel_height_norm": 0.078,
+                "x_mm": 236.3,
+                "rel_height_mm": 5.69
+              },
+              {
+                "u_norm": 0.725,
+                "nx": 0.271,
+                "ny": -0.341,
+                "nz": 0.9,
+                "pitch_deg": -20.7,
+                "yaw_deg": 16.8,
+                "rel_height_norm": 0.0446,
+                "x_mm": 253.8,
+                "rel_height_mm": 3.26
+              },
+              {
+                "u_norm": 0.775,
+                "nx": 0.433,
+                "ny": -0.339,
+                "nz": 0.835,
+                "pitch_deg": -22.1,
+                "yaw_deg": 27.4,
+                "rel_height_norm": -0.0299,
+                "x_mm": 271.2,
+                "rel_height_mm": -2.18
+              },
+              {
+                "u_norm": 0.825,
+                "nx": 0.699,
+                "ny": -0.234,
+                "nz": 0.676,
+                "pitch_deg": -19.1,
+                "yaw_deg": 45.9,
+                "rel_height_norm": -0.1789,
+                "x_mm": 288.8,
+                "rel_height_mm": -13.05
+              },
+              {
+                "u_norm": 0.875,
+                "nx": 0.891,
+                "ny": 0.028,
+                "nz": 0.454,
+                "pitch_deg": 3.5,
+                "yaw_deg": 63.0,
+                "rel_height_norm": -0.4359,
+                "x_mm": 306.2,
+                "rel_height_mm": -31.81
+              }
+            ],
+            "v_70": [
+              {
+                "u_norm": 0.025,
+                "nx": -0.188,
+                "ny": 0.483,
+                "nz": 0.855,
+                "pitch_deg": 29.4,
+                "yaw_deg": -12.4,
+                "rel_height_norm": -0.3313,
+                "x_mm": 8.8,
+                "rel_height_mm": -24.18
+              },
+              {
+                "u_norm": 0.075,
+                "nx": -0.344,
+                "ny": 0.888,
+                "nz": 0.305,
+                "pitch_deg": 71.0,
+                "yaw_deg": -48.4,
+                "rel_height_norm": -0.0955,
+                "x_mm": 26.2,
+                "rel_height_mm": -6.97
+              },
+              {
+                "u_norm": 0.125,
+                "nx": -0.571,
+                "ny": 0.582,
+                "nz": 0.58,
+                "pitch_deg": 45.1,
+                "yaw_deg": -44.5,
+                "rel_height_norm": 0.1184,
+                "x_mm": 43.8,
+                "rel_height_mm": 8.64
+              },
+              {
+                "u_norm": 0.175,
+                "nx": -0.631,
+                "ny": 0.118,
+                "nz": 0.767,
+                "pitch_deg": 8.8,
+                "yaw_deg": -39.4,
+                "rel_height_norm": 0.2696,
+                "x_mm": 61.2,
+                "rel_height_mm": 19.67
+              },
+              {
+                "u_norm": 0.225,
+                "nx": -0.529,
+                "ny": -0.175,
+                "nz": 0.83,
+                "pitch_deg": -11.9,
+                "yaw_deg": -32.5,
+                "rel_height_norm": 0.3913,
+                "x_mm": 78.8,
+                "rel_height_mm": 28.55
+              },
+              {
+                "u_norm": 0.275,
+                "nx": -0.349,
+                "ny": -0.49,
+                "nz": 0.799,
+                "pitch_deg": -31.5,
+                "yaw_deg": -23.6,
+                "rel_height_norm": 0.4742,
+                "x_mm": 96.3,
+                "rel_height_mm": 34.6
+              },
+              {
+                "u_norm": 0.325,
+                "nx": -0.172,
+                "ny": -0.741,
+                "nz": 0.65,
+                "pitch_deg": -48.7,
+                "yaw_deg": -14.8,
+                "rel_height_norm": 0.5045,
+                "x_mm": 113.8,
+                "rel_height_mm": 36.82
+              },
+              {
+                "u_norm": 0.375,
+                "nx": -0.077,
+                "ny": -0.843,
+                "nz": 0.533,
+                "pitch_deg": -57.7,
+                "yaw_deg": -8.2,
+                "rel_height_norm": 0.4875,
+                "x_mm": 131.2,
+                "rel_height_mm": 35.57
+              },
+              {
+                "u_norm": 0.425,
+                "nx": -0.068,
+                "ny": -0.83,
+                "nz": 0.554,
+                "pitch_deg": -56.3,
+                "yaw_deg": -7.0,
+                "rel_height_norm": 0.4535,
+                "x_mm": 148.8,
+                "rel_height_mm": 33.09
+              },
+              {
+                "u_norm": 0.475,
+                "nx": -0.088,
+                "ny": -0.77,
+                "nz": 0.631,
+                "pitch_deg": -50.7,
+                "yaw_deg": -7.9,
+                "rel_height_norm": 0.4295,
+                "x_mm": 166.2,
+                "rel_height_mm": 31.35
+              },
+              {
+                "u_norm": 0.525,
+                "nx": -0.111,
+                "ny": -0.706,
+                "nz": 0.699,
+                "pitch_deg": -45.3,
+                "yaw_deg": -9.0,
+                "rel_height_norm": 0.4205,
+                "x_mm": 183.8,
+                "rel_height_mm": 30.69
+              },
+              {
+                "u_norm": 0.575,
+                "nx": -0.103,
+                "ny": -0.629,
+                "nz": 0.77,
+                "pitch_deg": -39.3,
+                "yaw_deg": -7.6,
+                "rel_height_norm": 0.4192,
+                "x_mm": 201.2,
+                "rel_height_mm": 30.59
+              },
+              {
+                "u_norm": 0.625,
+                "nx": -0.068,
+                "ny": -0.557,
+                "nz": 0.828,
+                "pitch_deg": -33.9,
+                "yaw_deg": -4.7,
+                "rel_height_norm": 0.4169,
+                "x_mm": 218.8,
+                "rel_height_mm": 30.43
+              },
+              {
+                "u_norm": 0.675,
+                "nx": 0.036,
+                "ny": -0.485,
+                "nz": 0.874,
+                "pitch_deg": -29.0,
+                "yaw_deg": 2.4,
+                "rel_height_norm": 0.3971,
+                "x_mm": 236.3,
+                "rel_height_mm": 28.98
+              },
+              {
+                "u_norm": 0.725,
+                "nx": -0.04,
+                "ny": -0.371,
+                "nz": 0.928,
+                "pitch_deg": -21.8,
+                "yaw_deg": -2.5,
+                "rel_height_norm": 0.3845,
+                "x_mm": 253.8,
+                "rel_height_mm": 28.06
+              },
+              {
+                "u_norm": 0.775,
+                "nx": 0.323,
+                "ny": -0.319,
+                "nz": 0.891,
+                "pitch_deg": -19.7,
+                "yaw_deg": 19.9,
+                "rel_height_norm": 0.3143,
+                "x_mm": 271.2,
+                "rel_height_mm": 22.94
+              },
+              {
+                "u_norm": 0.825,
+                "nx": 0.668,
+                "ny": -0.444,
+                "nz": 0.597,
+                "pitch_deg": -36.6,
+                "yaw_deg": 48.2,
+                "rel_height_norm": 0.0784,
+                "x_mm": 288.8,
+                "rel_height_mm": 5.72
+              },
+              {
+                "u_norm": 0.875,
+                "nx": 0.047,
+                "ny": -0.03,
+                "nz": 0.998,
+                "pitch_deg": -1.7,
+                "yaw_deg": 2.7,
+                "rel_height_norm": -0.4385,
+                "x_mm": 306.2,
+                "rel_height_mm": -32.0
+              }
+            ]
+          },
+          "structural_seams": [
+            {
+              "axis": "horizontal",
+              "pos_norm": 0.9319,
+              "energy": 0.1122,
+              "pitch_above_deg": 33.7,
+              "pitch_below_deg": 17.6,
+              "step_delta_deg": 16.1,
+              "pos_mm": 235.0,
+              "height_step_mm": 2.75
+            },
+            {
+              "axis": "horizontal",
+              "pos_norm": 0.8835,
+              "energy": 0.1017,
+              "pitch_above_deg": 3.5,
+              "pitch_below_deg": -3.0,
+              "step_delta_deg": 6.4,
+              "pos_mm": 222.8,
+              "height_step_mm": 0.64
+            },
+            {
+              "axis": "horizontal",
+              "pos_norm": 0.5934,
+              "energy": 0.2375,
+              "pitch_above_deg": -53.1,
+              "pitch_below_deg": -26.3,
+              "step_delta_deg": 26.8,
+              "pos_mm": 149.6,
+              "height_step_mm": -5.7
+            },
+            {
+              "axis": "horizontal",
+              "pos_norm": 0.4835,
+              "energy": 0.1042,
+              "pitch_above_deg": -9.6,
+              "pitch_below_deg": -10.9,
+              "step_delta_deg": 1.3,
+              "pos_mm": 121.9,
+              "height_step_mm": -1.04
+            },
+            {
+              "axis": "horizontal",
+              "pos_norm": 0.3538,
+              "energy": 0.1949,
+              "pitch_above_deg": -1.8,
+              "pitch_below_deg": -0.7,
+              "step_delta_deg": 1.1,
+              "pos_mm": 89.2,
+              "height_step_mm": 0.53
+            },
+            {
+              "axis": "horizontal",
+              "pos_norm": 0.2593,
+              "energy": 0.1163,
+              "pitch_above_deg": 7.4,
+              "pitch_below_deg": 24.4,
+              "step_delta_deg": 17.0,
+              "pos_mm": 65.4,
+              "height_step_mm": 1.22
+            },
+            {
+              "axis": "vertical",
+              "pos_norm": 0.1551,
+              "energy": 0.1824,
+              "yaw_left_deg": -31.8,
+              "yaw_right_deg": -49.7,
+              "step_delta_deg": 18.0,
+              "pos_mm": 54.3,
+              "height_step_mm": -11.95
+            },
+            {
+              "axis": "vertical",
+              "pos_norm": 0.2263,
+              "energy": 0.0948,
+              "yaw_left_deg": -36.5,
+              "yaw_right_deg": -36.1,
+              "step_delta_deg": 0.5,
+              "pos_mm": 79.2,
+              "height_step_mm": 1.78
+            },
+            {
+              "axis": "vertical",
+              "pos_norm": 0.9035,
+              "energy": 0.1603,
+              "yaw_left_deg": 49.6,
+              "yaw_right_deg": 50.0,
+              "step_delta_deg": 0.5,
+              "pos_mm": 316.2,
+              "height_step_mm": -0.44
+            },
+            {
+              "axis": "vertical",
+              "pos_norm": 0.9335,
+              "energy": 0.1625,
+              "yaw_left_deg": 51.0,
+              "yaw_right_deg": 50.2,
+              "step_delta_deg": 0.7,
+              "pos_mm": 326.7,
+              "height_step_mm": 6.11
+            }
+          ],
+          "protrusion_and_recess_features": [
+            {
+              "kind": "recess",
+              "bbox_norm": [
+                0.0174,
+                0.4342,
+                0.5055,
+                0.614
+              ],
+              "center_norm": [
+                0.2615,
+                0.5241
+              ],
+              "area_frac": 0.0206,
+              "peak_step_norm": -0.13,
+              "mean_normal_xyz": [
+                -0.315,
+                -0.441,
+                0.606
+              ],
+              "center_mm": [
+                91.5,
+                132.1
+              ],
+              "size_mm": [
+                170.9,
+                45.3
+              ],
+              "peak_step_mm": -9.49
+            },
+            {
+              "kind": "recess",
+              "bbox_norm": [
+                0.0079,
+                0.6557,
+                0.8926,
+                0.9868
+              ],
+              "center_norm": [
+                0.4502,
+                0.8213
+              ],
+              "area_frac": 0.0186,
+              "peak_step_norm": -0.1417,
+              "mean_normal_xyz": [
+                -0.087,
+                0.814,
+                0.483
+              ],
+              "center_mm": [
+                157.6,
+                207.1
+              ],
+              "size_mm": [
+                309.6,
+                83.5
+              ],
+              "peak_step_mm": -10.34
+            },
+            {
+              "kind": "recess",
+              "bbox_norm": [
+                0.8452,
+                0.4868,
+                0.9921,
+                0.9342
+              ],
+              "center_norm": [
+                0.9186,
+                0.7105
+              ],
+              "area_frac": 0.016,
+              "peak_step_norm": -0.1491,
+              "mean_normal_xyz": [
+                0.489,
+                -0.258,
+                0.527
+              ],
+              "center_mm": [
+                321.5,
+                179.1
+              ],
+              "size_mm": [
+                51.4,
+                112.8
+              ],
+              "peak_step_mm": -10.88
+            },
+            {
+              "kind": "protrusion",
+              "bbox_norm": [
+                0.0237,
+                0.6096,
+                0.3476,
+                0.7851
+              ],
+              "center_norm": [
+                0.1856,
+                0.6974
+              ],
+              "area_frac": 0.0315,
+              "peak_step_norm": 0.0735,
+              "mean_normal_xyz": [
+                -0.483,
+                -0.16,
+                0.592
+              ],
+              "center_mm": [
+                65.0,
+                175.8
+              ],
+              "size_mm": [
+                113.3,
+                44.2
+              ],
+              "peak_step_mm": 5.36
+            },
+            {
+              "kind": "recess",
+              "bbox_norm": [
+                0.8863,
+                0.193,
+                0.9447,
+                0.5197
+              ],
+              "center_norm": [
+                0.9155,
+                0.3564
+              ],
+              "area_frac": 0.0072,
+              "peak_step_norm": -0.1445,
+              "mean_normal_xyz": [
+                0.661,
+                0.355,
+                0.467
+              ],
+              "center_mm": [
+                320.4,
+                89.8
+              ],
+              "size_mm": [
+                20.5,
+                82.4
+              ],
+              "peak_step_mm": -10.54
+            },
+            {
+              "kind": "protrusion",
+              "bbox_norm": [
+                0.861,
+                0.8816,
+                0.9684,
+                0.9693
+              ],
+              "center_norm": [
+                0.9147,
+                0.9254
+              ],
+              "area_frac": 0.008,
+              "peak_step_norm": 0.0665,
+              "mean_normal_xyz": [
+                0.719,
+                -0.157,
+                0.546
+              ],
+              "center_mm": [
+                320.1,
+                233.3
+              ],
+              "size_mm": [
+                37.6,
+                22.1
+              ],
+              "peak_step_mm": 4.85
+            }
+          ]
+        },
+        "bbox": [
+          38,
+          125,
+          671,
+          581
+        ],
+        "bbox_width_px": 633,
+        "bbox_height_px": 456,
+        "subject_aspect_w_over_h": 1.388,
+        "raw_bbox_aspect_w_over_h": 1.388,
+        "segmentation_mode": "studio_backdrop",
+        "palette_hex": {
+          "mean": "#524D46",
+          "p25": "#2F2B29",
+          "p75": "#6E6D52",
+          "dominant": [
+            "#2D2825",
+            "#BDA579",
+            "#201F1A",
+            "#44403B",
+            "#D3C6B1"
+          ]
+        },
+        "dominant_palette": [
+          "#2D2825",
+          "#BDA579",
+          "#201F1A",
+          "#44403B",
+          "#D3C6B1"
+        ],
+        "suggested_role": "canonical_studio"
+      }
+    ],
+    "analysis_json": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\references\\ref_analysis.json"
+  }
+}

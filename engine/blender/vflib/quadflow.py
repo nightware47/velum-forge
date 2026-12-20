@@ -6006,6 +6006,44 @@ def _bridge_planar_outer_to_uniform_circle_dp(
                 created.append(f)
             except ValueError:
                 pass
+    else:
+        # Guaranteed watertight monotonic angular-merge fallback when collar clearance is tight
+        ang_o = [math.atan2(y, x) for x, y in outer_uv]
+        ang_i = [math.atan2(y, x) for x, y in inner_uv]
+        # Rotate inner_vs so inner[0] is closest angularly to outer[0]
+        sh0 = min(
+            range(m_i),
+            key=lambda s: abs(((ang_i[s] - ang_o[0] + math.pi) % (2.0 * math.pi)) - math.pi),
+        )
+        in_v = list(inner_vs[sh0:]) + list(inner_vs[:sh0])
+        in_p = list(inner_uv[sh0:]) + list(inner_uv[:sh0])
+        io, ii = 0, 0
+        while io < m_o or ii < m_i:
+            if io < m_o and ii < m_i:
+                t_o = (io + 1) / m_o
+                t_i = (ii + 1) / m_i
+                if abs(t_o - t_i) <= 0.35 / max(m_o, m_i):
+                    fvs = [outer_vs[io % m_o], outer_vs[(io + 1) % m_o], in_v[(ii + 1) % m_i], in_v[ii % m_i]]
+                    io += 1
+                    ii += 1
+                elif t_i < t_o:
+                    fvs = [outer_vs[io % m_o], in_v[(ii + 1) % m_i], in_v[ii % m_i]]
+                    ii += 1
+                else:
+                    fvs = [outer_vs[io % m_o], outer_vs[(io + 1) % m_o], in_v[ii % m_i]]
+                    io += 1
+            elif ii < m_i:
+                fvs = [outer_vs[io % m_o], in_v[(ii + 1) % m_i], in_v[ii % m_i]]
+                ii += 1
+            else:
+                fvs = [outer_vs[io % m_o], outer_vs[(io + 1) % m_o], in_v[ii % m_i]]
+                io += 1
+            try:
+                f = bm.faces.new(fvs)
+                f.smooth = False
+                created.append(f)
+            except ValueError:
+                pass
     return created
 
 
@@ -6203,8 +6241,23 @@ def extrude_circular_boss_from_planar_loop(
                         break
                 if not ok_stage1:
                     break
+            # Ensure EVERY chord of mid_uv strictly encloses base_ring (`min_chord_dist > r_base * 1.03`)
+            for km in range(len(mid_uv)):
+                ax, ay = mid_uv[km]
+                bx, by = mid_uv[(km + 1) % len(mid_uv)]
+                dx, dy = bx - ax, by - ay
+                l2 = dx * dx + dy * dy
+                if l2 < 1e-12:
+                    ok_stage1 = False
+                    break
+                t_c = max(0.0, min(1.0, -(ax * dx + ay * dy) / l2))
+                cx_m, cy_m = ax + t_c * dx, ay + t_c * dy
+                if math.hypot(cx_m, cy_m) <= r_base * 1.03:
+                    ok_stage1 = False
+                    break
             if ok_stage1:
                 mid_ring = [bm.verts.new(c + eu * u + ev * v) for u, v in mid_uv]
+                s1_faces = []
                 for _, idxs, is_quad in stage1_polys:
                     fvs = (
                         [outer_loop[idxs[0]], outer_loop[idxs[1]], mid_ring[idxs[2]], mid_ring[idxs[3]]]
@@ -6214,10 +6267,19 @@ def extrude_circular_boss_from_planar_loop(
                     try:
                         f = bm.faces.new(fvs)
                         f.smooth = False
+                        s1_faces.append(f)
                     except ValueError:
                         pass
-                _bridge_planar_outer_to_uniform_circle_dp(bm, mid_ring, mid_uv, base_ring, base_uv)
-                used_two_stage = True
+                dp_fs = _bridge_planar_outer_to_uniform_circle_dp(bm, mid_ring, mid_uv, base_ring, base_uv)
+                if dp_fs:
+                    used_two_stage = True
+                else:
+                    for sf in s1_faces:
+                        if sf.is_valid:
+                            bm.faces.remove(sf)
+                    for mv in mid_ring:
+                        if mv.is_valid:
+                            bm.verts.remove(mv)
 
     if not used_two_stage:
         _bridge_planar_outer_to_uniform_circle_dp(bm, outer_loop, outer_uv, base_ring, base_uv)
@@ -6429,3 +6491,648 @@ def extrude_circular_boss_from_curved_grid(
 
     ensure_all_islands_outward(bm)
     return rings[-1]
+
+
+# ---------------------------------------------------------------------------
+# Velum Forge v2.7 Real-Life Hybrid Assembly & Seated Sub-Part Helpers
+# ---------------------------------------------------------------------------
+
+SUBPART_ROLE_CODES: dict[str, int] = {
+    "primary_host": 0,
+    "host": 0,
+    "monolithic": 0,
+    "fastened_hardware": 1,
+    "fastener": 1,
+    "hardware": 1,
+    "emblem": 1,
+    "wrapped_collar": 2,
+    "keeper": 2,
+    "collar": 2,
+    "tucked_trim": 3,
+    "trim": 3,
+    "strap": 3,
+    "visor": 3,
+}
+
+
+def evaluate_join_strategy(
+    construction_role: str = "integrated_boss",
+    *,
+    target_segs: int | None = None,
+    component_spec: Any = None,
+    host_loop_verts: int = 4,
+    feature_radius_m: float = 0.006,
+    host_inscribed_radius_m: float | None = None,
+    is_wrap_around: bool = False,
+    host_distortion_pct: float = 0.0,
+    expected_collar_warp_deg: float = 0.0,
+    min_bridge_quad_angle_deg: float = 45.0,
+    min_bridge_tri_angle_deg: float = 30.0,
+    max_bridge_aspect: float = 4.0,
+    strict_monolithic: bool = False,
+    max_host_distortion_pct: float = 10.0,
+    max_collar_warp_deg: float = 22.0,
+    default_tuck_m: float = 0.0009,
+) -> dict[str, Any]:
+    """Pure-Python dynamic topology suitability gate choosing between `"monolithic"`,
+    `"extruded_boss"`, and `"seated_subpart"` using real-life construction physics + C1-C4
+    topology fitness checks (consumes `vflib.detail.ComponentBudgetSpec.min_segs` when supplied).
+
+    Returns a dict with `mode`, `reason`, `recommended_tuck_m`, `recommended_segs`,
+    `subpart_role_code` (`0=host, 1=fastened_hardware, 2=wrapped_collar, 3=tucked_trim`),
+    and `failed_criteria`.
+    """
+    role_low = str(construction_role or "integrated_boss").strip().lower()
+
+    spec_min = None
+    spec_ref = None
+    if component_spec is not None:
+        if isinstance(component_spec, dict):
+            spec_min = component_spec.get("min_segs")
+            spec_ref = component_spec.get("ref_segs")
+        else:
+            spec_min = getattr(component_spec, "min_segs", None)
+            spec_ref = getattr(component_spec, "ref_segs", None)
+
+    min_from_spec = int(spec_min) if spec_min is not None else 0
+    if target_segs is not None:
+        eff_target = max(int(target_segs), min_from_spec)
+    elif min_from_spec > 0:
+        eff_target = min_from_spec
+    elif spec_ref is not None:
+        eff_target = int(spec_ref)
+    else:
+        eff_target = 16 if role_low in ("integrated_boss", "fastened_hardware", "fastener", "hardware", "emblem") else 12
+    eff_target = max(8, eff_target)
+
+    # 1. Monolithic hard-locked structural / continuous shells & shell-rim flanges (visors, brims, bills)
+    if strict_monolithic or role_low in (
+        "continuous_shell",
+        "structural_frame",
+        "milled_housing",
+        "monolithic",
+        "visor",
+        "brim",
+        "bill",
+        "flange",
+        "rim_flange",
+    ):
+        return {
+            "mode": "monolithic",
+            "reason": f"strict monolithic rim-welded construction required for role='{role_low}'",
+            "recommended_tuck_m": 0.0,
+            "recommended_segs": eff_target,
+            "subpart_role_code": 0,
+            "failed_criteria": [],
+        }
+
+    # 2. Real-world fastened / wrapped / tucked components default cleanly to seated_subpart
+    if is_wrap_around or role_low in (
+        "fastened_hardware",
+        "wrapped_collar",
+        "tucked_trim",
+        "fastener",
+        "hardware",
+        "keeper",
+        "collar",
+        "emblem",
+        "trim",
+        "strap",
+    ):
+        role_code = 2 if (is_wrap_around or role_low in ("wrapped_collar", "keeper", "collar")) else (
+            3 if role_low in ("tucked_trim", "trim", "strap") else 1
+        )
+        return {
+            "mode": "seated_subpart",
+            "reason": (
+                f"real-world separate component ({'wrap-around' if is_wrap_around else role_low}) "
+                f"emits clean closed watertight island seated {default_tuck_m * 1000.0:.2f} mm"
+            ),
+            "recommended_tuck_m": float(default_tuck_m),
+            "recommended_segs": eff_target,
+            "subpart_role_code": role_code,
+            "failed_criteria": [],
+        }
+
+    # 3. Dynamic Topology Suitability Gate (C1-C4) for integrated_boss
+    n_host = max(3, int(host_loop_verts))
+    # Clean shared-vertex circular transition capacity without starbursts/slivers:
+    # 4-vert single quad -> max 8 segs; 8-vert octagon -> 16; higher grids -> 1.5x host loop
+    if n_host <= 8:
+        host_max_clean_segs = 2 * n_host
+    else:
+        host_max_clean_segs = max(n_host, int(math.floor(1.5 * n_host)))
+
+    req_segs = max(12, int(math.ceil(0.80 * eff_target)), min_from_spec)
+    failed: list[str] = []
+
+    if host_max_clean_segs < req_segs:
+        failed.append(
+            f"C1_segment_downgrade(host_loop={n_host} caps clean segs at {host_max_clean_segs} < required {req_segs})"
+        )
+    if host_inscribed_radius_m is not None and float(feature_radius_m) > 0.85 * float(host_inscribed_radius_m):
+        failed.append(
+            f"C2_inscribed_clearance(r_feat={feature_radius_m * 1000.0:.2f}mm > 0.85*r_host={0.85 * float(host_inscribed_radius_m) * 1000.0:.2f}mm)"
+        )
+    if float(host_distortion_pct) > float(max_host_distortion_pct):
+        failed.append(
+            f"C3_host_distortion({float(host_distortion_pct):.1f}% > {float(max_host_distortion_pct):.1f}%)"
+        )
+    if float(expected_collar_warp_deg) > float(max_collar_warp_deg):
+        failed.append(
+            f"C3_collar_warp({float(expected_collar_warp_deg):.1f}deg > {float(max_collar_warp_deg):.1f}deg)"
+        )
+    if (
+        float(min_bridge_quad_angle_deg) < 22.0
+        or float(min_bridge_tri_angle_deg) < 15.0
+        or float(max_bridge_aspect) > 8.0
+    ):
+        failed.append(
+            f"C4_bridge_quality(quad_ang={min_bridge_quad_angle_deg:.1f}, tri_ang={min_bridge_tri_angle_deg:.1f}, AR={max_bridge_aspect:.1f})"
+        )
+
+    if failed:
+        return {
+            "mode": "seated_subpart",
+            "reason": "dynamic topology fallback to seated_subpart: " + "; ".join(failed),
+            "recommended_tuck_m": float(default_tuck_m),
+            "recommended_segs": eff_target,
+            "subpart_role_code": 1,
+            "failed_criteria": failed,
+        }
+
+    return {
+        "mode": "extruded_boss",
+        "reason": f"host_loop={n_host} cleanly supports {eff_target}-seg shared-vertex boss (C1-C4 pass)",
+        "recommended_tuck_m": 0.0,
+        "recommended_segs": eff_target,
+        "subpart_role_code": 0,
+        "failed_criteria": [],
+    }
+
+
+def _is_point_inside_bvh_3ray(pt: Any, bvh_target: Any) -> bool:
+    """Exact 3-ray parity test returning True iff `pt` lies strictly inside closed solid `bvh_target`."""
+    ray_dirs = (
+        Vector((0.9132, 0.3114, 0.2627)).normalized(),
+        Vector((-0.4271, 0.8593, 0.2814)).normalized(),
+        Vector((0.2319, -0.3712, 0.8991)).normalized(),
+    )
+    votes = 0
+    for rd in ray_dirs:
+        hits = 0
+        cur = pt.copy()
+        for _ in range(32):
+            loc, _nrm, _idx, _dist = bvh_target.ray_cast(cur, rd)
+            if loc is None:
+                break
+            hits += 1
+            cur = loc + rd * 1e-4
+        if (hits % 2) == 1:
+            votes += 1
+    return votes >= 2
+
+
+def seat_subpart_on_host_bmesh(
+    bm: Any,
+    subpart_verts: Sequence[Any],
+    host_bvh: Any,
+    *,
+    seat_normal: Sequence[float] | Any,
+    tuck_depth_m: float = 0.0009,
+    max_host_wall_frac: float = 0.40,
+    min_inner_clearance_m: float = 0.0012,
+    conform_back_rim: bool = False,
+    subpart_role: str | int = "fastened_hardware",
+    check_poke_through: bool = True,
+    allow_shift: bool = True,
+) -> dict[str, Any]:
+    """Seat a closed watertight sub-part island cleanly onto `host_bvh` along `-seat_normal`.
+
+    - Measures local host wall thickness `t_host_local` by ray-casting through contiguous layers
+      along `-seat_normal` and auto-clamps tuck depth to `<= max_host_wall_frac * t_host_local`
+      (default `40%`), `<= t_host_local - min_inner_clearance_m` (`>= 1.2 mm` clear of inner
+      cavity wall -> zero depth-buffer bleed / same-facing Z-fighting), and `<= 45%` of sub-part
+      thickness along `seat_normal`.
+    - Optional `conform_back_rim=True` gently pulls any remaining outer-air rear-rim verts inward
+      so wide curved hardware (e.g. medallions/badges) hug curved hosts with `0.00 mm` wedge gap.
+    - Stamps Blender face integer layer `vf_subpart_role` (`1=fastened_hardware, 2=wrapped_collar,
+      3=tucked_trim`) and verifies S4 (`connected_components(V_sub^out) == 1`) zero poke-through!
+    """
+    verts = [v for v in subpart_verts if v is not None and v.is_valid]
+    if not verts or host_bvh is None:
+        return {
+            "tuck_m": 0.0,
+            "local_wall_t_m": 0.0,
+            "inner_clearance_m": 0.0,
+            "out_components": 0,
+            "poke_through": False,
+            "wedge_gap_m": 0.0,
+            "subpart_role_code": 0,
+            "shifted_m": 0.0,
+        }
+
+    n_seat = Vector(seat_normal)
+    if n_seat.length < 1e-8:
+        n_seat = Vector((0.0, 1.0, 0.0))
+    else:
+        n_seat.normalize()
+
+    vset = set(verts)
+    # Create/fetch face layer BEFORE looking up face references so BMesh layer realloc never invalidates them!
+    role_lay = bm.faces.layers.int.get("vf_subpart_role")
+    if role_lay is None:
+        role_lay = bm.faces.layers.int.new("vf_subpart_role")
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    # Resolve integer subpart role code & stamp face layer
+    if isinstance(subpart_role, int):
+        role_code = max(0, min(3, int(subpart_role)))
+    else:
+        role_code = SUBPART_ROLE_CODES.get(str(subpart_role or "").strip().lower(), 1)
+    for f in bm.faces:
+        if f.is_valid and all(fv in vset for fv in f.verts):
+            f[role_lay] = role_code
+
+    projs = [float(v.co.dot(n_seat)) for v in verts]
+    p_min, p_max = min(projs), max(projs)
+    t_sub_normal = max(1e-4, p_max - p_min)
+    back_verts = [v for v, pr in zip(verts, projs) if pr <= p_min + 0.18 * t_sub_normal]
+    if not back_verts:
+        back_verts = list(verts)
+
+    # Probe host outer entry surface & local wall thickness along -n_seat (ONLY at footprint points that hit host!)
+    entry_projs: list[float] = []
+    wall_ts: list[float] = []
+    probe_back_off = max(0.025, t_sub_normal * 2.0)
+    ray_dir = -n_seat
+    for bv in back_verts:
+        start_p = bv.co + n_seat * probe_back_off
+        loc1, _n1, _i1, _d1 = host_bvh.ray_cast(start_p, ray_dir, probe_back_off + 0.12)
+        if loc1 is None:
+            continue
+        # Only count rays hitting near the sub-part footprint (not far opposite walls!)
+        if abs(float((loc1 - bv.co).dot(n_seat))) > max(0.020, t_sub_normal * 4.0):
+            continue
+        entry_projs.append(float(loc1.dot(n_seat)))
+        # Measure contiguous wall thickness through host (bridge stacked layers <= 0.5 mm)
+        cur = loc1 + ray_dir * 1e-4
+        last_exit = None
+        for _ in range(8):
+            loc_n, _nn, _in, d_n = host_bvh.ray_cast(cur, ray_dir, 0.12)
+            if loc_n is None:
+                break
+            last_exit = loc_n
+            # Check if another contiguous solid layer starts within <= 0.5 mm past exit
+            loc_next, _, _, d_gap = host_bvh.ray_cast(loc_n + ray_dir * 1e-4, ray_dir, 0.00055)
+            if loc_next is not None and d_gap is not None and d_gap <= 0.0005:
+                cur = loc_next + ray_dir * 1e-4
+                continue
+            break
+        if last_exit is not None:
+            wt = float((loc1 - last_exit).dot(n_seat))
+            if wt > 0.0004:
+                wall_ts.append(wt)
+
+    t_host_local = min(wall_ts) if wall_ts else 0.0050
+    req_tuck = max(0.0003, min(0.0035, float(tuck_depth_m)))
+    max_by_wall = max(0.0003, float(max_host_wall_frac) * t_host_local)
+    max_by_inner = (
+        max(0.0003, t_host_local - float(min_inner_clearance_m))
+        if t_host_local > float(min_inner_clearance_m) + 0.0003
+        else max_by_wall
+    )
+    max_by_sub = max(0.0003, 0.45 * t_sub_normal)
+    eff_tuck = min(req_tuck, max_by_wall, max_by_inner, max_by_sub)
+
+    shifted_m = 0.0
+    if allow_shift and entry_projs:
+        # Use median/upper entry surface (for buttons/hardware straddling a stepped strap+band edge,
+        # never sink below the outer strap face by more than eff_tuck!)
+        s_entries = sorted(entry_projs)
+        med_entry = s_entries[len(s_entries) // 2]
+        max_entry = s_entries[-1]
+        min_entry = s_entries[0]
+        # If the host surface under the footprint is smooth (span <= max_by_sub), tuck lowest edge by eff_tuck;
+        # if it straddles a stepped edge (e.g. button slightly overhanging strap onto band), seat against med_entry!
+        ref_entry = min_entry if (max_entry - min_entry) <= 0.65 * max_by_sub else med_entry
+        target_p_min = ref_entry - eff_tuck
+        max_allowed_depth = min(max_by_wall, max_by_inner, max_by_sub)
+        if (max_entry - target_p_min) > max_allowed_depth:
+            target_p_min = max_entry - max_allowed_depth
+        shift_n = target_p_min - p_min
+        if abs(shift_n) > 1e-7:
+            delta = n_seat * shift_n
+            for v in verts:
+                v.co += delta
+            shifted_m = float(shift_n)
+
+    # Optional back-rim conformance for hardware seated on curved or stepped hosts (buttons on strap+band, medallions)
+    if conform_back_rim and verts:
+        projs_now = [float(v.co.dot(n_seat)) for v in verts]
+        p_min_now = min(projs_now)
+        p_max_now = max(projs_now)
+        t_now = max(1e-4, p_max_now - p_min_now)
+        back_band_vs = [v for v, pr in zip(verts, projs_now) if pr <= p_min_now + 0.30 * t_now]
+        for bv in back_band_vs:
+            if _is_point_inside_bvh_3ray(bv.co, host_bvh):
+                continue
+            loc_h, _nh, _ih, _dh = host_bvh.ray_cast(bv.co + n_seat * 0.012, ray_dir, 0.040)
+            if loc_h is not None:
+                gap_n = float((bv.co - loc_h).dot(n_seat))
+                if gap_n > -eff_tuck * 0.5:
+                    # Pull cleanly into host_bvh (`eff_tuck` deep) so 0 back-rim verts hover in mid-air!
+                    pull = min(gap_n + eff_tuck, max(0.008, gap_n + min(eff_tuck, 0.32 * t_host_local)))
+                    if pull > 0.0:
+                        bv.co -= n_seat * pull
+
+    bm.normal_update()
+
+    # Verify S4 exterior connected components & residual wedge gap
+    out_components = 1
+    poke_through = False
+    wedge_gap_m = 0.0
+    if check_poke_through:
+        v_out: set[Any] = set()
+        for v in verts:
+            if not _is_point_inside_bvh_3ray(v.co, host_bvh):
+                _lh, _nh, _ih, dh = host_bvh.find_nearest(v.co)
+                if dh is None or dh > 0.00015:
+                    v_out.add(v)
+        if not v_out:
+            out_components = 0
+            poke_through = True
+        else:
+            def _edge_pierces_host(p0: Vector, p1: Vector) -> bool:
+                dv = p1 - p0
+                elen = float(dv.length)
+                if elen <= 2e-4:
+                    return False
+                if _is_point_inside_bvh_3ray(0.5 * (p0 + p1), host_bvh):
+                    return True
+                ed = dv / elen
+                loc_h, _nh, _ih, dh = host_bvh.ray_cast(p0 + ed * 1e-4, ed, elen - 2e-4)
+                if loc_h is not None and dh is not None and dh < elen - 2e-4:
+                    probe = loc_h + ed * min(2e-4, 0.5 * max(0.0, elen - dh))
+                    if _is_point_inside_bvh_3ray(probe, host_bvh):
+                        return True
+                return False
+
+            seen: set[Any] = set()
+            comps = 0
+            for sv in v_out:
+                if sv in seen:
+                    continue
+                comps += 1
+                stack = [sv]
+                seen.add(sv)
+                while stack:
+                    cur = stack.pop()
+                    for e in cur.link_edges:
+                        ov = e.other_vert(cur)
+                        if ov in v_out and ov not in seen and not _edge_pierces_host(cur.co, ov.co):
+                            seen.add(ov)
+                            stack.append(ov)
+            out_components = comps
+            poke_through = (comps != 1)
+
+        for bv in back_verts:
+            if not _is_point_inside_bvh_3ray(bv.co, host_bvh):
+                _lh, _nh, _ih, dh = host_bvh.find_nearest(bv.co)
+                if dh is not None and dh > wedge_gap_m:
+                    wedge_gap_m = float(dh)
+
+    inner_clr = max(0.0, t_host_local - eff_tuck)
+    return {
+        "tuck_m": round(eff_tuck, 6),
+        "local_wall_t_m": round(t_host_local, 6),
+        "inner_clearance_m": round(inner_clr, 6),
+        "out_components": int(out_components),
+        "poke_through": bool(poke_through),
+        "wedge_gap_m": round(wedge_gap_m, 6),
+        "subpart_role_code": int(role_code),
+        "shifted_m": round(shifted_m, 6),
+    }
+
+
+def add_wrap_around_keeper_bmesh(
+    bm: Any,
+    center: Sequence[float] | Any,
+    tangent: Sequence[float] | Any,
+    normal: Sequence[float] | Any,
+    binormal: Sequence[float] | Any,
+    strap_width: float,
+    strap_thickness: float,
+    *,
+    band_bvh: Any = None,
+    wall_thick: float = 0.0018,
+    axial_len: float = 0.0085,
+    bevel: float = 0.00065,
+    corner_segs: int = 3,
+    strap_clearance: float = 0.00025,
+    tuck_into_band_m: float = 0.0009,
+    mat_idx: int = 0,
+    uv_lay: Any = None,
+    uv_box: tuple[float, float, float, float] | None = None,
+    smooth: bool = True,
+) -> dict[str, Any]:
+    """Build a watertight pure-quad beveled genus-1 (`V - E + F == 0`) wrap-around strap keeper loop.
+
+    Sweeps an 8-vertex chamfered bar cross-section around a closed rounded-rectangle loop encircling
+    `(strap_width, strap_thickness)` in `(binormal, normal)`, spanning `axial_len` along `tangent`.
+    When `band_bvh` is provided, seats the rear bar cleanly `tuck_into_band_m` (`0.4-1.5 mm`,
+    auto-clamped clear of inner cavities) into `band_bvh` and stamps `vf_subpart_role = 2`
+    (`wrapped_collar`). Zero extruded fins, zero air gaps, zero weird slanted rear teeth!
+    """
+    c = Vector(center)
+    t_ax = Vector(tangent).normalized()
+    n_ax = Vector(normal)
+    n_ax = (n_ax - t_ax * float(n_ax.dot(t_ax))).normalized()
+    b_ax = Vector(binormal)
+    b_ax = (b_ax - t_ax * float(b_ax.dot(t_ax)) - n_ax * float(b_ax.dot(n_ax)))
+    if b_ax.length < 1e-8:
+        b_ax = t_ax.cross(n_ax).normalized()
+    else:
+        b_ax.normalize()
+    if float(b_ax.cross(n_ax).dot(t_ax)) < 0.0:
+        b_ax = -b_ax
+
+    wt = max(0.00046, float(wall_thick))
+    al = max(0.0030, float(axial_len))
+    c_segs = max(2, int(corner_segs))
+
+    # When wrapping a strap seated on a curved band, the keeper's rear inner face faces +n_ax (same as band outer wall!).
+    # Sample `band_bvh` across the keeper footprint to capture chord sagitta & curvature, keeping the rear inner face
+    # strictly >= 1.18 mm behind band_n_min (clear of the 1.0 mm same-facing Z-fighting threshold) while keeping a
+    # uniform bar thickness `wt` around all 4 rounded corners (`c_segs >= 3`) so corners stay mathematically circular
+    # and the rear outer back stays <= min(2.6 mm, 0.45 * band_t) inside the band wall (zero cavity poke-through).
+    in_hb = max(0.0020, 0.5 * float(strap_width) + float(strap_clearance))
+    in_hn = max(0.0010, 0.5 * float(strap_thickness) + float(strap_clearance))
+    rear_extra_in = 0.0
+    if band_bvh is not None:
+        band_n_samples: list[float] = []
+        band_t_samples: list[float] = []
+        for dt in (-0.5 * al, 0.0, 0.5 * al):
+            for db in (-0.7 * in_hb, 0.0, 0.7 * in_hb):
+                ray_o = c + t_ax * dt + b_ax * db + n_ax * 0.030
+                loc_b, _nb, _ib, _db = band_bvh.ray_cast(ray_o, -n_ax, 0.080)
+                if loc_b is not None:
+                    band_n_samples.append(float((loc_b - c).dot(n_ax)))
+                    loc_b2, _, _, _ = band_bvh.ray_cast(loc_b - n_ax * 1e-4, -n_ax, 0.080)
+                    if loc_b2 is not None:
+                        band_t_samples.append(abs(float((loc_b - loc_b2).dot(n_ax))))
+        if band_n_samples:
+            band_n_min = min(band_n_samples)
+            band_t = min(band_t_samples) if band_t_samples else 0.0055
+            # Seat the rear bar cleanly shallow (`<= min(0.0014, 0.25 * band_t)`) into the band
+            # WITHOUT over-stretching the inner loop open into a loose 2-5 mm floating collar gap!
+            max_rear_pen = max(0.0005, min(0.0014, 0.25 * band_t))
+            cur_pen = band_n_min + in_hn + wt
+            if cur_pen < 0.0004:
+                # Rear bar doesn't reach band yet -> extend gently just enough to seat `min(tuck, max_rear_pen)`
+                want_pen = min(float(tuck_into_band_m), max_rear_pen)
+                rear_extra_in = max(0.0, min(0.0012, want_pen - cur_pen))
+            elif cur_pen > max_rear_pen:
+                # Pull rear bar forward smoothly (and trim bar wall if needed) so penetration <= max_rear_pen!
+                excess = cur_pen - max_rear_pen
+                pull_inner = min(excess, max(0.0, in_hn - max(0.00025, -band_n_min)))
+                rear_extra_in = -pull_inner
+                rem_excess = excess - pull_inner
+                if rem_excess > 0.0:
+                    wt = max(0.00046, wt - rem_excess)
+                    rem2 = (band_n_min + in_hn + wt + rear_extra_in) - max_rear_pen
+                    if rem2 > 0.0:
+                        rear_extra_in -= min(rem2, max(0.0, in_hn + rear_extra_in - 0.0002))
+
+    bev = min(max(0.00015, float(bevel)), 0.35 * wt, 0.35 * al)
+    mid_hb = in_hb + 0.5 * wt
+    mid_hn = in_hn + 0.5 * wt
+    # Inner corner radius >= 0.00030 m -> centerline corner radius r_c >= 0.5 * wt + 0.00030 so inner wall NEVER self-intersects!
+    r_c = min(max(0.5 * wt + 0.00030, 0.70 * wt), 0.85 * mid_hb, 0.85 * mid_hn)
+    if r_c <= 0.5 * wt + 1e-5:
+        wt = min(wt, 1.6 * r_c)
+        bev = min(bev, 0.35 * wt)
+
+    # Rounded-rectangle closed loop in (b, n) with outward radial unit vectors (nb, nn)
+    loop_pts_2d: list[tuple[float, float, float, float]] = []
+    cb_in = max(1e-5, mid_hb - r_c)
+    cn_in = max(1e-5, mid_hn - r_c)
+
+    quadrants = (
+        (+cb_in, +cn_in, 0.0),
+        (-cb_in, +cn_in, 90.0),
+        (-cb_in, -max(1e-5, cn_in + rear_extra_in), 180.0),
+        (+cb_in, -max(1e-5, cn_in + rear_extra_in), 270.0),
+    )
+    for qx, qy, a0_deg in quadrants:
+        for k in range(c_segs + 1):
+            a = math.radians(a0_deg + 90.0 * (k / float(c_segs)))
+            ca, sa = math.cos(a), math.sin(a)
+            loop_pts_2d.append((qx + r_c * ca, qy + r_c * sa, ca, sa))
+
+    # 8-vertex chamfered rectangular bar cross-section in (radial_off, axial_off)
+    ht = 0.5 * wt
+    ha = 0.5 * al
+    sec_2d: list[tuple[float, float]] = [
+        (-ht + bev * 0.5, -ha),
+        (+ht - bev, -ha),
+        (+ht, -ha + bev),
+        (+ht, +ha - bev),
+        (+ht - bev, +ha),
+        (-ht + bev * 0.5, +ha),
+        (-ht, +ha - bev * 0.5),
+        (-ht, -ha + bev * 0.5),
+    ]
+
+    if uv_lay is None:
+        uv_lay = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.new("UVMap")
+    # Allocate face int layer BEFORE creating faces so bm.faces.layers.int.new never reallocates/invalidates BMFace refs!
+    role_lay = bm.faces.layers.int.get("vf_subpart_role") or bm.faces.layers.int.new("vf_subpart_role")
+    u0, v0, u1, v1 = uv_box if uv_box is not None else (0.02, 0.02, 0.98, 0.98)
+
+    rings: list[list[Any]] = []
+    created_verts: list[Any] = []
+    for bp, np_, nb, nn in loop_pts_2d:
+        base_pt = c + b_ax * bp + n_ax * np_
+        rad_dir = (b_ax * nb + n_ax * nn).normalized()
+        ring = []
+        for dr, da in sec_2d:
+            v = bm.verts.new(base_pt + rad_dir * dr + t_ax * da)
+            ring.append(v)
+            created_verts.append(v)
+        rings.append(ring)
+
+    n_loop = len(rings)
+    n_sec = len(sec_2d)
+    created_faces: list[Any] = []
+    for i in range(n_loop):
+        inext = (i + 1) % n_loop
+        ua = u0 + (u1 - u0) * (i / float(n_loop))
+        ub = u0 + (u1 - u0) * ((i + 1) / float(n_loop))
+        for j in range(n_sec):
+            jnext = (j + 1) % n_sec
+            va = v0 + (v1 - v0) * (j / float(n_sec))
+            vb = v0 + (v1 - v0) * ((j + 1) / float(n_sec))
+            f = bm.faces.new([rings[i][j], rings[inext][j], rings[inext][jnext], rings[i][jnext]])
+            f.material_index = int(mat_idx)
+            f.smooth = bool(smooth)
+            for lp, uv in zip(f.loops, ((ua, va), (ub, va), (ub, vb), (ua, vb))):
+                lp[uv_lay].uv = uv
+            created_faces.append(f)
+
+    # Guarantee strictly positive signed volume on THIS keeper island only
+    ref_p = created_verts[0].co.copy()
+    vol6 = 0.0
+    for f in created_faces:
+        fvs = [v.co - ref_p for v in f.verts]
+        for k in range(1, len(fvs) - 1):
+            vol6 += float(fvs[0].dot(fvs[k].cross(fvs[k + 1])))
+    if vol6 < 0.0:
+        bmesh.ops.reverse_faces(bm, faces=created_faces)
+
+    # Stamp face int attribute vf_subpart_role = 2 (wrapped_collar)
+    for f in created_faces:
+        if f.is_valid:
+            f[role_lay] = 2
+
+    bm.normal_update()
+
+    # Keep keeper centered around the strap! Only check/clamp against `band_bvh` if the rear bar
+    # either fails to reach the band (floating) or pierces too deep into the band wall.
+    seat_info: dict[str, Any] | None = None
+    if band_bvh is not None:
+        n_projs = [float((v.co - c).dot(n_ax)) for v in created_verts]
+        n_min_cur = min(n_projs)
+        rear_verts = [v for v, pr in zip(created_verts, n_projs) if pr <= n_min_cur + 0.25 * wt]
+        # Only pull keeper radially if rear bar is strictly outside band (not already seated around strap!)
+        rear_inside = sum(1 for rv in rear_verts if _is_point_inside_bvh_3ray(rv.co, band_bvh))
+        if rear_inside == 0:
+            seat_info = seat_subpart_on_host_bmesh(
+                bm,
+                created_verts,
+                band_bvh,
+                seat_normal=n_ax,
+                tuck_depth_m=float(tuck_into_band_m),
+                subpart_role="wrapped_collar",
+                check_poke_through=True,
+            )
+        else:
+            # Already cleanly encircling strap & tucked into band: verify zero cavity poke-through without shifting off strap!
+            seat_info = seat_subpart_on_host_bmesh(
+                bm,
+                created_verts,
+                band_bvh,
+                seat_normal=n_ax,
+                tuck_depth_m=float(tuck_into_band_m),
+                subpart_role="wrapped_collar",
+                check_poke_through=True,
+                allow_shift=False,
+            )
+
+    return {
+        "verts": created_verts,
+        "faces": created_faces,
+        "genus": 1,
+        "tris": sum(max(0, len(f.verts) - 2) for f in created_faces),
+        "seat_info": seat_info,
+    }

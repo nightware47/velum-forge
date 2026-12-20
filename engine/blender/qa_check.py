@@ -224,7 +224,7 @@ def _tri_2d_overlap_ratio(a1, b1, c1, n1, a2, b2, c2):
     return _poly_area_2d(clipped) / min_area
 
 
-def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_key, eps=0.0010):
+def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_key, eps=0.0010, *, profile=None, island_closed=None):
     """Fast prototype-deduplicated intra-mesh + AABB-filtered inter-mesh curved/planar Z-fighting check.
 
     Detects BOTH concentric cylindrical overlap (e.g. HVAC fan shroud/motor sawtooth z-fighting)
@@ -232,12 +232,29 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
     - Centroid/plane distance `<= max(eps, 1.0 mm)` (same-facing) or `<= 0.5 mm` (opposite-facing coplanar)
     - Normals parallel or anti-parallel within `8 deg`
     - 2D projected triangle footprints overlap by `>= 10%`
-    Cleanly allows intentional `>= 1.5–2.0 mm` architectural reveals & mechanical clearances!
+    Cleanly allows intentional `>= 1.5–2.0 mm` architectural reveals & mechanical clearances, and
+    exempts flush anti-parallel mating between distinct closed islands inside a `"hybrid"` assembly
+    object (`vf_assembly_mode="hybrid"` / `roblox-ugc` Handle) while keeping same-facing & same-island
+    Z-fighting 100% strict!
     """
     zf_eps = max(float(eps), 0.0010)
     anti_eps = 0.0005
     cos_8deg = math.cos(math.radians(8.0))
     n_obs = len(obs)
+    obj_is_hybrid = [
+        (
+            vf_integrity.resolve_assembly_mode(o, profile=profile) == "hybrid"
+            if hasattr(vf_integrity, "resolve_assembly_mode")
+            else (
+                str(o.get("vf_assembly_mode") or "").strip().lower() == "hybrid"
+                or bool(o.get("vf_ugc_type"))
+                or str(o.get("vf_asset_set") or "").strip().lower() == "ugc_handle"
+                or str(profile or "").strip().lower() == "roblox-ugc"
+            )
+        )
+        for o in obs
+    ]
+    isl_closed_map = island_closed or {}
 
     # Group global triangle indices per object
     obj_tri_indices = [[] for _ in range(n_obs)]
@@ -337,10 +354,22 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
                 return
             if _is_flush_floor_rest_contact(obs, oi, n1, oj, n2):
                 return
-            if oi == oj and abs(s_off) <= anti_eps:
-                # Zero-thickness doubled/collapsed sheet inside the SAME mesh
+            gid_i, gid_j = tri_meta[ti][1], tri_meta[tj][1]
+            if oi == oj and gid_i == gid_j and abs(s_off) <= anti_eps:
+                # Zero-thickness doubled/collapsed sheet inside the SAME connected island
                 zf_pairs.add(pair)
             elif abs(s_off) <= anti_eps:
+                # Distinct closed watertight islands meeting flush back-to-back inside a hybrid assembly object
+                # (e.g. seated UGC sub-parts) -> exempt from spurious hidden-face warnings, matching modular parity!
+                if (
+                    oi == oj
+                    and gid_i != gid_j
+                    and obj_is_hybrid[oi]
+                    and float(d) <= -0.985
+                    and isl_closed_map.get(gid_i, True)
+                    and isl_closed_map.get(gid_j, True)
+                ):
+                    return
                 contact_pairs.add(pair)
 
     # Phase A: Intra-mesh Z-fighting (prototype-deduplicated!)
@@ -645,7 +674,7 @@ def _pairwise_clip_ignore_pairs(obs):
 
 def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, max_tris=300000,
         uv=True, detail_tier="standard", detail_overrides=None, ugc_type=None, siblings=False,
-        asset_kind=None, subcategory=None, include_hidden: bool = False, **_):
+        asset_kind=None, subcategory=None, include_hidden: bool = False, asset_dir=None, **_):
     bx.object_mode()
     sev = PROFILES[profile]
     if objects:
@@ -862,9 +891,15 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
             )
         per[ob.name] = m
 
-    # ---- detail consistency & architectural integrity audits (ALWAYS run before max_tris skip!) ----
+    # ---- detail consistency & dynamic budget-density vs reference audits ----
+    eff_budget_cap = TRI_LIMIT.get(profile) or (int(max_tris) if max_tris and int(max_tris) > 0 else None)
     det_res = vf_integrity.audit_detail_consistency(
-        obs, detail_tier=detail_tier, detail_overrides=detail_overrides
+        obs,
+        detail_tier=detail_tier,
+        detail_overrides=detail_overrides,
+        max_tris=eff_budget_cap,
+        profile=profile,
+        asset_dir=asset_dir,
     )
     resolved_tier = str(det_res.get("tier") or detail_tier or "standard")
     for ob_name, d_metrics in (det_res.get("objects") or {}).items():
@@ -876,6 +911,18 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         flag("det", f"detail-consistency: {msg}")
     for msg in det_res.get("warnings") or []:
         warnings.append(f"detail-consistency: {msg}")
+
+    budget_density_res = vf_integrity.audit_budget_density_vs_reference(
+        obs,
+        detail_result=det_res,
+        max_tris=eff_budget_cap,
+        profile=profile,
+        asset_dir=asset_dir,
+    )
+    for msg in budget_density_res.get("errors") or []:
+        flag("det", f"budget-density-audit: {msg}")
+    for msg in budget_density_res.get("warnings") or []:
+        warnings.append(f"budget-density-audit: {msg}")
 
     door_viols = vf_integrity.audit_door_openings(obs)
     for msg in door_viols:
@@ -893,9 +940,12 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     for msg in weld_viols:
         flag("arch", f"monolithic-weld-audit: {msg}")
 
-    intra_clip_viols = vf_integrity.audit_intra_mesh_clipping(obs)
+    intra_clip_viols = vf_integrity.audit_intra_mesh_clipping(obs, profile=profile)
     for msg in intra_clip_viols:
         flag("arch", f"intra-mesh-clipping-audit: {msg}")
+    if hasattr(vf_integrity, "audit_assembly_mode_conflicts"):
+        for msg in vf_integrity.audit_assembly_mode_conflicts(obs, profile=profile):
+            warnings.append(f"assembly-mode-audit: {msg}")
 
     elongated_viols = vf_integrity.audit_elongated_wrapped_faces(obs)
     for msg in elongated_viols:
@@ -1060,8 +1110,13 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
             if dummy_col
             else None
         ) or None
+        eff_ugc_scale = (
+            next((str(o.get("vf_ugc_scale_mode")) for o in obs if o.get("vf_ugc_scale_mode")), None)
+            or (str(dummy_col.get("vf_ugc_dummy_scale")) if dummy_col and dummy_col.get("vf_ugc_dummy_scale") else None)
+            or "normal"
+        )
         ugc_audit_res = vf_ugc.audit_ugc_compliance_and_fit(
-            obs, ugc_type=eff_ugc_type, attachment_ob=None, dummy_obs=dummy_obs
+            obs, ugc_type=eff_ugc_type, attachment_ob=None, dummy_obs=dummy_obs, scale_mode=eff_ugc_scale
         )
         for msg in ugc_audit_res.get("errors") or []:
             flag("ugc", f"ugc-audit: {msg}")
@@ -1155,8 +1210,10 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
     }
 
     # ---- ALWAYS run fast curved/planar Z-fighting check (prototype-dedup + AABB-filtered -> < 10s even at 1.2M tris!) ----
+    island_closed_map = {gid: bool(info.get("closed", True)) for gid, info in island_info.items()}
     zf_pairs, contact_pairs = _run_fast_zfighting_check(
-        obs, verts, tris, tri_meta, obj_aabb, obj_proto_key, eps=max(float(eps), 0.0010)
+        obs, verts, tris, tri_meta, obj_aabb, obj_proto_key,
+        eps=max(float(eps), 0.0010), profile=profile, island_closed=island_closed_map,
     )
 
     def _describe(pairs):
@@ -1180,6 +1237,7 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
             skipped_zf=False, detail_tier=resolved_tier,
             detail_consistency=detail_summary, arch_audits=arch_audits,
             ugc_audit=ugc_audit_res, sibling_parity=sibling_rows, profile=profile,
+            budget_density=budget_density_res,
         )
 
     bvh = BVHTree.FromPolygons(verts, tris, epsilon=0.0)
@@ -1289,12 +1347,13 @@ def run(objects=None, profile="game", eps=0.001, tol=0.002, no_modifiers=False, 
         errors, warnings, per, min_z, tol, zf, floating, contact, enclosed,
         detail_tier=resolved_tier, detail_consistency=detail_summary, arch_audits=arch_audits,
         ugc_audit=ugc_audit_res, sibling_parity=sibling_rows, profile=profile,
+        budget_density=budget_density_res,
     )
 
 
 def _result(errors, warnings, per, min_z, tol, zf, floating, contact, enclosed=(), skipped_zf=False,
             detail_tier="standard", detail_consistency=None, arch_audits=None,
-            ugc_audit=None, sibling_parity=None, profile="game"):
+            ugc_audit=None, sibling_parity=None, profile="game", budget_density=None):
     ground = None if min_z == math.inf else round(min_z, 4)
     if ground is not None and abs(ground) > max(tol, 1e-3) and profile != "roblox-ugc":
         warnings.append(f"asset lowest point z={ground} (not resting on ground plane z=0)")
@@ -1305,6 +1364,8 @@ def _result(errors, warnings, per, min_z, tol, zf, floating, contact, enclosed=(
            "zfighting": zf, "floating": floating,
            "zfight_floating_skipped": bool(skipped_zf),
            "back_to_back": contact, "enclosed": list(enclosed), "objects": per}
+    if budget_density and budget_density.get("enabled"):
+        res["budget_density"] = budget_density
     if ugc_audit:
         res["ugc_audit"] = ugc_audit
     if sibling_parity is not None:

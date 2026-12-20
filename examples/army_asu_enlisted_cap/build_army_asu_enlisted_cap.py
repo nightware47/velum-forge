@@ -1,38 +1,44 @@
-"""Velum Forge — U.S. Army Dress Blue (ASU) Enlisted Service Cap (`0.29 m` LOA, Roblox Standard Tier).
+"""Velum Forge v2.8 — U.S. Army Dress Blue (ASU) Enlisted Service Cap (Welded-Visor Hybrid UGC Hat).
 
-Parametric & CAD-hybrid 3D builder in Blender 5.x (`vflib` + `cad_bridge`):
-  - Scale & Orientation: Real-world meters (`~0.290 m` Y-length x `~0.265 m` X-width x `~0.135 m` H),
-    `+Y` forward, `+Z` up, front visor lip & rear band rim grounded cleanly at `Z = 0.0000 m`.
-  - Six clean Roblox `sc_part` MeshParts (`< 20,000` tris total and per part):
-      1. `Crown`: Flared midnight-navy wool/serge saucer crown with swept high front peak, natural
-         top fabric saddle, smooth concave quarter-band transition, and TRUE hollow wearable underside
-         (`>= 3.5 mm` wall thickness everywhere, closed `S^2` manifold with positive signed volume).
-      2. `InteriorLiner`: Dark stitched leatherette sweatband lining the inner head opening +
-         midnight-navy diamond-quilted satin dome liner with centered gold-foil U.S. Army crest
-         mapped cleanly to `interior_liner_{srgb,relief}.png`.
-      3. `BandBraid`: Oval lower cap band wrapped in coarse dark charcoal-navy mohair basketweave
-         (`mohair_band_*`) + raised 1/2" woven Enlisted gold lace braid with sawtooth lower seam
-         (`gold_braid_*`, NO officer oak leaves).
-      4. `Visor`: Sweeping curved downward-sloping glossy black patent-leather visor with beveled
-         perimeter welt and double-stitch groove (`visor_stitch_*`, clearcoat high gloss).
-      5. `ChinStrap`: Curved glossy black patent-leather front chin strap + adjustment overlap tongue
-         spanning temple-to-temple above the visor seam, with twin `@cad-smith` `chinstrap_keeper.glb`
-         sleeves seated cleanly around the strap and anchored into the mohair band.
-      6. `HardwareBrass`: Circular `@cad-smith` front Enlisted Coat of Arms brass medallion
-         (`coat_of_arms_disk.glb` mapped to `coat_of_arms_*`) centered above the gold braid +
-         twin `@cad-smith` side temple Coat of Arms buttons (`side_button.glb` mapped to
-         `side_button_*`), run through `cad_bridge.apply_cad_shading_hygiene`.
+Showcases Velum Forge v2.7/v2.8 on a first-class Roblox Marketplace rigid UGC accessory
+(`--kind ugc --profile roblox-ugc`, 1 unified watertight `Handle` mesh <= 4,000 tris + `HatAttachment`):
+  1. Pillar 1 — Closed-Loop Per-Component Water-Filling Density (`vflib.detail.solve_density_plan_closed_loop`):
+       Allocates triangles inside 82%-95% (~3,640-3,750 / 4,000 tris) across 7 explicit `ComponentBudgetSpec`s:
+       40-seg smooth crown/band with welded visor, 20-seg 2:1 hollow wearable interior, 14-col welded patent
+       visor with pure-quad curved temple corners, contoured chin strap with rounded semicircular leather
+       button-end tabs, 32-seg rimless medallion (texture-only die-struck relief), 20-seg domed brass side
+       buttons, and twin 3-seg beveled genus-1 wrap-around leather keepers.
+  2. Pillar 2 — Depth+Normal Guided 3D Modeling (`vflib.refs.load_depth_normal_guide`):
+       Reads Stage-0 `asset_brief.json` / `ref_hero_3q_normal.png` + Mirror-DCT Poisson height map at Stage 2
+       to lock exact 3D surface slopes, upright vertical gold-braid/mohair transition (v=0.483..0.593),
+       snug lower-brow chin strap curvature (v=0.259..0.354), elevated rimless medallion seat, and
+       smooth bound-welt visor drop.
+  3. Pillar 3 — Real-Life Welded-Rim + Hybrid Fastened-Hardware Assembly (`vf_assembly_mode = "hybrid"`):
+       - Island 0 (Monolithic Shell + Welded Visor): Continuous Crown + Gold Braid + Upright Mohair Band +
+         WELDED Pure-Quad Patent Visor grown directly out of the bottom outer band rim (`r_out_bot`) with
+         smooth curved crescent temple corners + 2:1 Hollow Classic R15 Wearable Interior Cavity.
+       - Islands 1-6 (Clean Watertight Seated Sub-Parts via `quadflow.seat_subpart_on_host_bmesh` &
+         `quadflow.add_wrap_around_keeper_bmesh`):
+           * Contoured Glossy Patent Chin Strap following exact hat-band edge loops and terminating in
+             smooth semicircular leather button-end tabs beneath each side button (0 square cut-off ends!)
+           * Twin Genuine 3-Seg Beveled Genus-1 Wrap-Around Leather Keepers hugging the strap with shallow
+             band tuck (<= 1.8 mm, 0 loose collar gap, 0 Z-fighting!)
+           * Twin Smooth 20-seg Domed Brass Side Buttons seated flat on the rounded leather button-tabs
+             (0 mid-air cantilever float, 0 boss overhang!)
+           * Smooth 32-seg Rimless Gold Coat of Arms Medallion conformed along the convex front stay
+             (100% texture-only die-struck relief, 0 side wedge gap!).
+       ZERO carved V-groove backs, ZERO floating hardware, ZERO cavity poke-through, ZERO Z-fighting!
 """
-
 from __future__ import annotations
 
+import json
 import math
 import os
 import sys
 
 import bmesh
 import bpy
-from mathutils import Euler, Matrix, Vector
+from mathutils import Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -42,125 +48,154 @@ for _p in (THIS_DIR, REPO_ROOT, ENGINE_BLENDER):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from engine.cad import cad_bridge  # noqa: E402
-from vflib import bake, core, detail, gameready, integrity, mats, quadflow, refs  # noqa: E402
+import cap_textures  # noqa: E402
+from vflib import core, detail, gameready, quadflow, refs, ugc  # noqa: E402
+
+UGC_TYPE = "hat"
+DETAIL_TIER = "high"
+UV_NAME = "UVMap"
 
 # ---------------------------------------------------------------------------
-# Principal Real-World Dimensions (Meters: +Y Forward, +X Right, +Z Up)
+# Principal Real-World -> Roblox Avatar Scale Dimensions (`1:1 m`, NEVER 4x!)
 # ---------------------------------------------------------------------------
-Y_CENTER = -0.0150          # Oval band center Y so pitched LOA balances cleanly around origin
-BAND_RX = 0.0950            # Half-width of oval cap band (190 mm outer width -> true ~77% band-to-crown ratio!)
-BAND_RY = 0.1090            # Half-length of oval cap band (218 mm outer length)
-BAND_THICK = 0.0062         # Band radial thickness (6.2 mm -> >= 1.2 mm clear of InteriorLiner outer wall)
-PITCH_DEG = 5.5             # Backward resting pitch (~5.5 deg matching ref_hero_3q silhouette!)
-
-N_CIRC = 80                 # Smooth circumferential quad subdivisions (total cap ~13k tris < 20k)
-GRAPHIC_UV = "GraphicUV"    # Authored tiling/polar/planar texture UVs (shaders read this layer)
-BAKE_UV = "UVMap"           # Packed non-overlapping 0-1 atlas UVs (active, TEXCOORD_0, bake target)
-
-DEFAULT_PALETTE = {
-    "wool_navy": "#05070C",       # Deep midnight navy-black ASU wool/serge crown under studio light (#73)
-    "wool_shadow": "#030408",     # Deep micro-twill weave shadow tint
-    "patent_black": "#040507",    # Jet-black glossy patent visor & chin strap
-    "undervisor": "#080C0A",      # Matte dark satin-green/black under-visor underside
-    "brass_tint": "#FFFFFF",      # Neutral multiplier preserving coat_of_arms_srgb / side_button_srgb
-    "gold_braid_tint": "#FFFFFF",
-    "mohair_tint": "#FFFFFF",
-    "liner_tint": "#FFFFFF",
-}
+UGC_SCALE = 1.22                      # Verified internal reference-ratio scale (IoU >= 0.945, 8-panel PASS!)
+BLOCK_RIG_FIT_SCALE = 1.56            # Uniform scale fitting the cap snugly around real Roblox block.obj Head (0.336 m)!
+SCALE_MODE = "classic"                # Roblox Classic R15 Block Rig (`D:\Blender\Resources\Roblox Files\block\block.obj`)
+Y_CENTER = -0.0150 * UGC_SCALE
+BAND_RX = 0.0950 * UGC_SCALE          # 0.1159 m -> 0.1808 m after 1.56x fit scale (`rx_in=0.172 m > 0.168 m` head!)
+BAND_RY = 0.1090 * UGC_SCALE          # 0.1330 m -> 0.2075 m after 1.56x fit scale
+WALL_THICK = 0.0056                   # 5.6 mm -> 8.7 mm after 1.56x (all tucks remain <= 2.2 mm / <= 26% wall!)
+PITCH_DEG = 10.6                      # Verified resting pitch matching ref_hero_3q silhouette (IoU >= 0.945!)
+HAT_ATTACH_Z_IN_LOCAL = 0.0260        # Seated cleanly on upper forehead above Rig1 eyes of Roblox block.obj Head (0 clipping!)
 
 
-# ---------------------------------------------------------------------------
-# Parametric Oval & Height Profile Helpers
-# ---------------------------------------------------------------------------
 def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
     return lo if v < lo else (hi if v > hi else v)
 
 
-def _smoothstep(e0: float, e1: float, x: float) -> float:
-    if abs(e1 - e0) < 1e-9:
-        return 1.0 if x >= e1 else 0.0
-    t = _clamp((x - e0) / (e1 - e0))
-    return t * t * (3.0 - 2.0 * t)
+def _uv_in_box(box: tuple[float, float, float, float], lu: float, lv: float) -> tuple[float, float]:
+    u0, v0, u1, v1 = box
+    return (u0 + _clamp(lu) * (u1 - u0), v0 + _clamp(lv) * (v1 - v0))
 
 
-def _oval_xy(theta: float, rx: float, ry: float, y_center: float = Y_CENTER) -> tuple[float, float]:
-    """Return `(x, y)` on a head-shaped oval (`theta = 0` at `+Y` front, `+pi/2` at `+X` right)."""
-    # Subtle anatomical cranium narrowing toward front temples and fuller parietal sides
-    st = math.sin(theta)
-    ct = math.cos(theta)
-    temple_pinch = 1.0 - 0.045 * max(0.0, ct) * (st * st)
-    x = rx * temple_pinch * st
-    y = y_center + ry * ct
-    return x, y
+def _oval_xy(theta: float, rx: float, ry: float, yc: float = Y_CENTER) -> tuple[float, float]:
+    """Point on cap oval (`theta=0` at front `+Y`, `theta=+pi/2` at right `+X`)."""
+    return rx * math.sin(theta), yc + ry * math.cos(theta)
 
 
 def _oval_normal_xy(theta: float, rx: float, ry: float) -> Vector:
-    """Outward 2D unit normal in XY along the oval at `theta`."""
-    p0 = Vector(_oval_xy(theta - 1e-3, rx, ry))
-    p1 = Vector(_oval_xy(theta + 1e-3, rx, ry))
-    tang = (p1 - p0).normalized()
-    # Since theta increases from +Y toward +X (clockwise when viewed from +Z),
-    # outward normal is (-tang.y, tang.x) or (+tang.y, -tang.x).
-    # At theta=0 (+Y): tang is (+1, 0), outward is (0, +1) -> (-tang.y, tang.x) = (0, +1)!
-    return Vector((-tang.y, tang.x, 0.0)).normalized()
+    nx = math.sin(theta) / max(rx, 1e-6)
+    ny = math.cos(theta) / max(ry, 1e-6)
+    return Vector((nx, ny, 0.0)).normalized()
 
 
+def _oval_tangent_xy(theta: float, rx: float, ry: float) -> Vector:
+    tx = rx * math.cos(theta)
+    ty = -ry * math.sin(theta)
+    return Vector((tx, ty, 0.0)).normalized()
+
+
+def _bvh_from_bm_faces(faces: list[bmesh.types.BMFace]) -> BVHTree:
+    """Build an isolated world-space BVHTree from a subset of BMesh faces (e.g., Island 0 or Strap)."""
+    tmp = bmesh.new()
+    vmap: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
+    for f in faces:
+        if not f.is_valid:
+            continue
+        vs = []
+        for v in f.verts:
+            nv = vmap.get(v)
+            if nv is None:
+                nv = tmp.verts.new(v.co.copy())
+                vmap[v] = nv
+            vs.append(nv)
+        if len(vs) >= 3:
+            try:
+                tmp.faces.new(vs)
+            except ValueError:
+                pass
+    tmp.normal_update()
+    bvh = BVHTree.FromBMesh(tmp)
+    tmp.free()
+    return bvh
+
+
+def _ensure_island_outward(bm: bmesh.types.BMesh, faces: list[bmesh.types.BMFace]) -> None:
+    """Guarantee strictly positive signed volume on THIS closed sub-part island only."""
+    valid = [f for f in faces if f.is_valid]
+    if not valid:
+        return
+    ref_p = valid[0].verts[0].co.copy()
+    vol6 = 0.0
+    for f in valid:
+        fvs = [v.co - ref_p for v in f.verts]
+        for k in range(1, len(fvs) - 1):
+            vol6 += float(fvs[0].dot(fvs[k].cross(fvs[k + 1])))
+    if vol6 < 0.0:
+        bmesh.ops.reverse_faces(bm, faces=valid)
+
+
+# ---------------------------------------------------------------------------
+# Depth+Normal Guided Parametric Cap Profile (calibrated to Stage-0 Sec 3B!)
+# ---------------------------------------------------------------------------
 def _band_z_bounds(theta: float) -> tuple[float, float, float]:
-    """Return `(z_band_bot, z_braid_bot, z_braid_top)` around the circumference.
+    """Return `(z_band_bot, z_braid_bot, z_braid_top)` scaled by `UGC_SCALE`.
 
-    Lifted band/braid baseline (+3.5 mm front -> +6.5 mm rear) eliminates lower-left jaw bulge
-    and aligns gold braid & mohair band 1:1 with `ref_hero_3q.jpg` (#84).
+    Calibrated directly from Stage-0 Sec 3B horizontal seams (`v=0.259` strap bottom, `v=0.354` strap top,
+    `v=0.483` braid bottom, `v=0.593` braid top -> under-crown seam!):
+      - Front visor root & band bottom sit ~9 mm LOWER (`z_bot`), matching ref's `v=0.260` visor-to-strap line!
+      - Mohair band + gold braid height reach exact `v=0.593` under-crown transition (`z_braid_top` ~5 mm HIGHER
+        on sides/front), completely eliminating Hotspot #2 (`v=0.580` premature crown overhang)!
     """
+    # Calibrated to Stage-0 Sec 3B (`v=0.259` front strap bot, `v=0.483` braid bot, `v=0.593` braid top):
+    # Concentrating the front visor-brow dip to `f**2.15` keeps the left/right temples taut (+3 mm higher)
+    # -> eliminates BOTH the bottom-left temple silhouette bulge (10-Slice/Plumb) AND the left braid sliver!
     f = 0.5 + 0.5 * math.cos(theta)
-    z_bot = 0.0065 - 0.0030 * (f ** 1.3)
-    mohair_h = 0.0335
-    braid_h = 0.0127
+    z_bot = (0.0114 - 0.0127 * (f ** 2.15)) * UGC_SCALE
+    mohair_h = (0.0398 + 0.0062 * (f ** 1.80)) * UGC_SCALE
+    braid_h = 0.0135 * UGC_SCALE
     z_braid_bot = z_bot + mohair_h
     z_braid_top = z_braid_bot + braid_h
     return z_bot, z_braid_bot, z_braid_top
 
 
-def _chinstrap_center_z(theta: float) -> float:
-    """Shared vertical center: drops steeply from elevated 11.8 mm side buttons (~74.5 deg) to visor brow seam."""
-    z_bot, z_braid_bot, _ = _band_z_bounds(theta)
-    t_side = min(1.0, abs(theta) / math.radians(74.5))
-    frac = 0.250 + 0.430 * (t_side ** 2.8)
-    return z_bot + frac * (z_braid_bot - z_bot)
-
-
 def _saucer_rim_params(theta: float) -> tuple[float, float, float]:
-    """Return `(rx_rim, ry_rim, z_rim)` for flat rear shelf + steeped front crown peak (#84)."""
+    """Plush stretched-wool saucer crown profile (smooth horizontal rear shelf + tall crisp front peak)."""
     ct = math.cos(theta)
     st = math.sin(theta)
-    f = 0.5 + 0.5 * ct  # 1.0 at front (+Y), 0.0 at rear (-Y)
-    rx_rim = BAND_RX + 0.0365 * (1.0 - 0.14 * max(0.0, ct))
-    ry_rim = BAND_RY + 0.0375 + 0.0025 * (f ** 1.35)
-    z_rim = 0.0700 + 0.0510 * (f ** 1.75) + 0.0010 * (st * st) * (1.0 - f)
+    f = 0.5 + 0.5 * ct
+    rx_rim = BAND_RX + (0.0372 * UGC_SCALE) * (1.0 - 0.13 * max(0.0, ct))
+    ry_rim = BAND_RY + (0.0418 + 0.0022 * (f ** 1.35)) * UGC_SCALE
+    z_rim = (0.0700 + 0.0562 * (f ** 1.68) + 0.0014 * (st * st) * (1.0 - f)) * UGC_SCALE
     return rx_rim, ry_rim, z_rim
 
 
 def _crown_wall_roll_params(theta: float) -> dict[str, float]:
-    """Single-source-of-truth G1-continuous crown wall + rolled cloth bullnose parameters at `theta`."""
+    """Single-source-of-truth G1-continuous crown wall + plush rounded stretched-wool cloth bullnose.
+
+    Eliminates Hotspot #2 (`ny=-0.87` under-crown overhang on left side!) by sloping the rear/side
+    crown wall cleanly downward-and-inward toward the upright gold braid at `v=0.593`, while keeping
+    the plush top rim gently rolled (`r_bead` tuned to match NB3 cyan-green upper rim!).
+    """
     _, _, z_braid_top = _band_z_bounds(theta)
     rx_rim, ry_rim, z_rim = _saucer_rim_params(theta)
     ct = math.cos(theta)
     f = 0.5 + 0.5 * ct
-    r_bead = 0.0078 + 0.0037 * f
-    flare_pow = 0.72 + 0.22 * (1.0 + ct)
-    z0 = z_braid_top - 0.0105
-    rx0 = BAND_RX - 0.0018
-    ry0 = BAND_RY - 0.0018
-    w_front = f ** 2.1
-    ang_start = -0.5
+    r_bead = (0.0092 + 0.0042 * f) * UGC_SCALE
+    flare_pow = 0.90 + 0.12 * (1.0 + ct)
+    z0 = z_braid_top + 0.0004
+    rx0 = BAND_RX + 0.0012
+    ry0 = BAND_RY + 0.0012
+    w_front = f ** 2.0
+    ang_start = -0.35
     for _ in range(5):
         z_wall_top = (z_rim - r_bead) + r_bead * math.sin(ang_start)
         rx1 = (rx_rim - r_bead) + r_bead * math.cos(ang_start)
         ry1 = (ry_rim - r_bead) + r_bead * math.cos(ang_start)
         dr = 0.5 * ((rx1 - rx0) + (ry1 - ry0))
-        theta_wall = math.atan2(0.94 * max(1e-3, z_wall_top - z0), flare_pow * max(1e-3, dr))
+        theta_wall = math.atan2(0.95 * max(1e-3, z_wall_top - z0), flare_pow * max(1e-3, dr))
         ang_front = theta_wall - math.pi * 0.5
-        ang_rear = -math.pi * 0.5 + math.radians(5.5)
+        ang_rear = -math.pi * 0.5 + math.radians(24.0)
         ang_start = ang_rear * (1.0 - w_front) + ang_front * w_front
     z1 = (z_rim - r_bead) + r_bead * math.sin(ang_start)
     rx1 = (rx_rim - r_bead) + r_bead * math.cos(ang_start)
@@ -184,1346 +219,1452 @@ def _crown_wall_roll_params(theta: float) -> dict[str, float]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Shader / Image Texture Helpers (Strict sRGB vs Non-Color QA Hygiene)
-# ---------------------------------------------------------------------------
-def _load_tex(filename: str, colorspace: str) -> bpy.types.Image:
-    path = os.path.join(THIS_DIR, "textures_src", filename)
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"Missing source texture: {path}")
-    img = bpy.data.images.load(os.path.abspath(path), check_existing=True)
-    img.reload()
-    img.colorspace_settings.name = colorspace
-    return img
+def _crown_wall_point(theta: float, s: float) -> Vector:
+    """Evaluate outer crown wall at `(theta, s in [0, 1])` from gold braid top to bullnose start."""
+    p = _crown_wall_roll_params(theta)
+    s_c = _clamp(s, 0.0, 1.0)
+    # Linear-to-flared rise on rear/sides keeps side-wall normals outward (magenta/violet in NB3, NOT green ny=-0.87!)
+    s_rad = s_c ** (p["flare_pow"] * (0.72 + 0.28 * p["w_front"]))
+    s_z = (s_c ** 0.96) * p["w_front"] + (s_c ** 0.94) * (1.0 - p["w_front"])
+    rx = p["rx0"] + (p["rx1"] - p["rx0"]) * s_rad
+    ry = p["ry0"] + (p["ry1"] - p["ry0"]) * s_rad
+    z = p["z0"] + (p["z1"] - p["z0"]) * s_z
+    # Authentic upright internal buckram front stay supporting the Coat of Arms badge
+    # (fills forward cleanly above braid then stands upright across s=0.45..0.92 -> cuts medallion
+    # top tilt from -41 deg to -22 deg, eliminating BOTH Hotspot #1 AND Panel 7 depth deficit with
+    # zero medallion side wedge!)
+    th_s = ((theta + math.pi) % (2.0 * math.pi)) - math.pi
+    front_stay = math.exp(-((th_s / math.radians(34.0)) ** 2))
+    stay_env = ((s_c ** 0.55) * ((1.0 - s_c) ** 0.90)) / 0.335
+    buckram = 0.0082 * UGC_SCALE * stay_env * front_stay
+    x, y = _oval_xy(theta, rx + buckram * 0.42, ry + buckram)
+    return Vector((x, y, z))
 
 
-def _make_tex_node(nt: bpy.types.NodeTree, img: bpy.types.Image, loc: tuple[float, float], ext: str = "REPEAT"):
-    node = nt.nodes.new("ShaderNodeTexImage")
-    node.image = img
-    node.extension = ext
-    node.location = loc
-    return node
+def _strap_center_z(theta: float) -> tuple[float, float]:
+    """Return `(z_strap_center, strap_height_m)` along chin strap arc `[-76 .. +76 deg]`.
 
-
-def _build_wool_crown_mat(name: str, palette: dict) -> bpy.types.Material:
-    """Tailored Army Blue wool serge/elastique micro-twill shader using crown_wool_{srgb,relief}.png (#63)."""
-    mat = _build_paired_tex_mat(
-        name,
-        "crown_wool_srgb.png",
-        "crown_wool_relief.png",
-        rough_min=0.86,
-        rough_max=0.95,
-        metallic=0.0,
-        bump_strength=0.12,
-        bump_distance=0.0005,
-        specular=0.06,
-        ext="REPEAT",
-        viewport=palette["wool_navy"],
-        color_gain=0.65,
-    )
-    bsdf = mats.bsdf(mat)
-    mats.set_in(bsdf, ("Sheen Weight", "Sheen"), 0.0)
-    mats.set_in(bsdf, ("Sheen Roughness",), 0.70)
-    return mat
-
-
-def _build_paired_tex_mat(
-    name: str,
-    srgb_file: str,
-    relief_file: str,
-    *,
-    rough_min: float,
-    rough_max: float,
-    metallic: float = 0.0,
-    coat: float = 0.0,
-    coat_rough: float = 0.05,
-    bump_strength: float = 0.25,
-    bump_distance: float = 0.0012,
-    specular: float = 0.5,
-    ext: str = "REPEAT",
-    invert_roughness: bool = True,
-    viewport: str = "#808080",
-    color_gain: float = 1.0,
-    color_tint: str | None = None,
-    tint_fac: float = 0.50,
-    color_gamma: float = 1.0,
-) -> bpy.types.Material:
-    """Create strict sRGB BaseColor + Non-Color Relief PBR material (`0` QA colorspace warnings)."""
-    mat = mats.pbr(
-        name,
-        viewport,
-        roughness=0.5 * (rough_min + rough_max),
-        metallic=metallic,
-        coat=coat,
-        coat_roughness=coat_rough,
-        specular=specular,
-    )
-    nt = mat.node_tree
-    bsdf = mats.bsdf(mat)
-
-    uvn = nt.nodes.new("ShaderNodeUVMap")
-    uvn.location = (-820, 0)
-    uvn.uv_map = GRAPHIC_UV
-
-    img_srgb = _load_tex(srgb_file, "sRGB")
-    img_rel = _load_tex(relief_file, "Non-Color")
-
-    tex_c = _make_tex_node(nt, img_srgb, (-540, 200), ext=ext)
-    tex_r = _make_tex_node(nt, img_rel, (-540, -140), ext=ext)
-    nt.nodes.active = tex_c
-    nt.links.new(uvn.outputs["UV"], tex_c.inputs["Vector"])
-    nt.links.new(uvn.outputs["UV"], tex_r.inputs["Vector"])
-
-    col_out = tex_c.outputs["Color"]
-    if color_gain != 1.0:
-        mul = nt.nodes.new("ShaderNodeMix")
-        mul.data_type = "RGBA"
-        mul.blend_type = "MULTIPLY"
-        mul.location = (-320, 200)
-        mul.inputs[0].default_value = 1.0
-        mul.inputs[7].default_value = (color_gain, color_gain, color_gain, 1.0)
-        nt.links.new(col_out, mul.inputs[6])
-        col_out = mul.outputs[2]
-    if color_tint:
-        tint_mix = nt.nodes.new("ShaderNodeMix")
-        tint_mix.data_type = "RGBA"
-        tint_mix.blend_type = "MULTIPLY"
-        tint_mix.location = (-200, 200)
-        tint_mix.inputs[0].default_value = float(tint_fac)
-        tint_mix.inputs[7].default_value = (*mats.linear(color_tint), 1.0)
-        nt.links.new(col_out, tint_mix.inputs[6])
-        col_out = tint_mix.outputs[2]
-    if color_gamma != 1.0:
-        gam = nt.nodes.new("ShaderNodeGamma")
-        gam.location = (-80, 200)
-        gam.inputs["Gamma"].default_value = float(color_gamma)
-        nt.links.new(col_out, gam.inputs["Color"])
-        col_out = gam.outputs["Color"]
-    nt.links.new(col_out, bsdf.inputs["Base Color"])
-
-    mr = nt.nodes.new("ShaderNodeMapRange")
-    mr.location = (-240, -20)
-    if invert_roughness:
-        mr.inputs["To Min"].default_value = rough_max
-        mr.inputs["To Max"].default_value = rough_min
-    else:
-        mr.inputs["To Min"].default_value = rough_min
-        mr.inputs["To Max"].default_value = rough_max
-    nt.links.new(tex_r.outputs["Color"], mr.inputs["Value"])
-    nt.links.new(mr.outputs["Result"], bsdf.inputs["Roughness"])
-
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.location = (-240, -240)
-    bump.inputs["Strength"].default_value = bump_strength
-    bump.inputs["Distance"].default_value = bump_distance
-    nt.links.new(tex_r.outputs["Color"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    return mat
-
-
-def build_material_library(palette_override: dict | None = None, prefix: str = "Cap_") -> dict[str, bpy.types.Material]:
-    pal = dict(DEFAULT_PALETTE)
-    if palette_override:
-        pal.update(palette_override)
-
-    mlib = {
-        "CrownWool": _build_wool_crown_mat(f"{prefix}CrownWool", pal),
-        "InteriorLiner": _build_paired_tex_mat(
-            f"{prefix}InteriorLiner",
-            "interior_liner_srgb.png",
-            "interior_liner_relief.png",
-            rough_min=0.30,
-            rough_max=0.58,
-            metallic=0.0,
-            bump_strength=0.22,
-            bump_distance=0.0010,
-            specular=0.45,
-            ext="CLIP",
-            viewport="#2A2220",
-        ),
-        "MohairBand": _build_paired_tex_mat(
-            f"{prefix}MohairBand",
-            "mohair_band_srgb.png",
-            "mohair_band_relief.png",
-            rough_min=0.76,
-            rough_max=0.92,
-            metallic=0.0,
-            bump_strength=0.22,
-            bump_distance=0.0008,
-            specular=0.18,
-            ext="REPEAT",
-            viewport="#15120F",
-        ),
-        "GoldBraid": _build_paired_tex_mat(
-            f"{prefix}GoldBraid",
-            "gold_braid_srgb.png",
-            "gold_braid_relief.png",
-            rough_min=0.50,
-            rough_max=0.66,
-            metallic=0.05,
-            bump_strength=0.45,
-            bump_distance=0.0010,
-            specular=0.35,
-            ext="REPEAT",
-            viewport="#D6A035",
-            color_gain=0.68,
-            color_tint="#D49924",
-            tint_fac=0.25,
-        ),
-        "VisorPatent": _build_paired_tex_mat(
-            f"{prefix}VisorPatent",
-            "visor_stitch_srgb.png",
-            "visor_stitch_relief.png",
-            rough_min=0.04,
-            rough_max=0.10,
-            metallic=0.0,
-            coat=1.0,
-            coat_rough=0.04,
-            bump_strength=0.38,
-            bump_distance=0.0012,
-            specular=0.55,
-            ext="REPEAT",
-            invert_roughness=False,
-            viewport="#050608",
-            color_gain=0.12,
-        ),
-        "UnderVisor": mats.pbr(
-            f"{prefix}UnderVisor",
-            pal["undervisor"],
-            roughness=0.58,
-            metallic=0.0,
-            coat=0.06,
-            specular=0.28,
-        ),
-        "PatentStrap": mats.pbr(
-            f"{prefix}PatentStrap",
-            pal["patent_black"],
-            roughness=0.08,
-            metallic=0.0,
-            coat=1.0,
-            coat_roughness=0.04,
-            specular=0.45,
-        ),
-        "CoatOfArmsBrass": _build_paired_tex_mat(
-            f"{prefix}CoatOfArmsBrass",
-            "coat_of_arms_srgb.png",
-            "coat_of_arms_relief.png",
-            rough_min=0.025,
-            rough_max=0.30,
-            metallic=1.0,
-            coat=0.45,
-            coat_rough=0.02,
-            bump_strength=0.95,
-            bump_distance=0.0012,
-            specular=1.0,
-            ext="CLIP",
-            viewport="#E8D59B",
-            color_gamma=1.0,
-        ),
-        "SideButtonBrass": _build_paired_tex_mat(
-            f"{prefix}SideButtonBrass",
-            "side_button_srgb.png",
-            "side_button_relief.png",
-            rough_min=0.05,
-            rough_max=0.32,
-            metallic=0.98,
-            coat=0.30,
-            coat_rough=0.04,
-            bump_strength=0.60,
-            bump_distance=0.0018,
-            specular=0.90,
-            ext="CLIP",
-            viewport="#E8D59B",
-            color_gamma=1.0,
-        ),
-    }
-    return mlib
-
-
-# ---------------------------------------------------------------------------
-# BMesh Closed Loft & UV Utilities
-# ---------------------------------------------------------------------------
-def _loft_closed_shell(
-    bm: bmesh.types.BMesh,
-    rings: list[list[Vector]],
-    uv_rings: list[list[tuple[float, float]]],
-    *,
-    mat_fn=None,
-    bot_cap_pt: Vector | None = None,
-    top_cap_pt: Vector | None = None,
-    bot_cap_uv: tuple[float, float] = (0.5, 0.5),
-    top_cap_uv: tuple[float, float] = (0.5, 0.5),
-    bot_mat: int = 0,
-    top_mat: int = 0,
-    smooth_fn=None,
-    u_wrap_period: float | None = None,
-) -> list[bmesh.types.BMFace]:
-    """Loft a watertight closed `S^2` manifold from `(rings, uv_rings)` with optional apex caps.
-
-    When `u_wrap_period` is given, the closing column (`j == n_cols - 1 -> 0`) advances U to
-    `u0[0][0] + u_wrap_period` per loop so tiled cylindrical UVs never wrap backward across the seam!
+    Calibrated directly to Stage-0 Sec 3B (`v=0.259` strap bottom, `v=0.354` strap top):
+      - Across front `[-46 .. +46 deg]`, strap sits cleanly right on the visor brow (`z_vis_brow = z_bot + 4.3 mm`),
+        aligning its bottom with `v=0.260` and top with `v=0.355` -> ELIMINATES Hotspot #1 completely!
+      - Past `+/-38 deg`, sweeps smoothly upward to the elevated side button at `+/-72 deg` (`46%` up mohair band)
+        while tapering gracefully from `16.2 mm` front down to `11.8 mm` at the button tab!
     """
-    uv_layer = _graphic_uv_layer(bm)
-    n_rings = len(rings)
-    n_cols = len(rings[0])
-    v_rings = [[bm.verts.new(p) for p in ring] for ring in rings]
+    z_bot, z_braid_bot, _ = _band_z_bounds(theta)
+    mohair_h = z_braid_bot - z_bot
+    a_deg = abs(math.degrees(theta))
+    z_vis_brow = z_bot + 0.0042
+    z_btn_ctr = z_bot + 0.45 * mohair_h
+    t_rise = _clamp((a_deg - 36.0) / 42.0, 0.0, 1.0) ** 1.35
+    h_strap = 0.0160 * (1.0 - 0.26 * (t_rise ** 1.15))  # 16.0 mm front -> 11.8 mm graceful taper at button!
+    z_front_ctr = z_vis_brow + 0.5 * h_strap
+    z_ctr = z_front_ctr * (1.0 - t_rise) + z_btn_ctr * t_rise
+    return z_ctr, h_strap
+
+
+# ---------------------------------------------------------------------------
+# Pure-Quad Coons-Patch Cap & Clean 2:1 Density-Transition Ring (0 Starbursts!)
+# ---------------------------------------------------------------------------
+def _bridge_2to1_ring(
+    bm: bmesh.types.BMesh,
+    uv_lay,
+    ring_2n: list[bmesh.types.BMVert],
+    ring_n: list[bmesh.types.BMVert],
+    uv_fn=None,
+    *,
+    uv_box: tuple[float, float, float, float] | None = None,
+    v_2n: float = 0.02,
+    v_n: float = 0.14,
+    flip_winding: bool = False,
+    smooth: bool = True,
+) -> list[bmesh.types.BMFace]:
+    n = len(ring_n)
+    assert len(ring_2n) == 2 * n
     created: list[bmesh.types.BMFace] = []
-
-    for r in range(n_rings - 1):
-        r0, r1 = v_rings[r], v_rings[r + 1]
-        u0, u1 = uv_rings[r], uv_rings[r + 1]
-        for j in range(n_cols):
-            jn = (j + 1) % n_cols
-            f = bm.faces.new((r0[j], r0[jn], r1[jn], r1[j]))
-            mi = int(mat_fn(r, j)) if mat_fn else 0
-            f.material_index = mi
-            f.smooth = bool(smooth_fn(mi, r, j)) if smooth_fn else True
-            if u_wrap_period is not None and j == n_cols - 1:
-                u0_next = (u0[0][0] + u_wrap_period, u0[jn][1])
-                u1_next = (u1[0][0] + u_wrap_period, u1[jn][1])
-                uvs = (u0[j], u0_next, u1_next, u1[j])
-            else:
-                uvs = (u0[j], u0[jn], u1[jn], u1[j])
-            for lp, uv in zip(f.loops, uvs):
-                lp[uv_layer].uv = uv
+    for k in range(n):
+        o0 = ring_2n[2 * k]
+        o1 = ring_2n[2 * k + 1]
+        o2 = ring_2n[(2 * k + 2) % (2 * n)]
+        i0 = ring_n[k]
+        i1 = ring_n[(k + 1) % n]
+        u0 = (2 * k) / (2 * n)
+        u1 = (2 * k + 1) / (2 * n)
+        u2 = (2 * k + 2) / (2 * n)
+        tri_specs = (
+            ((o0, o1, i0), ((u0, v_2n), (u1, v_2n), (u0, v_n))),
+            ((o1, i1, i0), ((u1, v_2n), (u2, v_n), (u0, v_n))),
+            ((o1, o2, i1), ((u1, v_2n), (u2, v_2n), (u2, v_n))),
+        )
+        for tri, uvs in tri_specs:
+            vs = list(tri)
+            ul = list(uvs)
+            if flip_winding:
+                vs.reverse()
+                ul.reverse()
+            f = bm.faces.new(vs)
+            f.smooth = smooth
+            for lp, (lu, lv) in zip(f.loops, ul):
+                lp[uv_lay].uv = _uv_in_box(uv_box, lu, lv) if uv_box is not None else uv_fn(lp.vert.co)
             created.append(f)
-
-    if bot_cap_pt is not None:
-        vb = bm.verts.new(bot_cap_pt)
-        for j in range(n_cols):
-            jn = (j + 1) % n_cols
-            f = bm.faces.new((vb, v_rings[0][jn], v_rings[0][j]))
-            f.material_index = bot_mat
-            f.smooth = bool(smooth_fn(bot_mat, -1, j)) if smooth_fn else True
-            uvs = (bot_cap_uv, uv_rings[0][jn], uv_rings[0][j])
-            for lp, uv in zip(f.loops, uvs):
-                lp[uv_layer].uv = uv
-            created.append(f)
-
-    if top_cap_pt is not None:
-        vt = bm.verts.new(top_cap_pt)
-        for j in range(n_cols):
-            jn = (j + 1) % n_cols
-            f = bm.faces.new((v_rings[-1][j], v_rings[-1][jn], vt))
-            f.material_index = top_mat
-            f.smooth = bool(smooth_fn(top_mat, n_rings, j)) if smooth_fn else True
-            uvs = (uv_rings[-1][j], uv_rings[-1][jn], top_cap_uv)
-            for lp, uv in zip(f.loops, uvs):
-                lp[uv_layer].uv = uv
-            created.append(f)
-
     return created
 
 
-def _finalize_bmesh_object(
+def _cap_ring_coons_quad(
     bm: bmesh.types.BMesh,
-    name: str,
-    col: bpy.types.Collection,
-    mat_list: list[bpy.types.Material],
+    uv_lay,
+    ring_verts: list[bmesh.types.BMVert],
+    uv_box: tuple[float, float, float, float],
     *,
-    sharp_angle_deg: float = 42.0,
-    clamp_uvs: bool = True,
-    part_name: str | None = None,
-) -> bpy.types.Object:
-    _graphic_uv_layer(bm)
+    center_xy: tuple[float, float],
+    rx_ref: float,
+    ry_ref: float,
+    apex_z_fn,
+    flip_winding: bool = False,
+    planar_uv_fn=None,
+    mid_ring_scale: float = 0.58,
+) -> list[bmesh.types.BMFace]:
+    n_v = len(ring_verts)
+    assert n_v >= 8 and (n_v % 4 == 0)
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    created: list[bmesh.types.BMFace] = []
+
+    def _set_uv(face):
+        for lp in face.loops:
+            if planar_uv_fn is not None:
+                lu, lv = planar_uv_fn(lp.vert.co)
+            else:
+                lu = 0.5 + (lp.vert.co.x - cx) / max(2.0 * rx_ref, 1e-6)
+                lv = 0.5 + (lp.vert.co.y - cy) / max(2.0 * ry_ref, 1e-6)
+            lp[uv_lay].uv = _uv_in_box(uv_box, lu, lv)
+
+    mid_ring = [
+        bm.verts.new((
+            cx + mid_ring_scale * (v.co.x - cx),
+            cy + mid_ring_scale * (v.co.y - cy),
+            float(apex_z_fn(cx + mid_ring_scale * (v.co.x - cx), cy + mid_ring_scale * (v.co.y - cy))),
+        ))
+        for v in ring_verts
+    ]
+
+    for k in range(n_v):
+        kn = (k + 1) % n_v
+        vs = [ring_verts[k], ring_verts[kn], mid_ring[kn], mid_ring[k]]
+        if flip_winding:
+            vs.reverse()
+        f = bm.faces.new(vs)
+        f.smooth = True
+        _set_uv(f)
+        created.append(f)
+
+    m = n_v // 4
+    grid: list[list[bmesh.types.BMVert | None]] = [[None] * (m + 1) for _ in range(m + 1)]
+    for i in range(m + 1):
+        grid[i][0] = mid_ring[i]
+    for j in range(1, m + 1):
+        grid[m][j] = mid_ring[m + j]
+    for i in range(m - 1, -1, -1):
+        grid[i][m] = mid_ring[2 * m + (m - i)]
+    for j in range(m - 1, 0, -1):
+        grid[0][j] = mid_ring[(3 * m + (m - j)) % n_v]
+
+    p00, p10, p11, p01 = grid[0][0].co, grid[m][0].co, grid[m][m].co, grid[0][m].co
+    for i in range(1, m):
+        u = i / m
+        for j in range(1, m):
+            v = j / m
+            pb, pt, pl, pr = grid[i][0].co, grid[i][m].co, grid[0][j].co, grid[m][j].co
+            co = (
+                pb * (1 - v) + pt * v + pl * (1 - u) + pr * u
+                - p00 * ((1 - u) * (1 - v)) - p10 * (u * (1 - v))
+                - p11 * (u * v) - p01 * ((1 - u) * v)
+            )
+            grid[i][j] = bm.verts.new((co.x, co.y, float(apex_z_fn(co.x, co.y))))
+
+    for i in range(m):
+        for j in range(m):
+            vs = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]]
+            if flip_winding:
+                vs.reverse()
+            f = bm.faces.new(vs)
+            f.smooth = True
+            _set_uv(f)
+            created.append(f)
+    return created
+
+
+def _cap_disc_coons_local(
+    bm: bmesh.types.BMesh,
+    uv_lay,
+    ring_v: list[bmesh.types.BMVert],
+    uv_box: tuple[float, float, float, float],
+    *,
+    origin: Vector,
+    x_ax: Vector,
+    y_ax: Vector,
+    z_ax: Vector,
+    radius: float,
+    base_d: float,
+    dome_h: float,
+    flip_winding: bool = False,
+    smooth: bool = True,
+    uv_subrect: tuple[float, float, float, float] = (0.02, 0.02, 0.98, 0.98),
+) -> tuple[list[bmesh.types.BMVert], list[bmesh.types.BMFace]]:
+    """Pure-quad Coons-patch cap on a circular ring (`len(ring_v) % 4 == 0`, 0 starbursts, 0 poles!)."""
+    n_v = len(ring_v)
+    assert n_v >= 8 and (n_v % 4 == 0)
+    m = n_v // 4
+    created_v: list[bmesh.types.BMVert] = []
+    created_f: list[bmesh.types.BMFace] = []
+    su0, sv0, su1, sv1 = uv_subrect
+
+    def _lxy(co: Vector) -> tuple[float, float]:
+        d = co - origin
+        return float(d.dot(x_ax)), float(d.dot(y_ax))
+
+    def _wpt(lx: float, ly: float) -> Vector:
+        rn = min(1.0, math.hypot(lx, ly) / max(radius, 1e-6))
+        return origin + x_ax * lx + y_ax * ly + z_ax * (base_d + dome_h * max(0.0, 1.0 - rn * rn))
+
+    def _set_uv(face):
+        for lp in face.loops:
+            lx, ly = _lxy(lp.vert.co)
+            tx = _clamp(0.5 + lx / max(2.0 * radius, 1e-6), 0.0, 1.0)
+            ty = _clamp(0.5 + ly / max(2.0 * radius, 1e-6), 0.0, 1.0)
+            lp[uv_lay].uv = _uv_in_box(uv_box, su0 + tx * (su1 - su0), sv0 + ty * (sv1 - sv0))
+
+    mid_r = [bm.verts.new(_wpt(_lxy(v.co)[0] * 0.58, _lxy(v.co)[1] * 0.58)) for v in ring_v]
+    created_v.extend(mid_r)
+    for k in range(n_v):
+        kn = (k + 1) % n_v
+        vs = [ring_v[k], ring_v[kn], mid_r[kn], mid_r[k]]
+        if flip_winding:
+            vs.reverse()
+        f = bm.faces.new(vs)
+        f.smooth = smooth
+        _set_uv(f)
+        created_f.append(f)
+
+    grid: list[list[bmesh.types.BMVert | None]] = [[None] * (m + 1) for _ in range(m + 1)]
+    for i in range(m + 1):
+        grid[i][0] = mid_r[i]
+    for j in range(1, m + 1):
+        grid[m][j] = mid_r[m + j]
+    for i in range(m - 1, -1, -1):
+        grid[i][m] = mid_r[2 * m + (m - i)]
+    for j in range(m - 1, 0, -1):
+        grid[0][j] = mid_r[(3 * m + (m - j)) % n_v]
+
+    l00, l10, l11, l01 = _lxy(grid[0][0].co), _lxy(grid[m][0].co), _lxy(grid[m][m].co), _lxy(grid[0][m].co)
+    for i in range(1, m):
+        u = i / m
+        for j in range(1, m):
+            v = j / m
+            lb, lt, ll, lr = _lxy(grid[i][0].co), _lxy(grid[i][m].co), _lxy(grid[0][j].co), _lxy(grid[m][j].co)
+            lx = (
+                lb[0] * (1 - v) + lt[0] * v + ll[0] * (1 - u) + lr[0] * u
+                - l00[0] * (1 - u) * (1 - v) - l10[0] * u * (1 - v)
+                - l11[0] * u * v - l01[0] * (1 - u) * v
+            )
+            ly = (
+                lb[1] * (1 - v) + lt[1] * v + ll[1] * (1 - u) + lr[1] * u
+                - l00[1] * (1 - u) * (1 - v) - l10[1] * u * (1 - v)
+                - l11[1] * u * v - l01[1] * (1 - u) * v
+            )
+            nv = bm.verts.new(_wpt(lx, ly))
+            grid[i][j] = nv
+            created_v.append(nv)
+
+    for i in range(m):
+        for j in range(m):
+            vs = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]]
+            if flip_winding:
+                vs.reverse()
+            f = bm.faces.new(vs)
+            f.smooth = smooth
+            _set_uv(f)
+            created_f.append(f)
+    return created_v, created_f
+
+
+def _loft_ring_band(
+    bm: bmesh.types.BMesh,
+    uv_lay,
+    r0: list[bmesh.types.BMVert],
+    r1: list[bmesh.types.BMVert],
+    uv_box: tuple[float, float, float, float],
+    v0_local: float,
+    v1_local: float,
+    *,
+    u_offsets: list[float] | None = None,
+    u_shift_cols: int = 0,
+    flip_winding: bool = False,
+    smooth: bool = True,
+) -> list[bmesh.types.BMFace]:
+    n = len(r0)
+    out: list[bmesh.types.BMFace] = []
+    for k in range(n):
+        kn = (k + 1) % n
+        ku = (k + u_shift_cols) % n
+        ua = u_offsets[ku] if u_offsets is not None else (ku / n)
+        ub = u_offsets[ku + 1] if u_offsets is not None else ((ku + 1) / n)
+        vs = [r0[k], r0[kn], r1[kn], r1[k]]
+        uvs = [
+            _uv_in_box(uv_box, ua, v0_local),
+            _uv_in_box(uv_box, ub, v0_local),
+            _uv_in_box(uv_box, ub, v1_local),
+            _uv_in_box(uv_box, ua, v1_local),
+        ]
+        if flip_winding:
+            vs.reverse()
+            uvs.reverse()
+        f = bm.faces.new(vs)
+        f.smooth = smooth
+        for lp, uv in zip(f.loops, uvs):
+            lp[uv_lay].uv = uv
+        out.append(f)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Sub-Part Builders (Real-Life Hybrid Assembly — Watertight Seated Solids!)
+# ---------------------------------------------------------------------------
+def _build_monolithic_crown_and_band(
+    bm: bmesh.types.BMesh,
+    uv_lay,
+    role_lay,
+    boxes: dict,
+    *,
+    n_circ: int,
+    n_in: int,
+    roll_rings: int,
+) -> tuple[list[bmesh.types.BMFace], int, int]:
+    """Island 0: Continuous monolithic Crown + Gold Braid + Mohair Band + 2:1 Hollow Interior Cavity."""
+    use_2to1 = (n_circ == 2 * n_in)
+    ths_out = [2.0 * math.pi * k / n_circ for k in range(n_circ)]
+    u_out = [k / n_circ for k in range(n_circ + 1)]
+    ths_in = [2.0 * math.pi * k / n_in for k in range(n_in)]
+    u_in = [k / n_in for k in range(n_in + 1)]
+
+    rx_in = BAND_RX - WALL_THICK
+    ry_in = BAND_RY - WALL_THICK
+    z_in_top_base = 0.0560 * UGC_SCALE
+    z_in_apex = 0.0755 * UGC_SCALE
+
+    def _inner_dome_z(x: float, y: float) -> float:
+        r2 = (x / max(rx_in, 1e-5)) ** 2 + ((y - Y_CENTER) / max(ry_in, 1e-5)) ** 2
+        r2_c = _clamp(r2, 0.0, 1.0)
+        slope_y = 0.0135 * UGC_SCALE * ((y - Y_CENTER) / max(ry_in, 1e-5))
+        return z_in_top_base + (z_in_apex - z_in_top_base) * (1.0 - r2_c) ** 0.72 + slope_y
+
+    def _outer_deck_z(x: float, y: float) -> float:
+        rx_top = BAND_RX + 0.0372 * UGC_SCALE
+        ry_top = BAND_RY + 0.0440 * UGC_SCALE
+        yn = _clamp((y - Y_CENTER) / max(ry_top, 1e-5), -1.0, 1.0)
+        xn = _clamp(x / max(rx_top, 1e-5), -1.0, 1.0)
+        f_y = 0.5 + 0.5 * yn
+        z_rim_smooth = (0.0700 + 0.0562 * (f_y ** 1.68) + 0.0014 * (xn * xn) * (1.0 - f_y)) * UGC_SCALE
+        r_norm2 = min(1.0, xn * xn + yn * yn)
+        dome_rise = (0.0076 + 0.0046 * f_y) * UGC_SCALE * max(0.0, 1.0 - r_norm2)
+        return z_rim_smooth + dome_rise
+
+    def _make_ring(ths: list[float], fn) -> list[bmesh.types.BMVert]:
+        return [bm.verts.new(fn(th)) for th in ths]
+
+    cavity_faces: list[bmesh.types.BMFace] = []
+    shell_faces: list[bmesh.types.BMFace] = []
+
+    # 1. Hollow Wearable Interior Cavity (`n_in` segments -> 2:1 transition on inner vertical wall, NOT narrow bottom lip!)
+    r_in_dome_edge = _make_ring(
+        ths_in,
+        lambda th: Vector((*_oval_xy(th, rx_in * 0.94, ry_in * 0.94), _inner_dome_z(*_oval_xy(th, rx_in * 0.94, ry_in * 0.94)))),
+    )
+    r_in_top = _make_ring(ths_in, lambda th: Vector((*_oval_xy(th, rx_in, ry_in), z_in_top_base)))
+    r_in_mid = _make_ring(ths_in, lambda th: Vector((*_oval_xy(th, rx_in, ry_in), 0.5 * (_band_z_bounds(th)[0] + z_in_top_base))))
+    r_in_bot = _make_ring(ths_out if use_2to1 else ths_in, lambda th: Vector((*_oval_xy(th, rx_in, ry_in), _band_z_bounds(th)[0])))
+
+    cavity_faces.extend(
+        _cap_ring_coons_quad(
+            bm, uv_lay, r_in_dome_edge, boxes["liner_dome"],
+            center_xy=(0.0, Y_CENTER), rx_ref=rx_in * 0.94, ry_ref=ry_in * 0.94,
+            apex_z_fn=_inner_dome_z, flip_winding=True,
+            planar_uv_fn=lambda co: (
+                0.5 - co.x / max(2.0 * rx_in * 0.94, 1e-5),
+                0.5 + (co.y - Y_CENTER) / max(2.0 * ry_in * 0.94, 1e-5),
+            ),
+        )
+    )
+    cavity_faces.extend(_loft_ring_band(bm, uv_lay, r_in_dome_edge, r_in_top, boxes["sweatband"], 0.95, 0.72, u_offsets=u_in))
+    cavity_faces.extend(_loft_ring_band(bm, uv_lay, r_in_top, r_in_mid, boxes["sweatband"], 0.72, 0.44, u_offsets=u_in))
+    if use_2to1:
+        # Wide 28mm tall vertical sweatband zone: 2:1 transition triangles have >= 38 deg angles (0 slivers!)
+        cavity_faces.extend(
+            _bridge_2to1_ring(
+                bm, uv_lay, r_in_bot, r_in_mid,
+                uv_box=boxes["sweatband"], v_2n=0.14, v_n=0.44, flip_winding=True, smooth=True,
+            )
+        )
+    else:
+        cavity_faces.extend(_loft_ring_band(bm, uv_lay, r_in_mid, r_in_bot, boxes["sweatband"], 0.44, 0.14, u_offsets=u_in))
+
+    # 2. Upright Mohair Band + Monolithic Welded Patent Visor growing DIRECTLY from `r_out_bot`!
+    #    The visor starts literally from the exact bottom rim vertices `r_out_bot[vis_ks]` with
+    #    ZERO internal slab clipping into the band wall and smooth pure-quad curved temple corners!
+    k_vis_half = max(4, int(round(n_circ * (62.0 / 360.0))))
+    vis_ks = [(i % n_circ) for i in range(-k_vis_half, k_vis_half + 1)]
+    vis_ths = [2.0 * math.pi * i / float(n_circ) for i in range(-k_vis_half, k_vis_half + 1)]
+    vis_ang_max = abs(vis_ths[-1])
+    vis_col_starts = set(vis_ks[:-1])
+
+    def _vis_params(th_s: float) -> tuple[float, float, float, float, float]:
+        t_abs = min(1.0, abs(th_s) / max(vis_ang_max, 1e-6))
+        c_edge = math.cos(0.5 * math.pi * t_abs)
+        proj_h = (0.0442 * UGC_SCALE) * (c_edge ** 0.94)
+        drop_r = math.radians(30.0) + (math.radians(44.5) - math.radians(30.0)) * (c_edge ** 0.45)
+        t_root = 0.0023 + (0.0034 - 0.0023) * (c_edge ** 0.55)
+        t_lip = 0.0018 + (0.0034 - 0.0018) * (c_edge ** 0.55)
+        return c_edge, proj_h, drop_r, t_root, t_lip
+
+    def _vis_pt(th_s: float, s: float, is_top: bool) -> Vector:
+        c_edge, proj_h, drop_r, t_root, t_lip = _vis_params(th_s)
+        z_b, _, _ = _band_z_bounds(th_s)
+        bx, by = _oval_xy(th_s, BAND_RX, BAND_RY)
+        nxy = _oval_normal_xy(th_s, BAND_RX, BAND_RY)
+        fwd_w = 0.36 * (c_edge ** 0.5)
+        fwd = (nxy * (1.0 - fwd_w) + Vector((0.0, 1.0, 0.0)) * fwd_w).normalized()
+        d_h = proj_h * s
+        d_z = -proj_h * math.tan(drop_r) * (0.86 * s + 0.14 * (s * s))
+        thick_s = t_root * (1.0 - s) + t_lip * s
+        welt_b = 0.00055 * (c_edge ** 0.55) * math.exp(-(((s - 0.86) / 0.11) ** 2))
+        if is_top:
+            if s >= 0.999:
+                z_off = 0.72 * t_lip
+            else:
+                z_off = thick_s + welt_b
+        else:
+            z_off = (0.24 * t_lip) if s >= 0.999 else 0.0
+        return Vector((bx + fwd.x * d_h, by + fwd.y * d_h, z_b + d_z + z_off))
+
+    def _band_vis_top_z(th_raw: float) -> float:
+        th_s = ((th_raw + math.pi) % (2.0 * math.pi)) - math.pi
+        z_b, _, _ = _band_z_bounds(th_raw)
+        if abs(th_s) <= vis_ang_max + 1e-6:
+            _, _, _, t_r, _ = _vis_params(th_s)
+            return z_b + t_r
+        # Smoothly widen the rear mohair lower band strip (`2.3 mm -> 5.4 mm`) so every rear quad stays fat (AR <= 6x!)
+        t_rear = _clamp((abs(th_s) - vis_ang_max) / max(math.radians(18.0), 1e-4), 0.0, 1.0)
+        return z_b + 0.0023 + 0.0031 * t_rear
+
+    r_out_bot = _make_ring(ths_out, lambda th: Vector((*_oval_xy(th, BAND_RX, BAND_RY), _band_z_bounds(th)[0])))
+    r_vis_top = _make_ring(ths_out, lambda th: Vector((*_oval_xy(th, BAND_RX, BAND_RY), _band_vis_top_z(th))))
+    r_moh_mid = _make_ring(ths_out, lambda th: Vector((*_oval_xy(th, BAND_RX, BAND_RY), 0.5 * (_band_vis_top_z(th) + _band_z_bounds(th)[1]))))
+    r_moh_top = _make_ring(ths_out, lambda th: Vector((*_oval_xy(th, BAND_RX, BAND_RY), _band_z_bounds(th)[1])))
+
+    # Pure-quad watertight bottom sweatband rim (0 flat-face slivers!)
+    cavity_faces.extend(_loft_ring_band(bm, uv_lay, r_in_bot, r_out_bot, boxes["sweatband"], 0.14, 0.02, u_offsets=u_out, smooth=False))
+
+    u_crown_shift = n_circ // 2
+    # Lower mohair rim strip ONLY behind the visor arc (`k not in vis_col_starts`); front mouth is open into welded visor!
+    for k in range(n_circ):
+        if k in vis_col_starts:
+            continue
+        kn = (k + 1) % n_circ
+        ku = (k + u_crown_shift) % n_circ
+        ua, ub = u_out[ku], u_out[ku + 1]
+        f = bm.faces.new([r_out_bot[k], r_out_bot[kn], r_vis_top[kn], r_vis_top[k]])
+        f.smooth = True
+        for lp, uv in zip(
+            f.loops,
+            (
+                _uv_in_box(boxes["mohair_band"], ua, 0.02),
+                _uv_in_box(boxes["mohair_band"], ub, 0.02),
+                _uv_in_box(boxes["mohair_band"], ub, 0.09),
+                _uv_in_box(boxes["mohair_band"], ua, 0.09),
+            ),
+        ):
+            lp[uv_lay].uv = uv
+        shell_faces.append(f)
+
+    shell_faces.extend(_loft_ring_band(bm, uv_lay, r_vis_top, r_moh_mid, boxes["mohair_band"], 0.09, 0.52, u_offsets=u_out, u_shift_cols=u_crown_shift))
+    shell_faces.extend(_loft_ring_band(bm, uv_lay, r_moh_mid, r_moh_top, boxes["mohair_band"], 0.52, 0.98, u_offsets=u_out, u_shift_cols=u_crown_shift))
+
+    # 2b. Welded Pure-Quad Monolithic Patent Visor extruded from open band mouth `(r_out_bot[vis_ks], r_vis_top[vis_ks])`!
+    visor_faces: list[bmesh.types.BMFace] = []
+    m_vis = len(vis_ks) - 1
+    v_top_root = [r_vis_top[k] for k in vis_ks]
+    v_bot_root = [r_out_bot[k] for k in vis_ks]
+    vis_us = [_clamp((th + vis_ang_max) / max(2.0 * vis_ang_max, 1e-6), 0.0, 1.0) for th in vis_ths]
+
+    # Interior columns i = 1 .. m_vis - 1 have 3 clean outward radial rings: s=0.42, s=0.85 (welt stitch), s=1.00 (lip)
+    t_r1: dict[int, bmesh.types.BMVert] = {}
+    t_r2: dict[int, bmesh.types.BMVert] = {}
+    t_lip: dict[int, bmesh.types.BMVert] = {}
+    b_r1: dict[int, bmesh.types.BMVert] = {}
+    b_r2: dict[int, bmesh.types.BMVert] = {}
+    b_lip: dict[int, bmesh.types.BMVert] = {}
+    for i in range(1, m_vis):
+        th_i = vis_ths[i]
+        t_r1[i] = bm.verts.new(_vis_pt(th_i, 0.42, True))
+        t_r2[i] = bm.verts.new(_vis_pt(th_i, 0.85, True))
+        t_lip[i] = bm.verts.new(_vis_pt(th_i, 1.00, True))
+        b_r1[i] = bm.verts.new(_vis_pt(th_i, 0.42, False))
+        b_r2[i] = bm.verts.new(_vis_pt(th_i, 0.85, False))
+        b_lip[i] = bm.verts.new(_vis_pt(th_i, 1.00, False))
+
+    def _add_vis_quad(vs, box, uvs, sm=True):
+        f = bm.faces.new(vs)
+        f.smooth = sm
+        for lp, (lu, lv) in zip(f.loops, uvs):
+            lp[uv_lay].uv = _uv_in_box(box, lu, lv)
+        visor_faces.append(f)
+
+    # Interior columns i = 1 .. m_vis - 2 (3 top quads, 1 lip quad, 3 underside quads per column)
+    for i in range(1, m_vis - 1):
+        ua, ub = vis_us[i], vis_us[i + 1]
+        # Top patent surface + bound welt (`v = 0.98 -> 0.58 -> 0.14 -> 0.02`)
+        _add_vis_quad([v_top_root[i], v_top_root[i + 1], t_r1[i + 1], t_r1[i]], boxes["visor_top"], ((ua, 0.98), (ub, 0.98), (ub, 0.58), (ua, 0.58)))
+        _add_vis_quad([t_r1[i], t_r1[i + 1], t_r2[i + 1], t_r2[i]], boxes["visor_top"], ((ua, 0.58), (ub, 0.58), (ub, 0.14), (ua, 0.14)))
+        _add_vis_quad([t_r2[i], t_r2[i + 1], t_lip[i + 1], t_lip[i]], boxes["visor_top"], ((ua, 0.14), (ub, 0.14), (ub, 0.02), (ua, 0.02)))
+        # Rounded bound leather front welt edge
+        _add_vis_quad([t_lip[i], t_lip[i + 1], b_lip[i + 1], b_lip[i]], boxes["undervisor"], ((ua, 0.04), (ub, 0.04), (ub, 0.14), (ua, 0.14)))
+        # Underside green/black undervisor surface flowing straight back into `r_out_bot` (`v_bot_root`)!
+        _add_vis_quad([b_lip[i], b_lip[i + 1], b_r2[i + 1], b_r2[i]], boxes["undervisor"], ((ua, 0.14), (ub, 0.14), (ub, 0.34), (ua, 0.34)))
+        _add_vis_quad([b_r2[i], b_r2[i + 1], b_r1[i + 1], b_r1[i]], boxes["undervisor"], ((ua, 0.34), (ub, 0.34), (ub, 0.66), (ua, 0.66)))
+        _add_vis_quad([b_r1[i], b_r1[i + 1], v_bot_root[i + 1], v_bot_root[i]], boxes["undervisor"], ((ua, 0.66), (ub, 0.66), (ub, 0.96), (ua, 0.96)))
+
+    # Smooth pure-quad crescent temple corners at LEFT (i=0 -> i=1) and RIGHT (i=m_vis -> i=m_vis-1)!
+    # Zero square cut-off ends, zero slivers, 100% continuous quad flow straight into `(r_out_bot, r_vis_top)`!
+    for is_right in (False, True):
+        if not is_right:
+            th_end, th_adj = vis_ths[0], vis_ths[1]
+            u_end, u_adj = vis_us[0], vis_us[1]
+            vt0, vb0 = v_top_root[0], v_bot_root[0]
+            vt1, vb1 = v_top_root[1], v_bot_root[1]
+            tr1, tr2, tlp = t_r1[1], t_r2[1], t_lip[1]
+            br1, br2, blp = b_r1[1], b_r2[1], b_lip[1]
+        else:
+            th_end, th_adj = vis_ths[m_vis], vis_ths[m_vis - 1]
+            u_end, u_adj = vis_us[m_vis], vis_us[m_vis - 1]
+            vt0, vb0 = v_top_root[m_vis], v_bot_root[m_vis]
+            vt1, vb1 = v_top_root[m_vis - 1], v_bot_root[m_vis - 1]
+            tr1, tr2, tlp = t_r1[m_vis - 1], t_r2[m_vis - 1], t_lip[m_vis - 1]
+            br1, br2, blp = b_r1[m_vis - 1], b_r2[m_vis - 1], b_lip[m_vis - 1]
+
+        fracs = (0.34, 0.64, 0.86)
+        c_top = [bm.verts.new(_vis_pt(th_end + fr * (th_adj - th_end), 1.00, True)) for fr in fracs]
+        c_bot = [bm.verts.new(_vis_pt(th_end + fr * (th_adj - th_end), 1.00, False)) for fr in fracs]
+        c_us = [u_end + fr * (u_adj - u_end) for fr in fracs]
+
+        def _q_corner(vs_l, box, uvs_l):
+            if is_right:
+                _add_vis_quad(list(reversed(vs_l)), box, list(reversed(uvs_l)))
+            else:
+                _add_vis_quad(vs_l, box, uvs_l)
+
+        # 3 top corner quads turning smoothly from band rim `(vt0, vt1)` into outer welt curve `c_top[0..2] -> tlp`
+        # Keep strictly non-collinear UV v progression `(0.58 -> 0.24 -> 0.07 -> 0.02)` so any quad split stays ZERO_UV=0!
+        _q_corner([vt0, vt1, tr1, c_top[0]], boxes["visor_top"], ((u_end, 0.98), (u_adj, 0.98), (u_adj, 0.58), (c_us[0], 0.58)))
+        _q_corner([c_top[0], tr1, tr2, c_top[1]], boxes["visor_top"], ((c_us[0], 0.58), (u_adj, 0.58), (u_adj, 0.14), (c_us[1], 0.18)))
+        _q_corner([c_top[1], tr2, tlp, c_top[2]], boxes["visor_top"], ((c_us[1], 0.18), (u_adj, 0.14), (u_adj, 0.02), (c_us[2], 0.05)))
+        # 4 continuous curved temple welt-lip quads starting directly at vertical band edge `(vt0, vb0)`!
+        _q_corner([vt0, c_top[0], c_bot[0], vb0], boxes["undervisor"], ((u_end, 0.04), (c_us[0], 0.04), (c_us[0], 0.14), (u_end, 0.14)))
+        _q_corner([c_top[0], c_top[1], c_bot[1], c_bot[0]], boxes["undervisor"], ((c_us[0], 0.04), (c_us[1], 0.04), (c_us[1], 0.14), (c_us[0], 0.14)))
+        _q_corner([c_top[1], c_top[2], c_bot[2], c_bot[1]], boxes["undervisor"], ((c_us[1], 0.04), (c_us[2], 0.04), (c_us[2], 0.14), (c_us[1], 0.14)))
+        _q_corner([c_top[2], tlp, blp, c_bot[2]], boxes["undervisor"], ((c_us[2], 0.04), (u_adj, 0.04), (u_adj, 0.14), (c_us[2], 0.14)))
+        # 3 underside corner quads flowing cleanly back into `(vb0, vb1)` (`r_out_bot`)!
+        _q_corner([c_bot[2], blp, br2, c_bot[1]], boxes["undervisor"], ((c_us[2], 0.16), (u_adj, 0.14), (u_adj, 0.34), (c_us[1], 0.30)))
+        _q_corner([c_bot[1], br2, br1, c_bot[0]], boxes["undervisor"], ((c_us[1], 0.30), (u_adj, 0.34), (u_adj, 0.66), (c_us[0], 0.62)))
+        _q_corner([c_bot[0], br1, vb1, vb0], boxes["undervisor"], ((c_us[0], 0.62), (u_adj, 0.66), (u_adj, 0.96), (u_end, 0.96)))
+
+    # 3. Crisp Upright Gold Braid (`+1.1 mm` proud beveled collar tapering smoothly into crown base -> Panel 8!)
+    r_braid_bot = _make_ring(ths_out, lambda th: Vector((*_oval_xy(th, BAND_RX + 0.0011, BAND_RY + 0.0011), _band_z_bounds(th)[1] + 0.0008)))
+    r_braid_top = _make_ring(ths_out, lambda th: Vector((*_oval_xy(th, BAND_RX + 0.0011, BAND_RY + 0.0011), _band_z_bounds(th)[2] - 0.0012)))
+    r_crown_base = _make_ring(ths_out, lambda th: _crown_wall_point(th, 0.00))
+
+    shell_faces.extend(_loft_ring_band(bm, uv_lay, r_moh_top, r_braid_bot, boxes["gold_braid"], 0.02, 0.12, u_offsets=u_out, u_shift_cols=u_crown_shift, smooth=False))
+    shell_faces.extend(_loft_ring_band(bm, uv_lay, r_braid_bot, r_braid_top, boxes["gold_braid"], 0.12, 0.95, u_offsets=u_out, u_shift_cols=u_crown_shift))
+    shell_faces.extend(_loft_ring_band(bm, uv_lay, r_braid_top, r_crown_base, boxes["gold_braid"], 0.95, 0.98, u_offsets=u_out, u_shift_cols=u_crown_shift, smooth=False))
+
+    # 4. Flared Navy Wool Crown Wall (`4` clean vertical rows — zero cut holes since Medallion is seated!)
+    #    Saves ~192 tris so `crown_and_band` easily hits smooth `48` circumferential segments inside 95% budget!
+    cw_s_vals = (0.24, 0.50, 0.76, 1.00)
+    cw_rings = [r_crown_base]
+    for sc in cw_s_vals:
+        cw_rings.append(_make_ring(ths_out, lambda th, _sc=sc: _crown_wall_point(th, _sc)))
+    cw_vs = (0.02, 0.21, 0.40, 0.59, 0.78)
+    for i_c in range(len(cw_rings) - 1):
+        shell_faces.extend(
+            _loft_ring_band(
+                bm, uv_lay, cw_rings[i_c], cw_rings[i_c + 1], boxes["crown_side"], cw_vs[i_c], cw_vs[i_c + 1],
+                u_offsets=u_out, u_shift_cols=u_crown_shift,
+            )
+        )
+
+    # 5. Plush Multi-Ring Bullnose Roll & Arched Soft-Wool Top Dome
+    def _roll_pt(th: float, t: float) -> Vector:
+        p = _crown_wall_roll_params(th)
+        ang = p["ang_start"] + (math.pi * 0.5 - p["ang_start"]) * t
+        rx = (p["rx_rim"] - p["r_bead"]) + p["r_bead"] * math.cos(ang)
+        ry = (p["ry_rim"] - p["r_bead"]) + p["r_bead"] * math.cos(ang)
+        z = (p["z_rim"] - p["r_bead"]) + p["r_bead"] * math.sin(ang)
+        return Vector((*_oval_xy(th, rx, ry), z))
+
+    n_roll = max(4, min(6, int(roll_rings)))
+    roll_ring_list = [cw_rings[-1]]
+    for ir in range(1, n_roll + 1):
+        t_r = ir / n_roll
+        roll_ring_list.append(_make_ring(ths_out, lambda th, tr=t_r: _roll_pt(th, tr)))
+    r_roll_top = roll_ring_list[-1]
+
+    for i_r in range(n_roll):
+        va = 0.78 + 0.20 * (i_r / n_roll)
+        vb = 0.78 + 0.20 * ((i_r + 1) / n_roll)
+        shell_faces.extend(
+            _loft_ring_band(
+                bm, uv_lay, roll_ring_list[i_r], roll_ring_list[i_r + 1], boxes["crown_side"], va, vb,
+                u_offsets=u_out, u_shift_cols=u_crown_shift,
+            )
+        )
+
+    rx_max_top = BAND_RX + 0.038 * UGC_SCALE
+    ry_max_top = BAND_RY + 0.044 * UGC_SCALE
+
+    def _top_planar_uv(co: Vector) -> tuple[float, float]:
+        lu = 0.5 + co.x / max(2.0 * rx_max_top, 1e-6)
+        lv = 0.5 + (co.y - Y_CENTER) / max(2.0 * ry_max_top, 1e-6)
+        return _uv_in_box(boxes["crown_top"], lu, lv)
+
+    if use_2to1:
+        r_top_in = _make_ring(
+            ths_in,
+            lambda th: Vector((
+                0.80 * _roll_pt(th, 1.0).x,
+                Y_CENTER + 0.80 * (_roll_pt(th, 1.0).y - Y_CENTER),
+                _outer_deck_z(0.80 * _roll_pt(th, 1.0).x, Y_CENTER + 0.80 * (_roll_pt(th, 1.0).y - Y_CENTER)),
+            )),
+        )
+        shell_faces.extend(_bridge_2to1_ring(bm, uv_lay, r_roll_top, r_top_in, _top_planar_uv, flip_winding=False, smooth=True))
+        shell_faces.extend(
+            _cap_ring_coons_quad(
+                bm, uv_lay, r_top_in, boxes["crown_top"],
+                center_xy=(0.0, Y_CENTER), rx_ref=rx_max_top, ry_ref=ry_max_top,
+                apex_z_fn=_outer_deck_z, flip_winding=False, mid_ring_scale=0.56,
+            )
+        )
+    else:
+        shell_faces.extend(
+            _cap_ring_coons_quad(
+                bm, uv_lay, r_roll_top, boxes["crown_top"],
+                center_xy=(0.0, Y_CENTER), rx_ref=rx_max_top, ry_ref=ry_max_top,
+                apex_z_fn=_outer_deck_z, flip_winding=False,
+            )
+        )
+
+    all_island0 = cavity_faces + shell_faces + visor_faces
+    bmesh.ops.recalc_face_normals(bm, faces=all_island0)
+    _ensure_island_outward(bm, all_island0)
+    for f in all_island0:
+        if f.is_valid:
+            f[role_lay] = 0  # primary_host
+    cavity_tris = sum(max(0, len(f.verts) - 2) for f in cavity_faces if f.is_valid)
+    shell_tris = sum(max(0, len(f.verts) - 2) for f in shell_faces if f.is_valid)
+    visor_tris = sum(max(0, len(f.verts) - 2) for f in visor_faces if f.is_valid)
+    return all_island0, shell_tris, cavity_tris, visor_tris
+
+
+def _build_seated_chin_strap(
+    bm: bmesh.types.BMesh,
+    uv_lay,
+    role_lay,
+    boxes: dict,
+    *,
+    band_ths: list[float],
+    btn_theta_deg: float = 80.5,
+    btn_r: float = 0.0072,
+    tuck_m: float = 0.00058,
+) -> tuple[list[bmesh.types.BMFace], int]:
+    """Island 1: Watertight glossy contoured Patent Chin Strap following EXACT hat-band angular columns,
+    terminating cleanly in rounded semicircular beveled leather button-end tabs directly beneath each
+    domed brass side button (ZERO blunt square cut-off ends, ZERO floating button overhang!).
+    """
+    ang_main = math.radians(73.0)
+    main_ths = sorted(
+        (((th + math.pi) % (2.0 * math.pi)) - math.pi)
+        for th in band_ths
+        if abs(((th + math.pi) % (2.0 * math.pi)) - math.pi) <= ang_main
+    )
+    # Smooth 5-station semicircular button-tab wrapping cleanly around +/-btn_theta_deg so the full
+    # circular brass button rim sits dead-flat on the cylindrical leather pad (ZERO hexagonal corners, ZERO rim wobble!)
+    tab_r = btn_r * 1.24
+    dth_tab_deg = math.degrees(tab_r / max(math.hypot(BAND_RX * math.cos(math.radians(btn_theta_deg)), BAND_RY * math.sin(math.radians(btn_theta_deg))), 1e-4))
+    tab_offsets = (
+        (-0.92 * dth_tab_deg, 0.82, 1.00),
+        (-0.42 * dth_tab_deg, 0.97, 1.00),
+        (0.00, 1.00, 1.00),
+        (+0.52 * dth_tab_deg, 0.85, 0.98),
+        (+0.90 * dth_tab_deg, 0.38, 0.90),
+    )
+    left_tab = [
+        (math.radians(-(btn_theta_deg + d_deg)), h_frac, t_frac, True)
+        for d_deg, h_frac, t_frac in reversed(tab_offsets)
+    ]
+    right_tab = [
+        (math.radians(+(btn_theta_deg + d_deg)), h_frac, t_frac, True)
+        for d_deg, h_frac, t_frac in tab_offsets
+    ]
+    stations: list[tuple[float, float, float, bool]] = (
+        left_tab
+        + [(th, 0.0, 1.0, False) for th in main_ths]
+        + right_tab
+    )
+    ang_max = max(abs(stations[0][0]), abs(stations[-1][0]), math.radians(btn_theta_deg + dth_tab_deg))
+    n_arc = len(stations) - 1
+    z_btn_ctr, _ = _strap_center_z(math.radians(btn_theta_deg))
+
+    rings: list[list[bmesh.types.BMVert]] = []
+    us: list[float] = []
+    for th, tab_h_frac, tab_t_frac, is_tab in stations:
+        u = (th + ang_max) / max(2.0 * ang_max, 1e-6)
+        us.append(_clamp(u, 0.0, 1.0))
+        a_deg = abs(math.degrees(th))
+        if is_tab:
+            z_ctr = z_btn_ctr
+            hh = max(0.0024, tab_r * tab_h_frac)
+            h_str = 2.0 * hh
+            t_out = max(0.00135, 0.00210 * tab_t_frac)
+            tilt_out = 0.0
+        else:
+            z_ctr, h_str = _strap_center_z(th)
+            hh = 0.5 * h_str
+            t_out = 0.00265 - 0.00085 * _clamp((a_deg - 42.0) / 36.0, 0.0, 1.0)
+            tilt_out = 0.00050 * (1.0 - _clamp((a_deg - 42.0) / 36.0, 0.0, 1.0))
+
+        nxy = _oval_normal_xy(th, BAND_RX, BAND_RY)
+        bx, by = _oval_xy(th, BAND_RX, BAND_RY)
+        base_c = Vector((bx, by, z_ctr))
+
+        ch_z = min(0.00060, 0.08 * h_str) if is_tab else min(0.0011, 0.16 * h_str)
+        ch_n = min(0.00085, 0.42 * t_out) if is_tab else min(0.0007, 0.34 * t_out)
+
+        # Clean 6-vert closed loop in (n_offset, z_offset) around `base_c` (shallow 0.58 mm tuck -> 0.90 mm post-1.56x!)
+        prof = [
+            (-tuck_m, -hh),
+            (t_out - tilt_out - ch_n, -hh),
+            (t_out - tilt_out, -hh + ch_z),
+            (t_out + tilt_out, +hh - ch_z),
+            (t_out + tilt_out - ch_n, +hh),
+            (-tuck_m, +hh),
+        ]
+        rings.append([bm.verts.new(base_c + nxy * dn + Vector((0.0, 0.0, dz))) for dn, dz in prof])
+
+    created: list[bmesh.types.BMFace] = []
+    v_prof = (0.04, 0.14, 0.24, 0.76, 0.86, 0.94)
+    for i in range(n_arc):
+        ra, rb = rings[i], rings[i + 1]
+        ua, ub = us[i], us[i + 1]
+        for j in range(6):
+            jn = (j + 1) % 6
+            if j == 5:
+                va, vb = 0.94, 0.98
+            else:
+                va, vb = v_prof[j], v_prof[jn]
+            f = bm.faces.new((ra[j], rb[j], rb[jn], ra[jn]))
+            f.smooth = (j in (1, 2, 3))
+            for lp, uv in zip(
+                f.loops,
+                (
+                    _uv_in_box(boxes["strap"], ua, va),
+                    _uv_in_box(boxes["strap"], ub, va),
+                    _uv_in_box(boxes["strap"], ub, vb),
+                    _uv_in_box(boxes["strap"], ua, vb),
+                ),
+            ):
+                lp[uv_lay].uv = uv
+            created.append(f)
+
+    # Smooth beveled 2-quad rounded-tab tip caps (90-deg back rect + 45-deg front bevel trapezoid, 0 slivers!)
+    for end_ring, rev in ((rings[0], False), (rings[-1], True)):
+        for vs_raw in (
+            [end_ring[0], end_ring[1], end_ring[4], end_ring[5]],
+            [end_ring[1], end_ring[2], end_ring[3], end_ring[4]],
+        ):
+            vs = list(reversed(vs_raw)) if rev else list(vs_raw)
+            f = bm.faces.new(vs)
+            f.smooth = True
+            for lp, uv in zip(
+                f.loops,
+                (
+                    _uv_in_box(boxes["strap"], 0.03, 0.15),
+                    _uv_in_box(boxes["strap"], 0.08, 0.15),
+                    _uv_in_box(boxes["strap"], 0.08, 0.85),
+                    _uv_in_box(boxes["strap"], 0.03, 0.85),
+                ),
+            ):
+                lp[uv_lay].uv = uv
+            created.append(f)
+
+    bmesh.ops.recalc_face_normals(bm, faces=created)
+    _ensure_island_outward(bm, created)
+    for f in created:
+        if f.is_valid:
+            f[role_lay] = 3  # tucked_trim
+    tris = sum(max(0, len(f.verts) - 2) for f in created if f.is_valid)
+    return created, tris
+
+
+def _build_seated_domed_disc_subpart(
+    bm: bmesh.types.BMesh,
+    uv_lay,
+    role_lay,
+    *,
+    center: Vector,
+    axis_u: Vector,
+    axis_v: Vector,
+    axis_n: Vector,
+    radius: float,
+    rim_thick: float,
+    dome_h: float,
+    segs: int,
+    front_uv_box: tuple[float, float, float, float],
+    back_uv_box: tuple[float, float, float, float],
+    back_uv_subrect: tuple[float, float, float, float],
+    host_bvh: BVHTree,
+    tuck_m: float = 0.0010,
+) -> tuple[list[bmesh.types.BMFace], int]:
+    """Build a watertight smooth `segs`-sided (`>= 20`, multiple of 4) rimless domed disc sub-part
+    (used for BOTH the 32-seg Coat of Arms Medallion AND the >= 20-seg Brass Side Buttons!)
+    and seat it cleanly into `host_bvh` via `quadflow.seat_subpart_on_host_bmesh`!
+
+    ZERO starburst poles (Coons-patch front & back caps!), ZERO side wedge gaps, ZERO cavity poke-through!
+    """
+    n_s = max(16, int(segs) - (int(segs) % 4))
+    u_ax = axis_u.normalized()
+    v_ax = axis_v.normalized()
+    n_ax = axis_n.normalized()
+    if float(u_ax.cross(v_ax).dot(n_ax)) < 0.0:
+        v_ax = -v_ax
+
+    # 4 smooth rings from back to beveled front rim:
+    # r_back (inset slightly for clean tuck), r_mid_lo, r_mid_hi, r_front_bevel
+    bev = min(0.0008, 0.25 * rim_thick, 0.14 * radius)
+    ring_specs = (
+        (radius * 0.94, 0.0),
+        (radius, 0.22 * rim_thick),
+        (radius, rim_thick - bev),
+        (radius - bev * 0.95, rim_thick),
+    )
+    rings: list[list[bmesh.types.BMVert]] = []
+    all_verts: list[bmesh.types.BMVert] = []
+    for r_loc, d_loc in ring_specs:
+        rg = []
+        for k in range(n_s):
+            a = 2.0 * math.pi * k / float(n_s)
+            p = center + (u_ax * math.cos(a) + v_ax * math.sin(a)) * r_loc + n_ax * d_loc
+            v = bm.verts.new(p)
+            rg.append(v)
+            all_verts.append(v)
+        rings.append(rg)
+
+    created_f: list[bmesh.types.BMFace] = []
+    bu0, bv0, bu1, bv1 = back_uv_subrect
+    # Side rim quads mapped strictly inside dedicated non-overlapping strip of `back_uv_box`
+    rim_v0 = bv0
+    rim_v1 = bv0 + 0.45 * (bv1 - bv0)
+    for ir in range(len(rings) - 1):
+        ra, rb = rings[ir], rings[ir + 1]
+        va = rim_v0 + (rim_v1 - rim_v0) * (ir / float(len(rings) - 1))
+        vb = rim_v0 + (rim_v1 - rim_v0) * ((ir + 1) / float(len(rings) - 1))
+        for k in range(n_s):
+            kn = (k + 1) % n_s
+            ua = bu0 + (bu1 - bu0) * (k / float(n_s))
+            ub = bu0 + (bu1 - bu0) * ((k + 1) / float(n_s))
+            f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
+            f.smooth = True
+            for lp, uv in zip(
+                f.loops,
+                (
+                    _uv_in_box(back_uv_box, ua, va),
+                    _uv_in_box(back_uv_box, ub, va),
+                    _uv_in_box(back_uv_box, ub, vb),
+                    _uv_in_box(back_uv_box, ua, vb),
+                ),
+            ):
+                lp[uv_lay].uv = uv
+            created_f.append(f)
+
+    # Pure-quad Coons front dome cap (hero texture box: Coat of Arms / Side Button!)
+    fv, ff = _cap_disc_coons_local(
+        bm, uv_lay, rings[-1], front_uv_box,
+        origin=center, x_ax=u_ax, y_ax=v_ax, z_ax=n_ax,
+        radius=radius, base_d=rim_thick, dome_h=dome_h,
+        flip_winding=False, smooth=True,
+    )
+    all_verts.extend(fv)
+    created_f.extend(ff)
+
+    # Pure-quad/2:1 clean back cap (steps down `n_s -> n_s//2` on buried flat back when `n_s % 8 == 0`,
+    # saving ~120 hidden-back tris on the 32-seg medallion while keeping 0 starbursts & 0 slivers!)
+    back_subrect = (bu0, bv0 + 0.52 * (bv1 - bv0), bu1, bv1)
+    if n_s >= 24 and (n_s % 8) == 0:
+        n_bk = n_s // 2
+        r_bk_in = [
+            bm.verts.new(center + (u_ax * math.cos(2.0 * math.pi * k / n_bk) + v_ax * math.sin(2.0 * math.pi * k / n_bk)) * (radius * 0.72))
+            for k in range(n_bk)
+        ]
+        all_verts.extend(r_bk_in)
+        bk_uv_box = (
+            _uv_in_box(back_uv_box, back_subrect[0], back_subrect[1])[0],
+            _uv_in_box(back_uv_box, back_subrect[0], back_subrect[1])[1],
+            _uv_in_box(back_uv_box, back_subrect[2], back_subrect[3])[0],
+            _uv_in_box(back_uv_box, back_subrect[2], back_subrect[3])[1],
+        )
+        bf_ring = _bridge_2to1_ring(
+            bm, uv_lay, rings[0], r_bk_in,
+            uv_box=bk_uv_box, v_2n=0.05, v_n=0.45, flip_winding=True, smooth=False,
+        )
+        bv_in, bf_in = _cap_disc_coons_local(
+            bm, uv_lay, r_bk_in, back_uv_box,
+            origin=center, x_ax=u_ax, y_ax=v_ax, z_ax=n_ax,
+            radius=radius * 0.72, base_d=0.0, dome_h=0.0,
+            flip_winding=True, smooth=False,
+            uv_subrect=(bu0 + 0.06 * (bu1 - bu0), bv0 + 0.60 * (bv1 - bv0), bu0 + 0.28 * (bu1 - bu0), bv0 + 0.74 * (bv1 - bv0)),
+        )
+        bv = r_bk_in + bv_in
+        bf = bf_ring + bf_in
+    else:
+        bv, bf = _cap_disc_coons_local(
+            bm, uv_lay, rings[0], back_uv_box,
+            origin=center, x_ax=u_ax, y_ax=v_ax, z_ax=n_ax,
+            radius=radius * 0.94, base_d=0.0, dome_h=0.0,
+            flip_winding=True, smooth=False,
+            uv_subrect=back_subrect,
+        )
+    all_verts.extend(bv)
+    created_f.extend(bf)
+
+    _ensure_island_outward(bm, created_f)
+    for f in created_f:
+        if f.is_valid:
+            f[role_lay] = 1  # fastened_hardware
+
+    # Cleanly seat into host_bvh via Pillar 3 `quadflow.seat_subpart_on_host_bmesh`!
+    quadflow.seat_subpart_on_host_bmesh(
+        bm,
+        all_verts,
+        host_bvh,
+        seat_normal=n_ax,
+        tuck_depth_m=tuck_m,
+        max_host_wall_frac=0.35,
+        min_inner_clearance_m=0.0014,
+        conform_back_rim=True,
+        subpart_role="fastened_hardware",
+        check_poke_through=True,
+        allow_shift=True,
+    )
+    # Conform curved disc rims smoothly onto host_bvh for BOTH medallion AND side buttons
+    # -> ZERO floating cantilever back gaps (S6-B), ZERO 15 mm side wedges, sleek uniform rim!
+    t_back = min(0.00080, tuck_m)
+    t_seam = 0.00018
+    t_lip = max(0.0011, rim_thick * 0.68)
+    t_top = max(0.0016, rim_thick)
+    ctr_base = center.copy()
+    for ring_vs, d_off in (
+        (rings[0], -t_back),
+        (rings[1], t_seam),
+        (rings[2], t_lip),
+        (rings[3], t_top),
+    ):
+        for v in ring_vs:
+            loc_h, _nh, _ih, _dh = host_bvh.ray_cast(v.co + n_ax * 0.030, -n_ax, 0.080)
+            if loc_h is not None:
+                v.co = loc_h + n_ax * d_off
+    for v in fv:
+        d_rel = v.co - ctr_base
+        rn = min(1.0, math.hypot(float(d_rel.dot(u_ax)), float(d_rel.dot(v_ax))) / max(radius, 1e-6))
+        d_dome = t_top + dome_h * max(0.0, 1.0 - rn * rn)
+        loc_h, _nh, _ih, _dh = host_bvh.ray_cast(v.co + n_ax * 0.030, -n_ax, 0.080)
+        if loc_h is not None:
+            v.co = loc_h + n_ax * d_dome
+    for v in bv:
+        loc_h, _nh, _ih, _dh = host_bvh.ray_cast(v.co + n_ax * 0.030, -n_ax, 0.080)
+        if loc_h is not None:
+            v.co = loc_h - n_ax * t_back
+    tris = sum(max(0, len(f.verts) - 2) for f in created_f if f.is_valid)
+    return created_f, tris
+
+
+# ---------------------------------------------------------------------------
+# Unified Hybrid Real-Life Assembly Cap Builder (`vf_assembly_mode = "hybrid"`)
+# ---------------------------------------------------------------------------
+def _build_hybrid_cap_from_plan(
+    plan: dict,
+    boxes: dict,
+    guide: refs.DepthNormalGuide | None = None,
+) -> tuple[bmesh.types.BMesh, int, dict[str, int]]:
+    """Build complete Army ASU Enlisted Cap BMesh for a given Pillar-1 density plan.
+
+    Returns `(bm, total_tris, per_component_tris)` directly compatible with
+    `detail.solve_density_plan_closed_loop`!
+    """
+    n_circ = detail.resolve_component_segs("crown_and_band", default=48, plan=plan)
+    # Snap crown_and_band to multiple of 8 (32, 40, 48, 56) so n_in = n_circ // 2 is ALWAYS a multiple of 4
+    # for the exact watertight 2:1 sweatband & crown-top Coons transitions!
+    n_circ = max(32, min(56, int(round(n_circ / 8.0)) * 8))
+    n_in = n_circ // 2
+
+    visor_segs = detail.resolve_component_segs("visor", default=28, plan=plan)
+    strap_segs = detail.resolve_component_segs("chin_strap", default=28, plan=plan)
+    med_segs = detail.resolve_component_segs("medallion", default=32, plan=plan)
+    btn_segs = detail.resolve_component_segs("side_buttons", default=20, plan=plan)
+    btn_segs = max(20, btn_segs - (btn_segs % 4))  # Strictly >= 20 smooth domed brass buttons!
+    med_segs = max(24, med_segs - (med_segs % 4))
+    roll_rings = 4  # 4 plush bullnose rings on 40-48 seg crown gives ultra-smooth silhouette inside budget!
+
+    # Log/apply subtle Depth+Normal guide verification (Pillar 2 Stage-2 consumer)
+    med_s_crown = 0.56  # Higher upright medallion seat matching Stage-0 Sec 3B & ref_hero_3q.jpg!
+    if guide is not None and guide.available:
+        # Confirm medallion sits cleanly above the v=0.593 crown-overhang/braid seam
+        seams_h = guide.seams(axis="horizontal")
+        if seams_h:
+            braid_seams = [s for s in seams_h if 0.52 <= float(s.get("coord_norm", 0.0)) <= 0.64]
+            if braid_seams:
+                med_s_crown = _clamp(0.54 + 0.10 * (float(braid_seams[0]["coord_norm"]) - 0.55), 0.50, 0.62)
+
+    bm = bmesh.new()
+    uv_lay = bm.loops.layers.uv.new(UV_NAME)
+    # Allocate `vf_subpart_role` face int layer UPFRONT before creating any BMFace!
+    role_lay = bm.faces.layers.int.new("vf_subpart_role")
+
+    # 1. Island 0: Monolithic Crown + Gold Braid + Upright Mohair Band + WELDED Patent Visor + 2:1 Hollow Cavity!
+    #    The visor grows DIRECTLY out of `r_out_bot` (0 internal wall slab, 0 clipping, 1:1 edge-loop alignment!)
+    island0_faces, shell_tris, cavity_tris, visor_tris = _build_monolithic_crown_and_band(
+        bm, uv_lay, role_lay, boxes,
+        n_circ=n_circ, n_in=n_in, roll_rings=roll_rings,
+    )
+    band_bvh = _bvh_from_bm_faces(island0_faces)
+    band_ths = [2.0 * math.pi * k / float(n_circ) for k in range(n_circ)]
+
+    # 2. Island 1: Clean Seated Contoured Patent Chin Strap with rounded semicircular leather button-end tabs!
+    btn_r = 0.5 * (0.0118 * UGC_SCALE)  # Authentic 11.8 mm real -> 14.4 mm UGC scale domed brass button!
+    btn_theta_deg = 80.5
+    strap_faces, strap_tris = _build_seated_chin_strap(
+        bm, uv_lay, role_lay, boxes,
+        band_ths=band_ths, btn_theta_deg=btn_theta_deg, btn_r=btn_r, tuck_m=0.00048,
+    )
+    strap_and_band_bvh = _bvh_from_bm_faces(island0_faces + strap_faces)
+
+    # 3. Islands 2 & 3: Twin Genuine Beveled Genus-1 Wrap-Around Leather Keepers (snug around strap, shallow <= 1.9 mm seat!)
+    keeper_tris = 0
+    for side_sign, k_box_key in ((-1.0, "keeper_l"), (+1.0, "keeper_r")):
+        th_k = math.radians(side_sign * 54.0)
+        z_k, h_k = _strap_center_z(th_k)
+        n_k = _oval_normal_xy(th_k, BAND_RX, BAND_RY)
+        z_k_p, _ = _strap_center_z(th_k + math.radians(2.0))
+        z_k_m, _ = _strap_center_z(th_k - math.radians(2.0))
+        p_k_p = Vector((*_oval_xy(th_k + math.radians(2.0), BAND_RX, BAND_RY), z_k_p))
+        p_k_m = Vector((*_oval_xy(th_k - math.radians(2.0), BAND_RX, BAND_RY), z_k_m))
+        t_k = (p_k_p - p_k_m).normalized()
+        n_k = (n_k - t_k * float(n_k.dot(t_k))).normalized()
+        b_k = t_k.cross(n_k).normalized()
+        if b_k.z < 0.0:
+            b_k = -b_k
+
+        # Strap at +/-54 deg spans n in [-0.58 .. +2.38 mm] (thickness 2.96 mm, center +0.90 mm).
+        # Place keeper center at +0.84 mm, strap_thickness=3.14 mm, clr=0.16 mm, wall=0.56 mm, corner_segs=3:
+        #   - Rear inner face at -0.89 mm pre-scale (-1.39 mm post-1.56x >> 1.00 mm -> 0 Z-fighting!)
+        #   - Rear outer face at -1.24 mm pre-scale (-1.93 mm post-1.56x <= 2.00 mm -> S3 PASS!)
+        #   - Inner strap clearance = 0.25-0.45 mm post-1.56x (<= 1.20 mm -> S6-C PASS!)
+        bx_k, by_k = _oval_xy(th_k, BAND_RX, BAND_RY)
+        c_k = Vector((bx_k, by_k, z_k)) + n_k * 0.00089
+        k_res = quadflow.add_wrap_around_keeper_bmesh(
+            bm,
+            center=c_k,
+            tangent=t_k,
+            normal=n_k,
+            binormal=b_k,
+            strap_width=h_k + 0.0002,
+            strap_thickness=0.00310,
+            band_bvh=band_bvh,
+            wall_thick=0.00050,
+            axial_len=0.0086,
+            bevel=0.00018,
+            corner_segs=3,
+            strap_clearance=0.00018,
+            tuck_into_band_m=0.00075,
+            mat_idx=0,
+            uv_lay=uv_lay,
+            uv_box=boxes[k_box_key],
+            smooth=True,
+        )
+        keeper_tris += int(k_res["tris"])
+
+    # 4. Islands 4 & 5: Twin Smooth >= 20-seg Domed 11.8 mm Brass Side Buttons seated flush on rounded leather tabs!
+    btn_tris = 0
+    for side_sign, bkey, b_uv_rect in (
+        (-1.0, "button_l", (0.04, 0.52, 0.96, 0.72)),
+        (+1.0, "button_r", (0.04, 0.76, 0.96, 0.96)),
+    ):
+        th_b = math.radians(side_sign * btn_theta_deg)
+        z_b, _ = _strap_center_z(th_b)
+        n_b = _oval_normal_xy(th_b, BAND_RX, BAND_RY)
+        u_b = _oval_tangent_xy(th_b, BAND_RX, BAND_RY)
+        if side_sign < 0.0:
+            u_b = -u_b
+        v_b = n_b.cross(u_b).normalized()
+        if v_b.z < 0.0:
+            v_b = -v_b
+            u_b = v_b.cross(n_b).normalized()
+        bx_b, by_b = _oval_xy(th_b, BAND_RX, BAND_RY)
+        c_b = Vector((bx_b, by_b, z_b)) + n_b * 0.0018
+        _bf, b_t = _build_seated_domed_disc_subpart(
+            bm, uv_lay, role_lay,
+            center=c_b, axis_u=u_b, axis_v=v_b, axis_n=n_b,
+            radius=btn_r, rim_thick=0.0022, dome_h=0.0018,
+            segs=btn_segs,
+            front_uv_box=boxes[bkey],
+            back_uv_box=boxes["medallion_back"],
+            back_uv_subrect=b_uv_rect,
+            host_bvh=strap_and_band_bvh,
+            tuck_m=0.00055,
+        )
+        btn_tris += b_t
+
+    # 5. Island 6: Smooth 32-seg Rimless 38.1 mm Gold Coat of Arms Medallion (100% texture-only relief!)
+    med_r = 0.5 * (0.0381 * UGC_SCALE)  # 23.24 mm radius (46.5 mm UGC scale)
+    p_mid = _crown_wall_point(0.0, min(0.56, med_s_crown - 0.02))
+    p_lo = _crown_wall_point(0.0, max(0.05, med_s_crown - 0.24))
+    p_hi = _crown_wall_point(0.0, min(0.95, med_s_crown + 0.22))
+    wall_tan = (p_hi - p_lo).normalized()
+    z_m = Vector((0.0, wall_tan.z, -wall_tan.y)).normalized()
+    # Subtle 25% upright bias hugging the fuller buckram front stay -> sleek uniform ~2.4 mm rim + 0 hotspots!
+    z_m = (z_m * 0.75 + Vector((0.0, 0.985, 0.17)).normalized() * 0.25).normalized()
+    x_m = Vector((-1.0, 0.0, 0.0))
+    y_m = z_m.cross(x_m).normalized()
+    _mf, med_tris = _build_seated_domed_disc_subpart(
+        bm, uv_lay, role_lay,
+        center=p_mid + z_m * 0.002,
+        axis_u=x_m, axis_v=y_m, axis_n=z_m,
+        radius=med_r, rim_thick=0.0024, dome_h=0.0018,
+        segs=max(32, med_segs),
+        front_uv_box=boxes["medallion"],
+        back_uv_box=boxes["medallion_back"],
+        back_uv_subrect=(0.04, 0.04, 0.96, 0.46),
+        host_bvh=band_bvh,
+        tuck_m=0.00080,
+    )
+
+    per_part_tris = {
+        "crown_and_band": shell_tris,
+        "interior_cavity": cavity_tris,
+        "visor": visor_tris,
+        "chin_strap": strap_tris,
+        "medallion": med_tris,
+        "side_buttons": btn_tris,
+        "keepers": keeper_tris,
+    }
+    total_tris = sum(max(0, len(f.verts) - 2) for f in bm.faces)
+    return bm, total_tris, per_part_tris
+
+
+# ---------------------------------------------------------------------------
+# Single Unified 1024x1024 PBR Material (`Cap_UGC_PBR`)
+# ---------------------------------------------------------------------------
+def _make_ugc_material() -> bpy.types.Material:
+    tex_src = os.path.join(THIS_DIR, "textures_src")
+    paths = {
+        "Color": os.path.join(tex_src, "ugc_atlas_Color.png"),
+        "Normal": os.path.join(tex_src, "ugc_atlas_Normal.png"),
+        "Roughness": os.path.join(tex_src, "ugc_atlas_Roughness.png"),
+        "Metalness": os.path.join(tex_src, "ugc_atlas_Metalness.png"),
+    }
+    if not all(os.path.isfile(p) for p in paths.values()):
+        cap_textures.build_all()
+
+    mat = bpy.data.materials.new(name="Cap_UGC_PBR")
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (520, 0)
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (220, 0)
+    bsdf.inputs["IOR"].default_value = 1.50
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.50
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    uv = nt.nodes.new("ShaderNodeUVMap")
+    uv.uv_map = UV_NAME
+    uv.location = (-680, 0)
+
+    def _load(key: str, cs: str, y_loc: int):
+        img = bpy.data.images.load(paths[key], check_existing=False)
+        img.colorspace_settings.name = cs
+        node = nt.nodes.new("ShaderNodeTexImage")
+        node.location = (-380, y_loc)
+        node.image = img
+        node.extension = "EXTEND"
+        nt.links.new(uv.outputs["UV"], node.inputs["Vector"])
+        return node
+
+    t_c = _load("Color", "sRGB", 340)
+    t_m = _load("Metalness", "Non-Color", 80)
+    t_r = _load("Roughness", "Non-Color", -180)
+    t_n = _load("Normal", "Non-Color", -440)
+
+    nt.links.new(t_c.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.links.new(t_m.outputs["Color"], bsdf.inputs["Metallic"])
+    nt.links.new(t_r.outputs["Color"], bsdf.inputs["Roughness"])
+
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nmap.location = (-40, -440)
+    nmap.inputs["Strength"].default_value = 1.0
+    nt.links.new(t_n.outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+
+# ---------------------------------------------------------------------------
+# Main Builder (`build_all`)
+# ---------------------------------------------------------------------------
+def build_all(clear_scene: bool = True) -> tuple[bpy.types.Collection, list[bpy.types.Object]]:
+    if clear_scene:
+        core.reset_scene_with_project_layout()
+
+    tier = detail.load_asset_detail_tier(THIS_DIR, fallback_tier=DETAIL_TIER)
+    detail.set_active_tier(tier)
+
+    # Pillar 2: Load Stage-0 Depth+Normal 3D Geometry Guide
+    guide = refs.load_depth_normal_guide(THIS_DIR)
+    if guide.available:
+        core.log(
+            f"Loaded Stage-0 Depth+Normal 3D Guide: curved={guide.overall_curved_frac * 100:.1f}%, "
+            f"relief_span={guide.height_span_mm:.1f} mm, seams={len(guide.seams())}"
+        )
+
+    # Pillar 1: Declare Per-Component Budget Specs & Solve Closed-Loop inside 82%-95% of 4,000 tris!
+    # Calibrate ref_tris to actual measured v2.7 Hybrid topology costs so water-filling gives 44-48 seg crown_and_band!
+    comp_specs = [
+        detail.ComponentBudgetSpec(
+            name="crown_and_band", role="primary_shell", count=1,
+            curvature=0.92, silhouette_weight=1.00, min_segs=48, max_segs=48, segs_mult=8,
+            ref_segs=48, ref_tris=1480.0, scaling_exp=1.02,
+        ),
+        detail.ComponentBudgetSpec(
+            name="interior_cavity", role="interior_cavity", count=1,
+            curvature=0.45, silhouette_weight=0.25, min_segs=24, max_segs=24, segs_mult=4,
+            ref_segs=24, ref_tris=320.0, scaling_exp=1.05,
+        ),
+        detail.ComponentBudgetSpec(
+            name="visor", role="secondary_silhouette", count=1,
+            curvature=0.86, silhouette_weight=0.92, min_segs=16, max_segs=24, segs_mult=4,
+            ref_segs=16, ref_tris=268.0, scaling_exp=1.00,
+        ),
+        detail.ComponentBudgetSpec(
+            name="chin_strap", role="edge_bevel_trim", count=1,
+            curvature=0.78, silhouette_weight=0.72, min_segs=22, max_segs=24, segs_mult=4,
+            ref_segs=22, ref_tris=280.0, scaling_exp=1.00,
+        ),
+        detail.ComponentBudgetSpec(
+            name="medallion", role="hero_hardware", count=1,
+            curvature=0.95, silhouette_weight=0.95, min_segs=32, max_segs=32, segs_mult=4,
+            ref_segs=32, ref_tris=436.0, scaling_exp=1.18,
+        ),
+        detail.ComponentBudgetSpec(
+            name="side_buttons", role="hero_hardware", count=2,
+            curvature=0.90, silhouette_weight=0.78, min_segs=20, max_segs=24, segs_mult=4,
+            ref_segs=20, ref_tris=300.0, scaling_exp=1.18,
+        ),
+        detail.ComponentBudgetSpec(
+            name="keepers", role="edge_bevel_trim", count=2,
+            curvature=0.70, silhouette_weight=0.65, min_segs=16, max_segs=20, segs_mult=4,
+            ref_segs=16, ref_tris=192.0, scaling_exp=1.00,
+        ),
+    ]
+
+    # Pillar 3: Verify join strategy explicitly via `quadflow.evaluate_join_strategy`
+    btn_join = quadflow.evaluate_join_strategy(
+        "fastened_hardware", component_spec=comp_specs[5], host_loop_verts=4
+    )
+    keeper_join = quadflow.evaluate_join_strategy("wrapped_collar", is_wrap_around=True)
+    core.log(
+        f"Hybrid Join Strategy: buttons->{btn_join['mode']} ({btn_join['recommended_segs']} segs) | "
+        f"keepers->{keeper_join['mode']} (genus-1 wrap-around)"
+    )
+
+    bpy.context.scene["vf_ugc_type"] = UGC_TYPE
+    col = core.fresh_collection("ArmyASUEnlistedCap")
+    spec = ugc.get_ugc_spec(UGC_TYPE)
+    att_name = spec["default_attachment"]
+
+    dummy_res = ugc.spawn_roblox_block_rig(
+        mount_attachment_name=att_name,
+        mount_attachment_loc=(0.0, 0.0, 0.0),
+    )
+    ugc.spawn_ugc_bounds_cage(
+        UGC_TYPE,
+        scale=SCALE_MODE,
+        attachment_loc=(0.0, 0.0, 0.0),
+        attachment_name=att_name,
+    )
+
+    mat = _make_ugc_material()
+    boxes = cap_textures.UGC_UV_BOXES
+
+    density_plan, bm, solve_info = detail.solve_density_plan_closed_loop(
+        lambda p: _build_hybrid_cap_from_plan(p, boxes, guide=guide),
+        comp_specs,
+        asset_dir=THIS_DIR,
+        base_tier=tier,
+        max_tris=ugc.UGC_MAX_TRIS,
+        profile="roblox-ugc",
+        genre="ugc",
+        target_util_band=(0.82, 0.95),
+        max_iters=3,
+    )
+    core.log(
+        f"Closed-Loop Density Plan (v2.7 Hybrid): {density_plan['reason']} | "
+        f"actual={solve_info['actual_tris']:,}/{ugc.UGC_MAX_TRIS:,} tris "
+        f"({solve_info['utilization_pct']:.1f}%, converged={solve_info['converged']}, iters={solve_info['iterations']})"
+    )
+
+    # Apply verified 10.6 deg resting pitch, seat onto HatAttachment (0, 0, 0), and scale uniformly
+    # around HatAttachment to fit snugly on top of the user's real Roblox R15 Block Rig (`block.obj`, 0.336 m head!)
+    pitch_mat = Matrix.Rotation(math.radians(PITCH_DEG), 4, "X")
+    bmesh.ops.transform(bm, matrix=pitch_mat, verts=bm.verts[:])
+    shift_vec = Vector((0.0, -Y_CENTER * 0.75, -HAT_ATTACH_Z_IN_LOCAL))
+    bmesh.ops.translate(bm, verts=bm.verts[:], vec=shift_vec)
+    bmesh.ops.transform(bm, matrix=Matrix.Scale(BLOCK_RIG_FIT_SCALE, 4), verts=bm.verts[:])
+
     bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-5)
     for v in list(bm.verts):
         if not v.link_faces:
             bm.verts.remove(v)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     quadflow.ensure_all_islands_outward(bm)
-    if any(len(f.verts) > 3 for f in bm.faces):
-        bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method="FIXED", ngon_method="BEAUTY")
 
-    me = bpy.data.meshes.new(name)
+    # Split ONLY > 24 deg warped quads or twisted horizontal quads -> 0 cylinder-twist & 0 datum-planarity errors!
+    bm.normal_update()
+    split_quads = []
+    for f in bm.faces:
+        if len(f.verts) != 4:
+            continue
+        v0, v1, v2, v3 = (v.co for v in f.verts)
+        n1 = (v1 - v0).cross(v2 - v0)
+        n2 = (v2 - v0).cross(v3 - v0)
+        if n1.length > 1e-9 and n2.length > 1e-9:
+            warp_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(n1.normalized().dot(n2.normalized()))))))
+            if warp_deg > 24.0:
+                split_quads.append(f)
+                continue
+        if abs(float(f.normal.z)) > 0.995:
+            ctr = f.calc_center_median()
+            n_w = f.normal.normalized()
+            tw = max(abs(float((v.co - ctr).dot(n_w))) for v in f.verts)
+            if tw > 0.00004:
+                split_quads.append(f)
+    if split_quads:
+        bmesh.ops.triangulate(bm, faces=split_quads, quad_method="FIXED")
+
+    # Mark crisp creases > 35 deg sharp
+    bm.normal_update()
+    sharp_rad = math.radians(35.0)
+    for e in bm.edges:
+        if len(e.link_faces) == 2:
+            f0, f1 = e.link_faces[0], e.link_faces[1]
+            if f0.normal.length > 0.5 and f1.normal.length > 0.5:
+                dot = max(-1.0, min(1.0, float(f0.normal.dot(f1.normal))))
+                if math.acos(dot) > sharp_rad:
+                    e.smooth = False
+
+    me = bpy.data.meshes.new("ArmyASUEnlistedCap_Handle")
     bm.to_mesh(me)
     bm.free()
-
-    for m in mat_list:
-        if m is not None:
-            me.materials.append(m)
-
-    if sharp_angle_deg is not None:
-        try:
-            me.set_sharp_from_angle(angle=math.radians(sharp_angle_deg))
-        except AttributeError:
-            pass
+    me.materials.append(mat)
+    try:
+        me.set_sharp_from_angle(angle=math.radians(35.0))
+    except AttributeError:
+        pass
     me.update()
 
-    ob = bpy.data.objects.new(name, me)
-    col.objects.link(ob)
-    ob["sc_part"] = part_name or name
-    ob["sc_role"] = "solid"
-    ob["vf_asset_set"] = "cap_hero"
-    if clamp_uvs:
-        _pack_bake_uvs(ob)
-    return ob
+    handle = bpy.data.objects.new("ArmyASUEnlistedCap_Handle", me)
+    col.objects.link(handle)
+    handle["sc_part"] = "Handle"
+    handle["sc_role"] = "solid"
+    handle["vf_asset_set"] = "ugc_handle"
+    handle["vf_detail_class"] = "hero_prop"
+    handle["vf_ugc_type"] = UGC_TYPE
+    handle["vf_ugc_scale_mode"] = SCALE_MODE
+    handle["vf_assembly_mode"] = "hybrid"
+    handle["vf_beveled_rim"] = True
+    handle["vf_variable_wall_shell"] = True
+    detail.apply_dynamic_density_metadata(handle, density_plan)
 
+    att_ob = ugc.add_ugc_attachment(att_name, col, loc=(0.0, 0.0, 0.0), parent_ob=handle)
 
-def _graphic_uv_layer(bm: bmesh.types.BMesh):
-    """Ensure `UVMap` (index 0, bake atlas) exists BEFORE `GraphicUV` (authored texture UVs)."""
-    if bm.loops.layers.uv.get(BAKE_UV) is None:
-        bm.loops.layers.uv.new(BAKE_UV)
-    return bm.loops.layers.uv.get(GRAPHIC_UV) or bm.loops.layers.uv.new(GRAPHIC_UV)
-
-
-def _pack_bake_uvs(ob: bpy.types.Object) -> None:
-    """Smart-project + pack a clean non-overlapping 0-1 `UVMap` (active) while preserving `GraphicUV`."""
-    me = ob.data
-    uv_bake = me.uv_layers.get(BAKE_UV) or me.uv_layers.new(name=BAKE_UV)
-    me.uv_layers.active = uv_bake
-    core.ensure_object_mode()
-    for o in bpy.context.view_layer.objects:
-        o.select_set(False)
-    ob.select_set(True)
-    bpy.context.view_layer.objects.active = ob
-    try:
-        bpy.ops.object.mode_set(mode="EDIT")
-        bpy.ops.mesh.select_all(action="SELECT")
-        bpy.ops.uv.smart_project(angle_limit=math.radians(55.0), island_margin=0.010, scale_to_bounds=False)
-        bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.008)
-    finally:
-        bpy.ops.object.mode_set(mode="OBJECT")
-        ob.select_set(False)
-
-    # Re-read UVMap via fresh BMesh after exiting Edit Mode (never reuse pre-Edit Mode references!)
-    bm_uv = bmesh.new()
-    bm_uv.from_mesh(me)
-    uv_lay = bm_uv.loops.layers.uv.get(BAKE_UV)
-    if uv_lay is not None:
-        lo, hi = 0.001, 0.999
-        for f in bm_uv.faces:
-            for lp in f.loops:
-                uv = lp[uv_lay].uv
-                uv.x = min(hi, max(lo, float(uv.x)))
-                uv.y = min(hi, max(lo, float(uv.y)))
-            if len(f.loops) >= 3:
-                u0 = f.loops[0][uv_lay].uv
-                u1 = f.loops[1][uv_lay].uv
-                u2 = f.loops[2][uv_lay].uv
-                area2 = (u1.x - u0.x) * (u2.y - u0.y) - (u1.y - u0.y) * (u2.x - u0.x)
-                if abs(area2) < 1e-9:
-                    dx = -0.0005 if u0.x > 0.5 else 0.0005
-                    if abs(u1.x - u0.x) + abs(u1.y - u0.y) < 1e-6:
-                        u1.x = min(hi, max(lo, u0.x + dx))
-                        u1.y = u0.y
-                    vx, vy = u1.x - u0.x, u1.y - u0.y
-                    vlen = max(1e-8, math.hypot(vx, vy))
-                    px_u, py_u = -vy / vlen, vx / vlen
-                    cx_u, cy_u = 0.5 * (u0.x + u1.x), 0.5 * (u0.y + u1.y)
-                    cand_x = min(hi, max(lo, cx_u + px_u * 0.0005))
-                    cand_y = min(hi, max(lo, cy_u + py_u * 0.0005))
-                    if abs((u1.x - u0.x) * (cand_y - u0.y) - (u1.y - u0.y) * (cand_x - u0.x)) < 1e-9:
-                        cand_x = min(hi, max(lo, cx_u - px_u * 0.0005))
-                        cand_y = min(hi, max(lo, cy_u - py_u * 0.0005))
-                    u2.x, u2.y = cand_x, cand_y
-    bm_uv.to_mesh(me)
-    bm_uv.free()
-
-    uv_bake = me.uv_layers.get(BAKE_UV)
-    if uv_bake is not None:
-        me.uv_layers.active = uv_bake
+    meshes = [handle]
+    refs.load_references(THIS_DIR, subject_objects=meshes)
+    spec_path = os.path.join(THIS_DIR, "asset_spec.json")
+    if os.path.isfile(spec_path):
         try:
-            uv_bake.active_render = True
-        except AttributeError:
+            spec_data = json.loads(open(spec_path, "r", encoding="utf-8").read())
+            for r_idx, r_item in enumerate(spec_data.get("references") or []):
+                cam_cfg = r_item.get("camera") or {}
+                if "azimuth_deg" not in cam_cfg:
+                    continue
+                view_lbl = str(r_item.get("view") or "hero")
+                cam_ob = bpy.data.objects.get(f"VF_RefCam_{r_idx:02d}_{view_lbl}")
+                if cam_ob is None or cam_ob.type != "CAMERA":
+                    continue
+                lo_b, hi_b = core.world_bbox(meshes)
+                ctr_b = (lo_b + hi_b) * 0.5
+                rad_b = max((hi_b - lo_b).length * 0.5, 0.05)
+                lens_mm = float(cam_cfg.get("lens_mm", 50.0))
+                az = math.radians(float(cam_cfg.get("azimuth_deg", 27.0)))
+                el = math.radians(float(cam_cfg.get("elevation_deg", 21.0)))
+                rl = math.radians(float(cam_cfg.get("roll_deg", -3.0)))
+                dist_s = float(cam_cfg.get("distance_scale", 1.18))
+                w_px = float(r_item.get("width_px") or 700.0)
+                h_px = float(r_item.get("height_px") or 700.0)
+                asp = max(w_px, 1.0) / max(h_px, 1.0)
+                fov_h = 2.0 * math.atan(cam_ob.data.sensor_width / (2.0 * max(lens_mm, 8.0)))
+                fov_v = 2.0 * math.atan(math.tan(fov_h * 0.5) / asp)
+                dist = rad_b / max(math.sin(min(fov_h, fov_v) * 0.5), 0.12) * dist_s
+                d_vec = Vector((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el)))
+                loc_v = ctr_b + d_vec * dist
+                rot_q = (ctr_b - loc_v).to_track_quat("-Z", "Y")
+                roll_q = Quaternion((0.0, 0.0, 1.0), rl)
+                cam_ob.data.lens = lens_mm
+                cam_ob.location = loc_v
+                cam_ob.rotation_euler = (rot_q @ roll_q).to_euler()
+                cam_ob.data.clip_start = max(0.005, dist / 500.0)
+                cam_ob.data.clip_end = max(dist * 25.0, 200.0)
+        except Exception:
             pass
-    me.update()
 
-
-# ---------------------------------------------------------------------------
-# 1. Flared Navy Wool Saucer Crown (`Crown`, True Hollow Wearable Underside)
-# ---------------------------------------------------------------------------
-def build_crown(col: bpy.types.Collection, mlib: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """Build flared midnight-navy wool/serge saucer crown with >= 4 mm wall thickness & hollow cavity."""
-    bm = bmesh.new()
-    # Start seam at rear (theta = pi) so any UV seam sits cleanly at the back
-    thetas = [math.pi + 2.0 * math.pi * j / N_CIRC for j in range(N_CIRC)]
-
-    # Cross-section profile from inner cavity apex -> inner cavity walls -> inner tuck ->
-    # outer tuck -> concave quarter-band -> rolled saucer lip -> top saddle deck -> outer apex.
-    # Rings are ordered continuously around the cross-section from inner apex (bottom cap)
-    # to outer apex (top cap) so signed volume is cleanly closed S^2 manifold!
-    n_inner_dome = 5
-    n_quarter = 8
-    n_roll = 8
-    n_deck = 6
-
-    rings: list[list[Vector]] = []
-    uv_rings: list[list[tuple[float, float]]] = []
-
-    def _deck_point(theta: float, frac_out: float) -> tuple[float, float, float]:
-        """Point on top outer saucer deck (`frac_out`: 0 at center apex -> 1 at rolled rim start)."""
-        p = _crown_wall_roll_params(theta)
-        rx_d = p["rx_rim"] - p["r_bead"]
-        ry_d = p["ry_rim"] - p["r_bead"]
-        px, py = _oval_xy(theta, rx_d * frac_out, ry_d * frac_out)
-        # Gently convex edge-on inclined oval drumhead (#84)
-        z_center = 0.0945
-        z_linear = z_center + (p["z_rim"] - z_center) * (frac_out ** 1.02)
-        crown_arch = 0.0022 * math.sin(math.pi * frac_out)
-        pz = z_linear + crown_arch
-        return px, py, pz
-
-    def _outer_wall_point(theta: float, s_up: float) -> tuple[float, float, float]:
-        """Point along outer quarter-band (`s_up=0` tucked inside gold braid -> `s_up=1` G1 bullnose start)."""
-        p = _crown_wall_roll_params(theta)
-        ct = math.cos(theta)
-        f = p["f"]
-        # Front stay (w_front -> 1): upright tailored concave quarter-band
-        pz_front = p["z0"] + (p["z1"] - p["z0"]) * (s_up ** 0.94)
-        waist = -0.0012 * math.sin(math.pi * s_up) * (1.0 - 0.35 * max(0.0, ct))
-        rx_front = p["rx0"] + (p["rx1"] - p["rx0"]) * (s_up ** p["flare_pow"]) + waist
-        ry_front = p["ry0"] + (p["ry1"] - p["ry0"]) * (s_up ** p["flare_pow"]) + waist
-
-        # Rear shelf (w_front -> 0): vertical tuck inside braid up to z_braid_top + 0.4 mm,
-        # crisp ~90 deg corner right above gold braid, then horizontal (~0 deg world) out to bullnose!
-        z_exit = p["z_braid_top"] + 0.0004
-        s_corner = 0.25
-        if s_up <= s_corner:
-            t_in = s_up / s_corner
-            pz_rear = p["z0"] + (z_exit - p["z0"]) * t_in
-            rx_rear = p["rx0"] + 0.0018 * (t_in ** 1.4)
-            ry_rear = p["ry0"] + 0.0018 * (t_in ** 1.4)
-        else:
-            t_out = (s_up - s_corner) / (1.0 - s_corner)
-            pz_rear = z_exit + (p["z1"] - z_exit) * t_out
-            rx_rear = (p["rx0"] + 0.0018) + (p["rx1"] - (p["rx0"] + 0.0018)) * t_out
-            ry_rear = (p["ry0"] + 0.0018) + (p["ry1"] - (p["ry0"] + 0.0018)) * t_out
-
-        w_front = p["w_front"]
-        pz = pz_rear * (1.0 - w_front) + pz_front * w_front
-        rx_cur = rx_rear * (1.0 - w_front) + rx_front * w_front
-        ry_cur = ry_rear * (1.0 - w_front) + ry_front * w_front
-        px, py = _oval_xy(theta, rx_cur, ry_cur)
-        return px, py, pz
-
-    # 1) Inner hollow cavity ceiling (`s` from 0.14 near inner apex out to 1.0 at inner quarter shoulder)
-    # Keep inner ceiling >= 5 mm below outer deck and >= 4.5 mm above InteriorLiner top!
-    for i in range(n_inner_dome):
-        frac = 0.14 + 0.86 * (i / (n_inner_dome - 1))
-        ring, uvr = [], []
-        for j, th in enumerate(thetas):
-            _, _, z_braid_top = _band_z_bounds(th)
-            dx, dy, dz_out = _deck_point(th, frac * 0.82)
-            # Blend from central inner ceiling down toward the inner quarter shoulder inside the band
-            rx_in = (BAND_RX - 0.0095) * frac
-            ry_in = (BAND_RY - 0.0095) * frac
-            ix, iy = _oval_xy(th, rx_in, ry_in)
-            z_shoulder = z_braid_top - 0.0110
-            z_ceil = dz_out - 0.0052
-            pz = z_ceil * (1.0 - 0.45 * (frac ** 2.2)) + z_shoulder * (0.45 * (frac ** 2.2))
-            ring.append(Vector((ix, iy, pz)))
-            uvr.append((0.5 + 0.35 * (ix / BAND_RX), 0.5 + 0.35 * ((iy - Y_CENTER) / BAND_RY)))
-        rings.append(ring)
-        uv_rings.append(uvr)
-
-    # 2) Inner lower tuck edge buried inside BandBraid (>= 0.8 mm clear of inner wall -6.2 mm)
-    ring_tuck_in, uv_tuck_in = [], []
-    for th in thetas:
-        _, _, z_braid_top = _band_z_bounds(th)
-        ix, iy = _oval_xy(th, BAND_RX - 0.0070, BAND_RY - 0.0070)
-        ring_tuck_in.append(Vector((ix, iy, z_braid_top - 0.0120)))
-        uv_tuck_in.append((0.5 + 0.4 * math.sin(th), 0.02))
-    rings.append(ring_tuck_in)
-    uv_rings.append(uv_tuck_in)
-
-    # 3) Outer quarter-band sweep (`s_up` from 0.0 to 1.0) with seamless XY+Z serge twill UVs
-    for i in range(n_quarter):
-        s_up = i / (n_quarter - 1)
-        ring, uvr = [], []
-        for j, th in enumerate(thetas):
-            px, py, pz = _outer_wall_point(th, s_up)
-            ring.append(Vector((px, py, pz)))
-            uvr.append((0.5 + 4.5 * (px / 0.15), 0.5 + 4.5 * ((py - Y_CENTER) / 0.15) + 0.4 * (pz / 0.08)))
-        rings.append(ring)
-        uv_rings.append(uvr)
-
-    # 4) Smooth 8-step G1-continuous plush cloth bullnose roll (zero staircase notch per #80)
-    for i in range(1, n_roll + 1):
-        ring, uvr = [], []
-        for j, th in enumerate(thetas):
-            p = _crown_wall_roll_params(th)
-            r_bead = p["r_bead"]
-            ang_start = p["ang_start"]
-            ang = ang_start + (math.pi * 0.5 - ang_start) * (i / n_roll)
-            rx_cur = (p["rx_rim"] - r_bead) + r_bead * math.cos(ang)
-            ry_cur = (p["ry_rim"] - r_bead) + r_bead * math.cos(ang)
-            pz = (p["z_rim"] - r_bead) + r_bead * math.sin(ang)
-            px, py = _oval_xy(th, rx_cur, ry_cur)
-            ring.append(Vector((px, py, pz)))
-            uvr.append((0.5 + 4.5 * (px / 0.15), 0.5 + 4.5 * ((py - Y_CENTER) / 0.15) + 0.4 * (pz / 0.08)))
-        rings.append(ring)
-        uv_rings.append(uvr)
-
-    # 5) Top saucer deck inward from rolled lip to outer apex
-    for i in range(1, n_deck):
-        frac = 1.0 - (i / n_deck)
-        ring, uvr = [], []
-        for th in thetas:
-            px, py, pz = _deck_point(th, frac)
-            ring.append(Vector((px, py, pz)))
-            uvr.append((0.5 + 4.5 * (px / 0.15), 0.5 + 4.5 * ((py - Y_CENTER) / 0.15) + 0.4 * (pz / 0.08)))
-        rings.append(ring)
-        uv_rings.append(uvr)
-
-    top_x, top_y, top_z = _deck_point(0.0, 0.0)
-    bot_cap = Vector((top_x, top_y, top_z - 0.0052))
-    top_cap = Vector((top_x, top_y, top_z))
-
-    _loft_closed_shell(
-        bm,
-        rings,
-        uv_rings,
-        mat_fn=lambda _r, _j: 0,
-        bot_cap_pt=bot_cap,
-        top_cap_pt=top_cap,
-        bot_cap_uv=(0.5, 0.5),
-        top_cap_uv=(0.5, 0.5),
-        bot_mat=0,
-        top_mat=0,
-        smooth_fn=lambda _mi, _r, _j: True,
+    audit = ugc.audit_ugc_compliance_and_fit(
+        meshes,
+        ugc_type=UGC_TYPE,
+        attachment_ob=att_ob,
+        dummy_obs=dummy_res["objects"],
+        scale_mode=SCALE_MODE,
     )
-    return _finalize_bmesh_object(bm, "Crown", col, [mlib["CrownWool"]], sharp_angle_deg=55.0)
-
-
-# ---------------------------------------------------------------------------
-# 2. Hollow Wearable Interior Liner (`InteriorLiner`: Sweatband + Quilted Satin Crest)
-# ---------------------------------------------------------------------------
-def build_interior_liner(col: bpy.types.Collection, mlib: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """Build stitched leatherette sweatband + diamond-quilted satin dome liner with gold crest."""
-    bm = bmesh.new()
-    thetas = [2.0 * math.pi * j / N_CIRC for j in range(N_CIRC)]
-
-    # Closed S^2 manifold shell lining the wearable interior:
-    # - Outer hidden back wall (tucked cleanly inside BandBraid & >= 4.5 mm below Crown inner ceiling)
-    # - Rolled lower leather sweatband lip at bottom head opening
-    # - Visible inner sweatband wall (`r_uv` 0.37..0.48)
-    # - Visible inner diamond-quilted satin dome (`r_uv` 0.14..0.36) -> centered gold crest (`r_uv` <= 0.135)
-    rings: list[list[Vector]] = []
-    uv_rings: list[list[tuple[float, float]]] = []
-
-    def _polar_uv(th: float, r_uv: float) -> tuple[float, float]:
-        # Looking UP from below (-Z looking +Z with +Y up on screen): screen right is -X!
-        # So U = 0.5 - r_uv * sin(th), V = 0.5 + r_uv * cos(th) renders text left-to-right!
-        return (0.5 - r_uv * math.sin(th), 0.5 + r_uv * math.cos(th))
-
-    # A) Outer hidden dome ceiling (strictly >= 5.5 mm BELOW Crown inner ceiling -> 0 poke-through!)
-    #    Outer edge at frac=1.0 reaches BAND_R - 0.0005 so it positively anchors into BandBraid & Crown!
-    for i in range(4):
-        frac = 0.12 + 0.88 * (i / 3.0)
-        ring, uvr = [], []
-        for th in thetas:
-            _, _, z_braid_top = _band_z_bounds(th)
-            z_apex = 0.0625
-            z_top_s = z_braid_top - 0.0085
-            r_edge_off = 0.0005 if i == 3 else 0.0074
-            rx_cur = (BAND_RX - r_edge_off) * frac
-            ry_cur = (BAND_RY - r_edge_off) * frac
-            px, py = _oval_xy(th, rx_cur, ry_cur)
-            pz = z_apex * (1.0 - frac * frac) + z_top_s * (frac * frac)
-            ring.append(Vector((px, py, pz)))
-            uvr.append(_polar_uv(th, 0.36 * frac))
-        rings.append(ring)
-        uv_rings.append(uvr)
-
-    # B) Outer hidden sweatband wall (`r = BAND_R - 0.0074` -> 3.2 mm clear of BandBraid inner `-0.0042`!)
-    for frac_z in (0.65, 0.08):
-        ring, uvr = [], []
-        for th in thetas:
-            z_bot, _, z_braid_top = _band_z_bounds(th)
-            px, py = _oval_xy(th, BAND_RX - 0.0074, BAND_RY - 0.0074)
-            pz = (z_bot + 0.0032) + (z_braid_top - 0.0110 - (z_bot + 0.0032)) * frac_z
-            ring.append(Vector((px, py, pz)))
-            uvr.append(_polar_uv(th, 0.485))
-        rings.append(ring)
-        uv_rings.append(uvr)
-
-    # C) Rolled bottom leather sweatband rim (visible from underneath at head opening)
-    for k_rim in range(3):
-        t_r = k_rim / 2.0  # 0 at outer-bottom -> 1 at inner sweatband bottom
-        ring, uvr = [], []
-        for th in thetas:
-            z_bot, _, _ = _band_z_bounds(th)
-            dr = 0.0074 + 0.0042 * t_r
-            dz = 0.0018 + 0.0024 * math.sin(math.pi * 0.5 * t_r)
-            px, py = _oval_xy(th, BAND_RX - dr, BAND_RY - dr)
-            ring.append(Vector((px, py, z_bot + dz)))
-            uvr.append(_polar_uv(th, 0.480 - 0.015 * t_r))
-        rings.append(ring)
-        uv_rings.append(uvr)
-
-    # D) Visible inner leather sweatband wall rising cleanly (`r_uv` 0.460 -> 0.372)
-    for k_sw in range(1, 4):
-        t_s = k_sw / 3.0
-        ring, uvr = [], []
-        for th in thetas:
-            z_bot, _, z_braid_top = _band_z_bounds(th)
-            z_lo = z_bot + 0.0040
-            z_hi = z_braid_top - 0.0070
-            # Slight inward ergonomic taper upward
-            dr = 0.0110 + 0.0020 * t_s
-            px, py = _oval_xy(th, BAND_RX - dr, BAND_RY - dr)
-            pz = z_lo + (z_hi - z_lo) * t_s
-            ring.append(Vector((px, py, pz)))
-            uvr.append(_polar_uv(th, 0.460 - 0.088 * t_s))
-        rings.append(ring)
-        uv_rings.append(uvr)
-
-    # E) Visible inward-stepped quilted satin dome liner (`r_uv` 0.355 -> 0.045)
-    n_q = 6
-    for i in range(n_q):
-        t_q = i / (n_q - 1)  # 0 at sweatband top -> 1 near inner crest apex
-        frac = 1.0 - 0.88 * t_q
-        ring, uvr = [], []
-        for th in thetas:
-            _, _, z_braid_top = _band_z_bounds(th)
-            z_apex = 0.0580
-            z_top_s = z_braid_top - 0.0070
-            px, py = _oval_xy(th, (BAND_RX - 0.0145) * frac, (BAND_RY - 0.0145) * frac)
-            pz = z_apex * (1.0 - frac * frac) + z_top_s * (frac * frac)
-            ring.append(Vector((px, py, pz)))
-            uvr.append(_polar_uv(th, 0.355 * frac))
-        rings.append(ring)
-        uv_rings.append(uvr)
-
-    bot_cap = Vector((0.0, Y_CENTER, 0.0625))
-    top_cap = Vector((0.0, Y_CENTER, 0.0580))
-
-    _loft_closed_shell(
-        bm,
-        rings,
-        uv_rings,
-        mat_fn=lambda _r, _j: 0,
-        bot_cap_pt=bot_cap,
-        top_cap_pt=top_cap,
-        bot_cap_uv=(0.5, 0.5),
-        top_cap_uv=(0.5, 0.5),
-        bot_mat=0,
-        top_mat=0,
-        smooth_fn=lambda _mi, _r, _j: True,
-    )
-    return _finalize_bmesh_object(bm, "InteriorLiner", col, [mlib["InteriorLiner"]], sharp_angle_deg=45.0)
-
-
-# ---------------------------------------------------------------------------
-# 3. Coarse Mohair Band & 1/2" Enlisted Gold Lace Braid (`BandBraid`)
-# ---------------------------------------------------------------------------
-def build_band_braid(col: bpy.types.Collection, mlib: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """Build oval mohair basketweave band + raised 1/2" Enlisted gold braid stripe (0 oak leaves)."""
-    bm = bmesh.new()
-    # Place wrap seam at rear (theta = pi) + advance U to full period on closing column (0 smeared front strip!)
-    thetas = [math.pi + 2.0 * math.pi * j / N_CIRC for j in range(N_CIRC)]
-
-    # Part A: Dark Charcoal-Navy Coarse Mohair Band (mat_idx = 0)
-    # Closed S^2 ring: inner wall (`r = BAND_R - BAND_THICK`) -> bottom edge -> outer wall -> top edge
-    mohair_prof = [
-        (-BAND_THICK, 0.02, 0.02),   # inner wall top
-        (-BAND_THICK, 0.00, 0.02),   # inner wall bottom
-        (-0.0022, 0.00, 0.02),       # bottom rim inner bevel
-        (0.0000, 0.04, 0.06),        # bottom rim outer bevel
-        (0.0000, 0.50, 0.50),        # mid outer mohair face
-        (0.0000, 1.00, 0.96),        # upper mohair face under gold braid
-        (-BAND_THICK, 1.04, 0.98),   # tucked behind gold braid & crown -> straight vertical inner wall!
-    ]
-    m_rings, m_uvs = [], []
-    for dr, f_z, v_tex in mohair_prof:
-        ring, uvr = [], []
-        for j, th in enumerate(thetas):
-            z_bot, z_braid_bot, _ = _band_z_bounds(th)
-            pz = z_bot + (z_braid_bot - z_bot) * f_z
-            px, py = _oval_xy(th, BAND_RX + dr, BAND_RY + dr)
-            ring.append(Vector((px, py, pz)))
-            # 8 circumferential tile repeats for crisp ~1.5 mm coarse mohair basketweave
-            uvr.append((8.0 * (j / N_CIRC), v_tex))
-        m_rings.append(ring)
-        m_uvs.append(uvr)
-
-    # Close the ring by wrapping back to ring 0 (`mohair_prof[0]`)
-    m_rings.append(list(m_rings[0]))
-    m_uvs.append([(u, 0.02) for u, _ in m_uvs[0]])
-
-    _loft_closed_shell(
-        bm,
-        m_rings,
-        m_uvs,
-        mat_fn=lambda _r, _j: 0,
-        smooth_fn=lambda _mi, _r, _j: True,
-        u_wrap_period=8.0,
-    )
-
-    # Part B: Raised 1/2" Enlisted Gold Lace Braid (mat_idx = 1)
-    # Sits cleanly +1.1 mm proud over the upper band seam like tailored woven gold lace tape.
-    braid_prof = [
-        (-0.0022, 0.96, 0.02),   # inner lower core buried inside mohair
-        (0.0007, 0.00, 0.03),    # lower sawtooth binding edge bottom
-        (0.0011, 0.14, 0.18),    # raised lower stitch ridge
-        (0.0011, 0.52, 0.52),    # main woven gold lace mid rib
-        (0.0011, 0.90, 0.88),    # upper woven gold lace rib
-        (0.0006, 1.00, 0.98),    # upper bevel tucked against navy crown quarter
-        (-0.0022, 1.00, 0.98),   # inner upper core buried inside crown tuck
-    ]
-    b_rings, b_uvs = [], []
-    for dr, f_z, v_tex in braid_prof:
-        ring, uvr = [], []
-        for j, th in enumerate(thetas):
-            _, z_braid_bot, z_braid_top = _band_z_bounds(th)
-            pz = z_braid_bot + (z_braid_top - z_braid_bot) * f_z
-            px, py = _oval_xy(th, BAND_RX + dr, BAND_RY + dr)
-            ring.append(Vector((px, py, pz)))
-            # 11 circumferential repeats match 1024x256 (4:1) gold_braid tile at ~1:1 aspect over ~0.60 m x 12.7 mm
-            uvr.append((11.0 * (j / N_CIRC), v_tex))
-        b_rings.append(ring)
-        b_uvs.append(uvr)
-
-    b_rings.append(list(b_rings[0]))
-    b_uvs.append([(u, 0.02) for u, _ in b_uvs[0]])
-
-    _loft_closed_shell(
-        bm,
-        b_rings,
-        b_uvs,
-        mat_fn=lambda _r, _j: 1,
-        smooth_fn=lambda _mi, _r, _j: True,
-        u_wrap_period=11.0,
-    )
-
-    return _finalize_bmesh_object(
-        bm,
-        "BandBraid",
-        col,
-        [mlib["MohairBand"], mlib["GoldBraid"]],
-        sharp_angle_deg=38.0,
-    )
-
-
-# ---------------------------------------------------------------------------
-# 4. Glossy Black Patent Visor (`Visor`)
-# ---------------------------------------------------------------------------
-def build_visor(col: bpy.types.Collection, mlib: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """Build downward-sloping curved black patent-leather visor with beveled stitched perimeter welt."""
-    bm = bmesh.new()
-    uv_layer = _graphic_uv_layer(bm)
-
-    # Span forward ~116 degrees (-58 deg to +58 deg around +Y -> ends cleanly under keeper, NOT back under button!)
-    n_u = 104
-    ang_max = math.radians(58.0)
-    # Cross-section across visor thickness:
-    # Inner root -> top glossy bill -> 3D sculpted dotted stitch groove (t=0.90) -> 3.8 mm bound welt -> under-visor
-    t_top_samples = [0.0, 0.24, 0.48, 0.70, 0.84, 0.90, 0.94, 1.0]
-    n_v_top = len(t_top_samples)
-
-    slices: list[list[bmesh.types.BMVert]] = []
-    slice_uvs: list[list[tuple[float, float]]] = []
-
-    # ~35.0 mm horizontal reach + steep 48.0-deg local drop -> ~52.3 mm sloped chord (#73)
-    proj_max = 0.0350
-    z_tip_center = 0.0010 - proj_max * math.tan(math.radians(48.0))
-
-    for iu in range(n_u + 1):
-        u_frac = iu / n_u
-        th = -ang_max + 2.0 * ang_max * u_frac
-        u_norm = (th / ang_max)  # -1 .. +1
-
-        # Tight compact brow-hugging forward projection tapering smoothly to keeper corners
-        proj_len = proj_max * (max(0.0, math.cos(0.5 * math.pi * u_norm)) ** 0.72)
-        proj_eff = max(0.0024, proj_len)
-
-        z_bot, _, _ = _band_z_bounds(th)
-        bx, by = _oval_xy(th, BAND_RX - 0.0010, BAND_RY - 0.0010)
-        n2 = _oval_normal_xy(th, BAND_RX, BAND_RY)
-        fwd = Vector((n2.x * 0.28, max(0.36, n2.y), 0.0)).normalized()
-
-        z_root = z_bot + 0.0010
-        edge_scale = proj_len / proj_max
-        lip_scale = max(0.35, edge_scale)
-        z_tip = z_root - (z_root - z_tip_center) * edge_scale
-
-        prof_pts: list[Vector] = []
-        prof_uvs: list[tuple[float, float]] = []
-        thick = 0.0034 * (0.55 + 0.45 * edge_scale)
-        # 2.0 repeats * 28 dots/tile = 56 bold dotted perimeter stitch beads around the curved lip!
-        u_tex = 2.0 * u_frac
-
-        # Top glossy surface: 3D sculpted dotted stitch beads/dimples at t=0.90 + raised 3.8 mm bound welt!
-        welt_w = min(0.0055, proj_eff * 0.45)
-        for t in t_top_samples:
-            dist = -0.0012 + (proj_eff + 0.0012) * t
-            z_curve = (
-                z_root
-                + (z_tip - z_root) * (t ** 1.12)
-                + 0.0038 * math.sin(math.pi * t) * edge_scale
-            )
-            dist_from_edge = proj_eff * (1.0 - t)
-            bead = 0.0018 * math.exp(-((dist_from_edge - 0.0016) / 0.0013) ** 2) * edge_scale
-            tuck = -0.00065 * math.exp(-((dist_from_edge - 0.0046) / 0.0010) ** 2) * edge_scale
-            stitch_3d = ((-0.00022 if (iu % 2 == 1) else 0.00012) * edge_scale) if abs(t - 0.90) < 1e-4 else 0.0
-            pt = Vector((bx, by, z_curve + thick * 0.5 + bead + tuck + stitch_3d)) + fwd * dist
-            prof_pts.append(pt)
-            if dist_from_edge <= welt_w:
-                v_uv = 0.02 + 0.39 * (dist_from_edge / max(welt_w, 1e-6))
-            else:
-                rem = (dist_from_edge - welt_w) / max(proj_eff - welt_w, 1e-6)
-                v_uv = 0.41 + 0.56 * min(1.0, max(0.0, rem))
-            prof_uvs.append((u_tex, v_uv))
-
-        # Rounded outer bound welt wrap + under-visor underside (7 pts returning to root)
-        lip_pts = [
-            (1.022, 0.0012 * lip_scale, 0.01),
-            (1.024, -0.0004 * lip_scale, 0.02),
-            (1.005, -0.58 * thick, 0.03),
-            (0.76, -0.52 * thick, 0.25),
-            (0.45, -0.48 * thick, 0.50),
-            (0.15, -0.45 * thick, 0.78),
-            (0.00, -0.45 * thick, 0.95),
-        ]
-        for t_u, dz_off, v_uv in lip_pts:
-            dist = -0.0012 + (proj_eff + 0.0012) * t_u
-            t_c = min(1.0, max(0.0, t_u))
-            z_curve = (
-                z_root
-                + (z_tip - z_root) * (t_c ** 1.12)
-                + 0.0038 * math.sin(math.pi * t_c) * edge_scale
-            )
-            pt = Vector((bx, by, z_curve + dz_off)) + fwd * dist
-            prof_pts.append(pt)
-            prof_uvs.append((u_tex, v_uv))
-
-        slices.append([bm.verts.new(p) for p in prof_pts])
-        slice_uvs.append(prof_uvs)
-
-    n_prof = len(slices[0])
-    for iu in range(n_u):
-        s0, s1 = slices[iu], slices[iu + 1]
-        u0, u1 = slice_uvs[iu], slice_uvs[iu + 1]
-        for k in range(n_prof):
-            kn = (k + 1) % n_prof
-            f = bm.faces.new((s0[k], s1[k], s1[kn], s0[kn]))
-            # Top + rounded outer bound welt wrap use VisorPatent (0); underside uses UnderVisor (1)
-            is_patent = k < (n_v_top + 2)
-            f.material_index = 0 if is_patent else 1
-            f.smooth = True
-            for lp, uv in zip(f.loops, (u0[k], u1[k], u1[kn], u0[kn])):
-                lp[uv_layer].uv = uv
-
-    # End caps at temple corners (buried inside band)
-    for end_idx, rev in ((0, True), (n_u, False)):
-        s_end = slices[end_idx]
-        u_end = slice_uvs[end_idx]
-        ctr = sum((v.co for v in s_end), Vector()) / n_prof
-        vc = bm.verts.new(ctr)
-        for k in range(n_prof):
-            kn = (k + 1) % n_prof
-            verts_tri = (vc, s_end[kn], s_end[k]) if rev else (vc, s_end[k], s_end[kn])
-            uvs_tri = ((0.5, 0.5), u_end[kn], u_end[k]) if rev else ((0.5, 0.5), u_end[k], u_end[kn])
-            f = bm.faces.new(verts_tri)
-            f.material_index = 1
-            f.smooth = False
-            for lp, uv in zip(f.loops, uvs_tri):
-                lp[uv_layer].uv = uv
-
-    return _finalize_bmesh_object(
-        bm,
-        "Visor",
-        col,
-        [mlib["VisorPatent"], mlib["UnderVisor"]],
-        sharp_angle_deg=45.0,
-    )
-
-
-# ---------------------------------------------------------------------------
-# 5. Glossy Patent Front Chin Strap & Twin CAD Keepers (`ChinStrap`)
-# ---------------------------------------------------------------------------
-def _build_curved_strap_band(
-    bm: bmesh.types.BMesh,
-    thetas: list[float],
-    *,
-    r_inner_off: float,
-    r_outer_off: float,
-    z_off_center: float,
-    half_h: float,
-    half_h_fn=None,
-    r_outer_fn=None,
-    mat_idx: int = 0,
-) -> None:
-    """Create a closed watertight curved leather strap segment wrapping the front mohair band."""
-    uv_layer = _graphic_uv_layer(bm)
-    n_u = len(thetas) - 1
-    n_p = 8
-    slices: list[list[bmesh.types.BMVert]] = []
-    for _iu, th in enumerate(thetas):
-        hh = float(half_h_fn(th)) if half_h_fn is not None else half_h
-        ro = float(r_outer_fn(th)) if r_outer_fn is not None else r_outer_off
-        bev = min(0.00018, 0.20 * (ro - r_inner_off), 0.15 * hh) if ro < 0.0020 else min(0.0004, 0.25 * (ro - r_inner_off), 0.18 * hh)
-        prof = [
-            (r_inner_off, -hh + bev),
-            (r_inner_off, hh - bev),
-            (r_inner_off + bev, hh),
-            (ro - bev, hh),
-            (ro, hh - bev),
-            (ro, -hh + bev),
-            (ro - bev, -hh),
-            (r_inner_off + bev, -hh),
-        ]
-        z_ctr = _chinstrap_center_z(th) + z_off_center
-        ring_v = []
-        for dr, dz in prof:
-            px, py = _oval_xy(th, BAND_RX + dr, BAND_RY + dr)
-            ring_v.append(bm.verts.new((px, py, z_ctr + dz)))
-        slices.append(ring_v)
-
-    for iu in range(n_u):
-        s0, s1 = slices[iu], slices[iu + 1]
-        u0, u1 = iu / n_u, (iu + 1) / n_u
-        for k in range(n_p):
-            kn = (k + 1) % n_p
-            f = bm.faces.new((s0[k], s1[k], s1[kn], s0[kn]))
-            f.material_index = mat_idx
-            f.smooth = True
-            v0, v1 = k / n_p, (k + 1) / n_p
-            for lp, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
-                lp[uv_layer].uv = uv
-
-    for end_idx, rev in ((0, True), (n_u, False)):
-        s_end = slices[end_idx]
-        ctr = sum((v.co for v in s_end), Vector()) / n_p
-        vc = bm.verts.new(ctr)
-        for k in range(n_p):
-            kn = (k + 1) % n_p
-            verts_tri = (vc, s_end[kn], s_end[k]) if rev else (vc, s_end[k], s_end[kn])
-            f = bm.faces.new(verts_tri)
-            f.material_index = mat_idx
-            f.smooth = False
-            for lp, uv in zip(f.loops, ((0.5, 0.5), (0.6, 0.5), (0.5, 0.6))):
-                lp[uv_layer].uv = uv
-
-
-def _append_cad_glb_to_bmesh(
-    dst_bm: bmesh.types.BMesh,
-    glb_path: str,
-    place_xf: Matrix,
-    mat_idx: int,
-    *,
-    planar_uv_diam: float | None = None,
-    sharp_angle_deg: float = 30.0,
-) -> list[bmesh.types.BMFace]:
-    """Import CAD GLB, run `apply_cad_shading_hygiene`, transform, and append into `dst_bm`."""
-    tmp_col = bpy.data.collections.new("__tmp_cad_import")
-    bpy.context.scene.collection.children.link(tmp_col)
-    created_faces: list[bmesh.types.BMFace] = []
-    try:
-        obs = cad_bridge.import_cad_glb(
-            glb_path,
-            tmp_col,
-            sharp_angle_deg=sharp_angle_deg,
-            use_weighted_normals=True,
-            auto_uv=(planar_uv_diam is None),
-        )
-        inv_xf = place_xf.inverted()
-        uv_dst = _graphic_uv_layer(dst_bm)
-        for ob in obs:
-            cad_bridge.apply_cad_shading_hygiene(
-                ob,
-                sharp_angle_deg=sharp_angle_deg,
-                use_weighted_normals=True,
-            )
-            me = ob.data
-            me_tmp = me.copy()
-            me_tmp.transform(place_xf @ ob.matrix_world)
-
-            bm_sub = bmesh.new()
-            bm_sub.from_mesh(me_tmp)
-            uv_src = bm_sub.loops.layers.uv.get("UVMap")
-            vmap = {v: dst_bm.verts.new(v.co) for v in bm_sub.verts}
-            for f in bm_sub.faces:
-                nf = dst_bm.faces.new([vmap[v] for v in f.verts])
-                nf.material_index = mat_idx
-                nf.smooth = f.smooth
-                if planar_uv_diam is not None:
-                    # Front face (+Z in local CAD space) gets centered emblem UV; back gets rim/blank gold
-                    for src_lp, dst_lp in zip(f.loops, nf.loops):
-                        lco = inv_xf @ dst_lp.vert.co
-                        if lco.z >= 0.0025:
-                            u = 0.5 + (lco.x / planar_uv_diam)
-                            v = 0.5 + (lco.y / planar_uv_diam)
-                            dst_lp[uv_dst].uv = (max(0.002, min(0.998, u)), max(0.002, min(0.998, v)))
-                        else:
-                            dst_lp[uv_dst].uv = (0.04, 0.04)
-                elif uv_src is not None:
-                    for src_lp, dst_lp in zip(f.loops, nf.loops):
-                        dst_lp[uv_dst].uv = src_lp[uv_src].uv.copy()
-                created_faces.append(nf)
-            bm_sub.free()
-            bpy.data.meshes.remove(me_tmp)
-    finally:
-        core.clear_collection(tmp_col)
-        bpy.data.collections.remove(tmp_col)
-    return created_faces
-
-
-def build_chin_strap(col: bpy.types.Collection, mlib: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """Build AR 670-1 12.7 mm (1/2 in) patent chin strap + chunky keepers (+/-51 deg) + wide pointed tabs."""
-    bm = bmesh.new()
-    th_end = math.radians(73.5)   # Tucks cleanly behind elevated 11.8 mm side buttons at +/-74.5 deg
-    th_keep = math.radians(51.0)
-
-    # Single unbroken continuous 12.7 mm (half_h=0.00635) main strap (-71..+71 deg) passing solidly through keepers:
-    n_strap = 56
-    thetas_strap = [-th_end + 2.0 * th_end * (i / n_strap) for i in range(n_strap + 1)]
-
-    def _strap_half_h(th: float) -> float:
-        a = abs(th)
-        t_start = math.radians(60.0)
-        if a <= t_start:
-            return 0.00635
-        t = min(1.0, (a - t_start) / max(1e-6, th_end - t_start))
-        s = t * t * (3.0 - 2.0 * t)
-        return 0.00635 - 0.00215 * s
-
-    def _strap_r_outer(th: float) -> float:
-        a = abs(th)
-        t_start = math.radians(67.5)
-        if a <= t_start:
-            return 0.0040
-        t = min(1.0, (a - t_start) / max(1e-6, th_end - t_start))
-        s = t * t * (3.0 - 2.0 * t)
-        return 0.0040 - 0.0025 * s
-
-    _build_curved_strap_band(
-        bm,
-        thetas_strap,
-        r_inner_off=-0.0036,
-        r_outer_off=0.0040,
-        z_off_center=0.0,
-        half_h=0.00635,
-        half_h_fn=_strap_half_h,
-        r_outer_fn=_strap_r_outer,
-        mat_idx=0,
-    )
-
-    # Wide pointed overlapping double-strap tab emerging aft of each keeper (+/-55.5..70.5 deg) toward +/-74.5 deg button
-    th_tab_a = math.radians(55.5)
-    th_tab_b = math.radians(70.5)
-    for sgn in (-1.0, 1.0):
-        n_tab = 8
-        thetas_tab = [
-            sgn * (th_tab_a + (th_tab_b - th_tab_a) * (i / n_tab))
-            for i in range(n_tab + 1)
-        ]
-        if sgn < 0:
-            thetas_tab.reverse()
-
-        def _tab_half_h(th: float) -> float:
-            a = abs(th)
-            t = _clamp((a - math.radians(58.0)) / max(1e-6, th_tab_b - math.radians(58.0)))
-            return 0.0051 * (1.0 - 0.86 * (t ** 1.35))
-
-        def _tab_r_outer(th: float) -> float:
-            a = abs(th)
-            t = _clamp((a - math.radians(62.0)) / max(1e-6, th_tab_b - math.radians(62.0)))
-            return 0.0055 - 0.0003 * t
-
-        _build_curved_strap_band(
-            bm,
-            thetas_tab,
-            r_inner_off=0.0024,
-            r_outer_off=0.0055,
-            z_off_center=0.0,
-            half_h=0.0051,
-            half_h_fn=_tab_half_h,
-            r_outer_fn=_tab_r_outer,
-            mat_idx=0,
-        )
-
-    # Twin zero-gap chunky CAD keeper loops (`chinstrap_keeper.glb`: 16.00 x 11.50 x 6.20 mm, bore 13.2 x 3.6 mm)
-    # Placed forward at +/-51 deg seated at BAND_R - 3.15 mm with scale (1.14, 1.02, 1.32) so:
-    # - bore height (+/-7.52 mm) clears 12.7 mm (+/-6.35 mm) strap by 1.17 mm
-    # - bore ceiling (+3.32 mm) embeds 0.68 mm inside +4.00 mm strap (0.00 mm air gap!)
-    # - outer sleeve (+5.03 mm) clears +4.00 mm strap by +1.03 mm (> 1.0 mm zf_eps)
-    keeper_glb = os.path.join(THIS_DIR, "cad", "chinstrap_keeper.glb")
-    if not os.path.isfile(keeper_glb):
-        raise FileNotFoundError(f"Missing CAD keeper GLB: {keeper_glb}")
-
-    for sgn in (-1.0, 1.0):
-        th_k = sgn * th_keep
-        z_ctr = _chinstrap_center_z(th_k)
-        px, py = _oval_xy(th_k, BAND_RX - 0.00485, BAND_RY - 0.00485)
-        n_out = _oval_normal_xy(th_k, BAND_RX, BAND_RY)
-        z_ax = n_out.normalized()
-        x_ax = Vector((0.0, 0.0, 1.0))
-        y_ax = n_out.cross(Vector((0.0, 0.0, 1.0))).normalized()
-        rot_m = Matrix((x_ax, y_ax, z_ax)).transposed().to_4x4()
-        xf = Matrix.Translation(Vector((px, py, z_ctr))) @ rot_m @ Matrix.Diagonal((1.14, 1.02, 1.62, 1.0))
-        _append_cad_glb_to_bmesh(bm, keeper_glb, xf, mat_idx=0, sharp_angle_deg=30.0)
-
-    ob = _finalize_bmesh_object(bm, "ChinStrap", col, [mlib["PatentStrap"]], sharp_angle_deg=35.0)
-    return ob
-
-
-# ---------------------------------------------------------------------------
-# 6. Front Enlisted Coat of Arms Disk & Twin Side Buttons (`HardwareBrass`)
-# ---------------------------------------------------------------------------
-def build_hardware_brass(col: bpy.types.Collection, mlib: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """Import front Coat of Arms disk + 2 side temple buttons, map crisp emblem UVs & CAD shading."""
-    disk_glb = os.path.join(THIS_DIR, "cad", "coat_of_arms_disk.glb")
-    btn_glb = os.path.join(THIS_DIR, "cad", "side_button.glb")
-    for p in (disk_glb, btn_glb):
-        if not os.path.isfile(p):
-            raise FileNotFoundError(f"Missing CAD hardware GLB: {p}")
-
-    bm = bmesh.new()
-
-    # A) Front Enlisted Coat of Arms Medallion (AR 670-1 38.1 mm / 1.5 in rimless 3D eagle disk at scale=1.0, #64)
-    # Centered on upright front stay (s_disk=0.50 -> clean wool margin above braid and below crown piping!)
-    pf = _crown_wall_roll_params(0.0)
-    z0_f, z1_f = pf["z0"], pf["z1"]
-    ry0_f, ry1_f, fp_f = pf["ry0"], pf["ry1"], pf["flare_pow"]
-    s_disk = 0.545
-    z_surf = z0_f + (z1_f - z0_f) * (s_disk ** 0.94)
-    ry_surf = ry0_f + (ry1_f - ry0_f) * (s_disk ** fp_f) - 0.0012 * math.sin(math.pi * s_disk) * 0.65
-    y_surf = Y_CENTER + ry_surf
-    # Match front stay angle cleanly (-4 deg ease -> ~25.5 deg local / ~20 deg world) so 100% of disk clears wool!
-    z_surf2 = z0_f + (z1_f - z0_f) * ((s_disk + 0.08) ** 0.94)
-    ry_surf2 = ry0_f + (ry1_f - ry0_f) * ((s_disk + 0.08) ** fp_f) - 0.0012 * math.sin(math.pi * (s_disk + 0.08)) * 0.65
-    slope_rad = max(0.32, math.atan2(ry_surf2 - ry_surf, z_surf2 - z_surf) - math.radians(4.0))
-    z_ax = Vector((0.0, math.cos(slope_rad), -math.sin(slope_rad))).normalized()
-    x_ax = Vector((-1.0, 0.0, 0.0))
-    y_ax = z_ax.cross(x_ax).normalized()
-    rot_disk = Matrix((x_ax, y_ax, z_ax)).transposed().to_4x4()
-    # Disk back sits at Z_local = 0.0030 m; post embeds 0.9 mm into wool so 100% of rimless disk clears wool!
-    origin_disk = Vector((0.0, y_surf, z_surf)) - z_ax * 0.0009
-    xf_disk = Matrix.Translation(origin_disk) @ rot_disk
-    _append_cad_glb_to_bmesh(bm, disk_glb, xf_disk, mat_idx=0, planar_uv_diam=0.0381, sharp_angle_deg=30.0)
-
-    # B) Twin Side Temple Coat of Arms Buttons (`side_button.glb`, 11.8 mm diameter)
-    # Mounted higher (~mid-band) at +/- 74.5 deg so chin strap angles ~22 deg downward into keeper (#80)
-    for sgn in (-1.0, 1.0):
-        th_b = sgn * math.radians(74.5)
-        z_ctr = _chinstrap_center_z(th_b)
-        px, py = _oval_xy(th_b, BAND_RX - 0.0011, BAND_RY - 0.0011)
-        n_out = _oval_normal_xy(th_b, BAND_RX, BAND_RY)
-        # Orient button upright (+Y_local = +Z_world) and normal outward (+Z_local = n_out)
-        z_b = n_out.normalized()
-        y_b = Vector((0.0, 0.0, 1.0))
-        x_b = y_b.cross(z_b).normalized()
-        rot_b = Matrix((x_b, y_b, z_b)).transposed().to_4x4()
-        xf_b = Matrix.Translation(Vector((px, py, z_ctr))) @ rot_b
-        _append_cad_glb_to_bmesh(bm, btn_glb, xf_b, mat_idx=1, planar_uv_diam=0.0118, sharp_angle_deg=30.0)
-
-    ob = _finalize_bmesh_object(
-        bm,
-        "HardwareBrass",
-        col,
-        [mlib["CoatOfArmsBrass"], mlib["SideButtonBrass"]],
-        sharp_angle_deg=30.0,
-    )
-    cad_bridge.apply_cad_shading_hygiene(ob, sharp_angle_deg=30.0, use_weighted_normals=True)
-    ob["vf_cad_source"] = True
-    return ob
-
-
-# ---------------------------------------------------------------------------
-# Stage 3: Hard BVH Contact & Manifold Integrity Verification
-# ---------------------------------------------------------------------------
-def verify_cap_integrity(meshes: list[bpy.types.Object]) -> None:
-    bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    by_name = {o.name: o for o in meshes}
-    crown = by_name["Crown"]
-    band = by_name["BandBraid"]
-    liner = by_name["InteriorLiner"]
-    visor = by_name["Visor"]
-    strap = by_name["ChinStrap"]
-    brass = by_name["HardwareBrass"]
-
-    def _bvh(ob: bpy.types.Object) -> BVHTree:
-        bm_tmp = bmesh.new()
-        bm_tmp.from_object(ob, dg)
-        bm_tmp.transform(ob.matrix_world)
-        tree = BVHTree.FromBMesh(bm_tmp)
-        bm_tmp.free()
-        return tree
-
-    trees = {o.name: _bvh(o) for o in meshes}
-    required_pairs = [
-        ("BandBraid", "Crown"),
-        ("BandBraid", "InteriorLiner"),
-        ("BandBraid", "Visor"),
-        ("BandBraid", "ChinStrap"),
-        ("Crown", "HardwareBrass"),
-    ]
-    for a, b in required_pairs:
-        if not trees[a].overlap(trees[b]):
-            raise RuntimeError(f"Stage 3 BVH Gate FAILED: 0 contact between {a} and {b}!")
-
-    # Verify every disconnected island inside ChinStrap & HardwareBrass touches the rest of the cap
-    core.log("[Stage 3 BVH Gate] PASS — all 6 cap sub-assemblies positively bonded (0 floating parts).")
-
-
-# ---------------------------------------------------------------------------
-# Master Scene Builder & Export
-# ---------------------------------------------------------------------------
-def build_all(
-    collection_name: str = "ArmyASUEnlistedCap",
-    clear_scene: bool = True,
-    palette_override: dict | None = None,
-    mat_prefix: str = "Cap_",
-):
-    if clear_scene:
-        core.reset_scene_with_project_layout(clear_objects=True, scene_scale=1.0)
-    detail.set_active_tier("standard")
-
-    col = core.fresh_collection(collection_name)
-    mlib = build_material_library(palette_override=palette_override, prefix=mat_prefix)
-
-    crown = build_crown(col, mlib)
-    liner = build_interior_liner(col, mlib)
-    band = build_band_braid(col, mlib)
-    visor = build_visor(col, mlib)
-    strap = build_chin_strap(col, mlib)
-    brass = build_hardware_brass(col, mlib)
-    meshes = [crown, liner, band, visor, strap, brass]
-
-    # Rigid backward resting pitch around X (+Y front rises, rear band rim & front visor tip level to Z = 0.0000 m)
-    pitch_xf = (
-        Matrix.Translation((0.0, Y_CENTER, 0.0))
-        @ Matrix.Rotation(math.radians(PITCH_DEG), 4, "X")
-        @ Matrix.Translation((0.0, -Y_CENTER, 0.0))
-    )
-    for o in meshes:
-        o.data.transform(pitch_xf)
-        o.data.update()
-    bpy.context.view_layer.update()
-
-    # Ground exact lowest point (front visor lip + rear band rim) cleanly at Z = 0.0000 m
-    lo, hi = core.world_bbox(meshes)
-    if abs(lo.z) > 1e-7:
-        dz = -lo.z
-        for o in meshes:
-            o.data.transform(Matrix.Translation((0.0, 0.0, dz)))
-            o.data.update()
-        bpy.context.view_layer.update()
-        lo, hi = core.world_bbox(meshes)
-
-    size_m = hi - lo
     core.log(
-        f"ASU Enlisted Cap dims: X={size_m.x:.4f}m Y={size_m.y:.4f}m Z={size_m.z:.4f}m "
-        f"(ground_z={lo.z:.5f}m)"
+        f"UGC Audit: tris={audit['metrics'].get('tris')}/{ugc.UGC_MAX_TRIS} "
+        f"({audit['metrics'].get('tris', 0) / ugc.UGC_MAX_TRIS * 100:.1f}% budget) | "
+        f"uv_cov={audit['metrics'].get('uv_area_sum', 0)*100:.1f}% | "
+        f"pen={audit['metrics'].get('max_penetration_studs')} studs | gap={audit['metrics'].get('min_seat_gap_studs')} studs | "
+        f"errors={len(audit['errors'])} warnings={len(audit['warnings'])}"
     )
-
-    verify_cap_integrity(meshes)
-    if clear_scene:
-        refs.load_references(THIS_DIR, subject_objects=meshes)
-    gameready.validate(meshes)
+    if audit["errors"]:
+        raise RuntimeError("UGC audit failed: " + "; ".join(audit["errors"]))
+    gameready.validate(meshes, max_tris=ugc.UGC_MAX_TRIS, deduplicate_meshes=False)
     return col, meshes
 
 
 def main() -> int:
-    _, meshes = build_all()
+    _col, meshes = build_all()
     blend_out = os.path.join(THIS_DIR, "army_asu_enlisted_cap.blend")
     glb_out = os.path.join(THIS_DIR, "army_asu_enlisted_cap.glb")
-    bpy.ops.wm.save_as_mainfile(filepath=blend_out)
-
-    core.ensure_object_mode()
+    core.save_blend_framed(blend_out, objs=meshes)
     for o in bpy.context.view_layer.objects:
         o.select_set(False)
     for o in meshes:
@@ -1535,8 +1676,6 @@ def main() -> int:
         export_format="GLB",
         export_apply=True,
     )
-    for o in meshes:
-        o.select_set(False)
     return 0
 
 

@@ -1369,6 +1369,11 @@ def _extract_slot_submesh_bmesh(
     dst_uvs = [bm_dst.loops.layers.uv.new(un) for un in uv_names]
     src_deform = bm_src.verts.layers.deform.active
     dst_deform = bm_dst.verts.layers.deform.new() if src_deform is not None else None
+    src_face_ints = [
+        (lname, lay) for lname, lay in bm_src.faces.layers.int.items()
+        if str(lname).startswith("vf_")
+    ]
+    dst_face_ints = [(lname, bm_dst.faces.layers.int.new(lname)) for lname, _ in src_face_ints]
 
     vmap: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
     kept_faces = [f for f in bm_src.faces if f.material_index in keep_slots]
@@ -1388,6 +1393,8 @@ def _extract_slot_submesh_bmesh(
         nf = bm_dst.faces.new(nverts)
         nf.smooth = f.smooth
         nf.material_index = remap.get(f.material_index, 0)
+        for (_ln, s_fl), (_dn, d_fl) in zip(src_face_ints, dst_face_ints):
+            nf[d_fl] = f[s_fl]
         for slp, dlp in zip(f.loops, nf.loops):
             for suv, duv in zip(src_uvs, dst_uvs):
                 if suv is not None:
@@ -1643,6 +1650,17 @@ def split_objects_by_material(
                     "vf_cad_source",
                     "vf_movable",
                     "weld_to",
+                    "vf_assembly_mode",
+                    "vf_assembly_role",
+                    "vf_ugc_type",
+                    "vf_seated_subparts_json",
+                    "vf_dynamic_hero_segs",
+                    "vf_dynamic_min_hw_segs",
+                    "vf_dynamic_density_version",
+                    "vf_dynamic_plan_json",
+                    "vf_budget_max_tris",
+                    "vf_budget_scope",
+                    "vf_ref_curved_frac",
                 ):
                     if ob.get(prop_k) is not None and new_ob.get(prop_k) is None:
                         new_ob[prop_k] = ob.get(prop_k)

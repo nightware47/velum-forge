@@ -2981,12 +2981,15 @@ def weld_mesh_islands_manifold(
         bpy.context.view_layer.update()
         target_mw = ob.matrix_world.copy()
 
-        # Build temporary single-island mesh objects sharing ob's world matrix & material slots
+        # Build temporary single-island mesh objects sharing ob's world matrix, UV layers, smooth flags & material slots
+        src_uv_names = [uv_lay.name for uv_lay in bm_src.loops.layers.uv.values()]
         col = ob.users_collection[0] if ob.users_collection else bpy.context.scene.collection
         iso_obs: list[bpy.types.Object] = []
         try:
             for idx_i, f_idxs in enumerate(face_islands):
                 bm_i = bmesh.new()
+                dst_uv_lays = [bm_i.loops.layers.uv.new(uname) for uname in src_uv_names]
+                src_uv_lays = [bm_src.loops.layers.uv[uname] for uname in src_uv_names]
                 v_map: dict[int, bmesh.types.BMVert] = {}
                 for fi in f_idxs:
                     sf = bm_src.faces[fi]
@@ -3000,6 +3003,11 @@ def weld_mesh_islands_manifold(
                     try:
                         nf = bm_i.faces.new(nvs)
                         nf.material_index = sf.material_index
+                        nf.smooth = sf.smooth
+                        if dst_uv_lays:
+                            for s_lp, d_lp in zip(sf.loops, nf.loops):
+                                for s_uv, d_uv in zip(src_uv_lays, dst_uv_lays):
+                                    d_lp[d_uv].uv = s_lp[s_uv].uv.copy()
                     except ValueError:
                         pass
                 # Triangulate any >4-vert ngons (e.g. cylinder end caps) inside each operand BEFORE MANIFOLD Boolean!
@@ -3008,7 +3016,7 @@ def weld_mesh_islands_manifold(
                     bmesh.ops.triangulate(bm_i, faces=ng_i, quad_method="FIXED", ngon_method="BEAUTY")
                 quadflow.ensure_all_islands_outward(bm_i)
                 if idx_i == 0:
-                    # Replace ob's mesh with island 0 as the boolean host
+                    # Replace ob's mesh with island 0 as the boolean host (preserving all UV layers!)
                     bm_i.to_mesh(ob.data)
                     bm_i.free()
                     ob.data.update()

@@ -30,7 +30,10 @@ import os
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+try:
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+except ImportError:  # Blender bundled Python without Pillow only needs UGC_UV_BOXES & prebuilt PNGs
+    Image = ImageDraw = ImageFilter = ImageFont = None  # type: ignore
 
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 TEX_SRC_DIR = os.path.join(THIS_DIR, "textures_src")
@@ -868,7 +871,310 @@ def build_all(out_dir: str = TEX_SRC_DIR) -> list[tuple[str, str, tuple[int, int
         fn(p_rel, p_srgb)
         results.append((p_rel, p_srgb, dims))
         print(f"Generated {stem}_relief.png & {stem}_srgb.png ({dims[0]}x{dims[1]})")
+    build_ugc_atlas(out_dir=out_dir)
     return results
+
+
+# ---------------------------------------------------------------------------
+# Velum Forge v2.5 Roblox UGC Hero-Weighted 1024x1024 PBR Atlas (2x-SSAA)
+# Single-source-of-truth UV boxes (u0, v0, u1, v1) in Blender UV space [0..1]
+# ---------------------------------------------------------------------------
+UGC_UV_BOXES: dict[str, tuple[float, float, float, float]] = {
+    "medallion":      (0.012, 0.562, 0.432, 0.982),  # 430x430 (~9.3 px/mm on 46.5mm UGC disk!)
+    "medallion_back": (0.448, 0.938, 0.492, 0.982),  # 45x45 back/rim of disk
+    "button_l":       (0.448, 0.822, 0.542, 0.916),  # 96x96 left 11.8mm button
+    "button_r":       (0.556, 0.822, 0.650, 0.916),  # 96x96 right 11.8mm button
+    "strap":          (0.666, 0.878, 0.988, 0.982),  # 330x106 glossy patent chin strap
+    "keeper_l":       (0.666, 0.812, 0.818, 0.864),  # 156x53 left keeper
+    "keeper_r":       (0.834, 0.812, 0.988, 0.864),  # 156x53 right keeper
+    "visor_top":      (0.448, 0.562, 0.988, 0.796),  # 553x240 glossy patent visor + 56 dotted stitches
+    "gold_braid":     (0.012, 0.432, 0.988, 0.546),  # 999x117 matte-satin 2-vellum gold braid + sawtooth
+    "mohair_band":    (0.012, 0.252, 0.988, 0.416),  # 999x168 coarse espresso-charcoal mohair
+    "crown_side":     (0.012, 0.012, 0.412, 0.236),  # 410x229 navy wool twill + topstitched piping seam
+    "crown_top":      (0.428, 0.012, 0.648, 0.236),  # 225x229 planar top crown deck (zero starburst)
+    "liner_dome":     (0.664, 0.012, 0.874, 0.236),  # 215x229 quilted navy satin + U.S. Army seal
+    "sweatband":      (0.890, 0.118, 0.988, 0.236),  # 100x121 stitched brown leatherette sweatband
+    "undervisor":     (0.890, 0.012, 0.988, 0.104),  # 100x94 matte dark under-visor
+}
+
+
+def _height_to_opengl_normal(height_f: np.ndarray, strength: float = 4.0) -> np.ndarray:
+    """Convert `[0..1]` float32 heightfield to OpenGL (`+X` right, `+Y` up, `+Z` out) uint8 RGB normal."""
+    p = np.pad(height_f.astype(np.float32), ((1, 1), (1, 1)), mode="edge")
+    # Scharr 3x3 gradient (note image y increases downward, so +Y up normal = +dH/dy_img)
+    gx = (
+        3.0 * p[:-2, 2:] + 10.0 * p[1:-1, 2:] + 3.0 * p[2:, 2:]
+        - (3.0 * p[:-2, :-2] + 10.0 * p[1:-1, :-2] + 3.0 * p[2:, :-2])
+    ) / 32.0
+    gy = (
+        3.0 * p[2:, :-2] + 10.0 * p[2:, 1:-1] + 3.0 * p[2:, 2:]
+        - (3.0 * p[:-2, :-2] + 10.0 * p[:-2, 1:-1] + 3.0 * p[:-2, 2:])
+    ) / 32.0
+    nx = -gx * float(strength)
+    ny = gy * float(strength)
+    nz = np.ones_like(nx, dtype=np.float32)
+    inv = 1.0 / np.sqrt(np.maximum(nx * nx + ny * ny + nz * nz, 1e-12))
+    nx *= inv
+    ny *= inv
+    nz *= inv
+    out = np.empty((height_f.shape[0], height_f.shape[1], 3), dtype=np.uint8)
+    out[..., 0] = np.clip((nx * 0.5 + 0.5) * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    out[..., 1] = np.clip((ny * 0.5 + 0.5) * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    out[..., 2] = np.clip((nz * 0.5 + 0.5) * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    return out
+
+
+def _paste_padded_region(
+    canvas_c: np.ndarray,
+    canvas_n: np.ndarray,
+    canvas_r: np.ndarray,
+    canvas_m: np.ndarray,
+    box: tuple[float, float, float, float],
+    c_arr: np.ndarray,
+    n_arr: np.ndarray,
+    r_arr: np.ndarray,
+    m_arr: np.ndarray,
+    pad_px: int = 8,
+) -> None:
+    """Paste `(Color, Normal, Roughness, Metalness)` into Blender UV box `(u0,v0,u1,v1)` with edge bleed."""
+    H, W = canvas_c.shape[:2]
+    u0, v0, u1, v1 = box
+    x0 = int(round(u0 * W))
+    x1 = int(round(u1 * W))
+    y0 = int(round((1.0 - v1) * H))
+    y1 = int(round((1.0 - v0) * H))
+    bw = max(1, x1 - x0)
+    bh = max(1, y1 - y0)
+
+    def _rs(arr: np.ndarray, mode: str) -> np.ndarray:
+        im = Image.fromarray(arr, mode=mode)
+        if im.size != (bw, bh):
+            im = im.resize((bw, bh), Image.Resampling.LANCZOS)
+        return np.asarray(im, dtype=np.uint8)
+
+    c_r = _rs(c_arr, "RGB")
+    n_r = _rs(n_arr, "RGB")
+    r_r = _rs(r_arr, "L")
+    m_r = _rs(m_arr, "L")
+
+    # Apply edge-clamp bleed padding strictly inside each box's gutter
+    px0 = max(0, x0 - pad_px)
+    py0 = max(0, y0 - pad_px)
+    px1 = min(W, x1 + pad_px)
+    py1 = min(H, y1 + pad_px)
+    lx = x0 - px0
+    rx = px1 - x1
+    ty = y0 - py0
+    by = py1 - y1
+
+    canvas_c[py0:py1, px0:px1] = np.pad(c_r, ((ty, by), (lx, rx), (0, 0)), mode="edge")
+    canvas_n[py0:py1, px0:px1] = np.pad(n_r, ((ty, by), (lx, rx), (0, 0)), mode="edge")
+    canvas_r[py0:py1, px0:px1] = np.pad(r_r, ((ty, by), (lx, rx)), mode="edge")
+    canvas_m[py0:py1, px0:px1] = np.pad(m_r, ((ty, by), (lx, rx)), mode="edge")
+
+
+def build_ugc_atlas(out_dir: str = TEX_SRC_DIR, res: int = 1024) -> dict[str, str]:
+    """Compose 2x-SSAA hero-weighted Roblox UGC PBR atlas (`Color`, `Normal`, `Roughness`, `Metalness`)."""
+    os.makedirs(out_dir, exist_ok=True)
+    ss = int(res) * 2  # 2x-SSAA (2048 -> Lanczos 1024)
+
+    canvas_c = np.full((ss, ss, 3), (12, 15, 22), dtype=np.uint8)
+    canvas_n = np.full((ss, ss, 3), (128, 128, 255), dtype=np.uint8)
+    canvas_r = np.full((ss, ss), 210, dtype=np.uint8)
+    canvas_m = np.zeros((ss, ss), dtype=np.uint8)
+
+    def _load_pair(stem: str) -> tuple[np.ndarray, np.ndarray]:
+        c = np.asarray(Image.open(os.path.join(out_dir, f"{stem}_srgb.png")).convert("RGB"), dtype=np.uint8)
+        r = np.asarray(Image.open(os.path.join(out_dir, f"{stem}_relief.png")).convert("L"), dtype=np.uint8)
+        return c, r
+
+    def _scale_srgb_linear(rgb_u8: np.ndarray, gain: float = 1.0, tint_hex: str | None = None, tint_fac: float = 0.0) -> np.ndarray:
+        f = rgb_u8.astype(np.float32) / 255.0
+        lin = np.where(f <= 0.04045, f / 12.92, ((f + 0.055) / 1.055) ** 2.4)
+        lin *= float(gain)
+        if tint_hex and tint_fac > 0.0:
+            th = tint_hex.lstrip("#")
+            tr, tg, tb = (int(th[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+            t_lin = np.array([tr, tg, tb], dtype=np.float32)
+            t_lin = np.where(t_lin <= 0.04045, t_lin / 12.92, ((t_lin + 0.055) / 1.055) ** 2.4)
+            lin = lin * (1.0 - tint_fac) + (lin * t_lin[None, None, :]) * tint_fac
+        lin = np.clip(lin, 0.0, 1.0)
+        srgb = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * (lin ** (1.0 / 2.4)) - 0.055)
+        return np.clip(srgb * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+
+    # 1. Hero 38.1mm Rimless Coat of Arms Medallion (100% texture-only die-struck relief!)
+    coa_c, coa_rel = _load_pair("coat_of_arms")
+    coa_h = coa_rel.astype(np.float32) / 255.0
+    coa_n = _height_to_opengl_normal(coa_h, strength=15.5)
+    # Burnished crevice contrast so the stamped U.S. Coat of Arms pops crisply at both macro & 700px hero distances!
+    recess = np.clip((0.46 - coa_h) / 0.46, 0.0, 1.0)
+    ridge = np.clip((coa_h - 0.56) / 0.44, 0.0, 1.0)
+    coa_c_f = coa_c.astype(np.float32)
+    coa_c_f[..., 0] = np.clip(coa_c_f[..., 0] * (1.0 - 0.46 * recess + 0.08 * ridge), 0.0, 255.0)
+    coa_c_f[..., 1] = np.clip(coa_c_f[..., 1] * (1.0 - 0.52 * recess + 0.07 * ridge), 0.0, 255.0)
+    coa_c_f[..., 2] = np.clip(coa_c_f[..., 2] * (1.0 - 0.62 * recess + 0.05 * ridge), 0.0, 255.0)
+    coa_c = coa_c_f.astype(np.uint8)
+    # Mirror-polished 22k gold dome field (rough=0.020) vs burnished eagle recesses (rough=0.38) & satin feather peaks
+    coa_r = np.clip((0.024 + 0.36 * recess + 0.14 * ridge * (1.0 - 0.45 * ridge)) * 255.0, 5.0, 255.0).astype(np.uint8)
+    coa_m = np.full_like(coa_rel, 254, dtype=np.uint8)  # ~0.996 mirror metallic 22k gold
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["medallion"], coa_c, coa_n, coa_r, coa_m, pad_px=10)
+
+    # Medallion back/rim solid mirror gold
+    mb_c = np.full((64, 64, 3), (226, 204, 146), dtype=np.uint8)
+    mb_n = np.full((64, 64, 3), (128, 128, 255), dtype=np.uint8)
+    mb_r = np.full((64, 64), 22, dtype=np.uint8)
+    mb_m = np.full((64, 64), 252, dtype=np.uint8)
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["medallion_back"], mb_c, mb_n, mb_r, mb_m, pad_px=8)
+
+    # 2. Left & Right 11.8mm Side Buttons (separate non-overlapping boxes)
+    btn_c, btn_rel = _load_pair("side_button")
+    btn_h = btn_rel.astype(np.float32) / 255.0
+    btn_n = _height_to_opengl_normal(btn_h, strength=8.0)
+    btn_r = np.clip((0.32 - 0.26 * btn_h) * 255.0, 14.0, 255.0).astype(np.uint8)
+    btn_m = np.full_like(btn_rel, 248, dtype=np.uint8)
+    for k in ("button_l", "button_r"):
+        _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES[k], btn_c, btn_n, btn_r, btn_m, pad_px=8)
+
+    # 3. Glossy Black Patent Chin Strap & Twin Keepers
+    st_c = np.full((128, 256, 3), (8, 9, 12), dtype=np.uint8)
+    # Subtle micro-bevel along top & bottom edges of strap
+    sy = np.linspace(0.0, 1.0, 128, dtype=np.float32)[:, None]
+    st_h = np.clip(np.minimum(sy / 0.12, (1.0 - sy) / 0.12), 0.0, 1.0)
+    st_h = np.broadcast_to(st_h, (128, 256)).copy()
+    st_n = _height_to_opengl_normal(st_h, strength=2.2)
+    st_r = np.full((128, 256), 18, dtype=np.uint8)  # 0.07 glossy patent
+    st_m = np.zeros((128, 256), dtype=np.uint8)
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["strap"], st_c, st_n, st_r, st_m, pad_px=8)
+    for k in ("keeper_l", "keeper_r"):
+        _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES[k], st_c, st_n, st_r, st_m, pad_px=8)
+
+    # 4. Glossy Patent Visor Top + Bound Edge Welt + 56 Unmistakable Dotted Perimeter Stitches!
+    # Build high-resolution 1106x480 strip directly (v=0 outer lip -> v=1 brow inner edge)
+    vw, vh = 1106, 480
+    vx = np.linspace(0.0, 1.0, vw, dtype=np.float32)[None, :]
+    # PIL y=0 is v=1 (inner brow), y=vh-1 is v=0 (outer curved lip!)
+    vy_v = np.linspace(1.0, 0.0, vh, dtype=np.float32)[:, None]
+    # Bound leather outer edge lip from v=0.00..0.155 with crisp inner welt groove at v=0.155
+    welt_body = np.clip(1.0 - ((vy_v - 0.075) / 0.078) ** 2, 0.0, 1.0) * (vy_v <= 0.155)
+    welt_groove = np.exp(-((vy_v - 0.162) / 0.015) ** 2)
+    # 56 crisp fine thread stitches running inside the bound edge at v=0.102!
+    # Keep relief gentle (~10-14 deg max normal tilt, NEVER 49 deg fish-eye mirror craters!)
+    n_dots = 56
+    dot_phase = (vx * n_dots) % 1.0
+    du = (dot_phase - 0.5) / 0.24
+    dv = (vy_v - 0.102) / 0.024
+    d2 = du * du + dv * dv
+    dot_pit = np.exp(-d2 * 1.65)
+    dot_rim = np.exp(-((np.sqrt(d2) - 1.15) / 0.45) ** 2)
+    vis_h = 0.52 + 0.09 * welt_body - 0.10 * welt_groove - 0.14 * dot_pit + 0.08 * dot_rim
+    vis_h = np.clip(vis_h, 0.0, 1.0)
+    vis_n = _height_to_opengl_normal(vis_h, strength=2.4)
+    # Deep jet-black patent (#060709) with subtle fine stitch-thread sheen & zero glossy blister contrast
+    vis_lum = np.clip(7.0 + 5.0 * welt_body + 8.0 * dot_rim - 3.0 * dot_pit, 4.0, 22.0)
+    vis_c = np.stack([vis_lum, vis_lum * 1.02, vis_lum * 1.10], axis=-1).astype(np.uint8)
+    # Smooth patent blade (rough=0.055), satin welt edge (rough=0.09), matte waxed thread stitches (rough=0.40)
+    vis_r = np.clip((0.055 + 0.035 * welt_body + 0.34 * dot_pit + 0.10 * welt_groove) * 255.0, 14.0, 255.0).astype(np.uint8)
+    vis_m = np.zeros((vh, vw), dtype=np.uint8)
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["visor_top"], vis_c, vis_n, vis_r, vis_m, pad_px=8)
+
+    # 5. Gold Braid Strip (tiled 4x horizontally for crisp woven ribs + bold sawtooth teeth!)
+    gb_c, gb_rel = _load_pair("gold_braid")
+    gb_c_rich = _scale_srgb_linear(gb_c, gain=0.78, tint_hex="#D69B24", tint_fac=0.22)
+    gb_c4 = np.tile(gb_c_rich, (1, 4, 1))
+    gb_h4 = np.tile(gb_rel.astype(np.float32) / 255.0, (1, 4))
+    gb_n4 = _height_to_opengl_normal(gb_h4, strength=7.5)
+    gb_r4 = np.clip((0.66 - 0.18 * gb_h4) * 255.0, 90.0, 220.0).astype(np.uint8)
+    gb_m4 = np.full(gb_h4.shape, 16, dtype=np.uint8)  # ~0.06 matte-satin rayon/nylon braid
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["gold_braid"], gb_c4, gb_n4, gb_r4, gb_m4, pad_px=8)
+
+    # 6. Coarse Espresso-Charcoal Mohair Band Strip (tiled 4x horizontally!)
+    mh_c, mh_rel = _load_pair("mohair_band")
+    mh_c_deep = _scale_srgb_linear(mh_c, gain=0.88)
+    mh_c4 = np.tile(mh_c_deep, (1, 4, 1))
+    mh_h4 = np.tile(mh_rel.astype(np.float32) / 255.0, (1, 4))
+    mh_n4 = _height_to_opengl_normal(mh_h4, strength=5.0)
+    mh_r4 = np.clip((0.92 - 0.14 * mh_h4) * 255.0, 175.0, 245.0).astype(np.uint8)
+    mh_m4 = np.zeros(mh_h4.shape, dtype=np.uint8)
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["mohair_band"], mh_c4, mh_n4, mh_r4, mh_m4, pad_px=8)
+
+    # 7. Midnight-Navy Wool Serge Micro-Twill (Soft Matte Fine Wool Nap — ZERO diagonal moire aliasing!)
+    cw_c, cw_rel = _load_pair("crown_wool")
+    cw_c_deep = _scale_srgb_linear(cw_c, gain=0.72)
+    # Build ultra-fine isotropic wool felt/serge micro-nap so 15cm macros show soft tailored cloth (no ridges!)
+    ch_px, cw_px = cw_rel.shape
+    cw_nap = _fbm_2d(ch_px, cw_px, seed=77, octaves=(64, 128, 256))
+    cw_h = np.clip(0.5 + 0.18 * (cw_nap - 0.5), 0.0, 1.0)
+    # Subtle topstitched crown piping seam along v=0.84 (just below outer rolled bullnose, matching Crop 1 & NB3 Normal!)
+    cw_side_h = cw_h.copy()
+    v_grid = np.linspace(1.0, 0.0, ch_px, dtype=np.float32)[:, None]
+    u_grid = np.linspace(0.0, 1.0, cw_px, dtype=np.float32)[None, :]
+    seam_groove = np.exp(-((v_grid - 0.84) / 0.009) ** 2)
+    stitch_dash = 0.5 + 0.5 * np.cos(2.0 * math.pi * u_grid * 120.0)
+    cw_side_h = np.clip(cw_side_h - 0.24 * seam_groove * (0.45 + 0.55 * stitch_dash), 0.0, 1.0)
+    cw_side_c = np.clip(cw_c_deep.astype(np.float32) * (1.0 - 0.20 * seam_groove), 0.0, 255.0).astype(np.uint8)
+    cw_side_n = _height_to_opengl_normal(cw_side_h, strength=1.15)
+    cw_top_n = _height_to_opengl_normal(cw_h, strength=0.85)
+    cw_r = np.clip((0.94 - 0.05 * cw_nap) * 255.0, 212.0, 248.0).astype(np.uint8)
+    cw_m = np.zeros_like(cw_rel, dtype=np.uint8)
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["crown_side"], cw_side_c, cw_side_n, cw_r, cw_m, pad_px=8)
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["crown_top"], cw_c_deep, cw_top_n, cw_r, cw_m, pad_px=8)
+
+    # 8. Hollow Interior Liner (Planar Quilted Navy Satin + U.S. Army Seal) & Sweatband
+    ln_c, ln_rel = _load_pair("interior_liner")
+    # Crop inner quilted dome region (r <= 0.37 around center -> [0.13..0.87])
+    lh, lw = ln_c.shape[:2]
+    i0, i1 = int(round(0.13 * lw)), int(round(0.87 * lw))
+    dome_c = ln_c[i0:i1, i0:i1]
+    dome_h = ln_rel[i0:i1, i0:i1].astype(np.float32) / 255.0
+    dome_n = _height_to_opengl_normal(dome_h, strength=4.5)
+    dome_r = np.clip((0.56 - 0.24 * dome_h) * 255.0, 65.0, 190.0).astype(np.uint8)
+    # Metallic gold foil on crest text/eagle (bright yellow pixels in dome_c)
+    gold_foil = ((dome_c[..., 0].astype(np.float32) > 130.0) & (dome_c[..., 1].astype(np.float32) > 105.0) & (dome_c[..., 2].astype(np.float32) < 95.0))
+    dome_m = np.where(gold_foil, 210, 0).astype(np.uint8)
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["liner_dome"], dome_c, dome_n, dome_r, dome_m, pad_px=8)
+
+    # Stitched leatherette sweatband strip
+    sw_c = np.full((256, 256, 3), (38, 29, 25), dtype=np.uint8)
+    sw_noise = _fbm_2d(256, 256, seed=108, octaves=(16, 32, 64))
+    sy_sw = np.linspace(1.0, 0.0, 256, dtype=np.float32)[:, None]
+    sx_sw = np.linspace(0.0, 1.0, 256, dtype=np.float32)[None, :]
+    sw_stitch = np.exp(-((sy_sw - 0.18) / 0.025) ** 2) * (0.5 + 0.5 * np.cos(2.0 * math.pi * sx_sw * 32.0))
+    sw_h = np.clip(0.5 + 0.14 * (sw_noise - 0.5) + 0.28 * sw_stitch, 0.0, 1.0)
+    sw_c = np.clip(sw_c.astype(np.float32) * (0.85 + 0.30 * sw_noise[..., None]) + sw_stitch[..., None] * 18.0, 0.0, 255.0).astype(np.uint8)
+    sw_n = _height_to_opengl_normal(sw_h, strength=3.5)
+    sw_r = np.clip((0.46 + 0.12 * (1.0 - sw_noise)) * 255.0, 80.0, 180.0).astype(np.uint8)
+    sw_m = np.zeros((256, 256), dtype=np.uint8)
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["sweatband"], sw_c, sw_n, sw_r, sw_m, pad_px=8)
+
+    # 9. Matte Dark Under-Visor
+    uv_c = np.full((128, 128, 3), (12, 16, 14), dtype=np.uint8)
+    uv_n = np.full((128, 128, 3), (128, 128, 255), dtype=np.uint8)
+    uv_r = np.full((128, 128), 152, dtype=np.uint8)  # 0.60 matte dark satin undervisor
+    uv_m = np.zeros((128, 128), dtype=np.uint8)
+    _paste_padded_region(canvas_c, canvas_n, canvas_r, canvas_m, UGC_UV_BOXES["undervisor"], uv_c, uv_n, uv_r, uv_m, pad_px=8)
+
+    # Downsample cleanly 2x-SSAA (2048 -> 1024) with Lanczos and re-normalize Normal vectors!
+    im_c = Image.fromarray(canvas_c, mode="RGB").resize((res, res), Image.Resampling.LANCZOS)
+    im_n_raw = np.asarray(Image.fromarray(canvas_n, mode="RGB").resize((res, res), Image.Resampling.LANCZOS), dtype=np.float32)
+    nvec = (im_n_raw / 255.0) * 2.0 - 1.0
+    nlen = np.sqrt(np.maximum(np.sum(nvec * nvec, axis=-1, keepdims=True), 1e-12))
+    nvec /= nlen
+    im_n = Image.fromarray(np.clip((nvec * 0.5 + 0.5) * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8), mode="RGB")
+    im_r = Image.fromarray(canvas_r, mode="L").resize((res, res), Image.Resampling.LANCZOS)
+    im_m = Image.fromarray(canvas_m, mode="L").resize((res, res), Image.Resampling.LANCZOS)
+
+    out_paths = {
+        "Color": os.path.join(out_dir, "ugc_atlas_Color.png"),
+        "Normal": os.path.join(out_dir, "ugc_atlas_Normal.png"),
+        "Roughness": os.path.join(out_dir, "ugc_atlas_Roughness.png"),
+        "Metalness": os.path.join(out_dir, "ugc_atlas_Metalness.png"),
+    }
+    im_c.save(out_paths["Color"], format="PNG")
+    im_n.save(out_paths["Normal"], format="PNG")
+    im_r.save(out_paths["Roughness"], format="PNG")
+    im_m.save(out_paths["Metalness"], format="PNG")
+    print(f"Generated 2x-SSAA {res}x{res} UGC PBR Atlas -> {out_dir}")
+    return out_paths
 
 
 def build_preview_sheet(out_path: str, src_dir: str = TEX_SRC_DIR) -> str:
