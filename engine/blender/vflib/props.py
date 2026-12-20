@@ -725,7 +725,7 @@ def _rot_pt(p: Vector, origin: Vector, rot_z: float) -> Vector:
     return Vector((origin.x + p.x * c - p.y * s, origin.y + p.x * s + p.y * c, origin.z + p.z))
 
 
-def _cap_ring_tris(
+def _cap_ring_coons(
     bm: bmesh.types.BMesh,
     ring: list[bmesh.types.BMVert],
     center_co: Vector,
@@ -735,21 +735,73 @@ def _cap_ring_tris(
     uv_g_pt: tuple[float, float] = (0.5, 0.5),
     uv_m_pt: tuple[float, float] = (0.5, 0.5),
 ) -> list[bmesh.types.BMFace]:
-    """Close a planar polygon ring with clean triangle fan (ZERO n-gons, strictly outward winding!)."""
+    """Close a closed polygon ring with a pole-free pure-quad Coons cap (`quadflow.cap_ring_coons_quad`).
+
+    Preserves domed apex displacement (`center_co` offset along ring normal -> smooth Coons dome),
+    dual-UV `GraphicUV` + `UVMap` layers with strictly non-degenerate UV area (`ZERO_UV == 0`), and
+    exact outward winding compatible with the legacy `_cap_ring_tris` signature.
+    """
+    from . import quadflow as qf
+
     uv_m, uv_g = _ensure_uv_layers(bm)
-    cv = bm.verts.new(center_co)
     n = len(ring)
-    out: list[bmesh.types.BMFace] = []
+    if n < 3:
+        return []
+    pts = [v.co for v in ring]
+    ring_ctr = sum(pts, Vector((0.0, 0.0, 0.0))) / float(n)
+    nx = ny = nz = 0.0
     for k in range(n):
-        kn = (k + 1) % n
-        tri = (cv, ring[kn], ring[k]) if flip else (cv, ring[k], ring[kn])
-        f = bm.faces.new(tri)
-        f.material_index = mat_idx
-        for l in f.loops:
-            l[uv_g].uv = uv_g_pt
-            l[uv_m].uv = uv_m_pt
-        out.append(f)
+        p0 = pts[k] - ring_ctr
+        p1 = pts[(k + 1) % n] - ring_ctr
+        nx += (p0.y - p1.y) * (p0.z + p1.z)
+        ny += (p0.z - p1.z) * (p0.x + p1.x)
+        nz += (p0.x - p1.x) * (p0.y + p1.y)
+    nrm = Vector((nx, ny, nz))
+    if nrm.length < 1e-10:
+        nrm = Vector((0.0, 0.0, 1.0))
+    else:
+        nrm.normalize()
+
+    # Exact apex offset along ring normal so domed caps (pastelito, plantain, empanada, fruit, loaf) keep volume!
+    dome_h = float((Vector(center_co) - ring_ctr).dot(nrm))
+
+    # Build a small non-degenerate UV patch around `uv_g_pt` & `uv_m_pt` so flat-color caps NEVER have ZERO_UV!
+    def _small_box(pt: tuple[float, float], half: float = 0.008) -> tuple[float, float, float, float]:
+        cx_u = max(0.002 + half, min(0.998 - half, float(pt[0])))
+        cy_v = max(0.002 + half, min(0.998 - half, float(pt[1])))
+        return (cx_u - half, cy_v - half, cx_u + half, cy_v + half)
+
+    m_box = _small_box(uv_m_pt, half=0.015)
+    g_box = _small_box(uv_g_pt, half=0.004)
+    res = qf.cap_ring_coons_quad(
+        bm,
+        ring,
+        dome_h=dome_h,
+        dome_profile="parabolic",
+        mid_ring_scale=0.58 if (n >= 12 or abs(dome_h) > 1e-4) else None,
+        flip_winding=bool(flip),
+        uv_lay=uv_m,
+        uv_box=m_box,
+        mat_idx=mat_idx,
+        smooth=abs(dome_h) > 1e-4,
+    )
+    out = res["faces"]
+    # Copy normalized planar patch UVs onto `GraphicUV` inside `g_box` (exact color sample + non-zero area!)
+    gu0, gv0, gu1, gv1 = g_box
+    mu0, mv0, mu1, mv1 = m_box
+    inv_mu = 1.0 / max(mu1 - mu0, 1e-6)
+    inv_mv = 1.0 / max(mv1 - mv0, 1e-6)
+    for f in out:
+        for lp in f.loops:
+            muv = lp[uv_m].uv
+            tx = max(0.0, min(1.0, (muv.x - mu0) * inv_mu))
+            ty = max(0.0, min(1.0, (muv.y - mv0) * inv_mv))
+            lp[uv_g].uv = (gu0 + tx * (gu1 - gu0), gv0 + ty * (gv1 - gv0))
     return out
+
+
+# Backward-compatible alias so any external caller importing `_cap_ring_tris` automatically gets Coons quads!
+_cap_ring_tris = _cap_ring_coons
 
 
 def _cap_ring_quads_oval(
@@ -780,7 +832,7 @@ def _cap_ring_quads_oval(
         polys.append([ring[half - 1], ring[half], ring[half + 1]])
     else:
         ctr = sum((v.co for v in ring), Vector((0.0, 0.0, 0.0))) / max(1, n)
-        return _cap_ring_tris(bm, ring, ctr, flip=flip, mat_idx=mat_idx, uv_g_pt=uv_g_pt, uv_m_pt=uv_m_pt)
+        return _cap_ring_coons(bm, ring, ctr, flip=flip, mat_idx=mat_idx, uv_g_pt=uv_g_pt, uv_m_pt=uv_m_pt)
 
     for vs in polys:
         verts_ord = list(reversed(vs)) if flip else vs
@@ -1016,18 +1068,18 @@ def _build_lathed_solid(
         rings.append(ring)
 
     faces: list[bmesh.types.BMFace] = []
-    # Bottom cap (outward normal -Z)
-    r_bot = rings[0]
-    c_bot = bm.verts.new(Vector((origin.x, origin.y, origin.z + profile[0][1])))
-    m_bot = profile[0][2]
-    for k in range(n_s):
-        kn = (k + 1) % n_s
-        f = bm.faces.new((c_bot, r_bot[kn], r_bot[k]))
-        f.material_index = m_bot
-        for l in f.loops:
-            l[uv_g].uv = (u0 + 0.04 * du, v0 + 0.04 * dv)
-            l[uv_m].uv = (0.1, 0.1)
-        faces.append(f)
+    # Bottom cap (outward normal -Z, pure-quad Coons cap — zero starburst poles!)
+    faces.extend(
+        _cap_ring_coons(
+            bm,
+            rings[0],
+            Vector((origin.x, origin.y, origin.z + profile[0][1])),
+            flip=True,
+            mat_idx=profile[0][2],
+            uv_g_pt=(u0 + 0.04 * du, v0 + 0.04 * dv),
+            uv_m_pt=(0.1, 0.1),
+        )
+    )
 
     # Side bands
     for ri in range(len(profile) - 1):
@@ -1055,18 +1107,18 @@ def _build_lathed_solid(
                 l[uv_m].uv = (t0, ri / max(1, len(profile) - 1))
             faces.append(f)
 
-    # Top cap (outward normal +Z)
-    r_top = rings[-1]
-    c_top = bm.verts.new(Vector((origin.x, origin.y, origin.z + profile[-1][1])))
-    m_top = profile[-1][2]
-    for k in range(n_s):
-        kn = (k + 1) % n_s
-        f = bm.faces.new((c_top, r_top[k], r_top[kn]))
-        f.material_index = m_top
-        for l in f.loops:
-            l[uv_g].uv = (u0 + 0.36 * du, v0 + 0.95 * dv)
-            l[uv_m].uv = (0.5, 0.9)
-        faces.append(f)
+    # Top cap (outward normal +Z, pure-quad Coons cap — zero starburst poles!)
+    faces.extend(
+        _cap_ring_coons(
+            bm,
+            rings[-1],
+            Vector((origin.x, origin.y, origin.z + profile[-1][1])),
+            flip=False,
+            mat_idx=profile[-1][2],
+            uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv),
+            uv_m_pt=(0.5, 0.9),
+        )
+    )
 
     return faces
 
@@ -1156,8 +1208,8 @@ def add_sculpted_tin_can(
         lift = 0.0020 if ca > 0.35 else 0.0
         r_bot.append(bm.verts.new(_rot_pt(Vector((px, py, zb_t)), origin, rot_z)))
         r_top.append(bm.verts.new(_rot_pt(Vector((px, py, zt_t + lift)), origin, rot_z)))
-    faces.extend(_cap_ring_tris(bm, r_bot, _rot_pt(Vector((r * 0.16, 0.0, zb_t)), origin, rot_z), flip=True, mat_idx=mat_metal, uv_g_pt=uv_pt))
-    faces.extend(_cap_ring_tris(bm, r_top, _rot_pt(Vector((r * 0.16, 0.0, zt_t + 0.0010)), origin, rot_z), flip=False, mat_idx=mat_metal, uv_g_pt=uv_pt))
+    faces.extend(_cap_ring_coons(bm, r_bot, _rot_pt(Vector((r * 0.16, 0.0, zb_t)), origin, rot_z), flip=True, mat_idx=mat_metal, uv_g_pt=uv_pt))
+    faces.extend(_cap_ring_coons(bm, r_top, _rot_pt(Vector((r * 0.16, 0.0, zt_t + 0.0010)), origin, rot_z), flip=False, mat_idx=mat_metal, uv_g_pt=uv_pt))
     for ti in range(n_tab):
         tn = (ti + 1) % n_tab
         f = bm.faces.new((r_bot[ti], r_bot[tn], r_top[tn], r_top[ti]))
@@ -1304,7 +1356,7 @@ def add_sculpted_gable_carton(
 
     faces: list[bmesh.types.BMFace] = []
     faces.extend(
-        _cap_ring_tris(
+        _cap_ring_coons(
             bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z),
             flip=True, mat_idx=mat_body,
             uv_g_pt=(u0 + 0.36 * du, v0 + 0.03 * dv), uv_m_pt=(0.2, 0.2),
@@ -1329,7 +1381,7 @@ def add_sculpted_gable_carton(
                 l[uv_m].uv = (k / 8.0, ri / 4.0)
             faces.append(f)
     faces.extend(
-        _cap_ring_tris(
+        _cap_ring_coons(
             bm, rings[-1], _rot_pt(Vector((0.0, 0.0, h_fin)), origin, rot_z),
             flip=False, mat_idx=mat_body,
             uv_g_pt=(u0 + 0.36 * du, v0 + 0.96 * dv), uv_m_pt=(0.5, 0.96),
@@ -1354,7 +1406,7 @@ def add_sculpted_gable_carton(
             pt_w = cap_origin + (tilt_m @ Vector((r_c * math.cos(ang), r_c * math.sin(ang), z_c)))
             ring.append(bm.verts.new(pt_w))
         cap_rings.append(ring)
-    faces.extend(_cap_ring_tris(bm, cap_rings[0], cap_origin + (tilt_m @ Vector((0.0, 0.0, cap_prof[0][1]))), flip=True, mat_idx=mat_cap, uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv)))
+    faces.extend(_cap_ring_coons(bm, cap_rings[0], cap_origin + (tilt_m @ Vector((0.0, 0.0, cap_prof[0][1]))), flip=True, mat_idx=mat_cap, uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv)))
     for ri in range(len(cap_rings) - 1):
         ra, rb = cap_rings[ri], cap_rings[ri + 1]
         for k in range(n_s):
@@ -1365,7 +1417,7 @@ def add_sculpted_gable_carton(
                 l[uv_g].uv = (u0 + 0.36 * du, v0 + 0.95 * dv)
                 l[uv_m].uv = (k / n_s, ri / 3.0)
             faces.append(f)
-    faces.extend(_cap_ring_tris(bm, cap_rings[-1], cap_origin + (tilt_m @ Vector((0.0, 0.0, cap_prof[-1][1]))), flip=False, mat_idx=mat_cap, uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv)))
+    faces.extend(_cap_ring_coons(bm, cap_rings[-1], cap_origin + (tilt_m @ Vector((0.0, 0.0, cap_prof[-1][1]))), flip=False, mat_idx=mat_cap, uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv)))
     return faces
 
 
@@ -1447,7 +1499,7 @@ def add_sculpted_handled_jug(
 
     faces: list[bmesh.types.BMFace] = []
     faces.extend(
-        _cap_ring_tris(
+        _cap_ring_coons(
             bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z),
             flip=True, mat_idx=mat_body,
             uv_g_pt=(u0 + 0.05 * du, v0 + 0.05 * dv), uv_m_pt=(0.2, 0.2),
@@ -1494,7 +1546,7 @@ def add_sculpted_handled_jug(
             faces.append(f)
 
     faces.extend(
-        _cap_ring_tris(
+        _cap_ring_coons(
             bm, rings[-1], _rot_pt(Vector((-hx * 0.22, 0.0, height)), origin, rot_z),
             flip=False, mat_idx=mat_cap,
             uv_g_pt=(u0 + 0.36 * du, v0 + 0.95 * dv), uv_m_pt=(0.5, 0.95),
@@ -1598,7 +1650,7 @@ def add_sculpted_standup_pouch(
     n_ring = 2 * n_half
     faces: list[bmesh.types.BMFace] = []
     faces.extend(
-        _cap_ring_tris(
+        _cap_ring_coons(
             bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z),
             flip=True, mat_idx=mat_pouch,
             uv_g_pt=(u0 + 0.36 * du, v0 + 0.04 * dv), uv_m_pt=(0.5, 0.1),
@@ -1625,7 +1677,7 @@ def add_sculpted_standup_pouch(
                 l[uv_m].uv = (k / n_ring, ri / max(1, len(rings) - 1))
             faces.append(f)
     faces.extend(
-        _cap_ring_tris(
+        _cap_ring_coons(
             bm, rings[-1], _rot_pt(Vector((0.0, 0.0, height)), origin, rot_z),
             flip=False, mat_idx=mat_pouch,
             uv_g_pt=(u0 + 0.36 * du, v0 + 0.96 * dv), uv_m_pt=(0.5, 0.96),
@@ -1832,8 +1884,8 @@ def add_sculpted_fruit(
 
         c0 = _rot_pt(curve_pts[0] - tans[0] * (0.004 * s), origin, rot_z)
         c1 = _rot_pt(curve_pts[-1] + tans[-1] * (0.002 * s), origin, rot_z)
-        faces.extend(_cap_ring_tris(bm, rings[0], c0, flip=True, mat_idx=st_m))
-        faces.extend(_cap_ring_tris(bm, rings[-1], c1, flip=False, mat_idx=st_m))
+        faces.extend(_cap_ring_coons(bm, rings[0], c0, flip=True, mat_idx=st_m))
+        faces.extend(_cap_ring_coons(bm, rings[-1], c1, flip=False, mat_idx=st_m))
         for si in range(n_steps - 1):
             ra, rb = rings[si], rings[si + 1]
             # Only slender stem neck (`si == 0`) gets dark stem material; body & tip stay golden plantain!
@@ -1921,15 +1973,18 @@ def add_sculpted_fruit(
                 ring.append(bm.verts.new(_rot_pt(Vector((px, py, pz)), origin, rot_z)))
             rings.append(ring)
 
-        cb = bm.verts.new(_rot_pt(Vector((0.0, 0.0, zb_c)), origin, rot_z))
-        ct = bm.verts.new(_rot_pt(Vector((0.0, 0.0, zt_c)), origin, rot_z))
-        for k in range(n_s):
-            kn = (k + 1) % n_s
-            fb = bm.faces.new((cb, rings[0][kn], rings[0][k]))
-            fb.material_index = mat_fruit
-            ft = bm.faces.new((ct, rings[-1][k], rings[-1][kn]))
-            ft.material_index = st_m if k_low in ("orange", "lime", "avocado") else mat_fruit
-            faces.extend((fb, ft))
+        faces.extend(
+            _cap_ring_coons(
+                bm, rings[0], _rot_pt(Vector((0.0, 0.0, zb_c)), origin, rot_z),
+                flip=True, mat_idx=mat_fruit,
+            )
+        )
+        faces.extend(
+            _cap_ring_coons(
+                bm, rings[-1], _rot_pt(Vector((0.0, 0.0, zt_c)), origin, rot_z),
+                flip=False, mat_idx=(st_m if k_low in ("orange", "lime", "avocado") else mat_fruit),
+            )
+        )
         for ri in range(len(rings) - 1):
             ra, rb = rings[ri], rings[ri + 1]
             for k in range(n_s):
@@ -2004,16 +2059,10 @@ def add_sculpted_bakery_item(
                     pz += slash * cz_u
                 ring.append(bm.verts.new(_rot_pt(Vector((lx, py, max(0.0, pz))), origin, rot_z)))
             rings.append(ring)
-        c0 = bm.verts.new(_rot_pt(Vector((-0.178 * s, 0.0, 0.016 * s)), origin, rot_z))
-        c1 = bm.verts.new(_rot_pt(Vector(( 0.178 * s, 0.0, 0.016 * s)), origin, rot_z))
-        for k in range(n_c):
-            kn = (k + 1) % n_c
-            # Check: at -X cap, outward is -X; ring goes CCW in (Y,Z) -> (c0, r[kn], r[k]) faces -X!
-            f0 = bm.faces.new((c0, rings[0][kn], rings[0][k]))
-            f0.material_index = mat_crust
-            f1 = bm.faces.new((c1, rings[-1][k], rings[-1][kn]))
-            f1.material_index = mat_crust
-            faces.extend((f0, f1))
+        c0_pt = _rot_pt(Vector((-0.178 * s, 0.0, 0.016 * s)), origin, rot_z)
+        c1_pt = _rot_pt(Vector(( 0.178 * s, 0.0, 0.016 * s)), origin, rot_z)
+        faces.extend(_cap_ring_coons(bm, rings[0], c0_pt, flip=True, mat_idx=mat_crust))
+        faces.extend(_cap_ring_coons(bm, rings[-1], c1_pt, flip=False, mat_idx=mat_crust))
         for ix in range(n_x - 1):
             ra, rb = rings[ix], rings[ix + 1]
             for k in range(n_c):
@@ -2034,8 +2083,8 @@ def add_sculpted_bakery_item(
         for zv, sc_l in z_layers:
             pts_12 = _filleted_rect_pts_12(hx * sc_l, hy * sc_l, min(hx, hy) * 0.28 * sc_l)
             rings.append([bm.verts.new(_rot_pt(Vector((px, py, zv)), origin, rot_z)) for px, py in pts_12])
-        faces.extend(_cap_ring_tris(bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z), flip=True, mat_idx=mat_crust))
-        faces.extend(_cap_ring_tris(bm, rings[-1], _rot_pt(Vector((0.0, 0.0, hz * 1.14)), origin, rot_z), flip=False, mat_idx=gl_m))
+        faces.extend(_cap_ring_coons(bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z), flip=True, mat_idx=mat_crust))
+        faces.extend(_cap_ring_coons(bm, rings[-1], _rot_pt(Vector((0.0, 0.0, hz * 1.14)), origin, rot_z), flip=False, mat_idx=gl_m))
         for ri in range(len(rings) - 1):
             ra, rb = rings[ri], rings[ri + 1]
             for k in range(12):
@@ -2073,8 +2122,8 @@ def add_sculpted_bakery_item(
         # Caps: at si=0 (outward -Y), ring is CW viewed from +Y -> (c0, r[kn], r[k]) has normal -Y (OUTWARD!)
         c0 = _rot_pt(centers[0] + Vector((0.0, -0.006 * s, 0.0)), origin, rot_z)
         c1 = _rot_pt(centers[-1] + Vector((0.0,  0.006 * s, 0.0)), origin, rot_z)
-        faces.extend(_cap_ring_tris(bm, rings[0], c0, flip=True, mat_idx=mat_crust))
-        faces.extend(_cap_ring_tris(bm, rings[-1], c1, flip=False, mat_idx=mat_crust))
+        faces.extend(_cap_ring_coons(bm, rings[0], c0, flip=True, mat_idx=mat_crust))
+        faces.extend(_cap_ring_coons(bm, rings[-1], c1, flip=False, mat_idx=mat_crust))
         for si in range(n_s_e - 1):
             ra, rb = rings[si], rings[si + 1]
             for k in range(n_c):
@@ -2223,7 +2272,7 @@ def add_shipping_carton(
         _ring8(hx - 0.003, hy - 0.003, rc, h),
     ]
     faces: list[bmesh.types.BMFace] = []
-    faces.extend(_cap_ring_tris(bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z), flip=True, mat_idx=mat_carton, uv_g_pt=(0.5, 0.08)))
+    faces.extend(_cap_ring_coons(bm, rings[0], _rot_pt(Vector((0.0, 0.0, 0.0)), origin, rot_z), flip=True, mat_idx=mat_carton, uv_g_pt=(0.5, 0.08)))
     v_lv = [0.02, 0.06, 0.84, 0.88]
     for ri in range(len(rings) - 1):
         ra, rb = rings[ri], rings[ri + 1]
@@ -2241,5 +2290,5 @@ def add_shipping_carton(
                 l[uv_g].uv = uvp
                 l[uv_m].uv = (k / 8.0, ri / 3.0)
             faces.append(f)
-    faces.extend(_cap_ring_tris(bm, rings[-1], _rot_pt(Vector((0.0, 0.0, h)), origin, rot_z), flip=False, mat_idx=mat_carton, uv_g_pt=(0.5, 0.93)))
+    faces.extend(_cap_ring_coons(bm, rings[-1], _rot_pt(Vector((0.0, 0.0, h)), origin, rot_z), flip=False, mat_idx=mat_carton, uv_g_pt=(0.5, 0.93)))
     return faces

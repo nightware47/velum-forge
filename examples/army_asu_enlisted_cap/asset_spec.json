@@ -77,7 +77,7 @@
       "projection": "perspective",
       "camera": {
         "lens_mm": 90.0,
-        "azimuth_deg": 24.0,
+        "azimuth_deg": 27.0,
         "elevation_deg": 21.0,
         "roll_deg": -3.0,
         "distance_scale": 1.18,

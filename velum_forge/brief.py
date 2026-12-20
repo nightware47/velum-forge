@@ -751,6 +751,213 @@ def fuse_depth_and_normal_screened_poisson(
     }
 
 
+VALID_DEPTH_BACKENDS = ("auto", "nanobanana", "local_onnx", "integrated")
+DEFAULT_LOCAL_DEPTH_MODEL_PATH = Path.home() / ".velum-forge" / "models" / "depth_anything_v2_vits.onnx"
+
+
+def infer_local_monocular_depth(
+    pil_img: Image.Image,
+    fg_mask: np.ndarray,
+    *,
+    model_path: str | Path | None = None,
+    input_size: int = 518,
+) -> dict[str, Any]:
+    """Optional zero-PyTorch local ONNX monocular depth inference (Depth-Anything-V2 ViT-S).
+
+    Requires optional `velum-forge[depth]` (`onnxruntime`) and a locally cached `.onnx` weights file
+    (defaults to `~/.velum-forge/models/depth_anything_v2_vits.onnx` or `VELUM_DEPTH_ONNX_MODEL`).
+    Never downloads weights silently and gracefully returns `{"available": False, "reason": ...}`
+    whenever `onnxruntime` or the model file is absent.
+    """
+    try:
+        import onnxruntime as ort  # type: ignore
+    except Exception:
+        return {
+            "available": False,
+            "reason": "onnxruntime not installed (optional extra: `pip install velum-forge[depth]`)",
+        }
+
+    env_p = os.environ.get("VELUM_DEPTH_ONNX_MODEL", "").strip()
+    mp = Path(model_path) if model_path else (Path(env_p) if env_p else DEFAULT_LOCAL_DEPTH_MODEL_PATH)
+    if not mp.is_file():
+        return {
+            "available": False,
+            "model_path": str(mp),
+            "reason": f"Local ONNX depth model not found at {mp}",
+        }
+
+    rgb = pil_img.convert("RGB")
+    w, h = rgb.size
+    fg = fg_mask.astype(bool)
+    if fg.shape != (h, w):
+        fg = np.asarray(
+            Image.fromarray((fg.astype(np.uint8) * 255)).resize((w, h), Image.Resampling.NEAREST)
+        ) > 127
+
+    sz = max(140, int(round(int(input_size) / 14.0)) * 14)
+    rs = np.asarray(rgb.resize((sz, sz), Image.Resampling.BICUBIC), dtype=np.float32) / 255.0
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    inp = np.transpose((rs - mean) / std, (2, 0, 1))[None, ...].astype(np.float32)
+
+    try:
+        sess_opts = ort.SessionOptions()
+        sess_opts.intra_op_num_threads = min(4, max(1, (os.cpu_count() or 4) // 2))
+        sess = ort.InferenceSession(str(mp), sess_options=sess_opts, providers=["CPUExecutionProvider"])
+        in_name = sess.get_inputs()[0].name
+        raw_out = sess.run(None, {in_name: inp})[0]
+    except Exception as exc:
+        return {"available": False, "model_path": str(mp), "reason": f"ONNX inference failed: {exc}"}
+
+    pred = np.squeeze(np.asarray(raw_out, dtype=np.float32))
+    if pred.ndim != 2:
+        return {"available": False, "model_path": str(mp), "reason": f"Unexpected ONNX depth output shape {pred.shape}"}
+
+    pred_im = Image.fromarray(pred, mode="F").resize((w, h), Image.Resampling.BILINEAR)
+    pred_hw = np.asarray(pred_im, dtype=np.float32)
+    fg_vals = pred_hw[fg] if np.any(fg) else pred_hw.ravel()
+    lo_d = float(np.percentile(fg_vals, 2))
+    hi_d = float(np.percentile(fg_vals, 98))
+    d_norm = np.clip((pred_hw - lo_d) / max(hi_d - lo_d, 1e-5), 0.0, 1.0)
+    depth_u8 = np.where(fg, np.clip(16.0 + d_norm * 234.0 + 0.5, 16.0, 250.0), 0.0).astype(np.uint8)
+    return {
+        "available": True,
+        "depth_u8": depth_u8,
+        "depth_source": "local_onnx",
+        "model_path": str(mp.resolve()),
+        "input_size": sz,
+    }
+
+
+def cross_check_independent_vs_integrated_depth(
+    indep_depth_u8: np.ndarray,
+    normal_rgb: np.ndarray,
+    fg_mask: np.ndarray,
+    *,
+    bbox: tuple[int, int, int, int] | None = None,
+    lam: float = 0.04,
+    px_per_mm: float | None = None,
+    reliability_corr_floor: float = 0.50,
+    facing_right: bool = True,
+) -> dict[str, Any]:
+    """Cross-check an independent monocular/NB3 depth map against normal-integrated Poisson height.
+
+    1. Runs `integrate_opengl_normal_to_height` (pure normal height `z_nrm`) and
+       `fuse_depth_and_normal_screened_poisson` (detrended Screened Poisson `z_fused`).
+    2. Computes planar-detrended Pearson correlation `depth_normal_agreement_corr` between
+       `indep_depth_u8` and `z_nrm`. When `< reliability_corr_floor` (e.g. specular chrome/glass
+       or cluttered reflections fooled monocular depth), sets `depth_reliability = "low"` and
+       `depth_is_independent = False` so downstream QA never false-caps on noisy depth!
+    3. Extracts occlusion depth steps (`z_fused - z_nrm`) to detect true 3D overhangs/cantilevers
+       (visor projection, storefront canopy, suppressor standoff, wheel arch lip).
+    """
+    m = fg_mask.astype(bool)
+    h, w = m.shape[:2]
+    integ = integrate_opengl_normal_to_height(normal_rgb, m, px_per_mm=px_per_mm)
+    if h < 4 or w < 4 or int(m.sum()) < 32:
+        return {
+            "available": False,
+            "depth_reliability": "low",
+            "depth_is_independent": False,
+            "depth_normal_agreement_corr": 0.0,
+            "occlusion_steps": [],
+            "fused": integ,
+        }
+
+    fused = fuse_depth_and_normal_screened_poisson(
+        indep_depth_u8, normal_rgb, m, lam=lam, px_per_mm=px_per_mm
+    )
+
+    z_nrm = integ["height_px"].astype(np.float64)
+    z_fus = fused["height_px"].astype(np.float64)
+    d_f = indep_depth_u8.astype(np.float64)
+
+    ys, xs = np.where(m)
+    x0, x1 = (int(bbox[0]), int(bbox[2])) if bbox is not None else (int(xs.min()), int(xs.max()) + 1)
+    y0, y1 = (int(bbox[1]), int(bbox[3])) if bbox is not None else (int(ys.min()), int(ys.max()) + 1)
+    bw = max(1.0, float(x1 - x0))
+    bh = max(1.0, float(y1 - y0))
+
+    # Planar-detrended correlation between independent depth and normal-integrated height
+    xn = (xs.astype(np.float64) - 0.5 * (x0 + x1)) / bw
+    yn = (ys.astype(np.float64) - 0.5 * (y0 + y1)) / bh
+    d_fg = d_f[m]
+    n_fg = z_nrm[m]
+    A = np.column_stack([d_fg, xn, yn, np.ones_like(d_fg)])
+    try:
+        coef, _, _, _ = np.linalg.lstsq(A, n_fg, rcond=None)
+        a_fit = float(coef[0])
+        pred_n = a_fit * d_fg + float(coef[1]) * xn + float(coef[2]) * yn + float(coef[3])
+        if a_fit <= 0.0 or float(np.std(pred_n)) < 1e-6 or float(np.std(n_fg)) < 1e-6:
+            corr = 0.0
+        else:
+            corr = float(np.corrcoef(n_fg, pred_n)[0, 1])
+    except Exception:
+        a_fit, corr = 0.0, 0.0
+
+    is_reliable = bool(a_fit > 0.0 and corr >= float(reliability_corr_floor))
+    reliability = "high" if corr >= 0.72 else ("medium" if is_reliable else "low")
+
+    # Occlusion steps: regions where Screened Poisson fused height departs cleanly from continuous normal integration
+    ppm = float(px_per_mm) if (px_per_mm is not None and float(px_per_mm) > 1e-6) else None
+    mm_per_px = (1.0 / ppm) if ppm is not None else None
+    step_field = np.where(m, z_fus - z_nrm, 0.0).astype(np.float32)
+    z_span = max(float(np.percentile(z_fus[m], 95) - np.percentile(z_fus[m], 5)), 1e-4)
+    step_thr_px = max(z_span * 0.09, (3.0 * ppm) if ppm is not None else 2.5)
+    min_step_px = max(24, int(round(float(m.sum()) * 0.004)))
+
+    occlusion_steps: list[dict[str, Any]] = []
+    if is_reliable:
+        m_in = _erode_mask_np(m, iterations=max(2, min(5, int(round(min(bw, bh) * 0.01)))))
+        if int(m_in.sum()) < 32:
+            m_in = m
+        for s_kind, s_mask in (
+            ("forward_overhang", m_in & (step_field >= step_thr_px)),
+            ("recessed_step", m_in & (step_field <= -step_thr_px)),
+        ):
+            lbl, n_c = _connected_components_np(s_mask)
+            if n_c <= 0:
+                continue
+            cnts = np.bincount(lbl.ravel())
+            for cid in range(1, n_c + 1):
+                area_px = int(cnts[cid])
+                if area_px < min_step_px:
+                    continue
+                cm = lbl == cid
+                sys_c, sxs_c = np.where(cm)
+                sx0, sx1 = int(sxs_c.min()), int(sxs_c.max()) + 1
+                sy0, sy1 = int(sys_c.min()), int(sys_c.max()) + 1
+                u0_s = max(0.0, min(1.0, (sx0 - x0) / bw))
+                u1_s = max(0.0, min(1.0, (sx1 - x0) / bw))
+                if not facing_right:
+                    u0_s, u1_s = 1.0 - u1_s, 1.0 - u0_s
+                v0_s = max(0.0, min(1.0, 1.0 - (sy1 - y0) / bh))
+                v1_s = max(0.0, min(1.0, 1.0 - (sy0 - y0) / bh))
+                step_px = float(np.median(step_field[cm]))
+                item_s: dict[str, Any] = {
+                    "kind": s_kind,
+                    "bbox_norm": [round(u0_s, 4), round(v0_s, 4), round(u1_s, 4), round(v1_s, 4)],
+                    "center_norm": [round(0.5 * (u0_s + u1_s), 4), round(0.5 * (v0_s + v1_s), 4)],
+                    "area_frac": round(float(area_px) / float(max(int(m.sum()), 1)), 4),
+                    "step_px": round(step_px, 2),
+                    "step_norm": round(step_px / z_span, 4),
+                }
+                if mm_per_px is not None:
+                    item_s["step_mm"] = round(step_px * mm_per_px, 2)
+                occlusion_steps.append(item_s)
+        occlusion_steps.sort(key=lambda it: abs(float(it.get("step_norm", 0.0))) * float(it.get("area_frac", 0.0)), reverse=True)
+
+    return {
+        "available": True,
+        "depth_reliability": reliability,
+        "depth_is_independent": is_reliable,
+        "depth_normal_agreement_corr": round(corr, 4),
+        "detrend_plane": fused.get("detrend_plane", [0.0, 0.0, 0.0]),
+        "occlusion_steps": occlusion_steps[:8],
+        "fused": fused if is_reliable else integ,
+    }
+
+
 def extract_3d_relief_guide(
     normal_rgb: np.ndarray,
     height_px_or_depth: np.ndarray,
@@ -1479,17 +1686,21 @@ def synthesize_depth_and_normal_maps(
     external_normal_path: str | Path | None = None,
     include_depth_panel: bool | None = None,
     px_per_mm: float | None = None,
+    depth_backend: str = "auto",
+    kind: str = "prop",
+    facing_right: bool = True,
 ) -> dict[str, Any]:
     """Produce high-fidelity OpenGL Tangent-Space Normal (`*_normal.png`) & True-3D Depth/Height (`*_depth.png`) maps.
 
-    **v2.7 True-3D Depth + Normal Standard:**
-    1. When a verified Nano Banana 3 OpenGL Normal Map exists WITHOUT an external NB3 Depth Map, NEVER fall back
-       to raw grayscale photo luminance (which turns specular glare into false depth spikes!). Instead, automatically
-       integrate the NB3 Normal Map via pure-NumPy Mirror-DCT Frankot-Chellappa Poisson integration into a glare-free,
-       millimeter-calibrated 3D height map (`depth_source = "integrated_from_nanobanana_normal"`).
-    2. When BOTH NB3 Normal and NB3 Depth are supplied, fuse them via planar-detrended Screened Poisson
-       (`lam=0.04`, removing false global ramps while keeping occlusion depth steps + exact normal bevels,
-       preserving `depth_source = "nanobanana"` + `depth_fusion_mode = "screened_poisson"`).
+    **v2.7/v3.0 True-3D Depth + Normal Standard:**
+    1. When a verified Nano Banana 3 OpenGL Normal Map exists WITHOUT an external NB3 Depth Map (and
+       `depth_backend` is `"auto"` or `"integrated"`), automatically integrate the NB3 Normal Map via
+       pure-NumPy Mirror-DCT Frankot-Chellappa Poisson integration (`depth_source = "integrated_from_nanobanana_normal"`).
+    2. When an independent depth map is supplied (`external_depth_path`, NB3 `_depth_nb.*`, OR opt-in
+       `depth_backend="local_onnx"` via `infer_local_monocular_depth`), cross-check it against the normal
+       integration (`cross_check_independent_vs_integrated_depth`). Reliable pairs fuse via Screened Poisson
+       (`lam=0.04`) and emit `occlusion_steps`; low-agreement pairs (`corr < 0.50`) or `outdoor_perspective` /
+       `retexture` refs auto-downgrade `depth_is_independent = False` so QA never false-caps!
     3. Display the 3-panel relief sheet (`RGB | 3D DEPTH/HEIGHT | NB3 NORMAL`) by default whenever NB3 Normal or Depth exists.
     """
     rgb_full = np.asarray(pil_img.convert("RGB"), dtype=np.float32)
@@ -1513,7 +1724,18 @@ def synthesize_depth_and_normal_maps(
     np_p = Path(out_normal_path)
     stem_base = dp.stem[:-6] if dp.stem.endswith("_depth") else dp.stem
 
-    ext_d = Path(external_depth_path) if external_depth_path else _find_nanobanana_external_map(dp.parent, stem_base, "depth")
+    backend_norm = str(depth_backend or "auto").strip().lower()
+    if backend_norm not in VALID_DEPTH_BACKENDS:
+        backend_norm = "auto"
+    c_kind = canonical_kind(kind)
+    # Outdoor perspective & retexture assets keep independent depth advisory-only (NEVER false-capping!)
+    depth_advisory_only = bool(seg_mode == "outdoor_perspective" or c_kind == "retexture")
+
+    ext_d = (
+        None
+        if backend_norm == "integrated"
+        else (Path(external_depth_path) if external_depth_path else _find_nanobanana_external_map(dp.parent, stem_base, "depth"))
+    )
     ext_n = Path(external_normal_path) if external_normal_path else _find_nanobanana_external_map(np_p.parent, stem_base, "normal")
 
     depth_source = "local_fallback"
@@ -1526,6 +1748,10 @@ def synthesize_depth_and_normal_maps(
     height_px_arr: np.ndarray | None = None
     height_mm_arr: np.ndarray | None = None
     height_span_mm: float | None = None
+    depth_reliability: str = "integrated"
+    depth_is_independent: bool = False
+    depth_normal_corr: float | None = None
+    occlusion_steps: list[dict[str, Any]] = []
     relief_energy = 0.0
 
     # 1. Ingest & 1:1 register Nano Banana 3 Normal Map FIRST (primary 3D curvature & bevel authority)
@@ -1539,24 +1765,56 @@ def synthesize_depth_and_normal_maps(
             )
         normal_source = "nanobanana"
 
-    # 2. Ingest & 1:1 register Nano Banana 3 Depth Map when supplied
-    if ext_d is not None and ext_d.is_file():
+    # 2. Ingest & 1:1 register Nano Banana 3 Depth Map OR optional local ONNX monocular depth when requested
+    if ext_d is not None and ext_d.is_file() and backend_norm in ("auto", "nanobanana"):
         depth_u8, depth_reg_iou = register_external_map_to_ref_bbox(
             ext_d, (w, h), eff_bbox, fg, mode="depth"
         )
         depth_source = "nanobanana"
         depth_fusion_mode = "nb3_depth_raw"
+        depth_is_independent = not depth_advisory_only
+        depth_reliability = "advisory_outdoor" if depth_advisory_only else "high"
+    elif backend_norm == "local_onnx" or (backend_norm == "auto" and include_depth_panel is True and ext_d is None):
+        onnx_res = infer_local_monocular_depth(pil_img, fg)
+        if onnx_res.get("available") and onnx_res.get("depth_u8") is not None:
+            depth_u8 = onnx_res["depth_u8"]
+            depth_source = "local_onnx"
+            depth_fusion_mode = "local_onnx_raw"
+            depth_is_independent = not depth_advisory_only
+            depth_reliability = "advisory_outdoor" if depth_advisory_only else "high"
 
-    # 2b. v2.7 Dual-Map Screened Poisson Fusion (when BOTH NB3 Normal & NB3 Depth exist!)
-    if normal_rgb is not None and depth_u8 is not None and normal_source == "nanobanana" and depth_source == "nanobanana":
-        fused = fuse_depth_and_normal_screened_poisson(
-            depth_u8, normal_rgb, fg, lam=0.04, px_per_mm=px_per_mm
+    # 2b. v2.7/v3.0 Dual-Map Screened Poisson Fusion + Cross-Check (when BOTH NB3 Normal & Independent Depth exist!)
+    if normal_rgb is not None and depth_u8 is not None and normal_source == "nanobanana" and depth_source in ("nanobanana", "local_onnx"):
+        xchk = cross_check_independent_vs_integrated_depth(
+            depth_u8,
+            normal_rgb,
+            fg,
+            bbox=eff_bbox,
+            lam=0.04,
+            px_per_mm=px_per_mm,
+            facing_right=facing_right,
         )
-        depth_u8 = fused["depth_u8"]
-        height_px_arr = fused["height_px"]
-        height_mm_arr = fused["height_mm"]
-        height_span_mm = fused["height_span_mm"]
-        depth_fusion_mode = "screened_poisson"
+        depth_normal_corr = xchk.get("depth_normal_agreement_corr")
+        occlusion_steps = list(xchk.get("occlusion_steps") or [])
+        fused_blk = xchk["fused"]
+        depth_u8 = fused_blk["depth_u8"]
+        height_px_arr = fused_blk["height_px"]
+        height_mm_arr = fused_blk["height_mm"]
+        height_span_mm = fused_blk["height_span_mm"]
+        if xchk.get("depth_is_independent"):
+            depth_fusion_mode = "screened_poisson"
+            depth_is_independent = not depth_advisory_only
+            depth_reliability = "advisory_outdoor" if depth_advisory_only else str(xchk.get("depth_reliability") or "high")
+        else:
+            # Low agreement (< 0.50): keep clean normal-integrated height & disable hard depth gating!
+            # Preserve explicit `--import-depth` provenance (`depth_source == "nanobanana"`) so legacy
+            # Stage 0 contracts still report the imported source while `depth_is_independent=False`
+            # & `depth_reliability="low"` prevent downstream QA from hard-gating on noisy/flat depth.
+            if depth_source != "nanobanana":
+                depth_source = "integrated_from_nanobanana_normal"
+            depth_fusion_mode = "frankot_chellappa_mirror_dct"
+            depth_is_independent = False
+            depth_reliability = "low"
 
     # 2c. v2.7 Automatic Glare-Free Mirror-DCT Poisson Height Integration (when NB3 Normal exists without NB3 Depth!)
     elif normal_rgb is not None and depth_u8 is None and normal_source == "nanobanana":
@@ -1567,6 +1825,8 @@ def synthesize_depth_and_normal_maps(
         height_span_mm = integ["height_span_mm"]
         depth_source = "integrated_from_nanobanana_normal"
         depth_fusion_mode = "frankot_chellappa_mirror_dct"
+        depth_is_independent = False
+        depth_reliability = "integrated"
 
     # 3. If Nano Banana Depth is present without separate Normal, derive OpenGL Normal from Nano Banana Depth
     if depth_u8 is not None and normal_rgb is None:
@@ -1654,6 +1914,10 @@ def synthesize_depth_and_normal_maps(
         n_tag = "NANO BANANA 3" if normal_source == "nanobanana" else ("FROM NB DEPTH" if normal_source == "derived_from_nanobanana_depth" else "LOCAL FALLBACK")
         if depth_source == "nanobanana" and depth_fusion_mode == "screened_poisson":
             d_tag = "SCREENED POISSON FUSED (NB3 DEPTH+NORMAL)"
+        elif depth_source == "local_onnx" and depth_fusion_mode == "screened_poisson":
+            d_tag = "SCREENED POISSON FUSED (LOCAL ONNX+NORMAL)"
+        elif depth_source == "local_onnx":
+            d_tag = "LOCAL ONNX MONOCULAR DEPTH"
         elif depth_source == "nanobanana":
             d_tag = "NANO BANANA 3 DEPTH"
         elif depth_source == "integrated_from_nanobanana_normal":
@@ -1710,6 +1974,10 @@ def synthesize_depth_and_normal_maps(
         "relief_sheet_path": sheet_str,
         "depth_source": depth_source,
         "depth_fusion_mode": depth_fusion_mode,
+        "depth_reliability": depth_reliability,
+        "depth_is_independent": bool(depth_is_independent),
+        "depth_normal_agreement_corr": depth_normal_corr,
+        "occlusion_steps": occlusion_steps,
         "normal_source": normal_source,
         "depth_reg_iou": depth_reg_iou,
         "normal_reg_iou": normal_reg_iou,
@@ -2526,6 +2794,7 @@ def generate_ref_measurement_sheet(
     external_normal_path: str | Path | None = None,
     include_depth_panel: bool | None = None,
     target_length_m: float | None = None,
+    depth_backend: str = "auto",
 ) -> dict[str, Any]:
     """Generate 2x upscaled annotated measurement sheet (`20 px` + `10%` rulers), NB3 normal/relief maps, `3x` crops & per-part 3D feature cards."""
     src = Path(img_path)
@@ -2668,6 +2937,11 @@ def generate_ref_measurement_sheet(
             px_per_mm_est = float(seg["bbox_width_px"]) / (float(target_length_m) * 1000.0)
         if relief_dir is not None or parts_dir is not None:
             rdir = Path(relief_dir) if relief_dir is not None else (out_grid.parent / "depth_normal")
+            facing_hint = (
+                _infer_horizontal_facing_right(seg["mask"], seg["bbox"], stem=src.stem)
+                if canonical_kind(kind) in ("weapon", "vehicle", "organic")
+                else True
+            )
             relief_info = synthesize_depth_and_normal_maps(
                 im_rgba,
                 seg["mask"],
@@ -2680,6 +2954,9 @@ def generate_ref_measurement_sheet(
                 external_normal_path=external_normal_path,
                 include_depth_panel=include_depth_panel,
                 px_per_mm=px_per_mm_est,
+                depth_backend=depth_backend,
+                kind=kind,
+                facing_right=facing_hint,
             )
             if parts_dir is not None:
                 part_cards, profile_sig = extract_per_part_feature_cards(
@@ -2723,6 +3000,11 @@ def generate_ref_measurement_sheet(
                     normal_source=str(relief_info.get("normal_source") or ""),
                     n_stations=20,
                 )
+                if isinstance(relief_3d_guide, dict) and relief_3d_guide.get("available"):
+                    relief_3d_guide["occlusion_steps"] = list(relief_info.get("occlusion_steps") or [])
+                    relief_3d_guide["depth_reliability"] = relief_info.get("depth_reliability")
+                    relief_3d_guide["depth_is_independent"] = bool(relief_info.get("depth_is_independent", False))
+                    relief_3d_guide["depth_normal_agreement_corr"] = relief_info.get("depth_normal_agreement_corr")
             # Enrich each detected part card with exact millimeter bounding box when calibrated span is known
             if profile_table.get("width_mm") and profile_table.get("height_mm"):
                 w_mm = float(profile_table["width_mm"])
@@ -2752,6 +3034,10 @@ def generate_ref_measurement_sheet(
         "relief_sheet_path": relief_info.get("relief_sheet_path"),
         "depth_source": relief_info.get("depth_source"),
         "depth_fusion_mode": relief_info.get("depth_fusion_mode"),
+        "depth_reliability": relief_info.get("depth_reliability"),
+        "depth_is_independent": relief_info.get("depth_is_independent"),
+        "depth_normal_agreement_corr": relief_info.get("depth_normal_agreement_corr"),
+        "occlusion_steps": relief_info.get("occlusion_steps") or [],
         "normal_source": relief_info.get("normal_source"),
         "depth_reg_iou": relief_info.get("depth_reg_iou"),
         "normal_reg_iou": relief_info.get("normal_reg_iou"),
@@ -2781,6 +3067,7 @@ def analyze_references_dir(
     use_nanobanana: bool = False,
     nanobanana_model: str = DEFAULT_NANOBANANA_IMAGE_MODEL,
     include_depth: bool = False,
+    depth_backend: str = "auto",
     generate_turnaround: bool = False,
     prompt: str = "",
     import_depth_maps: dict[str, str | Path] | None = None,
@@ -2863,6 +3150,7 @@ def analyze_references_dir(
                 kind=resolved_kind,
                 include_depth_panel=(True if include_depth else None),
                 target_length_m=target_len_val,
+                depth_backend=depth_backend,
             )
         )
 

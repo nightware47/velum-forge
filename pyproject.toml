@@ -20,6 +20,9 @@ dependencies = [
     "numpy",
 ]
 
+[project.optional-dependencies]
+depth = ["onnxruntime>=1.17"]
+
 [project.scripts]
 vforge = "velum_forge.cli:main"
 

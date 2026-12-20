@@ -84,6 +84,7 @@ def build_lod_chain(
                 "vf_budget_max_tris",
                 "vf_budget_scope",
                 "vf_ref_curved_frac",
+                "vf_zone_names",
             ):
                 if src.get(prop_k) is not None:
                     cp[prop_k] = src.get(prop_k)

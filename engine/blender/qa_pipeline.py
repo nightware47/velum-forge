@@ -104,12 +104,18 @@ def _import_asset(path: str) -> None:
 def _collection_is_excluded(col: bpy.types.Collection, include_hidden: bool = False) -> bool:
     name = col.name
     return (
-        name in STUDIO_COLLECTIONS
+        bool(col.get("vf_ignore_qa"))
+        or bool(col.get("vf_no_export"))
+        or name in STUDIO_COLLECTIONS
         or name.endswith("_ref")
         or name.startswith("EXPORT_")
         or name.endswith(("_LOD1", "_LOD2", "_LOD3"))
         or (not include_hidden and bool(col.hide_render))
     )
+
+
+def _obj_is_qa_ignored(ob: bpy.types.Object) -> bool:
+    return bool(ob.get("vf_ignore_qa")) or bool(ob.get("vf_no_export"))
 
 
 def _select_targets(
@@ -122,16 +128,20 @@ def _select_targets(
         missing = [n for n in object_names if n not in bpy.data.objects]
         if missing:
             raise KeyError(f"Requested objects not found: {missing}")
-        return [bpy.data.objects[n] for n in object_names if bpy.data.objects[n].type == "MESH"]
+        return [
+            bpy.data.objects[n]
+            for n in object_names
+            if bpy.data.objects[n].type == "MESH" and not _obj_is_qa_ignored(bpy.data.objects[n])
+        ]
 
     if collection_name:
         col = bpy.data.collections.get(collection_name)
         if col is None:
             raise KeyError(f"Collection not found: {collection_name}")
-        return [o for o in col.all_objects if o.type == "MESH"]
+        return [o for o in col.all_objects if o.type == "MESH" and not _obj_is_qa_ignored(o)]
 
     # Default: gather visible/renderable MESH objects outside studio/ref collections.
-    # When `include_hidden=True`, include hidden modular alternate meshes too (still excluding studio/ref/LOD/VF_).
+    # When `include_hidden=True`, include hidden modular alternate meshes too (still excluding studio/ref/LOD/VF_/vf_ignore_qa).
     excluded_objs: set[bpy.types.Object] = set()
     for col in bpy.data.collections:
         if _collection_is_excluded(col, include_hidden=include_hidden):
@@ -142,13 +152,16 @@ def _select_targets(
         for o in bpy.context.scene.objects
         if o.type == "MESH"
         and o not in excluded_objs
+        and not _obj_is_qa_ignored(o)
         and not o.name.startswith("VF_")
         and not o.name.startswith("Ref_")
         and (include_hidden or not o.hide_render)
     ]
     if not candidates:
         candidates = [
-            o for o in bpy.context.scene.objects if o.type == "MESH" and o not in excluded_objs
+            o
+            for o in bpy.context.scene.objects
+            if o.type == "MESH" and o not in excluded_objs and not _obj_is_qa_ignored(o)
         ]
     # Ignore leftover starter Cube when other meshes exist
     non_cube = [o for o in candidates if o.name != "Cube"]
@@ -2305,15 +2318,18 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 bg_c = (255, 255, 255) if m_res.get("segmentation_mode") == "studio_backdrop" else (210, 217, 227)
                 _composite_rgba_over_bg(out_alpha_p, out_rgb_p, bg_c)
 
-                # 3D Asset Camera-Space Normal + Linear Z-Depth Verification (v2.7)
+                # 3D Asset Camera-Space Normal + Linear Z-Depth + Semantic Per-Zone 3D Deltas (v2.7 / v3.0)
                 ref_nrm_p = _vf_ref_audit.find_reference_normal_map(ref_img_p)
                 ref_dep_p, ref_dep_src = _vf_ref_audit.find_reference_depth_map(ref_img_p, allow_integrated=True)
                 if ref_nrm_p is not None and ref_nrm_p.is_file():
                     out_nrm_p = out_alpha_p.replace("_alpha.png", "_normal.png")
-                    _vf_ref_audit.render_model_camera_normal_map(sc, cam_obj, out_nrm_p, samples=4)
+                    _vf_ref_audit.render_model_camera_normal_map(sc, cam_obj, out_nrm_p, samples=4, engine="eevee")
                     out_dep_p = out_alpha_p.replace("_alpha.png", "_depth.png")
+                    depth_meta: dict = {}
                     try:
-                        _vf_ref_audit.render_model_camera_depth_map(sc, cam_obj, out_dep_p, targets=targets, samples=4)
+                        _vf_ref_audit.render_model_camera_depth_map(
+                            sc, cam_obj, out_dep_p, targets=targets, samples=4, engine="eevee", out_meta=depth_meta
+                        )
                     except Exception:
                         out_dep_p = ""
                     c_shift = tuple(m_res.get("core_shift_px") or (0, 0))
@@ -2323,32 +2339,75 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                         core_shift_px=(int(c_shift[0]), int(c_shift[1])),
                         kind=str(spec.get("kind") or "prop"),
                         facing_right=facing_right,
+                        return_arrays=True,
                     )
+                    n_arrs = n_aud.pop("_arrays", None) if isinstance(n_aud, dict) else None
                     m_res["normal_audit"] = n_aud
                     m_res["ref_normal_path"] = str(ref_nrm_p.resolve())
                     m_res["model_normal_path"] = os.path.abspath(out_nrm_p)
                     if out_dep_p and os.path.isfile(out_dep_p):
                         m_res["model_depth_path"] = os.path.abspath(out_dep_p)
-                    # Depth / relief audit: NB3 depth vs rendered camera Z-depth, OR integrated Poisson height pair
-                    if ref_dep_src == "nanobanana" and ref_dep_p is not None and ref_dep_p.is_file() and out_dep_p and os.path.isfile(out_dep_p):
+                    # Depth / relief audit: independent NB3/ONNX depth vs camera Z-depth, OR integrated Poisson height pair
+                    if ref_dep_src in ("nanobanana", "local_onnx") and ref_dep_p is not None and ref_dep_p.is_file() and out_dep_p and os.path.isfile(out_dep_p):
                         d_aud = _vf_ref_audit.compute_depth_verification_metrics(
                             str(ref_dep_p),
                             out_dep_p,
                             core_shift_px=(int(c_shift[0]), int(c_shift[1])),
-                            depth_source="nanobanana",
+                            depth_source=ref_dep_src,
+                            return_arrays=True,
                         )
-                        d_ref_sheet, d_mod_sheet, d_src_sheet = str(ref_dep_p), out_dep_p, "nanobanana"
+                        d_ref_sheet, d_mod_sheet, d_src_sheet = str(ref_dep_p), out_dep_p, ref_dep_src
                     else:
                         d_aud = _vf_ref_audit.compute_depth_verification_metrics(
                             str(ref_nrm_p),
                             out_nrm_p,
                             core_shift_px=(int(c_shift[0]), int(c_shift[1])),
                             depth_source="integrated_from_nanobanana_normal",
+                            return_arrays=True,
                         )
                         d_ref_sheet, d_mod_sheet, d_src_sheet = str(ref_nrm_p), out_nrm_p, "integrated_from_nanobanana_normal"
+                    d_arrs = d_aud.pop("_arrays", None) if isinstance(d_aud, dict) else None
                     m_res["depth_audit"] = d_aud
                     if ref_dep_p is not None and ref_dep_p.is_file():
                         m_res["ref_depth_path"] = str(ref_dep_p.resolve())
+                    # Semantic Per-Zone 3D Millimeter & Degree Delta Attribution (enriches Panel 3 badges!)
+                    try:
+                        out_zone_p = out_alpha_p.replace("_alpha.png", "_zone_id.png")
+                        z_res = _vf_ref_audit.render_model_zone_id_map(sc, cam_obj, targets, out_zone_p, engine="eevee")
+                        ref_arr_q = _vf_ref_audit._load_image_rgba(ref_img_p)
+                        r_mask_q, r_bbox_raw, _ = _vf_ref_audit.segment_ref_foreground(ref_img_p)
+                        r_bbox_q = tuple(int(v) for v in r_bbox_raw)
+                        mod_arr_q = _vf_ref_audit._load_image_rgba(out_alpha_p)
+                        _, m_mask_q = _vf_ref_audit.place_tight_bbox_on_canvas(
+                            mod_arr_q, (ref_arr_q.shape[1], ref_arr_q.shape[0]), r_bbox_q
+                        )
+                        if int(c_shift[0]) != 0 or int(c_shift[1]) != 0:
+                            _, m_mask_q = _vf_ref_audit._shift_canvas_and_mask(
+                                np.zeros((ref_arr_q.shape[0], ref_arr_q.shape[1], 3), dtype=np.uint8),
+                                m_mask_q,
+                                int(c_shift[0]),
+                                int(c_shift[1]),
+                            )
+                        sz_deltas = _vf_ref_audit.compute_semantic_zone_3d_deltas(
+                            r_mask_q,
+                            m_mask_q,
+                            ref_bbox=r_bbox_q,
+                            core_shift_px=(int(c_shift[0]), int(c_shift[1])),
+                            zone_id_rgba=out_zone_p if (z_res and z_res.get("ok")) else None,
+                            zone_lookup=(z_res.get("zone_lookup") if isinstance(z_res, dict) else None),
+                            normal_arrays=n_arrs,
+                            depth_arrays=d_arrs,
+                            camera_meta=depth_meta or {"scene_scale": _vf_ref_audit._get_scene_scale_safe(sc)},
+                            ref_length_mm=loadout_len_mm or ref_len_mm,
+                            kind=str(spec.get("kind") or "prop"),
+                            facing_right=facing_right,
+                            top_hotspots=(n_aud.get("top_hotspots") if isinstance(n_aud, dict) else None),
+                        )
+                        m_res["semantic_zone_deltas"] = sz_deltas
+                        if z_res and z_res.get("ok"):
+                            m_res["model_zone_id_path"] = os.path.abspath(out_zone_p)
+                    except Exception:
+                        pass
                     if n_aud.get("available"):
                         diff_nrm_p = out_alpha_p.replace("_alpha.png", "_normal_diff.png")
                         _vf_ref_audit._compose_normal_4panel_via_venv_or_local(

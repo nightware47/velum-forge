@@ -120,3 +120,27 @@ Spend polygons where the camera silhouette and small hero hardware bend, never o
      )
      ```
    - Verify with `vforge verify-export` (`ZERO_UV == 0`, `NEG_VOL == 0`, `tris <= 4000`, `ugc_manifest.json` + `Accessory` `.studio_setup.luau` clean).
+
+---
+
+## 6. Velum Forge v3.0 UGC Upgrades (Pillars 1–4 First-Try Execution)
+
+1. **Fast 3D Blockout Verification & Clean Comparisons (`vforge verify-ref --fast`):**
+   - Run `vforge verify-ref --fast` (`VELUM_FAST_GEOMETRY_ONLY=1`, ~4–6 s Workbench + EEVEE Raw Normal/Depth/Zone-ID) during blockout iterations and optionally spawn `vflib.refs.spawn_3d_guide_cage_from_depth_normal` (`VF_GuideCage_ref`, `vf_ignore_qa=True`, `vf_no_export=True` — strictly excluded from tri count, fit-cage, and export).
+   - Use `vflib.ref_audit.compose_clean_photo_comparison` (`render_object_alpha_mask`) so `baked_photo_comparison.png` crops tightly around the accessory with zero shadow-catcher zoom-out.
+2. **QA-Safe Conformed Primitives, Coupled Budgeting & Frontal Eye Sightlines:**
+   - Build visors/brims, buttons/medallions, chin straps, and dome caps directly from `vflib.quadflow`:
+     - `extrude_welded_rim_flange_bmesh` (monolithic welded visor/brim flanges with smooth curved temple corners)
+     - `add_conformed_domed_disc_bmesh` (surface-conformed buttons/badges/emblems — zero flat hovering rims)
+     - `add_conformed_strap_bmesh` + `sample_host_loop_strap_stations` (curved straps with slim skived anchor tabs — zero S6-B cantilever float)
+     - `cap_ring_coons_quad` (pole-free pure-quad crown/button dome caps) and `bridge_2to1_ring` (2:1 inner-cavity step-down)
+   - Link coupled ring counts via `ComponentBudgetSpec(..., coupled_to="crown", coupling_ratio=..., coupling_mode=...)` inside `detail.solve_density_plan_closed_loop(...)` so crown, inner cavity, visor, and strap lift cleanly in integer multiples.
+   - **Automatic Frontal Eye-Band / Sightline Clearance Audit (`vflib.ugc.audit_ugc_eye_sightlines`):** Runs inside `audit_ugc_compliance_and_fit` across BOTH Classic `block.obj` and Rthro Normal heads (`hat` primary occlusion `>= 35%` -> ERROR, `>= 15%` -> WARN; `hair >= 60%` -> WARN), reporting `required_lift_mm` alongside `max_raise_before_levitation_mm`. Opt out on full-face helmets/ski masks via `ob["vf_allow_eye_occlusion"] = True`.
+3. **Closed-Loop AgX Materials, Nyquist 1K Patterns, Hero UV Auto-Packer & `BakeContext`:**
+   - Run `vforge calibrate-materials` (`studio_negative_fill` AgX + `mats.apply_pbr_calibration`) to lock dark wool/mohair/brass/patent leather albedo & roughness in 1–2 fast passes (auto-applying Gotcha #12 `specular_ior_level=0.07` on matte textiles).
+   - Generate crisp, moire-free 1K textures via `vflib.pbr_patterns` (`woven_twill_serge`, `woven_ribbed_mohair`, `woven_bullion_braid`, `leather_patent_bound_welt`, `quilted_satin_liner`, `metal_die_struck_relief`) with automatic Nyquist anti-moire protection.
+   - Pack non-uniform `1024x1024` hero atlases declaratively via `vflib.uv.pack_hero_weighted_atlas(..., res=1024, isolation_strict=True)` + `apply_packed_atlas_to_meshes`.
+   - Inherit `scale_mode`, `hero_pose`, and `VelumForgeVersion` cleanly via `vflib.bake.resolve_bake_context(...)` (auto-persisted in `asset_spec.json`; NEVER sets `apply_arch_scale_4x=True` on UGC).
+4. **Semantic Zone Tagging (`vf_zone_id` / `vf_zone_names`):**
+   - Tag every sub-part during build via `quadflow.tag_faces_zone(bm, faces, zone_name, zone_meta)` + `finalize_part(..., zone_meta=zone_meta)` so `qa_check.py` and `ref_audit.py` immediately pinpoint exact `[zone=button_right @ (x, y, z)mm]` diagnostics for any Z-fighting, `ZERO_UV`, `S0..S6-C`, or `boss-overhang` issue without throwaway debug scripts.
+

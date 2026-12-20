@@ -1,12 +1,31 @@
 {
-  "schema": "velum-forge/bake-report/v2.5",
-  "asset": "ArmyASUEnlistedCap",
-  "slug": "army_asu_enlisted_cap",
+  "ok": true,
+  "velum_forge_version": "3.0.0",
+  "asset": "army_asu_enlisted_cap",
   "kind": "ugc",
+  "subcategory": "hat",
   "ugc_type": "hat",
+  "scale_mode": "classic",
+  "detail_tier": "high",
   "bake_res": 1024,
-  "generate_variants": false,
+  "samples": 48,
+  "lighting_mode": "studio_negative_fill",
+  "apply_arch_scale_4x": false,
+  "hero_pose": {
+    "lens_mm": 90.0,
+    "azimuth_deg": 27.0,
+    "elevation_deg": 21.0,
+    "roll_deg": -3.0,
+    "distance_scale": 1.18,
+    "type": "PERSP",
+    "ref_index": 0,
+    "ref_filename": "ref_hero_3q.jpg"
+  },
   "generate_lods": false,
+  "generate_variants": false,
+  "variants_count": 1,
+  "lods": {},
+  "variants": {},
   "textures": {
     "Color": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\textures\\T_ArmyASUEnlistedCap_ugc_Color.png",
     "Normal": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\textures\\T_ArmyASUEnlistedCap_ugc_Normal.png",
@@ -21,6 +40,22 @@
     "manifest": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\export\\ugc_manifest.json",
     "setup_luau": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\export\\ArmyASUEnlistedCap.studio_setup.luau"
   },
+  "calibration": {},
+  "context_sources": {
+    "kind": "asset_spec",
+    "scale_mode": "builder",
+    "detail_tier": "asset_spec",
+    "bake_res": "asset_spec",
+    "samples": "default",
+    "generate_lods": "asset_spec",
+    "generate_variants": "asset_spec",
+    "variants_count": "asset_spec",
+    "lighting_mode": "default",
+    "apply_arch_scale_4x": "default",
+    "hero_pose": "asset_spec"
+  },
+  "schema": "velum-forge/bake-report/v3.0",
+  "asset_title": "ArmyASUEnlistedCap",
   "ugc_metrics": {
     "ugc_type": "hat",
     "scale_mode": "classic",
@@ -39,7 +74,7 @@
     "degenerate_faces": 0,
     "uv_oob_faces": 0,
     "zero_uv_faces": 0,
-    "uv_area_sum": 0.7283,
+    "uv_area_sum": 0.7475,
     "neg_vol_islands": 0,
     "attachment_name": "HatAttachment",
     "bounds_check": {
@@ -83,7 +118,44 @@
     },
     "max_penetration_studs": 0.0,
     "min_seat_gap_studs": 0.0721,
-    "penetrating_verts": 0
+    "penetrating_verts": 0,
+    "eye_sightline": {
+      "enabled": true,
+      "exempt_reason": "",
+      "ugc_type": "hat",
+      "primary_scale_mode": "classic",
+      "blocked_frac_classic": 0.0,
+      "blocked_frac_normal": 0.0,
+      "source_by_scale": {
+        "classic": "clear",
+        "normal": "clear"
+      },
+      "required_lift_mm_by_scale": {
+        "classic": 0.0,
+        "normal": 0.0
+      },
+      "max_raise_before_levitation_mm": 2.22,
+      "errors": [],
+      "warnings": [],
+      "per_scale": {
+        "classic": {
+          "blocked_rays": 0,
+          "total_rays": 63,
+          "blocked_frac": 0.0,
+          "source": "clear",
+          "lowest_hit_z_mm": null,
+          "required_lift_mm": 0.0
+        },
+        "normal": {
+          "blocked_rays": 0,
+          "total_rays": 63,
+          "blocked_frac": 0.0,
+          "source": "clear",
+          "lowest_hit_z_mm": null,
+          "required_lift_mm": 0.0
+        }
+      }
+    }
   },
   "renders": {
     "hero": "D:\\Blender\\Projects\\velum-forge-main\\examples\\army_asu_enlisted_cap\\renders\\variant_enlisted_asu.png",

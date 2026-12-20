@@ -1,0 +1,1288 @@
+"""Shader mapping, glass separation, single-material, texel-density & UV budget audits (`vflib._integrity.materials_uv`)."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+
+from ._zones import (
+    dominant_zone_for_faces,
+    emit_diagnostic,
+    faces_world_centroid_and_bbox_mm,
+    format_zone_tag,
+    parse_obj_zone_names,
+    world_pt_to_mm,
+)
+from ._common import (
+    BVHTree,
+    Vector,
+    _NATURE_CLOTH_ORGANIC_EXACT_TOKENS,
+    _NATURE_CLOTH_ORGANIC_SUBSTRS,
+    _ORGANIC_SURFACE_EXACT_TOKENS,
+    _ORGANIC_SURFACE_SUBSTRS,
+    _aabb_overlap,
+    _arch_role,
+    _bay_door_id,
+    _bay_role,
+    _build_site_ground_bvh,
+    _bvh_from_island,
+    _clip_poly_2d,
+    _connected_islands_data,
+    _dist_point_to_polyline,
+    _dist_point_to_segment,
+    _edge_dihedral_deg,
+    _edge_uv_continuous,
+    _faces_2d_overlap_ratio,
+    _fit_plane_newell,
+    _import_vflib_sibling,
+    _infer_detail_class,
+    _is_cad_brep_mesh,
+    _is_exempt_organic_nature_or_cloth,
+    _is_exterior_wall_candidate,
+    _is_glass_face,
+    _is_glass_island,
+    _is_glass_material,
+    _is_glass_or_neon_or_helper,
+    _is_organic_or_deforming_surface,
+    _is_point_strictly_inside_bvh,
+    _is_wall_shell_candidate,
+    _min_point_cloud_dist,
+    _name_tokens,
+    _ortho_basis_for_plane,
+    _parse_meta_prop,
+    _parse_points_2d_prop,
+    _parse_points_prop,
+    _parse_vec3_prop,
+    _point_outside_aabb_dist,
+    _poly_area_2d,
+    _principal_xy_axes,
+    _sample_ground_z_under,
+    _split_identifier_tokens,
+    _tri_metrics_bm,
+    _world_bmesh,
+    bmesh,
+    bpy,
+    core,
+    ensure_positive_signed_volume,
+    verify_socket_contact,
+)
+
+
+def _mat_has_image_base_color(mat: bpy.types.Material | None) -> bool:
+    """Return True if `mat` drives Base Color with a loaded `ShaderNodeTexImage` or is tagged as a label material."""
+    if mat is None:
+        return False
+    if bool(mat.get("vf_product_label_mat")):
+        return True
+    nt = getattr(mat, "node_tree", None)
+    if nt is None:
+        return False
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is None:
+        return False
+    bc = bsdf.inputs.get("Base Color")
+    if bc is None or not bc.is_linked:
+        return False
+    visited = set()
+    stack = [lk.from_node for lk in bc.links]
+    while stack:
+        node = stack.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        if node.type == "TEX_IMAGE" and getattr(node, "image", None) is not None:
+            return True
+        for inp in node.inputs:
+            if inp.is_linked:
+                for lk in inp.links:
+                    stack.append(lk.from_node)
+    return False
+
+
+def audit_shader_mappings(objs) -> list[str]:
+    """Universal Hard-Surface Shader Mapping Audit (HARD QA ERROR).
+
+    Catches 2D procedural masonry/tile nodes (`ShaderNodeTexBrick`, `ShaderNodeTexChecker`)
+    fed raw XY `Object`/`Generated` coordinates on vertical wall faces (`±X` / `±Y`), which
+    causes vertical stripes on `±X` walls and flat solid smears on `±Y` walls.
+    Require `vflib.mats.make_wall_aligned_coords()` (`U=X+Y, V=Z`), rotated mapping, or UV coords!
+    """
+    violations: list[str] = []
+    seen_mats: set[tuple[int, str]] = set()
+    dg = bpy.context.evaluated_depsgraph_get()
+
+    def _trace_vector_alignment(vec_sock, depth: int = 8) -> tuple[bool, str]:
+        """Return `(is_wall_safe, source_desc)`. True if UV, Z-swapped CombineXYZ, or X/Y-rotated Mapping."""
+        if not vec_sock.is_linked:
+            return False, "unlinked Generated XY"
+        if depth <= 0:
+            return True, "complex"
+        lk = vec_sock.links[0]
+        node = lk.from_node
+        out_name = lk.from_socket.name
+        if node.type == "UVMAP":
+            return True, "UVMap"
+        if node.type == "TEX_COORD":
+            if out_name == "UV":
+                return True, "TexCoord.UV"
+            return False, f"TexCoord.{out_name}"
+        if node.type == "NEW_GEOMETRY":
+            return False, f"Geometry.{out_name}"
+        if node.type == "COMBXYZ":
+            # Wall-aligned if Y (or X) receives Z from a SeparateXYZ node!
+            for ch in ("X", "Y"):
+                ch_inp = node.inputs.get(ch)
+                if ch_inp and ch_inp.is_linked:
+                    src_n = ch_inp.links[0].from_node
+                    src_s = ch_inp.links[0].from_socket.name
+                    if src_n.type == "SEPXYZ" and src_s == "Z":
+                        return True, "WallAligned(Z)"
+                    # Also accept Math chain fed by SepXYZ.Z
+                    sub_stack = [src_n]
+                    sub_seen = set()
+                    while sub_stack:
+                        sn = sub_stack.pop()
+                        if sn in sub_seen:
+                            continue
+                        sub_seen.add(sn)
+                        for sinp in sn.inputs:
+                            if sinp.is_linked:
+                                flk = sinp.links[0]
+                                if flk.from_node.type == "SEPXYZ" and flk.from_socket.name == "Z":
+                                    return True, "WallAligned(Z)"
+                                sub_stack.append(flk.from_node)
+            return False, "CombineXYZ(no Z)"
+        if node.type == "MAPPING":
+            rot = node.inputs.get("Rotation")
+            if rot is not None and not rot.is_linked:
+                rx, ry, _rz = rot.default_value
+                if abs(float(rx)) >= math.radians(15.0) or abs(float(ry)) >= math.radians(15.0):
+                    return True, "RotatedMapping"
+            v_in = node.inputs.get("Vector")
+            if v_in is not None:
+                return _trace_vector_alignment(v_in, depth - 1)
+            return False, "Mapping(unlinked)"
+        # Any other vector transform: trace upstream Vector input if present
+        v_in = node.inputs.get("Vector")
+        if v_in is not None:
+            return _trace_vector_alignment(v_in, depth - 1)
+        return True, node.type
+
+    seen_data: set[int] = set()
+    for ob in objs:
+        if ob is None or ob.type != "MESH" or ob.data is None:
+            continue
+        me = ob.data
+        ptr = me.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        # Quick pre-check: does object even use any TexBrick or TexChecker material?
+        cand_slots: dict[int, bpy.types.Material] = {}
+        for si, slot in enumerate(ob.material_slots):
+            mat = slot.material
+            if mat is None or getattr(mat, "node_tree", None) is None:
+                continue
+            if any(n.type in ("TEX_BRICK", "TEX_CHECKER") for n in mat.node_tree.nodes):
+                cand_slots[si] = mat
+        if not cand_slots:
+            continue
+
+        # Measure vertical (±X / ±Y) vs total face area per candidate material in world space
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            vert_area_by_slot: dict[int, float] = {}
+            tot_area_by_slot: dict[int, float] = {}
+            for f in bm.faces:
+                if f.material_index not in cand_slots:
+                    continue
+                fa = float(f.calc_area())
+                tot_area_by_slot[f.material_index] = tot_area_by_slot.get(f.material_index, 0.0) + fa
+                fn = f.normal
+                if fn.length < 0.5:
+                    continue
+                if abs(fn.z) < 0.35 and (abs(fn.x) > 0.70 or abs(fn.y) > 0.70):
+                    vert_area_by_slot[f.material_index] = vert_area_by_slot.get(f.material_index, 0.0) + fa
+        finally:
+            bm.free()
+
+        for si, mat in cand_slots.items():
+            v_a = vert_area_by_slot.get(si, 0.0)
+            t_a = max(tot_area_by_slot.get(si, 0.0), 1e-6)
+            # Only flag vertical-wall materials (ignore horizontal floor/ceiling slabs whose thin perimeter edges happen to be vertical!)
+            if v_a < 0.50 or (v_a / t_a) < 0.35:
+                continue
+            key = (ptr, mat.name)
+            if key in seen_mats:
+                continue
+            seen_mats.add(key)
+            for node in mat.node_tree.nodes:
+                if node.type not in ("TEX_BRICK", "TEX_CHECKER"):
+                    continue
+                if not any(out.is_linked for out in node.outputs):
+                    continue
+                vec_inp = node.inputs.get("Vector")
+                if vec_inp is None:
+                    continue
+                is_safe, src_desc = _trace_vector_alignment(vec_inp)
+                if not is_safe:
+                    violations.append(
+                        f"{mat.name} on {ob.name}: {node.type} uses raw XY ({src_desc}) on vertical wall faces "
+                        f"({vert_area_by_slot[si]:.1f}m² — causes vertical stripes on ±X walls & flat smears on ±Y walls; "
+                        f"use vflib.mats.make_wall_aligned_coords() or UV coordinates!)"
+                    )
+    return violations
+
+
+def audit_prop_and_texture_quality(objs) -> dict[str, list[str]]:
+    """Universal 3D Prop Silhouette & Texture/Texel-Density Quality Audit.
+
+    Enforces two universal quality gates across ALL buildings & prop assets:
+    1. **Basic-Shape / Untextured Merchandise Detector (HARD QA ERROR):**
+       Audits retail, shelf, cooler, display, grocery, produce, bakery, bar, and merchandise
+       fixtures. Flags meshes whose compact product-sized islands (`0.045..0.44 m`) are built
+       from untextured basic primitives (blank plain boxes, constant-radius flat cylinders, or
+       smooth spheres with zero sculpted silhouette detail and zero printed `ShaderNodeTexImage`
+       packaging/label artwork).
+    2. **Architectural Tile / Pattern Baked Texel-Density Guard (QA WARNING):**
+       Flags large architectural/interior meshes (`>= 40 m²`) where a detailed procedural tile/brick
+       material covers `< 8%` of total mesh area (which causes subway tile/brick detail to blur out
+       when baked onto a shared 2K atlas; split into its own dedicated mesh & `vf_asset_set`!).
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    if not meshes:
+        return {"errors": errors, "warnings": warnings}
+
+    merch_kw = (
+        "gondola", "cooler", "merchandise", "product", "products", "grocery", "produce",
+        "bakery", "deli_display", "displaycase", "display_case", "pantry", "liquor",
+        "bar_bottles", "shelfstock", "shelf_stock", "retail_display", "store_display",
+        "snack_rack", "beverage_rack", "checkout", "stockroom", "pallet",
+    )
+    merch_excl = (
+        "cartcorral", "shoppingcart", "hood",
+        "menu", "slicer", "scale", "bollard", "bumper", "backprep", "vending", "ice_merch",
+        "shell", "wall", "door", "window", "lighting", "hvac", "skylight",
+    )
+    packaged_kw = (
+        "gondola", "cooler", "merchandise", "product", "grocery", "pantry",
+        "shelfstock", "shelf_stock", "liquor", "bar_bottles", "stockroom", "pallet",
+    )
+
+    seen_data: set[int] = set()
+    for ob in meshes:
+        me = ob.data
+        ptr = me.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        low = ob.name.lower()
+        aset = str(ob.get("vf_asset_set") or "").lower()
+        cls = _infer_detail_class(ob)
+
+        # ---- Check 2: Architectural / interior tile texel-density starvation warning ----
+        if cls in ("arch_shell", "secondary_prop"):
+            tile_slots = {}
+            for si, slot in enumerate(ob.material_slots):
+                mat = slot.material
+                if mat is None or getattr(mat, "node_tree", None) is None:
+                    continue
+                if bool(mat.get("vf_wall_aligned_tile")) or any(
+                    n.type == "TEX_BRICK" and "tile" in mat.name.lower() and "floor" not in mat.name.lower() and "ceil" not in mat.name.lower()
+                    for n in mat.node_tree.nodes
+                ):
+                    tile_slots[si] = mat
+            if tile_slots:
+                bm_a = _world_bmesh(ob, dg=dg, evaluated=True)
+                try:
+                    tot_area = sum(float(f.calc_area()) for f in bm_a.faces)
+                    if tot_area >= 40.0:
+                        for si, mat in tile_slots.items():
+                            m_area = sum(float(f.calc_area()) for f in bm_a.faces if f.material_index == si)
+                            if m_area >= 0.50:
+                                pct = 100.0 * m_area / tot_area
+                                if pct < 8.0:
+                                    warnings.append(
+                                        f"texel-density: {ob.name} material {mat.name} covers only {pct:.1f}% "
+                                        f"({m_area:.1f}m² of {tot_area:.1f}m²) — split detailed tile wall into its own "
+                                        f"dedicated mesh & vf_asset_set so 2K baking preserves crisp grout joints!"
+                                    )
+                finally:
+                    bm_a.free()
+
+        # ---- Check 1: Merchandise / Product Basic-Shape & Untextured Prop Detector ----
+        explicit_prod = bool(ob.get("vf_has_products"))
+        is_merch = explicit_prod or (
+            any(k in low or k in aset for k in merch_kw) and not any(ex in low for ex in merch_excl)
+        )
+        if not is_merch:
+            continue
+        is_shipping_carton_obj = ("shipping_carton" in low) or ("shipping_carton" in aset)
+        is_packaged = (explicit_prod or any(k in low or k in aset for k in packaged_kw)) and not is_shipping_carton_obj
+
+        slot_has_img = [_mat_has_image_base_color(s.material) for s in ob.material_slots]
+        has_img_sibling = any(
+            o is not ob
+            and (o.get("vf_split_from") == ob.name or o.name.startswith(ob.name + "_"))
+            and any(_mat_has_image_base_color(s.material) for s in o.material_slots)
+            for o in meshes
+        )
+        slot_is_glass = [
+            (s.material is not None and ("glass" in s.material.name.lower() or str(s.material.get("sc_role") or "").lower() == "glass"))
+            for s in ob.material_slots
+        ]
+
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            _, isls = _connected_islands_data(bm)
+            prod_count = 0
+            textured_count = 0
+            basic_untextured = 0
+            basic_shapes = 0
+
+            for isl in isls:
+                dims = isl["dims"]
+                max_d = max(float(dims.x), float(dims.y), float(dims.z))
+                min_d = min(float(dims.x), float(dims.y), float(dims.z))
+                if not (0.045 <= max_d <= 0.44 and min_d >= 0.022):
+                    continue
+                ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                iverts = [bm.verts[vi] for vi in isl["verts"] if 0 <= vi < len(bm.verts)]
+                if len(ifaces) < 4 or not iverts:
+                    continue
+                # Ignore glass panes
+                if all(0 <= f.material_index < len(slot_is_glass) and slot_is_glass[f.material_index] for f in ifaces):
+                    continue
+
+                prod_count += 1
+                has_img = any(0 <= f.material_index < len(slot_has_img) and slot_has_img[f.material_index] for f in ifaces)
+                if has_img:
+                    textured_count += 1
+
+                # Classify whether this island is a basic primitive shape (plain box, constant-radius cylinder, or smooth ellipsoid)
+                tot_f_area = sum(float(f.calc_area()) for f in ifaces)
+                if tot_f_area < 1e-7:
+                    continue
+
+                # (a) Basic plain cuboid/box: >= 82% area strictly axis-aligned & single-tier silhouette (<= 32 verts & <= 30 faces)
+                ortho_area = sum(
+                    float(f.calc_area()) for f in ifaces
+                    if f.normal.length > 0.5 and max(abs(f.normal.x), abs(f.normal.y), abs(f.normal.z)) > 0.96
+                )
+                is_basic_box = (ortho_area / tot_f_area >= 0.82) and (len(iverts) <= 32) and (len(ifaces) <= 30)
+
+                # (b) Basic constant-radius flat cylinder: vertical sides have uniform radial distance from centerline
+                is_basic_cyl = False
+                if not is_basic_box and float(dims.z) >= 0.05:
+                    lo_z, hi_z = float(isl["lo"].z), float(isl["hi"].z)
+                    cx_i, cy_i = 0.5 * (float(isl["lo"].x) + float(isl["hi"].x)), 0.5 * (float(isl["lo"].y) + float(isl["hi"].y))
+                    side_rads = []
+                    mid_verts = 0
+                    for v in iverts:
+                        fz = (float(v.co.z) - lo_z) / max(1e-6, hi_z - lo_z)
+                        rr = math.hypot(float(v.co.x) - cx_i, float(v.co.y) - cy_i)
+                        if rr > 0.004:
+                            side_rads.append((fz, rr))
+                        if 0.12 < fz < 0.88:
+                            mid_verts += 1
+                    # A plain cylinder has 0 intermediate silhouette rings between z=0 and z=1, OR constant radius across all rings
+                    if side_rads:
+                        r_max = max(r for _, r in side_rads)
+                        r_min = min(r for _, r in side_rads)
+                        if (mid_verts == 0 and (r_max - r_min) / max(r_max, 1e-6) < 0.05) or (
+                            len(iverts) <= 38 and (r_max - r_min) / max(r_max, 1e-6) < 0.04
+                        ):
+                            # Confirm it actually has top/bottom horizontal caps (flat cylinder)
+                            cap_area = sum(float(f.calc_area()) for f in ifaces if abs(f.normal.z) > 0.95)
+                            if cap_area / tot_f_area >= 0.12:
+                                is_basic_cyl = True
+
+                # (c) Basic smooth UV-sphere/ellipsoid on produce/food (every vertex satisfies (dx/rx)^2+(dy/ry)^2+(dz/rz)^2 ~= 1)
+                is_basic_sphere = False
+                if not is_basic_box and not is_basic_cyl and any(k in low for k in ("produce", "fruit", "deli", "bakery")):
+                    rx = max(0.01, 0.5 * float(dims.x))
+                    ry = max(0.01, 0.5 * float(dims.y))
+                    rz = max(0.01, 0.5 * float(dims.z))
+                    cen = 0.5 * (isl["lo"] + isl["hi"])
+                    errs_q = []
+                    for v in iverts:
+                        q = ((float(v.co.x) - cen.x) / rx) ** 2 + ((float(v.co.y) - cen.y) / ry) ** 2 + ((float(v.co.z) - cen.z) / rz) ** 2
+                        errs_q.append(abs(math.sqrt(max(q, 0.0)) - 1.0))
+                    if errs_q and (sum(errs_q) / len(errs_q)) < 0.025 and max(errs_q) < 0.06:
+                        is_basic_sphere = True
+
+                if is_basic_box or is_basic_cyl or is_basic_sphere:
+                    basic_shapes += 1
+                    if not has_img:
+                        basic_untextured += 1
+
+            if prod_count >= 6:
+                if basic_untextured >= 6 and (basic_untextured / prod_count) >= 0.30:
+                    errors.append(
+                        f"{ob.name}: {basic_untextured}/{prod_count} product/prop islands are untextured basic primitives "
+                        f"(plain boxes/flat cylinders/smooth spheres) — replace with sculpted vflib.props silhouettes "
+                        f"(bottles w/ necks & caps, beaded cans, gabled cartons, handled jugs, sculpted produce/bakery) "
+                        f"and printed label textures!"
+                    )
+                elif is_packaged and textured_count == 0 and not has_img_sibling:
+                    errors.append(
+                        f"{ob.name}: 0/{prod_count} retail merchandise items use printed label/packaging textures — "
+                        f"map products onto a crisp vflib.props label atlas (ShaderNodeTexImage) instead of blank flat plastic!"
+                    )
+                elif is_packaged and basic_shapes >= 6 and (basic_shapes / prod_count) >= 0.55:
+                    errors.append(
+                        f"{ob.name}: {basic_shapes}/{prod_count} merchandise items are plain basic boxes/flat cylinders "
+                        f"without sculpted packaging silhouettes (necks, caps, chime rims, gables, handles, or tucked seams)!"
+                    )
+
+            # (d) Buried / sunken product & produce embed audit (catches fruit/items buried > 30% inside solid wood/cabinet blocks!)
+            support_boxes = [
+                isl for isl in isls
+                if float(isl["dims"].x) >= 0.25 and float(isl["dims"].y) >= 0.25 and float(isl["dims"].z) >= 0.045
+                and len(isl["faces"]) <= 180
+            ]
+            if support_boxes and prod_count >= 4:
+                buried_cnt = 0
+                for isl in isls:
+                    d = isl["dims"]
+                    max_d = max(float(d.x), float(d.y), float(d.z))
+                    min_d = min(float(d.x), float(d.y), float(d.z))
+                    if not (0.045 <= max_d <= 0.28 and min_d >= 0.025 and float(d.z) >= 0.035):
+                        continue
+                    cx_p = 0.5 * (float(isl["lo"].x) + float(isl["hi"].x))
+                    cy_p = 0.5 * (float(isl["lo"].y) + float(isl["hi"].y))
+                    z0_p, z1_p = float(isl["lo"].z), float(isl["hi"].z)
+                    h_p = max(1e-4, z1_p - z0_p)
+                    for sb in support_boxes:
+                        if sb is isl:
+                            continue
+                        if (
+                            float(sb["lo"].x) + 0.015 <= cx_p <= float(sb["hi"].x) - 0.015
+                            and float(sb["lo"].y) + 0.015 <= cy_p <= float(sb["hi"].y) - 0.015
+                        ):
+                            z_top_s = float(sb["hi"].z)
+                            z_bot_s = float(sb["lo"].z)
+                            if z0_p < z_top_s and z1_p > z_top_s and z0_p >= z_bot_s - 0.01:
+                                embed = z_top_s - z0_p
+                                if embed > 0.016 and (embed / h_p) > 0.30:
+                                    buried_cnt += 1
+                                    break
+                if buried_cnt >= 4:
+                    errors.append(
+                        f"{ob.name}: {buried_cnt} produce/product items are buried > 30% deep inside solid support block(s) — "
+                        f"use open hollow crates (vflib.props.add_slatted_produce_crate) and seat items cleanly ON TOP (`resting_on_z=True`)!"
+                    )
+
+            # (e) Clipped / wall-embedded product handle guard (catches jug/mug handles trapped inside container body with < 8 mm finger gap!)
+            container_isls = [
+                isl for isl in isls
+                if 0.14 <= float(isl["dims"].z) <= 0.36
+                and 0.08 <= float(isl["dims"].x) <= 0.24
+                and 0.08 <= float(isl["dims"].y) <= 0.24
+                and len(isl["faces"]) >= 32
+            ]
+            if container_isls:
+                clipped_handles = 0
+                for hisl in isls:
+                    hd = hisl["dims"]
+                    h_min = min(float(hd.x), float(hd.y), float(hd.z))
+                    h_max = max(float(hd.x), float(hd.y), float(hd.z))
+                    if not (0.010 <= h_min <= 0.038 and 0.06 <= h_max <= 0.18 and 0.05 <= float(hd.z) <= 0.18 and len(hisl["faces"]) >= 20):
+                        continue
+                    h_lo, h_hi = hisl["lo"], hisl["hi"]
+                    for cisl in container_isls:
+                        if cisl is hisl:
+                            continue
+                        c_lo, c_hi = cisl["lo"], cisl["hi"]
+                        # Handle overlaps container vertically and horizontally on one side
+                        if h_hi.z < c_lo.z + 0.03 or h_lo.z > c_hi.z - 0.01:
+                            continue
+                        if h_hi.x < c_lo.x - 0.04 or h_lo.x > c_hi.x + 0.04 or h_hi.y < c_lo.y - 0.04 or h_lo.y > c_hi.y + 0.04:
+                            continue
+                        # Measure maximum outward protrusion beyond the container AABB in XY
+                        protr_x = max(float(h_hi.x - c_hi.x), float(c_lo.x - h_lo.x))
+                        protr_y = max(float(h_hi.y - c_hi.y), float(c_lo.y - h_lo.y))
+                        max_protr = max(protr_x, protr_y)
+                        # A wall-stabbed jug handle barely pokes out 2..12 mm past the wall instead of clearing >= 16 mm!
+                        if -0.005 <= max_protr < 0.014:
+                            clipped_handles += 1
+                            break
+                if clipped_handles >= 2:
+                    errors.append(
+                        f"{ob.name}: {clipped_handles} container handle(s) clip into / skim their own body wall "
+                        f"(protrusion < 14 mm — sweep exterior arched handles cleanly outside the container via vflib.props.add_sculpted_handled_jug)!"
+                    )
+        finally:
+            bm.free()
+
+    return {"errors": errors, "warnings": warnings}
+
+
+def audit_per_island_normals_and_uvs(objs) -> list[str]:
+    """Universal Per-Island Signed-Volume Normal, Twisted-Quad & Zero-UV Collapse Audit (HARD QA ERROR).
+
+    Catches three silent asset bugs across EVERY mesh in any building or prop scene:
+      1. Any closed manifold island with negative signed volume (`vol < -1e-6`, inverted inside-out normals).
+      2. Severely twisted/bowtie non-planar quads (`dot(n1, n2) < 0.35`, collapsed handles/swept tubes).
+      3. UV-mapped / image-textured meshes where `> 8%` (`>= 25` faces) have collapsed zero UV area (`< 1e-9`).
+    """
+    violations: list[str] = []
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    seen_data: set[int] = set()
+
+    for ob in meshes:
+        me = ob.data
+        ptr = me.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        has_img_mat = any(_mat_has_image_base_color(s.material) for s in ob.material_slots)
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            _, isls = _connected_islands_data(bm)
+
+            neg_islands = 0
+            neg_faces_all = []
+            for isl in isls:
+                ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                if len(ifaces) < 4:
+                    continue
+                is_closed = all(len(e.link_faces) == 2 for f in ifaces for e in f.edges)
+                if not is_closed:
+                    continue
+                ref_p = ifaces[0].verts[0].co
+                vol = 0.0
+                for cf in ifaces:
+                    vs = [v.co - ref_p for v in cf.verts]
+                    v0 = vs[0]
+                    for i in range(1, len(vs) - 1):
+                        vol += float(v0.dot(vs[i].cross(vs[i + 1]))) / 6.0
+                if vol < -1e-8:
+                    neg_islands += 1
+                    neg_faces_all.extend(ifaces)
+            if neg_islands > 0:
+                z_id, z_lbl = dominant_zone_for_faces(ob, bm, neg_faces_all)
+                cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(neg_faces_all)
+                msg_inv = (
+                    f"{ob.name}: {neg_islands} closed island(s) have inverted inside-out normals (negative signed volume) — "
+                    f"fix outward face winding / run ensure_all_islands_outward()!"
+                    + format_zone_tag(z_lbl, cen_mm)
+                )
+                violations.append(msg_inv)
+                emit_diagnostic(
+                    audit="island-normal-uv-audit",
+                    severity="error",
+                    obj_name=ob.name,
+                    zone=z_lbl,
+                    zone_ids=[z_id] if z_id > 0 else [],
+                    count=neg_islands,
+                    centroid_mm=cen_mm,
+                    bbox_mm=bbox_mm,
+                    detail="inverted inside-out closed island(s)",
+                )
+
+            twisted_q = 0
+            twisted_faces = []
+            for f in bm.faces:
+                if len(f.verts) == 4:
+                    v0, v1, v2, v3 = [v.co for v in f.verts]
+                    n1 = (v1 - v0).cross(v2 - v0)
+                    n2 = (v2 - v0).cross(v3 - v0)
+                    if n1.length > 1e-8 and n2.length > 1e-8 and float(n1.normalized().dot(n2.normalized())) < 0.35:
+                        twisted_q += 1
+                        twisted_faces.append(f)
+            if twisted_q >= 4:
+                z_id, z_lbl = dominant_zone_for_faces(ob, bm, twisted_faces)
+                cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(twisted_faces)
+                violations.append(
+                    f"{ob.name}: {twisted_q} severely twisted/bowtie non-planar quads (broken swept tube/handle geometry)!"
+                    + format_zone_tag(z_lbl, cen_mm)
+                )
+                emit_diagnostic(
+                    audit="island-normal-uv-audit",
+                    severity="error",
+                    obj_name=ob.name,
+                    zone=z_lbl,
+                    zone_ids=[z_id] if z_id > 0 else [],
+                    count=twisted_q,
+                    centroid_mm=cen_mm,
+                    bbox_mm=bbox_mm,
+                    detail="severely twisted/bowtie non-planar quads",
+                )
+
+            if has_img_mat and len(bm.faces) >= 40:
+                uv_lay = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.active
+                # Only check UVMap zero-area when UVMap is actually consumed by a baked/image shader (not procedural GraphicUV-only)
+                uses_uvmap = False
+                for s in ob.material_slots:
+                    m = s.material
+                    if m is None or getattr(m, "node_tree", None) is None:
+                        continue
+                    has_tex = any(n.type == "TEX_IMAGE" and getattr(n, "image", None) is not None for n in m.node_tree.nodes)
+                    uses_graphic_only = any(
+                        n.type == "UVMAP" and str(getattr(n, "uv_map", "") or "") == "GraphicUV"
+                        for n in m.node_tree.nodes
+                    )
+                    if has_tex and not uses_graphic_only:
+                        uses_uvmap = True
+                        break
+                if uses_uvmap and uv_lay is not None:
+                    zero_uv = 0
+                    zero_uv_faces = []
+                    for f in bm.faces:
+                        uvs = [l[uv_lay].uv for l in f.loops]
+                        if len(uvs) < 3:
+                            continue
+                        ua = 0.0
+                        for i in range(1, len(uvs) - 1):
+                            ua += abs(
+                                (uvs[i].x - uvs[0].x) * (uvs[i + 1].y - uvs[0].y)
+                                - (uvs[i + 1].x - uvs[0].x) * (uvs[i].y - uvs[0].y)
+                            ) * 0.5
+                        if ua < 1e-9:
+                            zero_uv += 1
+                            zero_uv_faces.append(f)
+                    pct_z = 100.0 * zero_uv / len(bm.faces)
+                    if zero_uv >= 25 and pct_z > 8.0:
+                        z_id, z_lbl = dominant_zone_for_faces(ob, bm, zero_uv_faces)
+                        cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(zero_uv_faces)
+                        violations.append(
+                            f"{ob.name}: {zero_uv}/{len(bm.faces)} faces ({pct_z:.1f}%) have collapsed ZERO UV area on UVMap — "
+                            f"fix UV packing scale ratio so small hardware/bevel islands are not crushed!"
+                            + format_zone_tag(z_lbl, cen_mm)
+                        )
+                        emit_diagnostic(
+                            audit="island-normal-uv-audit",
+                            severity="error",
+                            obj_name=ob.name,
+                            zone=z_lbl,
+                            zone_ids=[z_id] if z_id > 0 else [],
+                            count=zero_uv,
+                            centroid_mm=cen_mm,
+                            bbox_mm=bbox_mm,
+                            detail=f"{zero_uv}/{len(bm.faces)} ({pct_z:.1f}%) collapsed ZERO_UV faces",
+                        )
+        finally:
+            bm.free()
+
+    return violations
+
+
+def _is_transparent_glass_material(mat) -> bool:
+    """Return True if `mat` is a transparent glass material (`SM_Glass_*` / `Alpha < 0.9` / `Transmission > 0.3`)."""
+    if mat is None:
+        return False
+    if str(mat.get("sc_role") or "").strip().lower() == "glass":
+        return True
+    low = mat.name.lower()
+    if any(ex in low for ex in ("frame", "mullion", "anodiz", "metal", "alum", "steel", "stucco", "concrete", "wood", "trim", "gasket", "seal")):
+        return False
+    if low.startswith("sm_glass") or "glass" in low or "glazing" in low or "windshield" in low:
+        return True
+    nt = getattr(mat, "node_tree", None)
+    if getattr(mat, "use_nodes", False) and nt is not None:
+        for node in nt.nodes:
+            if node.type == "BSDF_PRINCIPLED":
+                tr = node.inputs.get("Transmission Weight") or node.inputs.get("Transmission")
+                if tr is not None and not tr.is_linked and float(tr.default_value) > 0.30:
+                    return True
+                al = node.inputs.get("Alpha")
+                if al is not None and not al.is_linked and float(al.default_value) < 0.90:
+                    return True
+    return False
+
+
+def audit_glass_material_separation(objs) -> list[str]:
+    """Reject any mesh mixing transparent glass materials with opaque structural/frame materials on the SAME object.
+
+    Guarantees architectural windows, door leaves, skylights, coolers, display cases, and vehicle
+    windshields keep glass on separate pure-glass `*_Glass` meshes (respecting neon bulbs & botanicals).
+    """
+    violations: list[str] = []
+    if bpy is None:
+        return violations
+    seen_data: set[int] = set()
+    for ob in (objs or []):
+        if ob is None or ob.type != "MESH" or ob.data is None or len(ob.data.polygons) == 0:
+            continue
+        if str(ob.get("sc_role") or "").strip().lower() == "neon" or bool(ob.get("vf_is_bulb")):
+            continue
+        if _infer_detail_class(ob) == "botanical":
+            continue
+        ptr = ob.data.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        slots = ob.material_slots
+        if len(slots) < 2:
+            continue
+        n_polys = len(ob.data.polygons)
+        mat_idx = [0] * n_polys
+        ob.data.polygons.foreach_get("material_index", mat_idx)
+        used = sorted(set(mat_idx))
+        if len(used) < 2:
+            continue
+
+        glass_names: list[str] = []
+        opaque_names: list[str] = []
+        for si in used:
+            mat = slots[si].material if 0 <= si < len(slots) else None
+            if mat is None:
+                opaque_names.append(f"<empty:{si}>")
+            elif _is_transparent_glass_material(mat):
+                glass_names.append(mat.name)
+            else:
+                opaque_names.append(mat.name)
+
+        if glass_names and opaque_names:
+            violations.append(
+                f"{ob.name}: mixes transparent glass material(s) {glass_names} with opaque material(s) "
+                f"{opaque_names} on the SAME mesh object — separate glazing into a pure-glass *_Glass object (sc_role='glass')!"
+            )
+    return violations
+
+
+def _is_preserved_label_mat(mat) -> bool:
+    if mat is None:
+        return False
+    if bool(mat.get("vf_product_label_mat")) or bool(mat.get("vf_preserved_label")):
+        return True
+    low = mat.name.lower()
+    return any(
+        k in low
+        for k in ("product_label", "deli_packaging", "shipping_carton", "scale_dial", "label_atlas")
+    )
+
+
+def _is_baked_pbr_mat(mat) -> bool:
+    if mat is None:
+        return False
+    low = mat.name.lower()
+    if low.endswith("_baked"):
+        return True
+    nt = getattr(mat, "node_tree", None)
+    if nt is None:
+        return False
+    tex_imgs = [n for n in nt.nodes if n.type == "TEX_IMAGE" and n.image is not None]
+    if len(tex_imgs) >= 3 and any(n.type == "NORMAL_MAP" for n in nt.nodes):
+        return True
+    return False
+
+
+def audit_single_material_per_object(objs, *, baked_only: bool = False) -> list[str]:
+    """Ensure mesh objects do not mix incompatible or uncollapsed multiple materials on one object.
+
+    - Post-bake / Export (`baked_only=True`, or any object already using baked PBR maps):
+      EVERY mesh object must use strictly `<= 1` material (`len(used_slots) <= 1`).
+    - Pre-bake (`baked_only=False`):
+      Procedural fixture materials that bake into one shared atlas are allowed together,
+      while mixing a dedicated preserved label/packaging/carton/dial atlas with other materials
+      on the same mesh is flagged immediately so Stage 2/4 keeps them as separate objects.
+    (Glass+opaque mixing is checked by `audit_glass_material_separation`.)
+    """
+    violations: list[str] = []
+    if bpy is None:
+        return violations
+    seen_data: set[int] = set()
+    seen_em_mats: set[int] = set()
+    for ob in (objs or []):
+        if ob is None or ob.type != "MESH" or ob.data is None or len(ob.data.polygons) == 0:
+            continue
+        if bool(getattr(ob, "hide_render", False)):
+            continue
+        ptr = ob.data.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        slots = ob.material_slots
+        if len(slots) == 0:
+            continue
+        n_polys = len(ob.data.polygons)
+        mat_idx = [0] * n_polys
+        ob.data.polygons.foreach_get("material_index", mat_idx)
+        used = sorted(set(mat_idx))
+        for si in used:
+            m = slots[si].material if 0 <= si < len(slots) else None
+            if m is not None and m.as_pointer() not in seen_em_mats and _is_baked_pbr_mat(m):
+                seen_em_mats.add(m.as_pointer())
+                bsdf = (
+                    next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+                    if getattr(m, "node_tree", None) is not None
+                    else None
+                )
+                em_inp = bsdf.inputs.get("Emission Color") if bsdf is not None else None
+                if em_inp is not None and em_inp.is_linked:
+                    violations.append(
+                        f"{m.name}: baked PBR material links Principled BSDF.Emission Color to a texture — "
+                        f"disconnect Emission Color so Roblox FBX SurfaceAppearance imports ColorMap cleanly!"
+                    )
+        if len(used) < 2:
+            if baked_only and len(slots) > 1:
+                slot_names = [s.material.name if s.material is not None else "<empty>" for s in slots]
+                violations.append(
+                    f"{ob.name}: carries {len(slots)} material slots {slot_names} (unused extra slots) — "
+                    f"prune/split via vflib.bake.split_objects_by_material so every object has strictly 1 material slot!"
+                )
+            continue
+
+        used_mats = [slots[si].material if 0 <= si < len(slots) else None for si in used]
+        names = [m.name if m is not None else f"<empty:{si}>" for si, m in zip(used, used_mats)]
+        # Skip pure glass+opaque already reported by audit_glass_material_separation when pre-bake
+        has_glass = any(m is not None and _is_transparent_glass_material(m) for m in used_mats)
+        has_opaque = any(m is None or not _is_transparent_glass_material(m) for m in used_mats)
+        if has_glass and has_opaque and not baked_only:
+            continue
+
+        obj_is_baked = any(_is_baked_pbr_mat(m) for m in used_mats)
+        if baked_only or obj_is_baked:
+            violations.append(
+                f"{ob.name}: uses {len(used)} materials {names} on ONE mesh object — "
+                f"separate via vflib.bake.split_objects_by_material (or bake into 1 atlas) so every object has 1 material!"
+            )
+            continue
+
+        preserved = [m.name for m in used_mats if m is not None and _is_preserved_label_mat(m)]
+        others = [m.name for m in used_mats if m is not None and not _is_preserved_label_mat(m)]
+        if preserved and others:
+            violations.append(
+                f"{ob.name}: mixes dedicated texture/label atlas {preserved} with material(s) {others} on ONE mesh — "
+                f"split into separate single-material objects via vflib.bake.split_objects_by_material so Roblox/engines keep both textures!"
+            )
+    return violations
+
+
+def audit_atlas_texel_density(
+    objs,
+    *,
+    default_res: int = 2048,
+    min_multi_px_per_m: float = 55.0,
+    warn_multi_px_per_m: float = 80.0,
+    pack_eff: float = 0.70,
+) -> dict:
+    """Detect overcrowded 2K bake atlases where multiple objects dilute UV texel density below crisp thresholds."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    by_set: dict[str, dict] = {}
+    if bpy is None:
+        return {"errors": errors, "warnings": warnings, "sets": by_set}
+
+    seen_data: set[int] = set()
+    for ob in (objs or ()):
+        if ob is None or ob.type != "MESH" or ob.data is None or len(ob.data.polygons) == 0:
+            continue
+        if bool(getattr(ob, "hide_render", False)):
+            continue
+        role = str(ob.get("sc_role") or "").strip().lower()
+        if role in ("glass", "neon") or bool(ob.get("vf_is_bulb")):
+            continue
+        slots = [s.material for s in ob.material_slots if s.material is not None]
+        if slots and all(_is_transparent_glass_material(m) or _is_preserved_label_mat(m) for m in slots):
+            continue
+        ptr = ob.data.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        # Skip architectural meshes scaled by 4x ARCH_SCALE for texel density if caller passed unnormalized scene
+        sc_scale = 1.0
+        try:
+            sc_scale = max(1e-4, float(bpy.context.scene.get("vf_scene_scale") or 1.0))
+        except Exception:
+            sc_scale = 1.0
+        area = sum(float(p.area) for p in ob.data.polygons) / (sc_scale * sc_scale)
+        aset = str(ob.get("vf_asset_set") or "").strip()
+        if not aset:
+            continue
+        rec = by_set.setdefault(aset, {"area": 0.0, "objects": [], "res": int(default_res)})
+        rec["area"] += area
+        rec["objects"].append((ob.name, area))
+        for m in slots:
+            if _is_baked_pbr_mat(m) and getattr(m, "node_tree", None) is not None:
+                for n in m.node_tree.nodes:
+                    if n.type == "TEX_IMAGE" and n.image is not None and n.image.size[0] > 0:
+                        rec["res"] = max(int(rec["res"]), int(n.image.size[0]))
+                        break
+
+    for aset, rec in sorted(by_set.items()):
+        n_obs = len(rec["objects"])
+        area = max(1e-6, float(rec["area"]))
+        res = max(256, int(rec["res"]))
+        px_per_m = math.sqrt((float(res) * float(res) * float(pack_eff)) / area)
+        rec["px_per_m"] = round(px_per_m, 1)
+        rec["object_count"] = n_obs
+        if n_obs >= 2:
+            if px_per_m < float(min_multi_px_per_m):
+                errors.append(
+                    f"atlas '{aset}' packs {n_obs} meshes ({area:.1f} m^2) into one {res}x{res} texture "
+                    f"(~{px_per_m:.1f} px/m < {min_multi_px_per_m:.0f} px/m) — split large shells from openings/trim "
+                    f"or rebalance with vflib.bake.rebalance_atlas_groups_by_texel_density!"
+                )
+            elif px_per_m < float(warn_multi_px_per_m):
+                warnings.append(
+                    f"atlas '{aset}' packs {n_obs} meshes ({area:.1f} m^2) into {res}x{res} "
+                    f"(~{px_per_m:.1f} px/m < {warn_multi_px_per_m:.0f} px/m)"
+                )
+    return {"errors": errors, "warnings": warnings, "sets": by_set}
+
+
+def _uv_layer_for_image_node(img_node) -> tuple[str | None, bool]:
+    """Return `(uv_layer_name, uses_uv_coords)` for a `ShaderNodeTexImage` node."""
+    vec_inp = img_node.inputs.get("Vector") if img_node.inputs else None
+    if vec_inp is None or not vec_inp.is_linked:
+        return ("", True)  # Default Blender UVMap
+    visited = set()
+    stack = [lk.from_socket for lk in vec_inp.links]
+    while stack:
+        sock = stack.pop()
+        node = sock.node
+        if node in visited:
+            continue
+        visited.add(node)
+        if node.type == "UVMAP":
+            return (str(getattr(node, "uv_map", "") or ""), True)
+        if node.type == "TEX_COORD":
+            if sock.name == "UV":
+                return ("", True)
+            return (None, False)  # Object / Generated / Camera / Normal
+        for inp in getattr(node, "inputs", ()):
+            if inp.is_linked:
+                for lk in inp.links:
+                    stack.append(lk.from_socket)
+    return ("", True)
+
+
+def _material_uvmap_images(mat) -> tuple[list[tuple[int, str, str]], list[tuple[int, str, str]]]:
+    """Inspect `mat` node tree -> `(uvmap_base_images, all_uv_images)` as `(img_ptr, img_name, uv_layer_name)`."""
+    if mat is None or getattr(mat, "node_tree", None) is None:
+        return [], []
+    nt = mat.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    base_nodes = set()
+    if bsdf is not None:
+        bc = bsdf.inputs.get("Base Color")
+        if bc is not None and bc.is_linked:
+            vis = set()
+            st = [lk.from_node for lk in bc.links]
+            while st:
+                nd = st.pop()
+                if nd in vis:
+                    continue
+                vis.add(nd)
+                if nd.type == "TEX_IMAGE":
+                    base_nodes.add(nd)
+                for inp in nd.inputs:
+                    if inp.is_linked:
+                        for lk in inp.links:
+                            st.append(lk.from_node)
+
+    uvmap_imgs: list[tuple[int, str, str]] = []
+    all_uv_imgs: list[tuple[int, str, str]] = []
+    for n in nt.nodes:
+        if n.type != "TEX_IMAGE" or getattr(n, "image", None) is None:
+            continue
+        uv_name, uses_uv = _uv_layer_for_image_node(n)
+        if not uses_uv:
+            continue
+        img = n.image
+        rec = (img.as_pointer(), img.name, uv_name or "")
+        all_uv_imgs.append(rec)
+        if n in base_nodes and (uv_name or "") in ("", "UVMap"):
+            uvmap_imgs.append(rec)
+    return uvmap_imgs, all_uv_imgs
+
+
+def _raster_uv_coverage_pct(uv_tris: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]], res: int = 128) -> tuple[float, float]:
+    """Return `(bbox_coverage_pct, raster_coverage_pct)` in `[0, 1]^2`."""
+    import numpy as np
+
+    if not uv_tris:
+        return 0.0, 0.0
+    occ = np.zeros((res, res), dtype=bool)
+    u_min = 1.0
+    v_min = 1.0
+    u_max = 0.0
+    v_max = 0.0
+    for p0, p1, p2 in uv_tris:
+        xs = (p0[0], p1[0], p2[0])
+        ys = (p0[1], p1[1], p2[1])
+        u0 = max(0.0, min(xs))
+        u1 = min(1.0, max(xs))
+        v0 = max(0.0, min(ys))
+        v1 = min(1.0, max(ys))
+        if u1 <= u0 or v1 <= v0:
+            continue
+        u_min = min(u_min, u0)
+        u_max = max(u_max, u1)
+        v_min = min(v_min, v0)
+        v_max = max(v_max, v1)
+        ix0 = max(0, int(u0 * res))
+        ix1 = min(res, int(u1 * res) + 1)
+        iy0 = max(0, int(v0 * res))
+        iy1 = min(res, int(v1 * res) + 1)
+        if ix0 >= ix1 or iy0 >= iy1:
+            continue
+        cx, cy = np.meshgrid((np.arange(ix0, ix1) + 0.5) / res, (np.arange(iy0, iy1) + 0.5) / res, indexing="ij")
+        d0 = (p1[0] - p0[0]) * (cy - p0[1]) - (p1[1] - p0[1]) * (cx - p0[0])
+        d1 = (p2[0] - p1[0]) * (cy - p1[1]) - (p2[1] - p1[1]) * (cx - p1[0])
+        d2 = (p0[0] - p2[0]) * (cy - p2[1]) - (p0[1] - p2[1]) * (cx - p2[0])
+        inside = ((d0 >= -1e-6) & (d1 >= -1e-6) & (d2 >= -1e-6)) | ((d0 <= 1e-6) & (d1 <= 1e-6) & (d2 <= 1e-6))
+        occ[ix0:ix1, iy0:iy1] |= inside
+
+    bbox_pct = 100.0 * max(0.0, u_max - u_min) * max(0.0, v_max - v_min) if u_max > u_min and v_max > v_min else 0.0
+    raster_pct = 100.0 * float(occ.sum()) / float(res * res)
+    return round(bbox_pct, 2), round(raster_pct, 2)
+
+
+def audit_uv_atlas_budget_and_orientation(
+    objs,
+    *,
+    min_coverage_pct: float = 45.0,
+    max_hidden_pct: float = 2.0,
+) -> dict:
+    """Universal Pre-Bake & Baked UV Atlas Budget, Polar-Cap & Signage Handedness Audit (`uv-budget-audit`).
+
+    1. Detects `uv.pack_islands` thin-strip collapse where visible UV bounding coverage `< 45%`
+       on baked/`UVMap` image-textured meshes (skips procedural untextured meshes and tiling UVs).
+    2. Detects buried/internal hidden faces wasting `> 2%` of atlas UV area.
+    3. Detects polar-fan UV singularities on flat horizontal caps (`> 8` radial tris sharing a
+       center vertex with `> 0.5` U-jump seam).
+    4. Detects inverted `+U/+V` UV handedness (`det(J) < 0`) on signage/plaque/label faces.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    per_obj: dict[str, dict] = {}
+    if bpy is None:
+        return {"errors": errors, "warnings": warnings, "objects": per_obj}
+
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in (objs or []) if o is not None and o.type == "MESH" and o.data is not None]
+    seen_data: set[int] = set()
+
+    # Shared atlas groups keyed by Base Color UVMap image pointer (so multi-object vf_asset_set bakes aggregate cleanly!)
+    atlas_groups: dict[tuple[int, str], dict] = {}
+
+    signage_kws = (
+        "sign", "signage", "fascia", "plaque", "label", "poster", "menu", "dial",
+        "decal", "emblem", "logo", "banner", "graphic", "carton", "packaging",
+    )
+    shared_catalog_kws = (
+        "product_label", "deli_pack", "shipping_carton", "scale_dial", "label_atlas",
+    )
+
+    for ob in meshes:
+        me = ob.data
+        ptr = me.as_pointer()
+        if ptr in seen_data:
+            continue
+        seen_data.add(ptr)
+
+        if str(ob.get("sc_role") or "").strip().lower() in ("glass", "neon") or bool(ob.get("vf_is_bulb")):
+            continue
+
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            uv_default = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.active
+
+            # --- Check 3: Polar-fan UV singularities on flat horizontal caps ---
+            polar_caps = 0
+            if uv_default is not None:
+                for v in bm.verts:
+                    if len(v.link_faces) <= 8:
+                        continue
+                    tri_faces = [f for f in v.link_faces if len(f.verts) == 3 and f.normal.length > 0.5]
+                    if len(tri_faces) <= 8:
+                        continue
+                    if not all(abs(f.normal.z) > 0.85 for f in tri_faces):
+                        continue
+                    u_vals = [float(lp[uv_default].uv.x) for f in tri_faces for lp in f.loops if lp.vert == v]
+                    if u_vals and (max(u_vals) - min(u_vals)) > 0.50:
+                        polar_caps += 1
+            if polar_caps > 0:
+                errors.append(
+                    f"{ob.name}: {polar_caps} polar-fan UV singularity on flat horizontal cap "
+                    f"(>8 radial tris share a center vertex with >0.5 U-jump seam — use planar (X,Y) UVs for flat caps!)"
+                )
+
+            # Inspect per-slot materials for UVMap image textures & signage handedness
+            slot_uvmap_img: dict[int, tuple[int, str, str]] = {}
+            slot_all_uv_imgs: dict[int, list[tuple[int, str, str]]] = {}
+            for si, slot in enumerate(ob.material_slots):
+                mat = slot.material
+                if mat is None or _is_transparent_glass_material(mat):
+                    continue
+                base_imgs, all_imgs = _material_uvmap_images(mat)
+                if base_imgs:
+                    slot_uvmap_img[si] = base_imgs[0]
+                if all_imgs:
+                    slot_all_uv_imgs[si] = all_imgs
+
+            # --- Check 4: Inverted +U/+V UV handedness on signage/plaque/label faces ---
+            ob_low = ob.name.lower()
+            aset_low = str(ob.get("vf_asset_set") or "").lower()
+            is_sign_obj = any(k in ob_low or k in aset_low for k in signage_kws)
+            mirrored_faces = 0
+            checked_sign_area = 0.0
+            mirrored_sign_area = 0.0
+            for f in bm.faces:
+                if len(f.verts) < 3 or f.normal.length < 0.5:
+                    continue
+                si = f.material_index
+                mat = ob.material_slots[si].material if 0 <= si < len(ob.material_slots) else None
+                mat_low = mat.name.lower() if mat is not None else ""
+                imgs_here = slot_all_uv_imgs.get(si, [])
+                uses_graphic = any(uvn == "GraphicUV" for _, _, uvn in imgs_here)
+                is_sign_face = uses_graphic or (imgs_here and (is_sign_obj or any(k in mat_low for k in signage_kws)))
+                if not is_sign_face:
+                    continue
+                f_area = float(f.calc_area())
+                if f_area < 0.0005:
+                    continue
+                uv_name = next((uvn for _, _, uvn in imgs_here if uvn), "")
+                f_uv = (bm.loops.layers.uv.get(uv_name) if uv_name else None) or uv_default
+                if f_uv is None:
+                    continue
+
+                nw = f.normal.normalized()
+                if abs(nw.z) < 0.70:
+                    up_v = Vector((0.0, 0.0, 1.0)) - nw.z * nw
+                    if up_v.length < 1e-6:
+                        continue
+                    up_v.normalize()
+                    right_v = up_v.cross(nw).normalized()
+                else:
+                    right_v = Vector((1.0, 0.0, 0.0)) - nw.x * nw
+                    if right_v.length < 1e-6:
+                        right_v = Vector((0.0, 1.0, 0.0)) - nw.y * nw
+                    right_v.normalize()
+                    up_v = nw.cross(right_v).normalized()
+
+                l0, l1, l2 = f.loops[0], f.loops[1], f.loops[2]
+                p0, p1, p2 = l0.vert.co, l1.vert.co, l2.vert.co
+                uv0, uv1, uv2 = l0[f_uv].uv, l1[f_uv].uv, l2[f_uv].uv
+                r1, u1 = float((p1 - p0).dot(right_v)), float((p1 - p0).dot(up_v))
+                r2, u2 = float((p2 - p0).dot(right_v)), float((p2 - p0).dot(up_v))
+                du1, dv1 = float(uv1.x - uv0.x), float(uv1.y - uv0.y)
+                du2, dv2 = float(uv2.x - uv0.x), float(uv2.y - uv0.y)
+                det_w = r1 * u2 - r2 * u1
+                det_uv = du1 * dv2 - du2 * dv1
+                if abs(det_w) < 1e-8 or abs(det_uv) < 1e-9:
+                    continue
+                checked_sign_area += f_area
+                if (det_w * det_uv) < 0.0:
+                    mirrored_faces += 1
+                    mirrored_sign_area += f_area
+
+            if mirrored_faces > 0 and checked_sign_area > 0.0 and (mirrored_sign_area / checked_sign_area) > 0.05:
+                errors.append(
+                    f"{ob.name}: inverted/mirrored +U/+V UV handedness on {mirrored_faces} signage/plaque/label face(s) "
+                    f"(det(J) < 0 — text renders backwards!)"
+                )
+
+            # --- Check 1 & 2: Collect UV triangles for UVMap image-textured atlas groups ---
+            if slot_uvmap_img and uv_default is not None and len(bm.faces) >= 4:
+                # Sample enclosed/hidden faces quickly via raycast when mesh is multi-island or >= 12 faces
+                bvh_self = BVHTree.FromBMesh(bm, epsilon=0.0) if len(bm.faces) >= 12 else None
+                for f in bm.faces:
+                    si = f.material_index
+                    img_rec = slot_uvmap_img.get(si)
+                    if img_rec is None:
+                        continue
+                    img_ptr, img_name, _ = img_rec
+                    if any(k in img_name.lower() for k in shared_catalog_kws) or bool(ob.get("vf_has_products")):
+                        continue
+                    pts = [(float(lp[uv_default].uv.x), float(lp[uv_default].uv.y)) for lp in f.loops]
+                    if len(pts) < 3:
+                        continue
+                    grp_key = (img_ptr, img_name)
+                    grp = atlas_groups.setdefault(
+                        grp_key,
+                        {
+                            "img_name": img_name,
+                            "objects": set(),
+                            "tris": [],
+                            "total_loops": 0,
+                            "oob_loops": 0,
+                            "total_uv_area": 0.0,
+                            "hidden_uv_area": 0.0,
+                            "sample_step": 1,
+                        },
+                    )
+                    grp["objects"].add(ob.name)
+                    for px, py in pts:
+                        grp["total_loops"] += 1
+                        if px < -0.05 or py < -0.05 or px > 1.05 or py > 1.05:
+                            grp["oob_loops"] += 1
+                    face_uv_area = 0.0
+                    for k in range(1, len(pts) - 1):
+                        p0, p1, p2 = pts[0], pts[k], pts[k + 1]
+                        tri_a = 0.5 * abs((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]))
+                        face_uv_area += tri_a
+                        grp["tris"].append((p0, p1, p2))
+                    grp["total_uv_area"] += face_uv_area
+
+                    # Hidden internal face check (outward normal immediately hits back of enclosing shell within 1.5 mm)
+                    if bvh_self is not None and face_uv_area > 1e-8 and f.normal.length > 0.5:
+                        # Stride large meshes so hidden-face raycast remains < 0.5s
+                        if len(bm.faces) <= 400 or (f.index % max(1, len(bm.faces) // 400)) == 0:
+                            nrm = f.normal.normalized()
+                            cen = f.calc_center_median()
+                            hit_loc, hit_n, _hi, _dist = bvh_self.ray_cast(cen + nrm * 0.0003, nrm, 0.0018)
+                            if hit_loc is not None and hit_n is not None and float(hit_n.dot(nrm)) < -0.85:
+                                grp["hidden_uv_area"] += face_uv_area * (max(1, len(bm.faces) // 400) if len(bm.faces) > 400 else 1)
+
+            per_obj[ob.name] = {
+                "polar_caps": polar_caps,
+                "mirrored_sign_faces": mirrored_faces,
+            }
+        finally:
+            bm.free()
+
+    for (_img_ptr, img_name), grp in atlas_groups.items():
+        if not grp["tris"] or grp["total_loops"] == 0:
+            continue
+        oob_ratio = grp["oob_loops"] / max(1, grp["total_loops"])
+        if oob_ratio > 0.15:
+            # Tiling texture (UVs intentionally span outside [0, 1]) -> skip atlas packing coverage check
+            continue
+        bbox_pct, raster_pct = _raster_uv_coverage_pct(grp["tris"], res=128)
+        hidden_pct = min(100.0, 100.0 * grp["hidden_uv_area"] / max(1e-9, grp["total_uv_area"]))
+        obj_names = sorted(grp["objects"])
+        lbl = obj_names[0] if len(obj_names) == 1 else f"{obj_names[0]}(+{len(obj_names)-1} on {img_name})"
+        for oname in obj_names:
+            per_obj.setdefault(oname, {}).update(
+                {
+                    "uv_atlas": img_name,
+                    "uv_bbox_coverage_pct": bbox_pct,
+                    "uv_raster_coverage_pct": raster_pct,
+                    "uv_hidden_pct": round(hidden_pct, 2),
+                }
+            )
+        if bbox_pct < float(min_coverage_pct) or raster_pct < float(min_coverage_pct) * 0.40:
+            errors.append(
+                f"{lbl}: visible UV atlas coverage on '{img_name}' is only {bbox_pct:.1f}% bbox "
+                f"({raster_pct:.1f}% raster) < {min_coverage_pct:.0f}% — fix uv.pack_islands thin-strip collapse / repack islands cleanly!"
+            )
+        if hidden_pct > float(max_hidden_pct):
+            warnings.append(
+                f"{lbl}: {hidden_pct:.1f}% UV atlas area on '{img_name}' is wasted on buried internal faces (>{max_hidden_pct:.1f}%)"
+            )
+
+    return {"errors": errors, "warnings": warnings, "objects": per_obj}

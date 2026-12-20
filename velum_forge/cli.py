@@ -351,6 +351,7 @@ def _run_safe_blender_script(
     lods: bool | None = None,
     variants: bool | None = None,
     detail_tier: str | None = None,
+    fast_geometry_only: bool | None = None,
     no_lock: bool = False,
     user_addons: bool = False,
     extra_script_args: list[str] | None = None,
@@ -375,6 +376,7 @@ def _run_safe_blender_script(
         generate_lods=lods,
         generate_variants=variants,
         detail_tier=detail_tier,
+        fast_geometry_only=fast_geometry_only,
     )
     with gpu_bake_lock(enabled=not no_lock, label=Path(script).parent.name):
         return subprocess.call(cmd, env=env, creationflags=windows_creationflags())
@@ -455,6 +457,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     p_anref.add_argument("--nanobanana", action="store_true", help="Generate Nano Banana 3 OpenGL Normal maps (Normal-First default) + Gemini 4 per-part analysis")
     p_anref.add_argument("--nanobanana-model", default="gemini-3-pro-image", help="Nano Banana image model (default: gemini-3-pro-image; also supports gemini-nano-banana-2.1, gemini-3.1-flash-lite-image)")
     p_anref.add_argument("--include-depth", action="store_true", help="Opt-in: also generate/display Nano Banana 3 Depth Map panel (default: OFF — Normal-First per A/B benchmark)")
+    p_anref.add_argument("--depth-backend", default="auto", choices=["auto", "nanobanana", "local_onnx", "integrated"], help="Depth source backend: auto (default), nanobanana, local_onnx (optional Depth-Anything-V2-Small ONNX), or integrated (Mirror-DCT normal height)")
     p_anref.add_argument("--turnaround", action="store_true", help="With --nanobanana, also synthesize a clean studio orthographic turnaround sheet")
     p_anref.add_argument("--import-depth", action="append", default=[], help="Opt-in: import an externally generated Nano Banana depth map as 'ref_stem=/path/to/depth.png' (repeatable)")
     p_anref.add_argument("--import-normal", action="append", default=[], help="Import an externally generated Nano Banana OpenGL normal map as 'ref_stem=/path/to/normal.png' (repeatable)")
@@ -492,10 +495,30 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     p_vref.add_argument("--ref-index", type=int, default=0, help="Reference index inside asset_spec.json")
     p_vref.add_argument("--samples", type=int, default=16, help="Cycles samples for verification render")
     p_vref.add_argument("--res", type=int, default=420, help="Long-edge resolution for pose search / render")
+    p_vref.add_argument("--fast", action="store_true", help="Use Workbench silhouette + EEVEE normal/depth/zone-ID (~20x faster than Cycles)")
+    p_vref.add_argument("--geometry-engine", default="cycles", choices=["auto", "fast", "cycles"], help="Geometry engine ('fast'/'auto' = Workbench+EEVEE; 'cycles' = GPU Cycles)")
+    p_vref.add_argument("--all-refs", action="store_true", help="Verify all staged references in asset_spec.json inside one Blender launch")
+    p_vref.add_argument("--zone-deltas", action=argparse.BooleanOptionalAction, default=True, help="Compute semantic per-zone 3D mm/deg deltas (default: True)")
     p_vref.add_argument("--json", action="store_true", help="Print JSON summary")
     p_vref.add_argument("--threads", type=int, default=None)
     p_vref.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"])
     p_vref.add_argument("--user-addons", action="store_true")
+
+    p_cmat = sub.add_parser("calibrate-materials", help="Closed-loop per-region AgX/EEVEE PBR color & roughness calibration under actual asset lighting")
+    p_cmat.add_argument("target", help="Path to build_*.py script or .blend file")
+    p_cmat.add_argument("--ref", default="", help="Reference photo path (auto-reads asset_spec.json when omitted)")
+    p_cmat.add_argument("--ref-index", type=int, default=0, help="Reference index inside asset_spec.json")
+    p_cmat.add_argument("--lighting", default="auto", choices=["auto", "studio_negative_fill", "daylight_outdoor", "source_blend_actual"], help="Lighting rig mode (default: auto by category)")
+    p_cmat.add_argument("--kind", default="", help="Optional asset category override (building, ugc, weapon, prop, cad, vehicle, organic, retexture)")
+    p_cmat.add_argument("--samples", type=int, default=16, help="Samples per calibration preview render (default: 16)")
+    p_cmat.add_argument("--res", type=int, default=384, help="Long-edge resolution for calibration preview (default: 384)")
+    p_cmat.add_argument("--max-iters", type=int, default=2, help="Max closed-loop calibration iterations (default: 2)")
+    p_cmat.add_argument("--target-de00", type=float, default=2.5, help="Convergence CIEDE2000 threshold (default: 2.5)")
+    p_cmat.add_argument("--out-dir", default="", help="Output directory for material_calibration_report.json & preview PNGs")
+    p_cmat.add_argument("--json", action="store_true", help="Print JSON calibration report")
+    p_cmat.add_argument("--threads", type=int, default=None)
+    p_cmat.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"])
+    p_cmat.add_argument("--user-addons", action="store_true")
 
     p_vexp = sub.add_parser("verify-export", help="Stage 6B post-export round-trip check on .blend/.fbx/.glb (ZERO_UV, NEG_VOL, glass, rigs, pure-Python GLB & PBR audits)")
     p_vexp.add_argument("target", help="Path to asset directory or .blend file")
@@ -858,6 +881,7 @@ def main(argv: list[str] | None = None) -> int:
             generate_turnaround=bool(args.turnaround),
             import_depth_maps=_parse_map_kv(args.import_depth) or None,
             import_normal_maps=_parse_map_kv(args.import_normal) or None,
+            depth_backend=args.depth_backend,
         )
         ref_dir = ad / "references"
         if (ad / "asset_spec.json").is_file() and ref_dir.is_dir():
@@ -933,7 +957,7 @@ def main(argv: list[str] | None = None) -> int:
             ]
             if cands:
                 ref_file = str(cands[0])
-        if not ref_file:
+        if not ref_file and not bool(args.all_refs):
             print("ERROR: No reference image found. Pass --ref <img_path> or stage references first.", file=sys.stderr)
             return 2
 
@@ -945,12 +969,21 @@ def main(argv: list[str] | None = None) -> int:
             extra_args.extend(["--blend", str(tgt)])
         else:
             extra_args.extend(["--script", str(tgt)])
-        extra_args.extend(["--ref", str(Path(ref_file).resolve())])
+        if ref_file:
+            extra_args.extend(["--ref", str(Path(ref_file).resolve())])
         if args.out_dir:
             extra_args.extend(["--out-dir", str(Path(args.out_dir).resolve())])
         if spec_path.is_file():
             extra_args.extend(["--spec", str(spec_path)])
         extra_args.extend(["--ref-index", str(args.ref_index), "--samples", str(args.samples), "--res", str(args.res)])
+        use_fast = bool(args.fast or args.geometry_engine in ("fast", "auto"))
+        if args.fast:
+            extra_args.append("--fast")
+        extra_args.extend(["--geometry-engine", str(args.geometry_engine)])
+        if args.all_refs:
+            extra_args.append("--all-refs")
+        if not bool(args.zone_deltas):
+            extra_args.append("--no-zone-deltas")
         if args.solve_pose:
             extra_args.append("--solve-pose")
         if args.update_spec:
@@ -962,7 +995,76 @@ def main(argv: list[str] | None = None) -> int:
             blend_file=blend_file,
             threads=args.threads,
             device=args.device,
-            cooldown=0.4,
+            cooldown=0.0 if use_fast else 0.4,
+            fast_geometry_only=use_fast,
+            user_addons=args.user_addons,
+            extra_script_args=extra_args,
+        )
+
+    if args.cmd == "calibrate-materials":
+        tgt = Path(args.target).resolve()
+        asset_dir = tgt if tgt.is_dir() else tgt.parent
+        spec_path = asset_dir / "asset_spec.json"
+        ref_file = args.ref
+        if not ref_file and spec_path.is_file():
+            try:
+                sp = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+                sp_refs = sp.get("references") or []
+                idx_r = max(0, min(len(sp_refs) - 1, int(args.ref_index))) if sp_refs else 0
+                if sp_refs and sp_refs[idx_r].get("path"):
+                    ref_file = str(sp_refs[idx_r]["path"])
+            except Exception:
+                ref_file = ""
+        if not ref_file and (asset_dir / "references").is_dir():
+            cands = [
+                p for p in sorted((asset_dir / "references").iterdir())
+                if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                and not p.stem.startswith(("grid_", "annotated_", "crop_"))
+            ]
+            if cands:
+                ref_file = str(cands[0])
+        if not ref_file:
+            print("ERROR: No reference image found. Pass --ref <img_path> or stage references first.", file=sys.stderr)
+            return 2
+
+        ref_script = str(BLENDER_ENGINE_DIR / "vflib" / "ref_audit.py")
+        extra_args = ["--calibrate-materials", "--ref", str(Path(ref_file).resolve())]
+        blend_file = None
+        if tgt.suffix.lower() == ".blend":
+            blend_file = str(tgt)
+            extra_args.extend(["--blend", str(tgt)])
+        else:
+            extra_args.extend(["--script", str(tgt)])
+        if args.out_dir:
+            extra_args.extend(["--out-dir", str(Path(args.out_dir).resolve())])
+        if spec_path.is_file():
+            extra_args.extend(["--spec", str(spec_path)])
+        if args.kind:
+            extra_args.extend(["--kind", str(args.kind)])
+        extra_args.extend(
+            [
+                "--ref-index",
+                str(args.ref_index),
+                "--lighting",
+                str(args.lighting),
+                "--samples",
+                str(args.samples),
+                "--res",
+                str(args.res),
+                "--max-iters",
+                str(args.max_iters),
+                "--target-de00",
+                str(args.target_de00),
+            ]
+        )
+        if args.json:
+            extra_args.append("--json")
+        return _run_safe_blender_script(
+            ref_script,
+            blend_file=blend_file,
+            threads=args.threads,
+            device=args.device,
+            cooldown=0.25,
             user_addons=args.user_addons,
             extra_script_args=extra_args,
         )

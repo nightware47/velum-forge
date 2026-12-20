@@ -1506,9 +1506,9 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
             self.assertIn(param, arg_names, msg=f"arch.add_plinth missing parameter {param!r}")
 
         # Verify integrity.py defines the Wave 3 audit gates & qa_check.py wires frame-audit + site-ground-audit
-        integ_path = REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py"
-        integ_tree = ast.parse(integ_path.read_text(encoding="utf-8"), filename=str(integ_path))
-        integ_funcs = {node.name for node in integ_tree.body if isinstance(node, ast.FunctionDef)}
+        from tests._source_helpers import parse_vflib_func_args
+
+        integ_funcs = set(parse_vflib_func_args(REPO_ROOT, "integrity"))
         for fn_name in (
             "audit_frame_integrity",
             "audit_site_ground_continuity",
@@ -1626,24 +1626,17 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
                 self.assertNotIn("margin=0.028", bsrc, msg=f"Generated {lbl} build script regressed to margin=0.028")
 
         # 4. integrity.py checks portal_frame/skylight/non_manifold, sill support, and Pass 3 site tears
-        integ_path = REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py"
-        integ_src = integ_path.read_text(encoding="utf-8")
-        integ_tree = ast.parse(integ_src, filename=str(integ_path))
-        integ_funcs = {
-            node.name: node
-            for node in integ_tree.body
-            if isinstance(node, ast.FunctionDef)
-        }
+        from tests._source_helpers import get_vflib_func_source
 
-        frame_src = ast.get_source_segment(integ_src, integ_funcs["audit_frame_integrity"]) or ""
+        frame_src = get_vflib_func_source(REPO_ROOT, "integrity", "audit_frame_integrity")
         for needle in ("portal_frame", "skylight", "non-manifold", "len(e.link_faces) != 2"):
             self.assertIn(needle, frame_src, msg=f"audit_frame_integrity missing {needle!r}")
 
-        win_src = ast.get_source_segment(integ_src, integ_funcs["audit_window_openings"]) or ""
+        win_src = get_vflib_func_source(REPO_ROOT, "integrity", "audit_window_openings")
         for needle in ("sill_support_bvh", "sill_casing", "sill ledge"):
             self.assertIn(needle, win_src, msg=f"audit_window_openings missing {needle!r}")
 
-        site_src = ast.get_source_segment(integ_src, integ_funcs["audit_site_ground_continuity"]) or ""
+        site_src = get_vflib_func_source(REPO_ROOT, "integrity", "audit_site_ground_continuity")
         for needle in ("Pass 3", "pavement_nm_viols", "non-manifold site pavement tear"):
             self.assertIn(needle, site_src, msg=f"audit_site_ground_continuity missing {needle!r}")
 
@@ -1762,7 +1755,9 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
 
         # vflib/quadflow.py primitives must default to None (active tier) rather than hardcoded 24/32/36,
         # add_parisian_bistro_chair must NOT inflate s_major by 1.25x, and add_revolved_ring must honor bevel_segments.
-        qf_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "quadflow.py").read_text(encoding="utf-8")
+        from tests._source_helpers import read_vflib_source
+
+        qf_src = read_vflib_source(REPO_ROOT, "quadflow")
         for sym in (
             "def add_box(bm, center, size, mat_idx=0, rot_euler=None, *, bevel=0.0, bevel_segments=None):",
             "def add_cylinder(bm, p0, p1, r0, r1=None, segs=None,",
@@ -1776,7 +1771,7 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         self.assertNotIn("s_hero * 1.25", qf_src, msg="add_parisian_bistro_chair must not inflate hero_segs by 1.25x")
 
         # integrity.py & qa_check.py enforce closed-360-deg circular loop upper bound `max_ring_segs`
-        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        integ_src = read_vflib_source(REPO_ROOT, "integrity")
         self.assertIn("max_ring_segs", integ_src)
         self.assertIn("over-segmented closed circular loop", integ_src)
         qa_chk_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
@@ -1855,7 +1850,9 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         self.assertIn("def wall_subway_tile(", mats_src)
 
         # 3. Verify universal QA audits wired into integrity.py and qa_check.py
-        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        from tests._source_helpers import read_vflib_source
+
+        integ_src = read_vflib_source(REPO_ROOT, "integrity")
         qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
         for fn in ("audit_shader_mappings", "audit_interior_window_obstructions", "audit_prop_and_texture_quality"):
             self.assertIn(f"def {fn}(", integ_src)
@@ -1945,7 +1942,9 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         ):
             self.assertIn(fn, props_fns, msg=f"vflib/props.py missing Wave 6 function {fn!r}")
 
-        qf_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "quadflow.py").read_text(encoding="utf-8")
+        from tests._source_helpers import read_vflib_source
+
+        qf_src = read_vflib_source(REPO_ROOT, "quadflow")
         self.assertIn("bm.faces.index_update()", qf_src)
 
         cad_src = (REPO_ROOT / "engine" / "cad" / "cad_bridge.py").read_text(encoding="utf-8")
@@ -1954,7 +1953,7 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         bake_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "bake.py").read_text(encoding="utf-8")
         self.assertIn("def prepare_mixed_graphic_atlas_uvs(", bake_src)
 
-        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        integ_src = read_vflib_source(REPO_ROOT, "integrity")
         qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
         for fn in ("audit_per_island_normals_and_uvs", "audit_plumbing_and_fixtures"):
             self.assertIn(f"def {fn}(", integ_src)
@@ -2170,7 +2169,9 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         self.assertIn('lg_ob["vf_parent_door_leaf"] = leaf_name', doors_src)
 
         # 3. vflib/integrity.py: handles separate window glass, leaf_glass, and fixture_glass cleanly
-        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        from tests._source_helpers import read_vflib_source
+
+        integ_src = read_vflib_source(REPO_ROOT, "integrity")
         for needle in ("leaf_glass", "vf_door_leaf_glass", "fixture_glass", "vf_parent_window"):
             self.assertIn(needle, integ_src, msg=f"integrity.py missing separate-glass handling for {needle!r}")
 
@@ -2211,9 +2212,11 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         self.assertFalse(any(ord(ch) > 0xFFFF for ch in luau_src), msg="studio_setup.luau must not contain 4-byte emojis")
 
     def test_universal_glass_separation_single_mat_and_texel_density_contracts(self) -> None:
+        from tests._source_helpers import read_vflib_source
+
         arch_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "arch.py").read_text(encoding="utf-8")
         bake_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "bake.py").read_text(encoding="utf-8")
-        integ_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        integ_src = read_vflib_source(REPO_ROOT, "integrity")
         qa_src = (REPO_ROOT / "engine" / "blender" / "qa_check.py").read_text(encoding="utf-8")
         gen_src = (REPO_ROOT / "velum_forge" / "generator.py").read_text(encoding="utf-8")
         scaf_src = (REPO_ROOT / "velum_forge" / "scaffold.py").read_text(encoding="utf-8")

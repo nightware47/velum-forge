@@ -82,6 +82,7 @@ def build_safe_cycles_env(
     generate_lods: bool | None = None,
     generate_variants: bool | None = None,
     detail_tier: str | None = None,
+    fast_geometry_only: bool | None = None,
     base_env: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Return environment dictionary carrying safe Cycles GPU/CPU guardrails & opt-in bake flags into Blender."""
@@ -97,6 +98,8 @@ def build_safe_cycles_env(
         env["VELUM_GENERATE_VARIANTS"] = "1" if generate_variants else "0"
     if detail_tier is not None and str(detail_tier).strip():
         env["VELUM_DETAIL_TIER"] = str(detail_tier).strip().lower()
+    if fast_geometry_only is not None:
+        env["VELUM_FAST_GEOMETRY_ONLY"] = "1" if fast_geometry_only else "0"
     # Cap OpenMP/TBB/BLAS worker pools used by OpenImageDenoise, mesh ops & NumPy
     env["OMP_NUM_THREADS"] = str(t_count)
     env["TBB_NUM_THREADS"] = str(t_count)

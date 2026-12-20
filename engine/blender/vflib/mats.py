@@ -9,11 +9,26 @@ Roles: "solid" (palette textured), "paint" (recolorable plain MeshPart in Roblox
 "glass" (transparent Glass), "neon" (emissive Neon).
 """
 
-import bpy
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+try:
+    import bpy
+except ImportError:  # Pure-Python import / unit test inspection outside Blender
+    bpy = None  # type: ignore[assignment]
+
+import numpy as np
 
 
 def srgb_to_linear(c):
+    c = float(c)
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def linear_to_srgb(c):
+    c = max(0.0, min(1.0, float(c)))
+    return c * 12.92 if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
 
 
 def parse_color(color):
@@ -64,10 +79,11 @@ def set_in(node, keys, value):
 
 def _new_node_material(name):
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
-    try:
-        mat.use_nodes = True  # deprecated (always on) in Blender 5.x
-    except (AttributeError, TypeError):
-        pass
+    if getattr(mat, "node_tree", None) is None:
+        try:
+            mat.use_nodes = True  # deprecated (always on) in Blender 5.x (Gotcha #27)
+        except (AttributeError, TypeError):
+            pass
     nt = mat.node_tree
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
@@ -303,6 +319,262 @@ def wall_subway_tile(
     mat["sc_metallic"] = 0.0
     mat["sc_role"] = "solid"
     mat["vf_wall_aligned_tile"] = True
+    return mat
+
+
+def _srgb_to_linear_np(arr: np.ndarray) -> np.ndarray:
+    a = np.clip(np.asarray(arr, dtype=np.float32), 0.0, 1.0)
+    return np.where(a <= 0.04045, a / 12.92, np.power(np.maximum((a + 0.055) / 1.055, 1e-8), 2.4)).astype(np.float32)
+
+
+def _linear_to_srgb_np(arr: np.ndarray) -> np.ndarray:
+    a = np.clip(np.asarray(arr, dtype=np.float32), 0.0, 1.0)
+    return np.where(a <= 0.0031308, a * 12.92, 1.055 * np.power(np.maximum(a, 1e-8), 1.0 / 2.4) - 0.055).astype(np.float32)
+
+
+def _calib_field(calib_entry: Mapping[str, Any] | Any, key: str, default: Any = None) -> Any:
+    if isinstance(calib_entry, Mapping):
+        return calib_entry.get(key, default)
+    return getattr(calib_entry, key, default)
+
+
+def apply_pbr_calibration(
+    mat_or_array: Any,
+    calib_entry: Mapping[str, Any] | Any,
+    *,
+    strength: float = 1.0,
+    input_is_srgb: bool = False,
+) -> Any:
+    """Apply closed-loop AgX/EEVEE PBR calibration multipliers to a Blender Material or NumPy RGB/RGBA array.
+
+    Blender `bpy.types.Material` path:
+      - Linked `Base Color`: inserts unclamped HDR `ShaderNodeVectorMath(operation="MULTIPLY")` (`[0.18, 4.5]`,
+        immune to Blender 5.2+ `ShaderNodeMix` Gotcha #1 socket collision!) + `MAXIMUM (0, 0, 0)` +
+        dielectric `MINIMUM (0.85, 0.85, 0.85)`. Re-calling updates the tagged node idempotently.
+      - Unlinked `Base Color`: scales scene-linear socket values in-place, enforces physical dielectric
+        `[0.0018, 0.85]` or metallic `[0.0, 0.98]` bounds, and syncs `mat.diffuse_color` & `mat["sc_srgb"]`.
+      - `Roughness` / `Metallic` / `Specular IOR Level` (Gotcha #12 matte sky-glare): adjusts cleanly
+        within `[0.04, 0.98]` roughness and bimodal metallic (`<=0.08` or `>=0.85`).
+
+    Pure-Python `np.ndarray` path:
+      - Scales RGB in scene-linear space (preserving any alpha channel), enforces dielectric `[0.0018, 0.85]`
+        or metallic `[0.0, 0.98]` caps, and encodes once via IEC 61966-2-1 sRGB when `dtype == uint8` or
+        `input_is_srgb=True`.
+    """
+    s = max(0.0, min(1.0, float(strength)))
+    raw_mult = _calib_field(calib_entry, "base_color_mult", (1.0, 1.0, 1.0))
+    if isinstance(raw_mult, (int, float)):
+        raw_mult = (float(raw_mult), float(raw_mult), float(raw_mult))
+    elif raw_mult is None or len(raw_mult) < 3:
+        raw_mult = (1.0, 1.0, 1.0)
+    clamped_m = tuple(max(0.18, min(4.5, float(raw_mult[i]))) for i in range(3))
+    eff_m = tuple(float(m ** s) for m in clamped_m)
+
+    r_delta_raw = _calib_field(calib_entry, "roughness_delta", None)
+    r_target_raw = _calib_field(calib_entry, "roughness_target", None)
+    m_target_raw = _calib_field(calib_entry, "metallic_target", None)
+    spec_ior_raw = _calib_field(calib_entry, "specular_ior_level", None)
+    explicit_metal = _calib_field(calib_entry, "is_metallic", None)
+
+    # 1. Pure-Python NumPy RGB / RGBA array path
+    if isinstance(mat_or_array, np.ndarray):
+        arr = mat_or_array
+        if arr.ndim < 1 or arr.shape[-1] < 3:
+            raise ValueError(f"apply_pbr_calibration expects an RGB/RGBA ndarray (got shape {arr.shape})")
+        was_u8 = arr.dtype == np.uint8
+        use_srgb = bool(input_is_srgb or was_u8)
+        rgb = (arr[..., :3].astype(np.float32) / 255.0) if was_u8 else arr[..., :3].astype(np.float32)
+        lin = _srgb_to_linear_np(rgb) if use_srgb else np.maximum(rgb, 0.0)
+
+        is_metal = (
+            bool(explicit_metal)
+            if explicit_metal is not None
+            else (m_target_raw is not None and float(m_target_raw) >= 0.5)
+        )
+        mul_vec = np.array(eff_m, dtype=np.float32).reshape((1,) * (lin.ndim - 1) + (3,))
+        lin_cal = np.maximum(lin * mul_vec, 0.0)
+        if is_metal:
+            lin_cal = np.minimum(lin_cal, 0.98)
+        else:
+            # Dielectric energy conservation: non-black pixels clamped into [0.0018, 0.85]
+            nz_mask = np.max(lin, axis=-1, keepdims=True) > 1e-6
+            lin_cal = np.minimum(lin_cal, 0.85)
+            lin_cal = np.where(nz_mask, np.maximum(lin_cal, 0.0018), lin_cal)
+
+        out_rgb = _linear_to_srgb_np(lin_cal) if use_srgb else lin_cal.astype(np.float32)
+        if was_u8:
+            out_rgb_u8 = np.clip(out_rgb * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+            if arr.shape[-1] > 3:
+                return np.concatenate([out_rgb_u8, arr[..., 3:].copy()], axis=-1)
+            return out_rgb_u8
+        if arr.shape[-1] > 3:
+            return np.concatenate([out_rgb.astype(arr.dtype, copy=False), arr[..., 3:].copy()], axis=-1)
+        return out_rgb.astype(np.float32, copy=False)
+
+    # 2. Blender Material path (Principled BSDF node tree)
+    mat = mat_or_array
+    if getattr(mat, "node_tree", None) is None:
+        try:
+            mat.use_nodes = True  # Gotcha #27 safe guard
+        except (AttributeError, TypeError):
+            pass
+    nt = getattr(mat, "node_tree", None)
+    if nt is None:
+        raise ValueError("apply_pbr_calibration requires a Blender Material with a node_tree or a NumPy array")
+    b = bsdf(mat)
+    bc_sock = sock(b, "Base Color")
+    r_sock = sock(b, "Roughness")
+    m_sock = sock(b, "Metallic")
+    sp_sock = sock(b, "Specular IOR Level", "Specular")
+
+    if explicit_metal is not None:
+        is_metal = bool(explicit_metal)
+    elif m_target_raw is not None:
+        is_metal = float(m_target_raw) >= 0.5
+    elif m_sock is not None and not getattr(m_sock, "is_linked", False):
+        is_metal = float(m_sock.default_value) >= 0.5
+    else:
+        is_metal = float(mat.get("sc_metallic", 0.0)) >= 0.5
+
+    # Base Color calibration (HDR VectorMath MULTIPLY on linked sockets; linear scale on unlinked)
+    if bc_sock is not None and any(abs(m - 1.0) > 1e-4 for m in eff_m):
+        if getattr(bc_sock, "is_linked", False):
+            existing_mul = nt.nodes.get("VF_Calib_ColorMul")
+            if existing_mul is not None and getattr(existing_mul, "operation", None) == "MULTIPLY":
+                existing_mul.inputs[1].default_value = eff_m
+                lo_node = nt.nodes.get("VF_Calib_ColorMinZero")
+                hi_node = nt.nodes.get("VF_Calib_ColorDielectricCap")
+                if lo_node is not None:
+                    lo_out = sock(lo_node, "Vector", output=True) or lo_node.outputs[0]
+                    if is_metal:
+                        for lk in list(bc_sock.links):
+                            nt.links.remove(lk)
+                        nt.links.new(lo_out, bc_sock)
+                    else:
+                        if hi_node is None:
+                            hi_node = nt.nodes.new("ShaderNodeVectorMath")
+                            hi_node.name = "VF_Calib_ColorDielectricCap"
+                            hi_node.operation = "MINIMUM"
+                            hi_node.inputs[1].default_value = (0.85, 0.85, 0.85)
+                            hi_node.location = (b.location[0] - 120, b.location[1] + 220)
+                        for lk in list(hi_node.inputs[0].links):
+                            nt.links.remove(lk)
+                        for lk in list(bc_sock.links):
+                            nt.links.remove(lk)
+                        nt.links.new(lo_out, hi_node.inputs[0])
+                        nt.links.new(sock(hi_node, "Vector", output=True) or hi_node.outputs[0], bc_sock)
+            else:
+                src_sock = bc_sock.links[0].from_socket
+                for lk in list(bc_sock.links):
+                    nt.links.remove(lk)
+                mul = nt.nodes.new("ShaderNodeVectorMath")
+                mul.name = "VF_Calib_ColorMul"
+                mul.operation = "MULTIPLY"
+                mul.inputs[1].default_value = eff_m
+                mul.location = (b.location[0] - 460, b.location[1] + 220)
+
+                lo_clip = nt.nodes.new("ShaderNodeVectorMath")
+                lo_clip.name = "VF_Calib_ColorMinZero"
+                lo_clip.operation = "MAXIMUM"
+                lo_clip.inputs[1].default_value = (0.0, 0.0, 0.0)
+                lo_clip.location = (b.location[0] - 290, b.location[1] + 220)
+
+                nt.links.new(src_sock, mul.inputs[0])
+                nt.links.new(sock(mul, "Vector", output=True) or mul.outputs[0], lo_clip.inputs[0])
+                lo_out = sock(lo_clip, "Vector", output=True) or lo_clip.outputs[0]
+
+                if not is_metal:
+                    hi_clip = nt.nodes.new("ShaderNodeVectorMath")
+                    hi_clip.name = "VF_Calib_ColorDielectricCap"
+                    hi_clip.operation = "MINIMUM"
+                    hi_clip.inputs[1].default_value = (0.85, 0.85, 0.85)
+                    hi_clip.location = (b.location[0] - 120, b.location[1] + 220)
+                    nt.links.new(lo_out, hi_clip.inputs[0])
+                    nt.links.new(sock(hi_clip, "Vector", output=True) or hi_clip.outputs[0], bc_sock)
+                else:
+                    nt.links.new(lo_out, bc_sock)
+        else:
+            cur = tuple(float(c) for c in bc_sock.default_value)
+            lo_cap = 0.0 if is_metal else 0.0018
+            hi_cap = 0.98 if is_metal else 0.85
+            scaled = [
+                max(lo_cap if cur[i] > 1e-6 else 0.0, min(hi_cap, cur[i] * eff_m[i]))
+                for i in range(3)
+            ]
+            alpha = cur[3] if len(cur) >= 4 else 1.0
+            bc_sock.default_value = (scaled[0], scaled[1], scaled[2], alpha)
+            try:
+                mat.diffuse_color = (scaled[0], scaled[1], scaled[2], alpha)
+            except Exception:
+                pass
+            mat["sc_srgb"] = [linear_to_srgb(scaled[0]), linear_to_srgb(scaled[1]), linear_to_srgb(scaled[2])]
+
+    # Roughness calibration
+    if r_sock is not None and (r_delta_raw is not None or r_target_raw is not None):
+        if getattr(r_sock, "is_linked", False):
+            if r_delta_raw is not None:
+                r_delta_eff = float(r_delta_raw) * s
+            else:
+                base_r = float(mat.get("sc_roughness", 0.5))
+                r_delta_eff = (float(r_target_raw) - base_r) * s
+            if abs(r_delta_eff) > 1e-4:
+                r_add = nt.nodes.get("VF_Calib_RoughAdd")
+                if r_add is not None and getattr(r_add, "operation", None) == "ADD":
+                    r_add.inputs[1].default_value = r_delta_eff
+                else:
+                    src_r = r_sock.links[0].from_socket
+                    for lk in list(r_sock.links):
+                        nt.links.remove(lk)
+                    r_add = nt.nodes.new("ShaderNodeMath")
+                    r_add.name = "VF_Calib_RoughAdd"
+                    r_add.operation = "ADD"
+                    r_add.inputs[1].default_value = r_delta_eff
+                    r_add.location = (b.location[0] - 320, b.location[1] - 40)
+
+                    r_clamp = nt.nodes.new("ShaderNodeClamp")
+                    r_clamp.name = "VF_Calib_RoughClamp"
+                    r_clamp.clamp_type = "MINMAX"
+                    set_in(r_clamp, "Min", 0.04)
+                    set_in(r_clamp, "Max", 0.98)
+                    r_clamp.location = (b.location[0] - 140, b.location[1] - 40)
+
+                    nt.links.new(src_r, r_add.inputs[0])
+                    nt.links.new(sock(r_add, "Value", output=True) or r_add.outputs[0], sock(r_clamp, "Value") or r_clamp.inputs[0])
+                    nt.links.new(sock(r_clamp, "Result", output=True) or r_clamp.outputs[0], r_sock)
+        else:
+            cur_r = float(r_sock.default_value)
+            if r_delta_raw is not None:
+                new_r = cur_r + float(r_delta_raw) * s
+            else:
+                new_r = cur_r * (1.0 - s) + float(r_target_raw) * s
+            new_r = max(0.04, min(0.98, new_r))
+            r_sock.default_value = new_r
+            try:
+                mat.roughness = new_r
+            except Exception:
+                pass
+            mat["sc_roughness"] = float(new_r)
+
+    # Metallic bimodal-safe calibration (unlinked only to avoid breaking metalness mask textures)
+    if m_sock is not None and m_target_raw is not None and not getattr(m_sock, "is_linked", False):
+        mt = float(m_target_raw)
+        bimodal_m = max(0.85, min(1.0, mt)) if mt >= 0.5 else max(0.0, min(0.08, mt))
+        cur_m = float(m_sock.default_value)
+        new_m = bimodal_m if s >= 0.5 else cur_m
+        m_sock.default_value = new_m
+        try:
+            mat.metallic = new_m
+        except Exception:
+            pass
+        mat["sc_metallic"] = float(new_m)
+
+    # Specular IOR Level (Gotcha #12 matte fabric sky-glare guard)
+    if sp_sock is not None and spec_ior_raw is not None and not getattr(sp_sock, "is_linked", False):
+        cur_sp = float(sp_sock.default_value)
+        tgt_sp = max(0.0, min(1.0, float(spec_ior_raw)))
+        sp_sock.default_value = cur_sp * (1.0 - s) + tgt_sp * s
+
+    mat["vf_pbr_calibrated"] = True
     return mat
 
 

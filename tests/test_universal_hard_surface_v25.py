@@ -113,7 +113,16 @@ def _poly_turn_angles_deg(poly: list[tuple[float, float]]) -> list[float]:
     return turns
 
 
+from tests._source_helpers import (  # noqa: E402
+    parse_vflib_func_args,
+    parse_vflib_func_nodes,
+    read_vflib_source,
+)
+
+
 def _parse_func_args(py_path: Path) -> dict[str, set[str]]:
+    if py_path.parent.name == "vflib" and (py_path.parent / f"_{py_path.stem}").is_dir():
+        return parse_vflib_func_args(REPO_ROOT, py_path.stem)
     tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
     out: dict[str, set[str]] = {}
     for node in tree.body:
@@ -804,7 +813,7 @@ class TestUniversalHardSurfaceV25GeometryAndQAContracts(unittest.TestCase):
         self.assertIn("subdivide_elongated_coplanar_quads", qf_funcs)
         for p in ("max_quad_aspect", "coplanar_deg", "max_cuts_per_edge", "max_passes"):
             self.assertIn(p, qf_funcs["subdivide_elongated_coplanar_quads"])
-        qf_src = qf_path.read_text(encoding="utf-8")
+        qf_src = read_vflib_source(REPO_ROOT, "quadflow")
         # Non-ngon cylinder/spline caps & clean flush-seated furniture builders
         self.assertIn("brass_foot_prof", qf_src)
         self.assertIn("segs=(10, 2, 2)", qf_src)
@@ -847,7 +856,7 @@ class TestUniversalHardSurfaceV25GeometryAndQAContracts(unittest.TestCase):
         int_funcs = _parse_func_args(int_path)
         self.assertIn("classify_cylinder_twist_and_warp", int_funcs)
         self.assertIn("audit_cylinder_twist_and_circularity", int_funcs)
-        int_src = int_path.read_text(encoding="utf-8")
+        int_src = read_vflib_source(REPO_ROOT, "integrity")
         self.assertIn("contour_slices: int = 32", int_src)
         self.assertIn("max_contour_step_m: float = 0.0008", int_src)
         self.assertIn("vf_max_islands", int_src)
@@ -857,12 +866,7 @@ class TestUniversalHardSurfaceV25GeometryAndQAContracts(unittest.TestCase):
         self.assertIn("audit_cylinder_twist_and_circularity", qa_src)
 
         # Pure-Python unit check of `classify_cylinder_twist_and_warp`
-        import importlib.util
-        mod_ast = ast.parse(int_src)
-        fn_node = next(
-            n for n in mod_ast.body
-            if isinstance(n, ast.FunctionDef) and n.name == "classify_cylinder_twist_and_warp"
-        )
+        _, fn_node = parse_vflib_func_nodes(REPO_ROOT, "integrity")["classify_cylinder_twist_and_warp"]
         ns: dict[str, object] = {}
         exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "<integrity>", "exec"), ns)
         classify = ns["classify_cylinder_twist_and_warp"]

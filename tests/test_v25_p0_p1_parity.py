@@ -168,14 +168,34 @@ class TestV25P1EngineCliParity(unittest.TestCase):
                     elif isinstance(tgt, ast.Name) and tgt.id == "__all__":
                         all_val = ast.literal_eval(node.value)
 
-        self.assertEqual(version_val, "2.5.0")
+        self.assertIsInstance(version_val, str)
+        ver_tuple = tuple(int(p) for p in version_val.split("."))
+        self.assertGreaterEqual(ver_tuple, (2, 5, 0))
+
+        # Verify vflib.__version__ == velum_forge.__version__ parity (pure-AST, zero bpy)
+        pkg_init_path = REPO_ROOT / "velum_forge" / "__init__.py"
+        pkg_tree = ast.parse(pkg_init_path.read_text(encoding="utf-8"), filename=str(pkg_init_path))
+        pkg_version_val = None
+        for node in pkg_tree.body:
+            if isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id == "__version__":
+                        pkg_version_val = ast.literal_eval(node.value)
+        self.assertEqual(version_val, pkg_version_val)
+
         self.assertIsInstance(all_val, list)
         self.assertIn("ref_audit", all_val)
         self.assertIn("ugc", all_val)
+        self.assertIn("pbr_patterns", all_val)
+        self.assertIn("uv", all_val)
         self.assertIn("ref_audit", imported_names)
         self.assertIn("ugc", imported_names)
+        self.assertIn("pbr_patterns", imported_names)
+        self.assertIn("uv", imported_names)
         self.assertTrue((init_path.parent / "ref_audit.py").is_file())
         self.assertTrue((init_path.parent / "ugc.py").is_file())
+        self.assertTrue((init_path.parent / "pbr_patterns.py").is_file())
+        self.assertTrue((init_path.parent / "uv.py").is_file())
 
     def test_retexture_space_word_default_and_spacing_audit(self) -> None:
         sig = inspect.signature(retexture_mod.create_roblox_safe_3d_text_rows)

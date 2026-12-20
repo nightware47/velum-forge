@@ -1,32 +1,9 @@
-"""Velum Forge v2.5 Stage 5-6 — U.S. Army ASU Enlisted Service Cap (Roblox UGC Hat) 1K PBR Bake & Export.
+"""Velum Forge v3.0 Stage 5-6 — U.S. Army ASU Enlisted Service Cap (Roblox UGC Hat) 1K PBR Bake & Export.
 
-User-locked settings (honored from `asset_spec.json`, env, and CLI — all 4 opt-in toggles default OFF):
-  - `include_botanics  = False`
-  - `include_roads     = False`
-  - `generate_variants = False` -> 1 primary Enlisted ASU finish ONLY (no `variants_lineup.png`)
-  - `generate_lods     = False` -> clean `LOD0` ONLY (no `LOD1`-`LOD3`, no `lod_comparison_sheet.png`)
-
-Pipeline:
-  1. Rebuild the single unified watertight Roblox UGC Hat (`ArmyASUEnlistedCap_Handle`, 1,940 tris,
-     1 material slot, 1 UVMap, `HatAttachment` at `(0, 0, 0)`, 1:1 m physical scale) via
-     `build_army_asu_enlisted_cap.build_all()`.
-  2. Run a power-safe Cycles GPU-only (`OPTIX`) `1024x1024` cavity Ambient Occlusion bake
-     (float32 `"Non-Color"` target, 3.2 cm AO distance) onto `UVMap` to capture authentic contact
-     shadows under the rear saucer overhang, behind the chin strap & keepers, around the visor brow,
-     and inside the hollow quilted satin interior cavity.
-  3. Composite linear Base Color x linear cavity AO -> `bake.lin_arr_to_srgb` -> `bake.save_png_8bit`
-     (`Color`, `Normal`, `Roughness`, `Metalness`, `AO`, and channel-packed `ORM` = R:AO, G:Rough,
-     B:Metal) with atomic fsync writes (`0` zero-byte files, preserving non-zero `MetalnessMap` &
-     `RoughnessMap` for Roblox `SurfaceAppearance`).
-  4. Rewire the single `Baked_ArmyASUEnlistedCap_UGC` material cleanly to the baked `1024x1024` maps
-     (`0` Emission Color links) and export the complete Roblox UGC Hat bundle via
-     `vflib.export.export_roblox_ugc` (`ArmyASUEnlistedCap.fbx` at exact `3.5714 studs/m`,
-     `ArmyASUEnlistedCap.glb` at `1:1 m`, `textures/` 1K maps, `ugc_manifest.json`,
-     `ArmyASUEnlistedCap.studio_setup.luau`).
-  5. Save framed `army_asu_enlisted_cap.blend` & `army_asu_enlisted_cap.glb`, render high-contrast
-     pure-white studio showcase stills (`variant_enlisted_asu.png`, 1:1 `baked_photo_comparison.png`,
-     `baked_closeup.png`, `baked_visor_closeup.png`, `baked_underside_closeup.png`), and sync master
-     `.blend`, `.glb`, and `blender-render-check.png` to `core.DESIGN_OUTPUT_DIR`.
+Uses Velum Forge v3.0 canonical `bake.resolve_bake_context` + `bake.build_bake_report` (5-tier precedence:
+CLI -> VELUM_* env -> asset_spec.json -> builder -> defaults, locking `apply_arch_scale_4x=False`) and
+shadow-catcher-immune `ref_audit.render_object_alpha_mask` + `ref_audit.compose_clean_photo_comparison`
+so `baked_photo_comparison.png` frames the cap at exact 1:1 tight scale with grounded floor shadow intact.
 
 Run:
     vforge bake "examples/army_asu_enlisted_cap/bake_lod_variants.py"
@@ -34,7 +11,6 @@ Run:
 from __future__ import annotations
 
 import importlib
-import json
 import math
 import os
 import shutil
@@ -68,7 +44,6 @@ TEX_DIR = os.path.join(THIS_DIR, "textures")
 EXPORT_DIR = os.path.join(THIS_DIR, "export")
 RENDERS_DIR = os.path.join(THIS_DIR, "renders")
 REF_JPG = os.path.join(THIS_DIR, "references", "ref_hero_3q.jpg")
-SPEC_JSON = os.path.join(THIS_DIR, "asset_spec.json")
 MASTER_BLEND = os.path.join(THIS_DIR, f"{SLUG}.blend")
 MASTER_GLB = os.path.join(THIS_DIR, f"{SLUG}.glb")
 REPORT_JSON = os.path.join(THIS_DIR, "bake_report.json")
@@ -81,28 +56,6 @@ UGC_AO_WEIGHT_BOXES = {
     "button_r": (cap_textures.UGC_UV_BOXES["button_r"], 0.08),
     "liner_dome": (cap_textures.UGC_UV_BOXES["liner_dome"], 0.14),
 }
-
-
-def _read_spec_hero_pose() -> dict[str, float]:
-    pose = {
-        "lens_mm": 50.0,
-        "azimuth_deg": 27.0,
-        "elevation_deg": 21.0,
-        "roll_deg": -3.0,
-        "distance_scale": 1.18,
-    }
-    if os.path.isfile(SPEC_JSON):
-        try:
-            spec = json.loads(open(SPEC_JSON, "r", encoding="utf-8").read())
-            refs_list = spec.get("references") or []
-            if refs_list and isinstance(refs_list[0].get("camera"), dict):
-                cam = refs_list[0]["camera"]
-                for k in pose:
-                    if k in cam:
-                        pose[k] = float(cam[k])
-        except Exception:
-            pass
-    return pose
 
 
 def _load_png_float_bottom_up(path: str) -> np.ndarray:
@@ -126,11 +79,11 @@ def _srgb_to_lin(arr: np.ndarray) -> np.ndarray:
     return np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
 
 
-def _bake_gpu_ao_map(handle: bpy.types.Object, res: int = BAKE_RES) -> np.ndarray:
+def _bake_gpu_ao_map(handle: bpy.types.Object, res: int = BAKE_RES, samples: int = 64) -> np.ndarray:
     """Power-safe Cycles OPTIX GPU cavity AO bake -> `(res, res, 4)` float32 bottom-to-top array."""
     sc = bpy.context.scene
     bake.enable_cycles_gpu(sc)
-    sc.cycles.samples = 64
+    sc.cycles.samples = max(32, int(samples))
     sc.cycles.use_adaptive_sampling = False
     sc.cycles.use_denoising = True
     sc.cycles.ao_bounces = 2
@@ -141,7 +94,6 @@ def _bake_gpu_ao_map(handle: bpy.types.Object, res: int = BAKE_RES) -> np.ndarra
     if hasattr(sc.world, "light_settings"):
         sc.world.light_settings.distance = AO_DISTANCE_M
 
-    # Hide reference helpers/dummies during AO bake so only the cap casts contact shadows on itself
     hidden_state = []
     for o in bpy.data.objects:
         if o is not handle:
@@ -196,8 +148,8 @@ def _bake_gpu_ao_map(handle: bpy.types.Object, res: int = BAKE_RES) -> np.ndarra
     return arr
 
 
-def _build_baked_1k_texture_set(handle: bpy.types.Object) -> dict[str, str]:
-    """Bake GPU cavity AO, composite with 2x-SSAA 1K PBR source atlas, write atomic 6-map set."""
+def _build_baked_1k_texture_set(handle: bpy.types.Object, *, res: int = BAKE_RES, samples: int = 64) -> dict[str, str]:
+    """Bake GPU cavity AO, composite with 2x-SSAA PBR source atlas, write atomic 6-map set."""
     src_paths = {
         k: os.path.join(TEX_SRC_DIR, f"ugc_atlas_{k}.png")
         for k in ("Color", "Normal", "Roughness", "Metalness")
@@ -206,10 +158,9 @@ def _build_baked_1k_texture_set(handle: bpy.types.Object) -> dict[str, str]:
         if not os.path.isfile(p):
             raise FileNotFoundError(f"Missing 1K source atlas map ({k}): {p}")
 
-    ao_rgba = _bake_gpu_ao_map(handle, res=BAKE_RES)
+    ao_rgba = _bake_gpu_ao_map(handle, res=res, samples=samples)
     ao_f = ao_rgba[..., 0]
 
-    # Reset textures/ cleanly (remove stale legacy 2K prop textures)
     if os.path.isdir(TEX_DIR):
         shutil.rmtree(TEX_DIR)
     os.makedirs(TEX_DIR, exist_ok=True)
@@ -219,13 +170,17 @@ def _build_baked_1k_texture_set(handle: bpy.types.Object) -> dict[str, str]:
     r_rgba = _load_png_float_bottom_up(src_paths["Roughness"])
     m_rgba = _load_png_float_bottom_up(src_paths["Metalness"])
 
-    # Bottom-to-top UV mask matching Blender image pixel row order (row 0 = v=0, row H-1 = v=1)
-    ao_strength = np.full((BAKE_RES, BAKE_RES), 0.24, dtype=np.float32)
+    h_src, w_src = c_srgb.shape[:2]
+    if (h_src, w_src) != (res, res):
+        ao_img_tmp = np.clip(ao_rgba * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+        ao_f = ref_audit._resize_rgba(ao_img_tmp, w_src, h_src)[..., 0].astype(np.float32) / 255.0
+
+    ao_strength = np.full((h_src, w_src), 0.24, dtype=np.float32)
     for _name, ((u0, v0, u1, v1), wt) in UGC_AO_WEIGHT_BOXES.items():
-        x0 = max(0, int(round(u0 * BAKE_RES)))
-        x1 = min(BAKE_RES, int(round(u1 * BAKE_RES)))
-        y0 = max(0, int(round(v0 * BAKE_RES)))
-        y1 = min(BAKE_RES, int(round(v1 * BAKE_RES)))
+        x0 = max(0, int(round(u0 * w_src)))
+        x1 = min(w_src, int(round(u1 * w_src)))
+        y0 = max(0, int(round(v0 * h_src)))
+        y1 = min(h_src, int(round(v1 * h_src)))
         ao_strength[y0:y1, x0:x1] = wt
 
     c_lin = c_srgb.copy()
@@ -237,13 +192,13 @@ def _build_baked_1k_texture_set(handle: bpy.types.Object) -> dict[str, str]:
     c_out_srgb = bake.lin_arr_to_srgb(c_lin)
     c_out_srgb[..., 3] = 1.0
 
-    ao_gray = np.empty((BAKE_RES, BAKE_RES, 4), dtype=np.float32)
+    ao_gray = np.empty((h_src, w_src, 4), dtype=np.float32)
     ao_gray[..., 0] = ao_f
     ao_gray[..., 1] = ao_f
     ao_gray[..., 2] = ao_f
     ao_gray[..., 3] = 1.0
 
-    orm = np.empty((BAKE_RES, BAKE_RES, 4), dtype=np.float32)
+    orm = np.empty((h_src, w_src, 4), dtype=np.float32)
     orm[..., 0] = ao_f
     orm[..., 1] = r_rgba[..., 0]
     orm[..., 2] = m_rgba[..., 0]
@@ -277,14 +232,14 @@ def _build_baked_1k_texture_set(handle: bpy.types.Object) -> dict[str, str]:
             raise RuntimeError(f"Zero-byte or missing texture output: {paths[key]}")
 
     core.log(
-        f"Baked 1024x1024 UGC PBR set -> {TEX_DIR} | "
+        f"Baked {w_src}x{h_src} UGC PBR set -> {TEX_DIR} | "
         f"AO mean={float(ao_f.mean()):.3f} min={float(ao_f.min()):.3f}"
     )
     return paths
 
 
 def _rewire_baked_material(handle: bpy.types.Object, baked_paths: dict[str, str]) -> bpy.types.Material:
-    """Replace the single material on `handle` cleanly with the baked 1024x1024 maps (0 Emission links!)."""
+    """Replace the single material on `handle` cleanly with the baked maps (0 Emission links!)."""
     mat = bpy.data.materials.new(name=f"Baked_{ASSET}_UGC")
     nt = mat.node_tree
     nt.nodes.clear()
@@ -374,7 +329,6 @@ def _setup_pure_white_studio(handle: bpy.types.Object) -> bpy.types.Collection:
         sc.view_settings.look = "None"
     sc.view_settings.exposure = -0.40
 
-    # Negative-fill dark studio environment so navy wool stays deep midnight-navy and mirror-gold/patent get crisp contrast
     world = bpy.data.worlds.new("UGC_PureWhite_World")
     sc.world = world
     nt = world.node_tree
@@ -411,7 +365,6 @@ def _setup_pure_white_studio(handle: bpy.types.Object) -> bpy.types.Collection:
         rig_col.objects.link(lo_ob)
         return lo_ob
 
-    # Key softbox positioned to throw crisp crescent specular on patent visor & warm gleam on 22k gold medallion
     _area("Studio_Key", (ctr.x + 0.58, ctr.y + 0.86, ctr.z + 0.72), ctr, energy=36.0, size=0.48, size_y=0.34, color=(1.0, 0.99, 0.95))
     _area("Studio_Fill", (ctr.x - 0.85, ctr.y + 0.50, ctr.z + 0.32), ctr, energy=11.0, size=0.85, color=(0.94, 0.96, 1.0))
     _area("Studio_TopRim", (ctr.x - 0.15, ctr.y - 0.52, ctr.z + 0.92), ctr, energy=12.0, size=0.68, color=(0.98, 0.99, 1.0))
@@ -435,43 +388,10 @@ def _make_camera(rig_col: bpy.types.Collection, name: str, loc: Vector, tgt: Vec
     return cam
 
 
-def _compose_photo_comparison(ref_path: str, model_path: str, out_path: str) -> str:
-    """Pure-NumPy 1:1 tight-bbox aligned side-by-side comparison (`ref_hero_3q.jpg` vs baked 1K UGC model)."""
-    ref_rgba = ref_audit._load_image_rgba(ref_path)
-    mod_rgba = ref_audit._load_image_rgba(model_path)
-
-    def _tight_fit_square(rgba: np.ndarray, out_sz: int = 720, pad_frac: float = 0.08) -> np.ndarray:
-        mask = np.any(rgba[..., :3] < 242, axis=-1)
-        ys, xs = np.where(mask)
-        if xs.size == 0:
-            return ref_audit._resize_rgba(rgba, out_sz, out_sz)
-        x0, x1 = int(xs.min()), int(xs.max()) + 1
-        y0, y1 = int(ys.min()), int(ys.max()) + 1
-        crop = rgba[y0:y1, x0:x1]
-        bh, bw = crop.shape[:2]
-        side = max(1, int(round(max(bw, bh) * (1.0 + 2.0 * pad_frac))))
-        sq = np.full((side, side, 4), 255, dtype=np.uint8)
-        ox = (side - bw) // 2
-        oy = (side - bh) // 2
-        sq[oy : oy + bh, ox : ox + bw] = crop
-        return ref_audit._resize_rgba(sq, out_sz, out_sz)
-
-    left = _tight_fit_square(ref_rgba, 720)
-    right = _tight_fit_square(mod_rgba, 720)
-    gap = 12
-    pad = 12
-    w_tot = pad * 2 + 720 * 2 + gap
-    h_tot = pad * 2 + 720
-    canvas = np.full((h_tot, w_tot, 4), (24, 27, 34, 255), dtype=np.uint8)
-    canvas[pad : pad + 720, pad : pad + 720] = left
-    canvas[pad : pad + 720, pad + 720 + gap : pad + 1440 + gap] = right
-    return ref_audit._save_png_rgba(canvas, out_path)
-
-
-def _render_showcase_stills(handle: bpy.types.Object) -> dict[str, str]:
+def _render_showcase_stills(handle: bpy.types.Object, ctx: bake.BakeContext) -> dict[str, str]:
     os.makedirs(RENDERS_DIR, exist_ok=True)
     sc = bpy.context.scene
-    pose = _read_spec_hero_pose()
+    pose = ctx.hero_pose
     lo, hi = core.world_bbox([handle])
     ctr = (lo + hi) * 0.5
     rad = max((hi - lo).length * 0.5, 0.05)
@@ -485,12 +405,12 @@ def _render_showcase_stills(handle: bpy.types.Object) -> dict[str, str]:
     rig_col = _setup_pure_white_studio(handle)
     rendered: dict[str, str] = {}
     try:
-        # 1. Hero 3/4 matched perspective camera (exact solved pose from asset_spec.json)
-        lens_mm = pose["lens_mm"]
-        az = math.radians(pose["azimuth_deg"])
-        el = math.radians(pose["elevation_deg"])
-        rl = pose["roll_deg"]
-        dist_s = pose["distance_scale"]
+        # 1. Hero 3/4 matched perspective camera (from canonical `ctx.hero_pose`)
+        lens_mm = float(pose.get("lens_mm", 50.0))
+        az = math.radians(float(pose.get("azimuth_deg", 27.0)))
+        el = math.radians(float(pose.get("elevation_deg", 21.0)))
+        rl = float(pose.get("roll_deg", -3.0))
+        dist_s = float(pose.get("distance_scale", 1.18))
         fov = 2.0 * math.atan(36.0 / (2.0 * max(lens_mm, 8.0)))
         dist = rad / max(math.sin(fov * 0.5), 0.12) * dist_s
         hero_dir = Vector((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el)))
@@ -499,14 +419,25 @@ def _render_showcase_stills(handle: bpy.types.Object) -> dict[str, str]:
         sc.camera = cam_hero
         hero_out = os.path.join(RENDERS_DIR, "variant_enlisted_asu.png")
         bake.render_still_safe(sc, hero_out)
+        # Render exact object-only alpha mask (~16 ms Workbench, excluding StudioShadowCatcher!) so
+        # `baked_photo_comparison.png` frames the cap at exact 1:1 tight scale with grounded floor shadow intact!
+        hero_obj_mask = ref_audit.render_object_alpha_mask(sc, cam_hero, [handle])
         _composite_rgba_over_white(hero_out)
         rendered["hero"] = hero_out
 
         if os.path.isfile(REF_JPG):
             comp_out = os.path.join(RENDERS_DIR, "baked_photo_comparison.png")
-            rendered["photo_comparison"] = _compose_photo_comparison(REF_JPG, hero_out, comp_out)
+            rendered["photo_comparison"] = ref_audit.compose_clean_photo_comparison(
+                REF_JPG,
+                hero_out,
+                comp_out,
+                object_mask=hero_obj_mask,
+                out_size=720,
+                pad_frac=0.08,
+                preserve_shadow_in_crop=True,
+            )
 
-        # 2. Hero Detail Macro (38.1mm texture-only Coat of Arms, gold braid, mohair, keeper & chin strap)
+        # 2. Hero Detail Macro (38.1 mm Coat of Arms, gold braid, mohair, keeper & chin strap)
         med_tgt = Vector((0.0, hi.y * 0.58, ctr.z + 0.015))
         cam_macro = _make_camera(
             rig_col,
@@ -583,15 +514,16 @@ def _render_showcase_stills(handle: bpy.types.Object) -> dict[str, str]:
 
 
 def main() -> int:
+    ctx = bake.resolve_bake_context(THIS_DIR, builder_module=builder)
     _col, meshes = builder.build_all(clear_scene=True)
     handle = meshes[0]
     att_ob = bpy.data.objects.get("HatAttachment")
 
-    # 1. Bake real 1024x1024 Cycles GPU AO & compose final 6-map PBR set
-    baked_paths = _build_baked_1k_texture_set(handle)
+    # 1. Bake real Cycles GPU AO & compose final 6-map PBR set (`ctx.bake_res` = 1024 for Roblox UGC)
+    baked_paths = _build_baked_1k_texture_set(handle, res=ctx.bake_res, samples=max(64, ctx.samples))
     _rewire_baked_material(handle, baked_paths)
 
-    # 2. Clean export/ and export v2.5 Roblox UGC Hat bundle (`3.5714 studs/m` FBX + `1:1 m` GLB + manifest + Luau)
+    # 2. Clean export/ and export v3.0 Roblox UGC Hat bundle (`3.5714 studs/m` FBX + `1:1 m` GLB + manifest + Luau)
     if os.path.isdir(EXPORT_DIR):
         shutil.rmtree(EXPORT_DIR)
     os.makedirs(EXPORT_DIR, exist_ok=True)
@@ -600,26 +532,26 @@ def main() -> int:
         ASSET,
         EXPORT_DIR,
         handle,
-        ugc_type=UGC_TYPE,
+        ugc_type=ctx.ugc_type or UGC_TYPE,
         attachment_name="HatAttachment",
         attachment_ob=att_ob,
         textures=baked_paths,
-        scale_mode=builder.SCALE_MODE,
+        scale_mode=ctx.scale_mode,
         export_glb=True,
         attributes={
             "Archetype": "Accessory",
             "Uniform": "U.S. Army ASU Enlisted Service Cap",
-            "VelumForgeVersion": "2.8",
+            "VelumForgeVersion": ctx.velum_forge_version,
         },
         tags=("VelumForge", "RobloxUGC", "Hat", "USArmy", "ASU"),
     )
 
-    # 3. Copy clean 1:1 m GLB to asset root & save framed master .blend (1:1 m, NO ARCH_SCALE 4x!)
+    # 3. Copy clean 1:1 m GLB to asset root & save framed master .blend (`apply_arch_scale_4x=False`)
     shutil.copy2(ugc_res["glb"], MASTER_GLB)
     core.save_blend_framed(MASTER_BLEND, objs=[handle])
 
-    # 4. Render high-contrast pure-white studio showcase stills
-    rendered = _render_showcase_stills(handle)
+    # 4. Render high-contrast pure-white studio showcase stills + clean shadow-immune photo comparison
+    rendered = _render_showcase_stills(handle, ctx)
 
     # 5. Sync deliverables to Desktop Design Model Output
     os.makedirs(core.DESIGN_OUTPUT_DIR, exist_ok=True)
@@ -633,33 +565,29 @@ def main() -> int:
         shutil.copy2(src, dst)
         synced[dst_name] = dst
 
-    # 6. Write bake_report.json
-    report = {
-        "schema": "velum-forge/bake-report/v2.5",
-        "asset": ASSET,
-        "slug": SLUG,
-        "kind": "ugc",
-        "ugc_type": UGC_TYPE,
-        "bake_res": BAKE_RES,
-        "generate_variants": False,
-        "generate_lods": False,
-        "textures": baked_paths,
-        "export": {
+    # 6. Atomically write standardized v3.0 `bake_report.json` via `bake.build_bake_report`
+    bake.build_bake_report(
+        ctx,
+        textures=baked_paths,
+        export={
             "fbx": ugc_res["fbx"],
             "glb": ugc_res["glb"],
             "manifest": ugc_res["manifest"],
             "setup_luau": ugc_res["setup"],
         },
-        "ugc_metrics": ugc_res["audit"]["metrics"],
-        "renders": rendered,
-        "master_blend": MASTER_BLEND,
-        "master_glb": MASTER_GLB,
-        "desktop_synced": synced,
-    }
-    with open(REPORT_JSON, "w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=2)
+        extra={
+            "schema": "velum-forge/bake-report/v3.0",
+            "asset_title": ASSET,
+            "ugc_metrics": ugc_res["audit"]["metrics"],
+            "renders": rendered,
+            "master_blend": MASTER_BLEND,
+            "master_glb": MASTER_GLB,
+            "desktop_synced": synced,
+        },
+        out_path=REPORT_JSON,
+    )
 
-    core.log(f"Stage 5-6 UGC Bake & Export COMPLETE -> {REPORT_JSON}")
+    core.log(f"Stage 5-6 UGC Bake & Export COMPLETE (v{ctx.velum_forge_version}) -> {REPORT_JSON}")
     return 0
 
 

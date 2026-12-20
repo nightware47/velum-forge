@@ -208,3 +208,22 @@ Backing mating static parts apart by `0.2–0.5 mm` to avoid raw `BVHTree.overla
 - **Fix:**
   1. Always snap mating vertices/edges/faces to **EXACT `0.0000 mm` coincidence** using shared datums or **`vflib.arch.snap_boundary_vertices_to_mesh_surface(bm, target_ob, ..., snap_axis="Y", lock_axes=("X", "Z"), min_normal_dot=0.5)`**. Passing `snap_axis` / `lock_axes` automatically strips orthogonal cap faces from the target BVH, intersects strictly along the snap line (exact ray-cast + analytic line-plane fallback on shared boundary edges like `Z = Z_FLOOR`), keeps locked datum axes bit-exact (`0.0000 mm` drift!), and restricts any optional `inset_embed` strictly along `snap_axis` (never lifting flat undersides or tilting vertical ends!). When coplanar resting bottoms meet (e.g. threshold + portal hood both at `Z = Z_FLOOR`), use `inset_embed = 0.0` to eliminate BOTH underside slope AND underside Z-fighting!
   2. `qa_check.py` and `retexture.audit_in_place_added_meshes` enforce **`seam-gap-audit`** (`vflib.integrity.audit_assembly_seam_gaps`: rejects unintended `0.08–15 mm` air gaps across ALL categories), **`datum-planarity-audit`** (`vflib.integrity.audit_datum_planarity_and_coplanar_seams`: rejects unintentionally sloped/warped flat resting bottoms `> 0.15 mm` or twisted bottom quads `> 0.08 mm`), and true 3D volumetric **`audit_pairwise_inter_object_clipping`** (`> 8 mm`) so exact `0.0000 mm` coplanar contact and minor `<= 4 mm` flush tuck PASS cleanly!
+
+---
+
+## 26. EEVEE Zone-ID Edge Aliasing (`ShaderNodeAttribute("vf_zone_id")` & `filter_size=0.01`)
+Rendering integer face attributes (`vf_zone_id` on `FACE`/`INT`, plus object IDs encoded in `G + 256*B`) through a `BLENDER_EEVEE` Emission shader with Blender's default `sc.render.filter_size = 1.5`, `dither_intensity > 0.0`, or multi-sample TAA blends neighboring integer zone/object IDs across silhouette and seam pixels — producing phantom zone IDs and corrupting `extract_region_masks_from_zone_map` and closed-loop PBR region masking.
+- **Fix:** Inside `vflib.ref_audit.render_model_zone_id_map`, **ALWAYS** set `sc.render.filter_size = 0.01`, `sc.render.dither_intensity = 0.0`, `sc.eevee.taa_render_samples = 1`, `sc.view_settings.view_transform = "Raw"`, `sc.view_settings.look = "None"`, and `sc.render.film_transparent = True`, encode `R = zone_id (0..255)`, `G = obj_id & 0xFF`, `B = (obj_id >> 8) & 0x7F` (up to `32,767` objects), and decode masks strictly on opaque pixels (`alpha == 255`), restoring every scene/material override inside `try...finally`.
+
+---
+
+## 27. Blender 5.3 `mat.use_nodes` Deprecation Guard
+In Blender 5.3+, `Material.use_nodes` is enabled by default and assigning `mat.use_nodes = True` unconditionally triggers deprecation warnings (scheduled for removal in upcoming releases).
+- **Fix:** Always guard material node-tree setup with `if getattr(mat, "node_tree", None) is None: mat.use_nodes = True` before reading `mat.node_tree` (enforced across `vflib.mats.apply_pbr_calibration`, `vflib.ref_audit`, and all v3.0 calibration/zone shaders).
+
+---
+
+## 28. `safe_bake_runner.py` Lazy GPU Probe Under `VELUM_FAST_GEOMETRY_ONLY=1`
+Eagerly invoking `prefs.addons["cycles"].preferences.get_devices()` at `safe_bake_runner.py` startup adds ~1.5 s of CUDA/OPTIX driver probe latency even on geometry-only Workbench/EEVEE runs (`vforge verify-ref --fast`), where Cycles never renders.
+- **Fix:** When `VELUM_FAST_GEOMETRY_ONLY=1` is set (by `vforge verify-ref --fast`), `safe_bake_runner.py` defers `bake.enable_cycles_gpu()` into `_enforce_hardware_safe_cycles()` so it fires lazily ONLY if a scene switches to `sc.render.engine == "CYCLES"`. This eliminates the ~1.5 s startup tax on fast Workbench/EEVEE verification passes while keeping Cycles 100% GPU-only locked (`d.use = (d.type == dev_type)`, GPU denoiser, `FIXED <= 8` threads, `512px` tiles, sequential `gpu_bake.lock`).
+

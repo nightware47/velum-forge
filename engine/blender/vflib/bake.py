@@ -10,12 +10,18 @@ Protects workstations against simultaneous GPU + all-core CPU power spikes by:
 """
 from __future__ import annotations
 
+import argparse
+import ast
 import gc
+import json
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
+from pathlib import Path
+from typing import Any, Mapping, Sequence
 
 try:
     import bmesh
@@ -794,7 +800,13 @@ def prepare_mixed_graphic_atlas_uvs(
     graphic_uv_name: str = "GraphicUV",
     angle_deg: float = 58.0,
     margin: float = 0.004,
-) -> None:
+    zone_specs: Sequence[Any] | None = None,
+    use_hero_packer: bool = False,
+    hero_res: int = 2048,
+    hero_gutter_px: int = 6,
+    hero_isolation_strict: bool = False,
+    zone_resolver=None,
+):
     """Zero-collapse Dual-UV packer separating continuous artwork signs, regular baked geometry & reserved glass/label mats.
 
     Prevents the classic `ZERO_UV` scale-crushing bug caused by calling `uv.pack_islands(scale=True)` on
@@ -805,12 +817,73 @@ def prepare_mixed_graphic_atlas_uvs(
       3. Parks `reserved_unbaked_mats` (transparent glass + preserved dedicated 2K label/dial atlases) in a tiny
          non-overlapping reserved corner `[0.003..0.023]` during baking so Cycles never bakes them onto regular texels;
          callers restore glass & full-res `GraphicUV` label UVs immediately when assigning baked materials.
+      4. When opt-in `use_hero_packer=True`: delegates layout to `vflib.uv.pack_hero_weighted_atlas` +
+         `apply_packed_atlas_to_meshes(..., preserve_existing_uv_layout=True)` using explicit `zone_specs`
+         (or auto-measured zone areas), preserving upright `GraphicUV` signage, conformal unwraps, and
+         skinned `ARMATURE` meshes while returning the `PackedUVAtlas` result.
     """
     reps = unique_mesh_reps(objs)
     if not reps:
-        return
+        return None
     cont_map = dict(continuous_graphic_mats or {})
     res_set = set(reserved_unbaked_mats or ())
+
+    if use_hero_packer:
+        from . import uv as vf_uv
+
+        core.ensure_object_mode()
+        # Only unwrap non-skinned meshes that currently have NO valid UVMap span; preserve existing conformal UVs!
+        need_unwrap = []
+        for o in reps:
+            me = o.data
+            if "UVMap" not in me.uv_layers:
+                me.uv_layers.new(name="UVMap")
+            uv_m = me.uv_layers["UVMap"]
+            me.uv_layers.active = uv_m
+            me.uv_layers.active_index = list(me.uv_layers).index(uv_m)
+            if not is_skinned_mesh(o):
+                us = [item.uv.x for item in uv_m.data]
+                vs = [item.uv.y for item in uv_m.data]
+                if not us or ((max(us) - min(us)) <= 1e-4 and (max(vs) - min(vs)) <= 1e-4):
+                    need_unwrap.append(o)
+        if need_unwrap:
+            for o in bpy.context.view_layer.objects:
+                o.select_set(False)
+            for o in need_unwrap:
+                split_multi_mat_edges(o)
+                o.select_set(True)
+            bpy.context.view_layer.objects.active = need_unwrap[0]
+            bpy.ops.object.mode_set(mode="EDIT")
+            bpy.ops.mesh.select_all(action="SELECT")
+            bpy.ops.uv.smart_project(angle_limit=math.radians(angle_deg), island_margin=margin, scale_to_bounds=False)
+            bpy.ops.object.mode_set(mode="OBJECT")
+            for o in need_unwrap:
+                o.select_set(False)
+
+        eff_specs = (
+            list(zone_specs)
+            if zone_specs is not None
+            else vf_uv.build_zone_specs_from_meshes(
+                reps,
+                zone_resolver=zone_resolver,
+                graphic_zones=set(cont_map.keys()),
+                reserved_zones=res_set,
+            )
+        )
+        packed = vf_uv.pack_hero_weighted_atlas(
+            eff_specs,
+            res=int(hero_res),
+            gutter_px=int(hero_gutter_px),
+            isolation_strict=bool(hero_isolation_strict),
+        )
+        vf_uv.apply_packed_atlas_to_meshes(
+            reps,
+            packed,
+            zone_resolver=zone_resolver,
+            preserve_existing_uv_layout=True,
+            graphic_uv_name=graphic_uv_name,
+        )
+        return packed
 
     core.ensure_object_mode()
     for o in reps:
@@ -1661,6 +1734,7 @@ def split_objects_by_material(
                     "vf_budget_max_tris",
                     "vf_budget_scope",
                     "vf_ref_curved_frac",
+                    "vf_zone_names",
                 ):
                     if ob.get(prop_k) is not None and new_ob.get(prop_k) is None:
                         new_ob[prop_k] = ob.get(prop_k)
@@ -1668,3 +1742,516 @@ def split_objects_by_material(
                 out_objs.append(new_ob)
 
     return out_objs
+
+
+# ---------------------------------------------------------------------------
+# Universal Bake Context Hygiene & Spec Inheritance (Pure-Python Safe)
+# ---------------------------------------------------------------------------
+
+_VALID_SCALE_MODES = ("classic", "normal", "slender")
+_VALID_DETAIL_TIERS = ("low", "standard", "high", "ultra")
+_VALID_LIGHTING_MODES = ("studio_negative_fill", "daylight_outdoor", "source_blend_actual")
+
+
+def _get_canonical_vf_version() -> str:
+    """Resolve `get_velum_forge_version()` cleanly in both package-import and standalone pure-Python modes."""
+    try:
+        from . import get_velum_forge_version  # type: ignore[attr-defined]
+        return str(get_velum_forge_version())
+    except Exception:
+        pass
+    try:
+        init_p = Path(__file__).resolve().with_name("__init__.py")
+        if init_p.is_file():
+            tree = ast.parse(init_p.read_text(encoding="utf-8"), filename=str(init_p))
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id == "__version__":
+                            val = ast.literal_eval(node.value)
+                            if isinstance(val, str) and val.strip():
+                                return val.strip()
+    except Exception:
+        pass
+    return "3.0.0"
+
+
+def _canonical_bake_kind(raw_kind: str | None) -> str:
+    k = str(raw_kind or "").strip().lower()
+    if k in ("arch", "building"):
+        return "building"
+    if k in ("boat", "vehicle"):
+        return "vehicle"
+    if k in ("fish", "organic"):
+        return "organic"
+    if k in ("ugc", "weapon", "prop", "cad", "retexture"):
+        return k
+    return "prop"
+
+
+def _parse_optional_bool(val: Any) -> bool | None:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def _parse_optional_int(val: Any, *, lo: int = 1, hi: int = 16384) -> int | None:
+    if val is None or str(val).strip() == "":
+        return None
+    try:
+        iv = int(round(float(val)))
+        return max(lo, min(hi, iv))
+    except (TypeError, ValueError):
+        return None
+
+
+def _builder_attr(builder_module: Any, *names: str) -> Any:
+    if builder_module is None:
+        return None
+    for n in names:
+        val = getattr(builder_module, n, None)
+        if val is not None and val != "":
+            return val
+    return None
+
+
+def _json_safe(obj: Any) -> Any:
+    if isinstance(obj, Path):
+        return str(obj)
+    if isinstance(obj, Mapping):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, set):
+        return sorted(_json_safe(v) for v in obj)
+    return obj
+
+
+class BakeContext:
+    """Single source of truth for bake scripts (eliminating stale hardcoded scale/version/pose constants)."""
+
+    def __init__(
+        self,
+        *,
+        asset_dir: Path,
+        slug: str,
+        kind: str,
+        subcategory: str,
+        ugc_type: str | None,
+        scale_mode: str,
+        detail_tier: str,
+        bake_res: int,
+        samples: int,
+        generate_lods: bool,
+        generate_variants: bool,
+        variants_count: int,
+        hero_pose: dict[str, Any],
+        lighting_mode: str,
+        apply_arch_scale_4x: bool,
+        velum_forge_version: str,
+        spec: dict[str, Any] | None = None,
+        sources: dict[str, str] | None = None,
+    ) -> None:
+        self.asset_dir = Path(asset_dir)
+        self.slug = str(slug)
+        self.kind = str(kind)
+        self.subcategory = str(subcategory)
+        self.ugc_type = ugc_type
+        self.scale_mode = str(scale_mode)
+        self.detail_tier = str(detail_tier)
+        self.bake_res = int(bake_res)
+        self.samples = int(samples)
+        self.generate_lods = bool(generate_lods)
+        self.generate_variants = bool(generate_variants)
+        self.variants_count = int(variants_count)
+        self.hero_pose = dict(hero_pose)
+        self.lighting_mode = str(lighting_mode)
+        self.apply_arch_scale_4x = bool(apply_arch_scale_4x)
+        self.velum_forge_version = str(velum_forge_version)
+        self.spec = dict(spec or {})
+        self.sources = dict(sources or {})
+
+    def __repr__(self) -> str:
+        return (
+            f"BakeContext(slug={self.slug!r}, kind={self.kind!r}, scale_mode={self.scale_mode!r}, "
+            f"detail_tier={self.detail_tier!r}, bake_res={self.bake_res}, "
+            f"lighting_mode={self.lighting_mode!r}, velum_forge_version={self.velum_forge_version!r})"
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "asset_dir": str(self.asset_dir),
+            "slug": self.slug,
+            "kind": self.kind,
+            "subcategory": self.subcategory,
+            "ugc_type": self.ugc_type,
+            "scale_mode": self.scale_mode,
+            "detail_tier": self.detail_tier,
+            "bake_res": int(self.bake_res),
+            "samples": int(self.samples),
+            "generate_lods": bool(self.generate_lods),
+            "generate_variants": bool(self.generate_variants),
+            "variants_count": int(self.variants_count),
+            "hero_pose": dict(self.hero_pose),
+            "lighting_mode": self.lighting_mode,
+            "apply_arch_scale_4x": bool(self.apply_arch_scale_4x),
+            "velum_forge_version": self.velum_forge_version,
+            "sources": dict(self.sources),
+        }
+
+
+def resolve_bake_context(
+    asset_dir: str | Path,
+    *,
+    builder_module: Any = None,
+    argv: Sequence[str] | None = None,
+    ref_index: int | None = None,
+    env: Mapping[str, str] | None = None,
+) -> BakeContext:
+    """Resolve `BakeContext` via strict 5-tier precedence: `CLI -> VELUM_* env -> asset_spec.json -> builder -> defaults`.
+
+    100% pure-Python runnable (zero `bpy` requirement) so bake scripts and unit tests inherit identical
+    `scale_mode`, `detail_tier`, `bake_res`, `generate_lods`, `generate_variants`, `hero_pose`,
+    `lighting_mode`, `apply_arch_scale_4x`, and canonical `velum_forge_version`.
+    """
+    ad = Path(asset_dir).resolve()
+    env_map = os.environ if env is None else env
+
+    # 1. Load asset_spec.json if present
+    spec: dict[str, Any] = {}
+    spec_path = ad / "asset_spec.json"
+    if spec_path.is_file():
+        try:
+            loaded = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                spec = loaded
+        except Exception:
+            spec = {}
+
+    # 2. Parse optional CLI overrides cleanly (unknown script flags ignored)
+    if argv is None:
+        raw_argv = list(sys.argv[sys.argv.index("--") + 1 :]) if "--" in sys.argv else []
+    else:
+        raw_argv = [str(a) for a in argv]
+
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("--kind", default=None)
+    ap.add_argument("--scale-mode", default=None)
+    ap.add_argument("--detail-tier", default=None)
+    ap.add_argument("--bake-res", "--res", dest="bake_res", type=int, default=None)
+    ap.add_argument("--samples", type=int, default=None)
+    ap.add_argument("--lods", dest="generate_lods", action=argparse.BooleanOptionalAction, default=None)
+    ap.add_argument("--variants", dest="generate_variants", action=argparse.BooleanOptionalAction, default=None)
+    ap.add_argument("--variants-count", type=int, default=None)
+    ap.add_argument("--lighting-mode", default=None)
+    ap.add_argument("--ref-index", type=int, default=None)
+    cli_ns, _unknown = ap.parse_known_args(raw_argv)
+
+    sources: dict[str, str] = {}
+
+    def _pick(field_name: str, cli_val: Any, env_val: Any, spec_val: Any, builder_val: Any, default_val: Any) -> Any:
+        for src_name, val in (
+            ("cli", cli_val),
+            ("env", env_val),
+            ("asset_spec", spec_val),
+            ("builder", builder_val),
+            ("default", default_val),
+        ):
+            if val is not None:
+                sources[field_name] = src_name
+                return val
+        sources[field_name] = "default"
+        return default_val
+
+    # Kind / slug / subcategory / ugc_type
+    raw_kind = _pick(
+        "kind",
+        str(cli_ns.kind).strip().lower() if cli_ns.kind else None,
+        (env_map.get("VELUM_ASSET_KIND") or "").strip().lower() or None,
+        str(spec.get("kind")).strip().lower() if spec.get("kind") else None,
+        str(_builder_attr(builder_module, "ASSET_KIND", "KIND")).strip().lower()
+        if _builder_attr(builder_module, "ASSET_KIND", "KIND")
+        else ("ugc" if _builder_attr(builder_module, "UGC_TYPE") else None),
+        "prop",
+    )
+    c_kind = _canonical_bake_kind(raw_kind)
+
+    slug = str(
+        spec.get("slug")
+        or _builder_attr(builder_module, "SLUG", "ASSET_SLUG")
+        or ad.name
+        or "asset"
+    ).strip()
+    subcategory = str(
+        spec.get("subcategory")
+        or _builder_attr(builder_module, "SUBCATEGORY", "UGC_TYPE")
+        or ""
+    ).strip()
+    ugc_type_raw = spec.get("ugc_type") or _builder_attr(builder_module, "UGC_TYPE")
+    ugc_type = str(ugc_type_raw).strip().lower() if (ugc_type_raw and c_kind == "ugc") else None
+
+    # scale_mode
+    def _clean_scale(v: Any) -> str | None:
+        if v is None:
+            return None
+        sv = str(v).strip().lower()
+        return sv if sv in _VALID_SCALE_MODES else None
+
+    scale_mode = _pick(
+        "scale_mode",
+        _clean_scale(cli_ns.scale_mode),
+        _clean_scale(env_map.get("VELUM_SCALE_MODE") or env_map.get("VELUM_UGC_SCALE_MODE")),
+        _clean_scale(spec.get("scale_mode")),
+        _clean_scale(_builder_attr(builder_module, "SCALE_MODE", "DEFAULT_SCALE_MODE", "UGC_SCALE_MODE")),
+        "normal",
+    )
+
+    # detail_tier
+    def _clean_tier(v: Any) -> str | None:
+        if v is None:
+            return None
+        tv = str(v).strip().lower()
+        return tv if tv in _VALID_DETAIL_TIERS else None
+
+    detail_tier = _pick(
+        "detail_tier",
+        _clean_tier(cli_ns.detail_tier),
+        _clean_tier(env_map.get("VELUM_DETAIL_TIER")),
+        _clean_tier(spec.get("detail_tier")),
+        _clean_tier(_builder_attr(builder_module, "DETAIL_TIER", "DEFAULT_DETAIL_TIER")),
+        "standard",
+    )
+
+    # bake_res & samples
+    default_res = 1024 if c_kind in ("ugc", "retexture") else 2048
+    bake_res = int(
+        _pick(
+            "bake_res",
+            _parse_optional_int(cli_ns.bake_res, lo=128, hi=8192),
+            _parse_optional_int(env_map.get("VELUM_BAKE_RES"), lo=128, hi=8192),
+            _parse_optional_int(spec.get("bake_res"), lo=128, hi=8192),
+            _parse_optional_int(_builder_attr(builder_module, "BAKE_RES", "FINAL_RES", "DEFAULT_BAKE_RES"), lo=128, hi=8192),
+            default_res,
+        )
+    )
+    samples = int(
+        _pick(
+            "samples",
+            _parse_optional_int(cli_ns.samples, lo=1, hi=1024),
+            _parse_optional_int(env_map.get("VELUM_BAKE_SAMPLES"), lo=1, hi=1024),
+            _parse_optional_int(spec.get("bake_samples"), lo=1, hi=1024),
+            _parse_optional_int(_builder_attr(builder_module, "BAKE_SAMPLES", "DEFAULT_BAKE_SAMPLES"), lo=1, hi=1024),
+            48,
+        )
+    )
+
+    # generate_lods / generate_variants / variants_count
+    generate_lods = bool(
+        _pick(
+            "generate_lods",
+            cli_ns.generate_lods,
+            _parse_optional_bool(env_map.get("VELUM_GENERATE_LODS")),
+            _parse_optional_bool(spec.get("generate_lods")),
+            _parse_optional_bool(_builder_attr(builder_module, "DEFAULT_GENERATE_LODS", "GENERATE_LODS")),
+            False,
+        )
+    )
+    generate_variants = bool(
+        _pick(
+            "generate_variants",
+            cli_ns.generate_variants,
+            _parse_optional_bool(env_map.get("VELUM_GENERATE_VARIANTS")),
+            _parse_optional_bool(spec.get("generate_variants")),
+            _parse_optional_bool(_builder_attr(builder_module, "DEFAULT_GENERATE_VARIANTS", "GENERATE_VARIANTS")),
+            False,
+        )
+    )
+    variants_count = int(
+        _pick(
+            "variants_count",
+            _parse_optional_int(cli_ns.variants_count, lo=1, hi=32),
+            _parse_optional_int(env_map.get("VELUM_VARIANTS_COUNT"), lo=1, hi=32),
+            _parse_optional_int(spec.get("variants_count"), lo=1, hi=32),
+            _parse_optional_int(_builder_attr(builder_module, "VARIANTS_COUNT", "DEFAULT_VARIANTS_COUNT"), lo=1, hi=32),
+            4 if generate_variants else 1,
+        )
+    )
+
+    # lighting_mode
+    def _clean_lighting(v: Any) -> str | None:
+        if v is None:
+            return None
+        lv = str(v).strip().lower()
+        return lv if lv in _VALID_LIGHTING_MODES else None
+
+    default_lighting = (
+        "daylight_outdoor"
+        if c_kind == "building"
+        else ("source_blend_actual" if c_kind == "retexture" else "studio_negative_fill")
+    )
+    lighting_mode = _pick(
+        "lighting_mode",
+        _clean_lighting(cli_ns.lighting_mode),
+        _clean_lighting(env_map.get("VELUM_LIGHTING_MODE")),
+        _clean_lighting(spec.get("lighting_mode")),
+        _clean_lighting(_builder_attr(builder_module, "LIGHTING_MODE")),
+        default_lighting,
+    )
+
+    # apply_arch_scale_4x (NEVER True for UGC, weapon, or retexture!)
+    if c_kind in ("ugc", "weapon", "retexture"):
+        apply_arch_scale_4x = False
+        sources["apply_arch_scale_4x"] = "default"
+    else:
+        apply_arch_scale_4x = bool(
+            _pick(
+                "apply_arch_scale_4x",
+                None,
+                _parse_optional_bool(env_map.get("VELUM_APPLY_ARCH_SCALE_4X")),
+                _parse_optional_bool(spec.get("apply_arch_scale_4x")),
+                _parse_optional_bool(_builder_attr(builder_module, "APPLY_ARCH_SCALE_4X")),
+                c_kind == "building",
+            )
+        )
+
+    # hero_pose from asset_spec references (prefer explicit ref_index -> canonical_studio/primary role -> solved azimuth -> refs[0])
+    eff_ref_idx = cli_ns.ref_index if cli_ns.ref_index is not None else ref_index
+    refs = list(spec.get("references") or [])
+    hero_pose: dict[str, Any] = {}
+    chosen_ref: dict[str, Any] | None = None
+    chosen_idx: int | None = None
+    if refs:
+        if eff_ref_idx is not None and 0 <= int(eff_ref_idx) < len(refs):
+            chosen_idx = int(eff_ref_idx)
+            chosen_ref = refs[chosen_idx]
+        else:
+            for idx, r in enumerate(refs):
+                if isinstance(r, Mapping) and str(r.get("role") or "").strip().lower() in ("canonical_studio", "primary"):
+                    chosen_idx = idx
+                    chosen_ref = dict(r)
+                    break
+            if chosen_ref is None:
+                for idx, r in enumerate(refs):
+                    if isinstance(r, Mapping) and isinstance(r.get("camera"), Mapping) and r["camera"].get("azimuth_deg") is not None:
+                        chosen_idx = idx
+                        chosen_ref = dict(r)
+                        break
+            if chosen_ref is None and isinstance(refs[0], Mapping):
+                chosen_idx = 0
+                chosen_ref = dict(refs[0])
+    if chosen_ref is not None and isinstance(chosen_ref.get("camera"), Mapping):
+        hero_pose = dict(chosen_ref["camera"])
+        if chosen_idx is not None:
+            hero_pose.setdefault("ref_index", chosen_idx)
+        if chosen_ref.get("filename"):
+            hero_pose.setdefault("ref_filename", str(chosen_ref["filename"]))
+        sources["hero_pose"] = "cli" if cli_ns.ref_index is not None else "asset_spec"
+    elif isinstance(_builder_attr(builder_module, "HERO_POSE", "DEFAULT_HERO_POSE"), Mapping):
+        hero_pose = dict(_builder_attr(builder_module, "HERO_POSE", "DEFAULT_HERO_POSE"))
+        sources["hero_pose"] = "builder"
+    else:
+        hero_pose = {
+            "type": "PERSP",
+            "azimuth_deg": 35.0,
+            "elevation_deg": 16.0,
+            "lens_mm": 50.0,
+            "distance_scale": 1.15,
+        }
+        sources["hero_pose"] = "default"
+
+    return BakeContext(
+        asset_dir=ad,
+        slug=slug,
+        kind=raw_kind,
+        subcategory=subcategory,
+        ugc_type=ugc_type,
+        scale_mode=scale_mode,
+        detail_tier=detail_tier,
+        bake_res=bake_res,
+        samples=samples,
+        generate_lods=generate_lods,
+        generate_variants=generate_variants,
+        variants_count=variants_count,
+        hero_pose=hero_pose,
+        lighting_mode=lighting_mode,
+        apply_arch_scale_4x=apply_arch_scale_4x,
+        velum_forge_version=_get_canonical_vf_version(),
+        spec=spec,
+        sources=sources,
+    )
+
+
+def build_bake_report(
+    ctx: BakeContext,
+    *,
+    textures: Mapping[str, Any] | None = None,
+    lods: Mapping[str, Any] | None = None,
+    variants: Mapping[str, Any] | None = None,
+    export: Mapping[str, Any] | None = None,
+    calibration: Mapping[str, Any] | None = None,
+    extra: Mapping[str, Any] | None = None,
+    out_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Construct (and optionally atomically write) a standardized Velum Forge bake report from `BakeContext`."""
+    rep: dict[str, Any] = {
+        "ok": True,
+        "velum_forge_version": ctx.velum_forge_version,
+        "asset": ctx.slug,
+        "kind": ctx.kind,
+        "subcategory": ctx.subcategory,
+        "ugc_type": ctx.ugc_type,
+        "scale_mode": ctx.scale_mode,
+        "detail_tier": ctx.detail_tier,
+        "bake_res": int(ctx.bake_res),
+        "samples": int(ctx.samples),
+        "lighting_mode": ctx.lighting_mode,
+        "apply_arch_scale_4x": bool(ctx.apply_arch_scale_4x),
+        "hero_pose": _json_safe(ctx.hero_pose),
+        "generate_lods": bool(ctx.generate_lods),
+        "generate_variants": bool(ctx.generate_variants),
+        "variants_count": int(ctx.variants_count),
+        "lods": _json_safe(lods or {}),
+        "variants": _json_safe(variants or {}),
+        "textures": _json_safe(textures or {}),
+        "export": _json_safe(export or {}),
+        "calibration": _json_safe(calibration or {}),
+        "context_sources": dict(ctx.sources),
+    }
+    if extra:
+        for k, v in extra.items():
+            rep[str(k)] = _json_safe(v)
+
+    if out_path is not None:
+        p = Path(out_path).resolve()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f".__vf_rep_{os.getpid()}_{p.name}")
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(rep, indent=2) + "\n")
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            for attempt in range(6):
+                try:
+                    os.replace(tmp, p)
+                    break
+                except PermissionError:
+                    if attempt == 5:
+                        raise
+                    time.sleep(0.25)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+    return rep

@@ -8,7 +8,7 @@ from typing import Any
 from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR
 from .brief import build_asset_brief
 from .genres.registry import canonical_kind, resolve_methodology
-from .references import normalize_detail_overrides, normalize_detail_tier, write_asset_spec
+from .references import normalize_detail_overrides, normalize_detail_tier, normalize_scale_mode, write_asset_spec
 
 _NON_CAFE_ARCH_HINTS = (
     "supermarket",
@@ -82,6 +82,7 @@ def scaffold_asset(
     subcategory: str | None = None,
     prompt: str = "",
     ugc_type: str | None = None,
+    scale_mode: str | None = None,
     include_botanics: bool = False,
     include_roads: bool = False,
     generate_lods: bool = False,
@@ -103,6 +104,7 @@ def scaffold_asset(
     lods_on = bool(generate_lods)
     variants_on = bool(generate_variants)
     resolved_tier = normalize_detail_tier(detail_tier)
+    resolved_scale_mode = normalize_scale_mode(scale_mode)
     clean_overrides = normalize_detail_overrides(detail_overrides)
     c_kind = canonical_kind(kind)
     methodology = _resolve_scaffold_methodology(kind, name, subcategory, prompt, ugc_type)
@@ -130,6 +132,7 @@ def scaffold_asset(
         kind=kind,
         subcategory=methodology.subcategory,
         ugc_type=resolved_ugc_type,
+        scale_mode=scale_mode,
         prompt=resolved_prompt,
         length_m=default_lengths.get(kind, methodology.default_length_m),
         bake_res=methodology.default_bake_res,
@@ -441,6 +444,7 @@ if "{bl_engine}" not in sys.path:
 from vflib import core, detail, gameready, integrity, mats, quadflow, refs, ugc  # noqa: E402
 
 UGC_TYPE = "{ugc_sub}"
+SCALE_MODE = "{resolved_scale_mode}"
 DETAIL_TIER = "{resolved_tier}"
 
 
@@ -457,8 +461,8 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True) -> tu
     spec = ugc.UGC_SPECS[UGC_TYPE]
     att_name = spec["attachments"][0]
     # Non-exporting canonical R15/Rthro dummy + legal Roblox bounds cage aligned at attachment origin
-    dummy_res = ugc.spawn_r15_reference_dummy(scale="normal", mount_attachment_name=att_name, mount_attachment_loc=(0.0, 0.0, 0.0))
-    ugc.spawn_ugc_bounds_cage(UGC_TYPE, scale="normal", attachment_loc=(0.0, 0.0, 0.0), attachment_name=att_name)
+    dummy_res = ugc.spawn_r15_reference_dummy(scale=SCALE_MODE, mount_attachment_name=att_name, mount_attachment_loc=(0.0, 0.0, 0.0))
+    ugc.spawn_ugc_bounds_cage(UGC_TYPE, scale=SCALE_MODE, attachment_loc=(0.0, 0.0, 0.0), attachment_name=att_name)
 
     mat = mats.pbr("{pascal}_Mat", color="#1E293B", roughness=0.45, metallic=0.05)
     bm = bmesh.new()
@@ -491,12 +495,13 @@ def build_all(collection_name: str = "{pascal}", clear_scene: bool = True) -> tu
     quadflow.ensure_all_islands_outward(bm)
     ob = quadflow.finalize_part(bm, "{pascal}_Handle", root_col, mats=[mat], smooth=True, sharp_angle=42.0, asset_set="ugc_handle")
     ob["vf_detail_class"] = "hero_prop"
+    ob["vf_ugc_scale_mode"] = SCALE_MODE
 
     att_ob = ugc.add_ugc_attachment(att_name, root_col, loc=(0.0, 0.0, 0.0), parent_ob=ob)
 
     meshes = [ob]
     refs.load_references(THIS_DIR, subject_objects=meshes)
-    audit = ugc.audit_ugc_compliance_and_fit(meshes, ugc_type=UGC_TYPE, attachment_ob=att_ob, dummy_obs=dummy_res["objects"], scale_mode="normal")
+    audit = ugc.audit_ugc_compliance_and_fit(meshes, ugc_type=UGC_TYPE, attachment_ob=att_ob, dummy_obs=dummy_res["objects"], scale_mode=SCALE_MODE)
     if audit["errors"]:
         raise RuntimeError("UGC audit failed: " + "; ".join(audit["errors"]))
     gameready.validate(meshes, max_tris=4000, deduplicate_meshes=False)
@@ -534,12 +539,14 @@ import build_{slug} as builder  # noqa: E402
 
 
 def main() -> int:
+    # Inherit scale_mode, bake_res, samples, hero pose & VelumForgeVersion from asset_spec.json (CLI -> env -> spec -> builder)
+    ctx = bake.resolve_bake_context(THIS_DIR, builder_module=builder)
     col, meshes = builder.build_all(clear_scene=True)
     handle = meshes[0]
     bake.enable_cycles_gpu(bpy.context.scene)
     bake.prepare_dedicated_set_uvs([handle])
     tex_dir = os.path.join(THIS_DIR, "textures")
-    paths = bake.bake_pbr_set([handle], tex_dir, f"T_{pascal}_ugc", res=1024, samples=48, isolate_for_ao=True)
+    paths = bake.bake_pbr_set([handle], tex_dir, f"T_{pascal}_ugc", res=ctx.bake_res, samples=ctx.samples, isolate_for_ao=True)
     mat = bake.make_baked_pbr_material(f"Baked_{pascal}", paths)
     bake.assign_baked_and_strip_graphic_uv([handle], mat)
 
@@ -551,10 +558,17 @@ def main() -> int:
         ugc_type=builder.UGC_TYPE,
         attachment_name=att_name,
         textures=paths,
+        scale_mode=ctx.scale_mode,
+        attributes={{"VelumForgeVersion": ctx.velum_forge_version}},
     )
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_baked.blend"))
-    with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
-        json.dump({{"ok": True, "asset": "{slug}", "kind": "ugc", "ugc_type": builder.UGC_TYPE, "bake_res": 1024, "export": res}}, fh, indent=2)
+    bake.build_bake_report(
+        ctx,
+        textures=paths,
+        export=res.get("data", {{}}),
+        extra={{"ugc_type": builder.UGC_TYPE}},
+        out_path=os.path.join(THIS_DIR, "variants_and_lods_report.json"),
+    )
     return 0
 
 
@@ -931,22 +945,22 @@ def _resolve_opt_in(env_key: str, spec_val, default_val: bool) -> bool:
 
 
 def main() -> int:
-    spec = _load_spec()
-    gen_lods = _resolve_opt_in("VELUM_GENERATE_LODS", spec.get("generate_lods"), DEFAULT_GENERATE_LODS)
-    gen_variants = _resolve_opt_in("VELUM_GENERATE_VARIANTS", spec.get("generate_variants"), DEFAULT_GENERATE_VARIANTS)
+    ctx = bake.resolve_bake_context(THIS_DIR, builder_module=builder)
+    gen_lods = bool(ctx.generate_lods or DEFAULT_GENERATE_LODS) if ctx.sources.get("generate_lods") == "default" else ctx.generate_lods
+    gen_variants = bool(ctx.generate_variants or DEFAULT_GENERATE_VARIANTS) if ctx.sources.get("generate_variants") == "default" else ctx.generate_variants
 
     col, meshes = builder.build_all(clear_scene=True)
     bake.enable_cycles_gpu(bpy.context.scene)
     groups = bake.rebalance_atlas_groups_by_texel_density(
         bake.group_objects_by_asset_set(meshes, exclude_neon=True, exclude_glass=True),
-        res=2048,
+        res=ctx.bake_res,
     )
     tex_dir = os.path.join(THIS_DIR, "textures")
     tex_sets = {{}}
     mats_by_set = {{}}
     for skey, g_objs in groups.items():
         bake.prepare_dedicated_set_uvs(g_objs)
-        paths = bake.bake_pbr_set(g_objs, tex_dir, f"T_{pascal}_default_{{skey}}", res=2048, samples=48, isolate_for_ao=True)
+        paths = bake.bake_pbr_set(g_objs, tex_dir, f"T_{pascal}_default_{{skey}}", res=ctx.bake_res, samples=ctx.samples, isolate_for_ao=True)
         mat = bake.make_baked_pbr_material(f"Baked_{pascal}_{{skey}}", paths)
         bake.assign_baked_and_strip_graphic_uv(g_objs, mat)
         tex_sets[skey] = paths
@@ -974,22 +988,19 @@ def main() -> int:
         spm=core.ARCH_STUDS_PER_METER,
         prebaked_texture_sets=tex_sets,
         prebaked_materials_by_set=mats_by_set,
+        attributes={{"VelumForgeVersion": ctx.velum_forge_version}},
         max_tris=300000,
     )
-    core.scale_scene_uniform(core.ARCH_SCALE)
+    if ctx.apply_arch_scale_4x:
+        core.scale_scene_uniform(core.ARCH_SCALE)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_variants_lods.blend"))
-    rep = {{
-        "ok": True,
-        "asset": "{slug}",
-        "subcategory": builder.SUBCATEGORY,
-        "bake_res": 2048,
-        "generate_lods": gen_lods,
-        "generate_variants": gen_variants,
-        "lods": lod_summary,
-        "variants": {{"default": {{"textures": tex_sets}}}},
-    }}
-    with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
-        json.dump(rep, fh, indent=2)
+    bake.build_bake_report(
+        ctx,
+        lods=lod_summary,
+        variants={{"default": {{"textures": tex_sets}}}},
+        extra={{"subcategory": builder.SUBCATEGORY, "generate_lods": gen_lods, "generate_variants": gen_variants}},
+        out_path=os.path.join(THIS_DIR, "variants_and_lods_report.json"),
+    )
     return 0
 
 
@@ -1136,9 +1147,9 @@ def _resolve_opt_in(env_key: str, spec_val, default_val: bool) -> bool:
 
 
 def main() -> int:
-    spec = _load_spec()
-    gen_lods = _resolve_opt_in("VELUM_GENERATE_LODS", spec.get("generate_lods"), DEFAULT_GENERATE_LODS)
-    gen_variants = _resolve_opt_in("VELUM_GENERATE_VARIANTS", spec.get("generate_variants"), DEFAULT_GENERATE_VARIANTS)
+    ctx = bake.resolve_bake_context(THIS_DIR, builder_module=builder)
+    gen_lods = bool(ctx.generate_lods or DEFAULT_GENERATE_LODS) if ctx.sources.get("generate_lods") == "default" else ctx.generate_lods
+    gen_variants = bool(ctx.generate_variants or DEFAULT_GENERATE_VARIANTS) if ctx.sources.get("generate_variants") == "default" else ctx.generate_variants
 
     col, meshes = builder.build_all(clear_scene=True)
     part_objs = {{o["sc_part"]: o for o in meshes}}
@@ -1147,15 +1158,12 @@ def main() -> int:
     if gen_lods:
         lod_summary = lod.build_lod_chain(part_objs, os.path.join(THIS_DIR, "lods"), "{slug}", collection_prefix="{pascal}")
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(THIS_DIR, "{slug}_variants_lods.blend"))
-    rep = {{
-        "ok": True,
-        "asset": "{slug}",
-        "generate_lods": gen_lods,
-        "generate_variants": gen_variants,
-        "lods": lod_summary,
-    }}
-    with open(os.path.join(THIS_DIR, "variants_and_lods_report.json"), "w", encoding="utf-8") as fh:
-        json.dump(rep, fh, indent=2)
+    bake.build_bake_report(
+        ctx,
+        lods=lod_summary,
+        extra={{"generate_lods": gen_lods, "generate_variants": gen_variants}},
+        out_path=os.path.join(THIS_DIR, "variants_and_lods_report.json"),
+    )
     return 0
 
 

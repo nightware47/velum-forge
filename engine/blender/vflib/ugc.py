@@ -29,6 +29,29 @@ UGC_MIN_THICKNESS_M = 0.0025  # 2.5 mm minimum physical rim/shell thickness (zer
 UGC_MAX_PENETRATION_STUDS = 0.035  # ~9.8 mm max dummy contact tolerance before clipping error
 UGC_MAX_LEVITATION_STUDS = 0.080  # ~22.4 mm max seat-line gap above avatar surface
 
+# Velum Forge v3.0: Empirically calibrated frontal eye-band geometry in HatAttachment-relative studs
+# (`+X right, +Y forward, +Z up`; calibrated from Roblox R15 Classic `block.obj` Rig1 + `Rig1_diff.png`
+# and Rthro Normal head proportions so hats/visors never occlude avatar eyes on Iteration 1!).
+UGC_EYE_BAND_SPECS: dict[str, dict[str, float]] = {
+    "classic": {
+        "x_half_studs": 0.165,
+        "z_top_studs": -0.285,
+        "z_bot_studs": -0.435,
+        "front_y_studs": 0.600,
+        "forehead_safe_z_studs": -0.250,
+    },
+    "normal": {
+        "x_half_studs": 0.145,
+        "z_top_studs": -0.375,
+        "z_bot_studs": -0.475,
+        "front_y_studs": 0.430,
+        "forehead_safe_z_studs": -0.340,
+    },
+}
+UGC_EYE_OCCLUSION_WARN_FRAC = 0.15
+UGC_EYE_OCCLUSION_ERROR_FRAC = 0.35
+UGC_HAIR_EYE_OCCLUSION_WARN_FRAC = 0.60
+
 # Official Roblox Marketplace rigid-accessory specifications across all 8 subcategories.
 # Bounds are in Roblox studs: (Width X, Height Y, Depth Z).
 UGC_SPECS: dict[str, dict[str, Any]] = {
@@ -1495,6 +1518,250 @@ def add_layered_hair_strand_ribbon(
 # UGC Compliance & R15/Rthro Fit-Cage Audit
 # ---------------------------------------------------------------------------
 
+def classify_ugc_eye_sightline(
+    blocked_frac_classic: float,
+    blocked_frac_normal: float,
+    *,
+    ugc_type: str = "hat",
+    primary_scale_mode: str = "classic",
+    allow_eye_occlusion: bool = False,
+    warn_frac: float = UGC_EYE_OCCLUSION_WARN_FRAC,
+    error_frac: float = UGC_EYE_OCCLUSION_ERROR_FRAC,
+    hair_warn_frac: float = UGC_HAIR_EYE_OCCLUSION_WARN_FRAC,
+    source_by_scale: dict[str, str] | None = None,
+    required_lift_mm_by_scale: dict[str, float] | None = None,
+    max_raise_before_levitation_mm: float | None = None,
+) -> dict[str, Any]:
+    """Pure-Python classifier turning frontal eye-band ray occlusion fractions into actionable QA errors/warnings.
+
+    False-positive guardrails:
+      - Non-headwear subcategories (`face`, `neck`, `shoulder`, `front`, `back`, `waist`) are exempt.
+      - Explicit opt-out (`allow_eye_occlusion=True`, e.g. full-face helmets/ski-masks) skips errors/warnings.
+      - `hair` permits bangs/fringes and emits a warning only when `blocked_frac >= 0.60`.
+      - `hat`: primary `scale_mode` `>= error_frac (35%)` -> HARD ERROR (`>= warn_frac (15%)` -> WARNING);
+        cross-checked secondary mannequin `>= error_frac` -> WARNING (catches Rthro-tuned hats blocking
+        Classic `block.obj` eyes without breaking single-scale legacy fixtures).
+    """
+    utype = str(ugc_type or "hat").strip().lower()
+    pmode = "classic" if str(primary_scale_mode or "classic").strip().lower() == "classic" else "normal"
+    smode = "normal" if pmode == "classic" else "classic"
+    fracs = {
+        "classic": max(0.0, min(1.0, float(blocked_frac_classic))),
+        "normal": max(0.0, min(1.0, float(blocked_frac_normal))),
+    }
+    sources = dict(source_by_scale or {})
+    lifts = dict(required_lift_mm_by_scale or {})
+
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if allow_eye_occlusion or utype not in ("hat", "hair"):
+        return {
+            "enabled": False,
+            "exempt_reason": "allow_eye_occlusion" if allow_eye_occlusion else f"ugc_type={utype}",
+            "ugc_type": utype,
+            "primary_scale_mode": pmode,
+            "blocked_frac_classic": round(fracs["classic"], 4),
+            "blocked_frac_normal": round(fracs["normal"], 4),
+            "errors": errors,
+            "warnings": warnings,
+        }
+
+    def _hint(sc_k: str) -> str:
+        src = sources.get(sc_k, "frontal_rim")
+        req_mm = float(lifts.get(sc_k, 0.0))
+        parts = [f"source={src}"]
+        if req_mm > 0.1:
+            parts.append(f"required_lift={req_mm:.1f}mm")
+        if max_raise_before_levitation_mm is not None:
+            parts.append(f"max_raise_before_levitation={float(max_raise_before_levitation_mm):.1f}mm")
+            if req_mm > float(max_raise_before_levitation_mm) + 0.5:
+                parts.append("advice=shallow_visor_drop_or_raise_brow_cutout_to_avoid_levitation")
+            elif req_mm > 0.1:
+                parts.append("advice=raise_hat_attachment_seat_safely_within_levitation_margin")
+        return ", ".join(parts)
+
+    if utype == "hair":
+        if fracs[pmode] >= float(hair_warn_frac):
+            warnings.append(
+                f"UGC hair eye-band occlusion on {pmode} head: {fracs[pmode] * 100.0:.1f}% >= "
+                f"{float(hair_warn_frac) * 100.0:.0f}% ({_hint(pmode)})"
+            )
+    else:
+        p_frac = fracs[pmode]
+        s_frac = fracs[smode]
+        if p_frac >= float(error_frac):
+            errors.append(
+                f"UGC eye-band sightline BLOCKED on {pmode} head: {p_frac * 100.0:.1f}% >= "
+                f"{float(error_frac) * 100.0:.0f}% ({_hint(pmode)}) — set ob['vf_allow_eye_occlusion']=True "
+                f"ONLY for intentional full-face helmets/visors"
+            )
+        elif p_frac >= float(warn_frac):
+            warnings.append(
+                f"UGC eye-band sightline partially occluded on {pmode} head: {p_frac * 100.0:.1f}% >= "
+                f"{float(warn_frac) * 100.0:.0f}% ({_hint(pmode)})"
+            )
+        if s_frac >= float(error_frac):
+            warnings.append(
+                f"UGC cross-rig eye-band sightline occluded on secondary {smode} head: {s_frac * 100.0:.1f}% >= "
+                f"{float(error_frac) * 100.0:.0f}% ({_hint(smode)})"
+            )
+
+    return {
+        "enabled": True,
+        "exempt_reason": "",
+        "ugc_type": utype,
+        "primary_scale_mode": pmode,
+        "blocked_frac_classic": round(fracs["classic"], 4),
+        "blocked_frac_normal": round(fracs["normal"], 4),
+        "source_by_scale": sources,
+        "required_lift_mm_by_scale": {k: round(float(v), 2) for k, v in lifts.items()},
+        "max_raise_before_levitation_mm": (
+            round(float(max_raise_before_levitation_mm), 2)
+            if max_raise_before_levitation_mm is not None
+            else None
+        ),
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def audit_ugc_eye_sightlines(
+    acc_bvh: Any,
+    att_mw: Any,
+    *,
+    ugc_type: str = "hat",
+    scale_mode: str = "normal",
+    dummy_head_bounds_by_scale: dict[str, dict[str, float]] | None = None,
+    allow_eye_occlusion: bool = False,
+    grid_nx: int = 9,
+    grid_nz: int = 7,
+    max_ray_dist_m: float = 0.60,
+    min_seat_gap_studs: float = 0.0,
+) -> dict[str, Any]:
+    """Cast a `grid_nx x grid_nz` frontal `+Y` sightline ray grid across Classic R15 & Rthro Normal eye bands.
+
+    Reuses `acc_bvh` directly (<2 ms), checks BOTH horizontal (`0 deg`) and slight downward glance (`-6 deg`)
+    rays, distinguishes `"band_brow"` vs `"visor_overhang"` occlusion, and reports exact `required_lift_mm`
+    alongside `max_raise_before_levitation_mm` so Iter-1 fixes never trade eye clipping for hat levitation.
+    """
+    _, _, Vector, _, _ = _blender_mods()
+    utype = str(ugc_type or "hat").strip().lower()
+    max_raise_mm = max(0.0, (UGC_MAX_LEVITATION_STUDS - max(0.0, float(min_seat_gap_studs))) * UGC_METERS_PER_STUD * 1000.0)
+
+    if allow_eye_occlusion or utype not in ("hat", "hair") or acc_bvh is None:
+        return classify_ugc_eye_sightline(
+            0.0,
+            0.0,
+            ugc_type=utype,
+            primary_scale_mode=scale_mode,
+            allow_eye_occlusion=allow_eye_occlusion,
+            max_raise_before_levitation_mm=max_raise_mm,
+        )
+
+    att_rot = att_mw.to_3x3()
+    att_inv = att_mw.inverted()
+    dir_0_local = Vector((0.0, 1.0, 0.0))
+    ang_g = math.radians(-6.0)
+    dir_g_local = Vector((0.0, math.cos(ang_g), math.sin(ang_g))).normalized()
+    ray_dirs_world = (
+        (att_rot @ dir_0_local).normalized(),
+        (att_rot @ dir_g_local).normalized(),
+    )
+    nx = max(3, int(grid_nx))
+    nz = max(3, int(grid_nz))
+    ray_len = max(0.15, float(max_ray_dist_m))
+    overrides = dummy_head_bounds_by_scale or {}
+
+    blocked_by_scale: dict[str, float] = {}
+    source_by_scale: dict[str, str] = {}
+    lift_mm_by_scale: dict[str, float] = {}
+    per_scale_detail: dict[str, dict[str, Any]] = {}
+
+    for sc_key in ("classic", "normal"):
+        cfg = dict(UGC_EYE_BAND_SPECS[sc_key])
+        if sc_key in overrides and isinstance(overrides[sc_key], dict):
+            cfg.update(overrides[sc_key])
+
+        xh_m = float(cfg["x_half_studs"]) * UGC_METERS_PER_STUD
+        z_top_m = float(cfg["z_top_studs"]) * UGC_METERS_PER_STUD
+        z_bot_m = float(cfg["z_bot_studs"]) * UGC_METERS_PER_STUD
+        front_y_m = float(cfg["front_y_studs"]) * UGC_METERS_PER_STUD
+        # Start rays slightly behind front face (inside upper head) so a brow sitting flush on forehead is caught!
+        y_start_m = max(0.02, front_y_m - 0.035)
+        brow_cut_y_m = front_y_m + 0.015
+
+        total_pts = nx * nz
+        blocked_pts = 0
+        brow_hits = 0
+        visor_hits = 0
+        lowest_hit_z_m: float | None = None
+
+        for ix in range(nx):
+            tx = -1.0 + 2.0 * (ix / float(nx - 1))
+            lx = tx * xh_m
+            for iz in range(nz):
+                tz = iz / float(nz - 1)
+                lz = z_bot_m + tz * (z_top_m - z_bot_m)
+                orig_w = att_mw @ Vector((lx, y_start_m, lz))
+                pt_hit = False
+                for rd_w in ray_dirs_world:
+                    loc_h, _nh, _ih, d_h = acc_bvh.ray_cast(orig_w, rd_w, ray_len)
+                    if loc_h is not None and d_h is not None:
+                        # Convert hit back to attachment space to classify brow vs visor overhang
+                        loc_att = att_inv @ loc_h
+                        if loc_att.y >= y_start_m + 1e-4:
+                            pt_hit = True
+                            if loc_att.y <= brow_cut_y_m:
+                                brow_hits += 1
+                            else:
+                                visor_hits += 1
+                            if lowest_hit_z_m is None or float(loc_att.z) < lowest_hit_z_m:
+                                lowest_hit_z_m = float(loc_att.z)
+                            break
+                if pt_hit:
+                    blocked_pts += 1
+
+        frac = blocked_pts / float(max(1, total_pts))
+        blocked_by_scale[sc_key] = frac
+        if brow_hits > 0 and visor_hits == 0:
+            src = "band_brow"
+        elif visor_hits > 0 and brow_hits == 0:
+            src = "visor_overhang"
+        elif brow_hits > 0 and visor_hits > 0:
+            src = "band_brow+visor_overhang"
+        else:
+            src = "clear"
+        source_by_scale[sc_key] = src
+
+        req_lift_mm = 0.0
+        if lowest_hit_z_m is not None and frac > 0.0:
+            safe_z_m = float(cfg["forehead_safe_z_studs"]) * UGC_METERS_PER_STUD
+            req_lift_mm = max(0.0, (safe_z_m - lowest_hit_z_m) * 1000.0)
+        lift_mm_by_scale[sc_key] = req_lift_mm
+        per_scale_detail[sc_key] = {
+            "blocked_rays": int(blocked_pts),
+            "total_rays": int(total_pts),
+            "blocked_frac": round(frac, 4),
+            "source": src,
+            "lowest_hit_z_mm": round(lowest_hit_z_m * 1000.0, 2) if lowest_hit_z_m is not None else None,
+            "required_lift_mm": round(req_lift_mm, 2),
+        }
+
+    res = classify_ugc_eye_sightline(
+        blocked_by_scale["classic"],
+        blocked_by_scale["normal"],
+        ugc_type=utype,
+        primary_scale_mode=scale_mode,
+        allow_eye_occlusion=allow_eye_occlusion,
+        source_by_scale=source_by_scale,
+        required_lift_mm_by_scale=lift_mm_by_scale,
+        max_raise_before_levitation_mm=max_raise_mm,
+    )
+    res["per_scale"] = per_scale_detail
+    return res
+
+
 def _is_export_ugc_mesh(ob) -> bool:
     if ob is None or ob.type != "MESH" or ob.data is None:
         return False
@@ -1837,6 +2104,22 @@ def audit_ugc_compliance_and_fit(
         metrics["max_penetration_studs"] = round(max_penetration_studs, 4)
         metrics["min_seat_gap_studs"] = round(min_gap_studs if min_gap_studs < 1e8 else 0.0, 4)
         metrics["penetrating_verts"] = int(penetrating_verts)
+
+        # Velum Forge v3.0: Automatic Frontal Eye-Band / Sightline Clearance Audit (Classic R15 + Rthro Normal)
+        allow_occ = bool(ob.get("vf_allow_eye_occlusion"))
+        sight_res = audit_ugc_eye_sightlines(
+            acc_bvh,
+            att_mw,
+            ugc_type=spec["subcategory"],
+            scale_mode=scale_mode,
+            allow_eye_occlusion=allow_occ,
+            min_seat_gap_studs=(min_gap_studs if min_gap_studs < 1e8 else 0.0),
+        )
+        metrics["eye_sightline"] = sight_res
+        for s_err in sight_res.get("errors") or ():
+            errors.append(f"{ob.name}: {s_err}")
+        for s_warn in sight_res.get("warnings") or ():
+            warnings.append(f"{ob.name}: {s_warn}")
 
     bm.free()
     return {"errors": errors, "warnings": warnings, "metrics": metrics}

@@ -140,3 +140,17 @@ When retexturing an existing project `.blend`:
   2. Zoomed `Normal.png` + `Displacement.png` relief depth check (`R,G=[0..255]`, `Disp=[0..142+]`).
   3. 6-panel **actual-workspace** verification sheet (Real Photo vs Actual Workspace Front, 1:1 Cropped Insignia vs Actual Workspace Insignia, Text/Relief Macro, Grazing Side-Profile Flush Proof for 3D text).
   4. **Mandatory Bottom / Underside Verification Render & `audit_no_flat_untextured_regions`:** NEVER assign a flat solid-color placeholder material to the bottom/underside or rear faces — every UV region must have real PBR texture + grain/bump (`std_lum >= 0.008`) verified visually from underneath!
+
+---
+
+## 4. Velum Forge v3.0 In-Place Retexture Upgrades & Strict Non-Mutation Guards
+
+1. **Read-Only Fast Verification (`vforge verify-ref --fast` & `compose_clean_photo_comparison`):**
+   - Fast Workbench/EEVEE verification (`VELUM_FAST_GEOMETRY_ONLY=1`) runs strictly read-only on the target object; **NEVER** auto-spawns 3D guide cages (`VF_GuideCage_ref`) into the source `.blend`.
+2. **Actual-Workspace Closed-Loop Calibration (`vforge calibrate-materials`, `lighting_mode="source_blend_actual"`):**
+   - Runs 100% inside `retexture.preserve_source_blend_context()` using the source `.blend`'s real `BLENDER_EEVEE` + `Khronos PBR Neutral` + viewport HDRI (Gotcha #18), restoring every material slot/override/filter setting in `try...finally`.
+3. **Physical 2x-SSAA Micro-Patterns & Conformal-Safe Hero UV Packing:**
+   - Combine `vflib.pbr_patterns` (`arch_pebbled_stone_granite`, `metal_die_struck_relief` accepting `retexture.build_ridge_field` masks, 2x-SSAA Lanczos + RNM normal blending, `connect_displacement=False`) with `vflib.uv.pack_hero_weighted_atlas(..., isolation_strict=True)` (`>= 0.008` UV gap) and `apply_packed_atlas_to_meshes(..., preserve_existing_uv_layout=True)` — affinely rescaling existing `ANGLE_BASED` conformal islands into isolated UV boxes without ever overwriting conformal unwraps!
+4. **Opt-In Semantic Zone Tagging (`tag_zones=False` Default):**
+   - Semantic `vf_zone_id`/`vf_zone_names` tagging is strictly opt-in (`tag_zones=False` default) on `retexture` so source `.blend` mesh custom attributes and custom properties are NEVER mutated unless explicitly requested.
+

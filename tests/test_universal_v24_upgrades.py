@@ -198,14 +198,16 @@ class TestUniversalV24Upgrades(unittest.TestCase):
         self.assertIn("NEVER squish", m["variant_mismatch_hint"])
 
     def test_v25_zero_daylight_seam_contract_and_gates_wired(self) -> None:
+        from tests._source_helpers import read_vflib_source
+
         # 1. compute_flush_split_seam_bounds defaults to EXACT 0.0000 mm outer contact + recessed conical caps + interlock!
-        qf_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "quadflow.py").read_text(encoding="utf-8")
+        qf_src = read_vflib_source(REPO_ROOT, "quadflow")
         self.assertIn("parting_gap_m: float = 0.0", qf_src)
         self.assertIn("recessed_cap_m: float = 0.0020", qf_src)
         self.assertIn("interlock_overlap_m: float = 0.0040", qf_src)
 
         # 2. Universal 3D BVH through-seam light-leak audit & multi-height contour slicing wired in integrity.py & qa_check.py
-        int_src = (REPO_ROOT / "engine" / "blender" / "vflib" / "integrity.py").read_text(encoding="utf-8")
+        int_src = read_vflib_source(REPO_ROOT, "integrity")
         self.assertIn("def audit_through_seam_light_leaks(", int_src)
         self.assertIn("SEAM AIR-SLIT GAP", int_src)
         self.assertIn("MATING CROSS-SECTION CONTOUR STEP", int_src)

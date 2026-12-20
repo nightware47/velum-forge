@@ -3,7 +3,7 @@ name: velum-pbr-bake-lods
 description: Cycles GPU (OPTIX/CUDA) 2048x2048 dedicated per-set PBR texture baking (1 primary finish + LOD0 by default), Blender 5.2+/5.3 shader & color-space guardrails, Dual-UV graphic & cylindrical RMF UV preservation, UV clamp-before-nudge packing, animated bay-door/hinged-door export, and opt-in --variants / --lods chains. Activate whenever baking textures, exporting, or generating opt-in variants or LODs.
 ---
 
-# Velum Forge — Dedicated 2K Cycles PBR Baking, Clean Export & Opt-In Variants / LODs (v2.5)
+# Velum Forge — Dedicated 2K Cycles PBR Baking, Clean Export & Opt-In Variants / LODs (v3.0)
 
 Procedural Blender nodes (`TexNoise`, `TexVoronoi`, `TexWave`, `Bump`, `Mix`) render in Cycles but **export blank** to glTF, Roblox `SurfaceAppearance`, Unity, and Unreal. Partition large scenes by `ob["vf_asset_set"]` (`vflib.bake.group_objects_by_asset_set`), bake each set onto its own dedicated **`2048x2048` (2K)** non-overlapping UV atlas, and export clean **`LOD0`** (plus animated door rigs & manifest metadata).
 
@@ -93,3 +93,21 @@ Procedural Blender nodes (`TexNoise`, `TexVoronoi`, `TexWave`, `Bump`, `Mix`) re
    - Bake single `Handle` meshes at `1024x1024` (`1` material, `1` UVMap in `[0,1]`) and export via `vflib.export.export_roblox_ugc` (`3.5714 studs/m`).
 3. **Mandatory Post-Export Gate (`vforge verify-export`):**
    - Always run `vforge verify-export <asset_dir_or_blend>` (`audit_post_export_roundtrip`) after Stage 6 to confirm **`st_size > 0` (`0` zero-byte corrupted `.blend`/`.fbx`/`.glb` or baked textures)**, `ZERO_UV == 0`, `NEG_VOL == 0`, `non_manifold == 0`, `0` mixed glass+opaque or multi-material meshes (`single-material-audit`), `0` baked `Emission Color` links on non-bulb meshes, `0 _src` suffixes, `1:1 m` GLB bbox sanity, intact FBX/GLB Armature + Bone + VertexGroup + keyframe delta (`t=0 -> t=1`), preserved non-zero flat `MetalnessMap`/`RoughnessMap`, and PASS on all universal hard QA gates (`intra-mesh-clipping-audit`, `elongated-face-audit`, `starburst-fan-audit`, `shell-rim-alignment-audit`).
+
+---
+
+## Velum Forge v3.0 — Closed-Loop AgX Calibration, `vflib.pbr_patterns`, Hero UV Auto-Packer, `BakeContext` & Zone Persistence
+
+1. **Closed-Loop Actual-Lighting PBR Calibration (`vforge calibrate-materials`):**
+   - Extracts per-region CIELAB targets from references via `vflib.ref_audit.extract_region_pbr_targets` (rejecting grazing angles `nz < 0.45` and self-shadows when NB3 Normals exist) and solves AgX/EEVEE albedo & roughness multipliers in 1–2 fast GPU passes (`ref_audit.calibrate_materials_closed_loop`: `studio_negative_fill`, `daylight_outdoor`, or `source_blend_actual`).
+   - Applies linear multipliers cleanly via `vflib.mats.apply_pbr_calibration(mat_or_array, calib_entry, *, strength=1.0)` using unclamped HDR `ShaderNodeVectorMath(MULTIPLY)` + dielectric `[0.0018, 0.85]` & bimodal metallic clamps (Gotcha #1 & Gotcha #27 `mat.use_nodes` safe).
+2. **Physical mm-Calibrated Micro-Pattern Library (`vflib.pbr_patterns`):**
+   - Pure-Python + NumPy 5-family / 18-generator library (`woven_twill_serge`, `woven_ribbed_mohair`, `woven_bullion_braid`, `woven_canvas_linen`, `leather_patent_bound_welt`, `leather_pebbled_matte`, `quilted_satin_liner`, `metal_coated_finish`, `metal_brushed`, `metal_knurling`, `metal_die_struck_relief`, `arch_stucco_plaster`, `arch_masonry_tile`, `arch_brushed_concrete`, `arch_wood_planks`, `arch_pebbled_stone_granite`, `organic_fish_scales`, `organic_skin_pores`) featuring resolution-independent `height_to_opengl_normal_mm`, automatic Nyquist anti-moire attenuation, 2x-SSAA periodic FBM, RNM normal blending (`rnm_blend_normals`), and `pbr_audit.py` compliance.
+3. **Declarative Hero-Weighted UV Auto-Packer (`vflib.uv`):**
+   - Pack non-uniform atlases via `vflib.uv.pack_hero_weighted_atlas(zones, *, res=1024|2048, gutter_px=6, isolation_strict=False)` + `apply_packed_atlas_to_meshes(..., preserve_existing_uv_layout=True)` (preserving conformal `ANGLE_BASED` islands, `GraphicUV` signage, and `bake.is_skinned_mesh(ob)` rigged bay doors/weapons/organics; finishes with `bake.reweld_and_clamp_uvs`).
+   - `vflib.bake.prepare_mixed_graphic_atlas_uvs` accepts opt-in `zone_specs=None, use_hero_packer=False` (default `False` keeps legacy callers 100% unchanged).
+4. **Universal `BakeContext`, Semantic Zone Persistence & Lazy GPU Probe:**
+   - Resolve bake configuration via `vflib.bake.resolve_bake_context(asset_dir, *, builder_module=None, argv=None, ref_index=None)` (5-tier precedence `CLI -> VELUM_* -> asset_spec.json -> builder -> defaults`, propagating `scale_mode`, `apply_arch_scale_4x`, and canonical `VelumForgeVersion = "3.0.0"` via `build_bake_report` and `export_roblox`/`export_roblox_ugc`).
+   - Semantic zone layers (`vf_zone_id` `FACE`/`INT` + `ob["vf_zone_names"]`) persist automatically through `bake._extract_slot_submesh_bmesh`, `lod.build_lod_chain`, `gameready.bake_object`/`join` (`remap_and_merge_zones` with single-user shared-datablock guard), and `export._split_export_glass_mesh` with zero runtime overhead in GLB/FBX.
+   - Under `VELUM_FAST_GEOMETRY_ONLY=1` (used by `vforge verify-ref --fast`), `safe_bake_runner.py` defers `bake.enable_cycles_gpu()` lazily until a scene actually switches to `CYCLES` (Gotcha #28).
+

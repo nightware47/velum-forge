@@ -45,6 +45,16 @@ DEFAULT_KIND_LENGTHS: dict[str, float] = {
 
 VALID_DETAIL_TIERS: tuple[str, ...] = ("low", "standard", "high", "ultra")
 DEFAULT_DETAIL_TIER: str = "standard"
+VALID_SCALE_MODES: tuple[str, ...] = ("classic", "normal", "slender")
+DEFAULT_SCALE_MODE: str = "normal"
+
+
+def normalize_scale_mode(scale_mode: str | None = None, *, default: str = DEFAULT_SCALE_MODE) -> str:
+    """Resolve a validated UGC/rig scale mode (`classic`, `normal`, `slender`)."""
+    raw = str(scale_mode or "").strip().lower()
+    if raw in VALID_SCALE_MODES:
+        return raw
+    return default if default in VALID_SCALE_MODES else DEFAULT_SCALE_MODE
 
 # Shared summary metadata mirroring engine/blender/vflib/detail.py presets
 DETAIL_TIER_PRESETS: dict[str, dict[str, Any]] = {
@@ -545,6 +555,7 @@ def write_asset_spec(
     prompt: str,
     subcategory: str | None = None,
     ugc_type: str | None = None,
+    scale_mode: str | None = None,
     length_m: float | None = None,
     profile: str = "auto",
     bake_res: int | None = None,
@@ -582,6 +593,7 @@ def write_asset_spec(
     methodology = resolve_methodology(kind, subcategory=sub_hint, prompt=prompt)
     resolved_subcategory = methodology.subcategory
     resolved_ugc_type = (ugc_type or resolved_subcategory) if c_kind == "ugc" else None
+    resolved_scale_mode = normalize_scale_mode(scale_mode, default=DEFAULT_SCALE_MODE)
 
     if length_m is None:
         resolved_length_m = 0.35 if c_kind == "ugc" else DEFAULT_KIND_LENGTHS.get(kind, 1.20)
@@ -668,6 +680,7 @@ def write_asset_spec(
         "kind": kind,
         "subcategory": resolved_subcategory,
         "ugc_type": resolved_ugc_type,
+        "scale_mode": resolved_scale_mode,
         "prompt": prompt,
         "target_length_m": float(resolved_length_m),
         "qa_profile": resolved_profile,

@@ -47,18 +47,22 @@ def bake_object(ob, name=None, col=None):
     new = bpy.data.objects.new(me.name, me)
     (col or bpy.context.scene.collection).objects.link(new)
     for k in ob.keys():
-        if k.startswith("sc_"):
+        if k.startswith("sc_") or k == "vf_zone_names" or k.startswith("vf_"):
             new[k] = ob[k]
     return new
 
 
 def join(objs, name):
-    """Join mesh objects into objs[0] (renamed `name`). Keeps custom normals and materials."""
+    """Join mesh objects into objs[0] (renamed `name`). Keeps custom normals, materials & remapped `vf_zone_names`."""
     objs = [o for o in objs if o and o.type == "MESH"]
     if not objs:
         return None
     target = objs[0]
     if len(objs) > 1:
+        if any(o.get("vf_zone_names") or o.get("vf_zone_table") for o in objs):
+            from . import quadflow as _qf
+
+            _qf.remap_and_merge_zones(objs, target)
         core.ensure_object_mode()
         with bpy.context.temp_override(active_object=target, object=target, selected_objects=objs,
                                        selected_editable_objects=objs):

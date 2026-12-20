@@ -121,16 +121,23 @@ def main() -> int:
 
     sc = bpy.context.scene
     orig_engine = sc.render.engine
-    backend = bake.enable_cycles_gpu(sc, use_denoising=True)
-    # Restore non-Cycles source engine (e.g. BLENDER_EEVEE) so in-place `.blend` scripts
-    # preserve the source project's exact render engine; _SafeOpProxy still enforces GPU-only
-    # Cycles whenever a Cycles bake or render pass actually executes.
-    if orig_engine != "CYCLES":
-        sc.render.engine = orig_engine
+    fast_geom_only = os.environ.get("VELUM_FAST_GEOMETRY_ONLY", "").strip().lower() in ("1", "true", "yes", "on")
+    if fast_geom_only:
+        # Gotcha #28: defer eager OPTIX/HIP GPU probe (~1.5s) for fast Workbench/EEVEE geometry-only jobs;
+        # _SafeOpProxy + _on_render_pre still enforce strict GPU-only Cycles lazily if any Cycles pass runs!
+        bake.configure_safe_threads(sc)
+        backend = "LAZY_GPU_GUARD"
+    else:
+        backend = bake.enable_cycles_gpu(sc, use_denoising=True)
+        # Restore non-Cycles source engine (e.g. BLENDER_EEVEE) so in-place `.blend` scripts
+        # preserve the source project's exact render engine; _SafeOpProxy still enforces GPU-only
+        # Cycles whenever a Cycles bake or render pass actually executes.
+        if orig_engine != "CYCLES":
+            sc.render.engine = orig_engine
     _install_guards()
 
-    denoiser = getattr(sc.cycles, "denoiser", "N/A")
-    denoise_gpu = getattr(sc.cycles, "denoising_use_gpu", False)
+    denoiser = getattr(sc.cycles, "denoiser", "N/A") if not fast_geom_only else "DEFERRED"
+    denoise_gpu = getattr(sc.cycles, "denoising_use_gpu", False) if not fast_geom_only else True
     print(
         f"[vforge-bake] Power-safe mode active: backend={backend} "
         f"(CPU hybrid OFF), denoiser={denoiser} (gpu={denoise_gpu}), "

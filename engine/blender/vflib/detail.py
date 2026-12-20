@@ -494,6 +494,10 @@ class ComponentBudgetSpec:
         scaling_exp: float | None = None,
         bevel_segs: int | None = None,
         rings: int | None = None,
+        coupled_to: str | None = None,
+        coupling_ratio: float = 1.0,
+        coupling_mode: str = "proportional",
+        coupling_fixed_extra_segs: int = 0,
     ) -> None:
         self.name = str(name)
         self.role = str(role or "hero_hardware")
@@ -508,12 +512,32 @@ class ComponentBudgetSpec:
         self.scaling_exp = float(scaling_exp) if scaling_exp is not None else None
         self.bevel_segs = int(bevel_segs) if bevel_segs is not None else None
         self.rings = int(rings) if rings is not None else None
+        c_to = str(coupled_to).strip() if coupled_to is not None else ""
+        self.coupled_to: str | None = c_to if c_to else None
+        c_ratio = float(coupling_ratio)
+        if c_ratio <= 0.0:
+            raise ValueError(f"ComponentBudgetSpec({self.name!r}): coupling_ratio must be > 0 (got {coupling_ratio!r})")
+        self.coupling_ratio = c_ratio
+        c_mode = str(coupling_mode or "proportional").strip().lower()
+        if c_mode not in ("proportional", "arc_slice", "exact_divisor"):
+            raise ValueError(
+                f"ComponentBudgetSpec({self.name!r}): unknown coupling_mode={coupling_mode!r}; "
+                "expected 'proportional', 'arc_slice', or 'exact_divisor'"
+            )
+        self.coupling_mode = c_mode
+        self.coupling_fixed_extra_segs = int(coupling_fixed_extra_segs)
 
     def __repr__(self) -> str:
+        c_str = (
+            f", coupled_to={self.coupled_to!r}, coupling_ratio={self.coupling_ratio}, "
+            f"coupling_mode={self.coupling_mode!r}"
+            if self.coupled_to
+            else ""
+        )
         return (
             f"ComponentBudgetSpec(name={self.name!r}, role={self.role!r}, count={self.count}, "
             f"curvature={self.curvature}, silhouette_weight={self.silhouette_weight}, "
-            f"min_segs={self.min_segs}, max_segs={self.max_segs})"
+            f"min_segs={self.min_segs}, max_segs={self.max_segs}{c_str})"
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -531,6 +555,10 @@ class ComponentBudgetSpec:
             "scaling_exp": self.scaling_exp,
             "bevel_segs": self.bevel_segs,
             "rings": self.rings,
+            "coupled_to": self.coupled_to,
+            "coupling_ratio": self.coupling_ratio,
+            "coupling_mode": self.coupling_mode,
+            "coupling_fixed_extra_segs": self.coupling_fixed_extra_segs,
         }
 
     def normalized_role(self) -> str:
@@ -558,6 +586,10 @@ class ComponentBudgetSpec:
                 scaling_exp=float(item["scaling_exp"]) if item.get("scaling_exp") is not None else None,
                 bevel_segs=int(item["bevel_segs"]) if item.get("bevel_segs") is not None else None,
                 rings=int(item["rings"]) if item.get("rings") is not None else None,
+                coupled_to=item.get("coupled_to"),
+                coupling_ratio=float(item.get("coupling_ratio", 1.0)),
+                coupling_mode=str(item.get("coupling_mode", "proportional")),
+                coupling_fixed_extra_segs=int(item.get("coupling_fixed_extra_segs", 0)),
             )
         raise TypeError(f"Expected ComponentBudgetSpec or mapping, got {type(item).__name__}")
 
@@ -841,7 +873,10 @@ def allocate_component_budgets(
     act_segs = {str(k): int(v) for k, v in (actual_component_segs or {}).items() if v is not None and int(v) > 0}
 
     state: list[dict[str, Any]] = []
+    by_name: dict[str, dict[str, Any]] = {}
     for c in parsed:
+        if c.name in by_name:
+            raise ValueError(f"Duplicate ComponentBudgetSpec name: {c.name!r}")
         role = c.normalized_role()
         rcfg = COMPONENT_ROLES[role]
         mult = max(1, int(c.segs_mult if c.segs_mult is not None else rcfg["segs_mult"]))
@@ -866,24 +901,124 @@ def allocate_component_budgets(
         if role == "edge_bevel_trim":
             w_eff *= chamfer_boost
 
-        state.append(
-            {
-                "spec": c,
-                "name": c.name,
-                "role": role,
-                "count": max(1, int(c.count)),
-                "mult": mult,
-                "lo": lo_s,
-                "hi": hi_s,
-                "segs": lo_s,
-                "abs_lo": max(6 if role != "primary_shell" else 16, mult),
-                "ref_segs": ref_s,
-                "ref_tris": ref_t,
-                "exp": exp_val,
-                "weight": w_eff,
-                "curvature": max(0.05, min(1.0, float(c.curvature))),
-            }
-        )
+        st_entry: dict[str, Any] = {
+            "spec": c,
+            "name": c.name,
+            "role": role,
+            "count": max(1, int(c.count)),
+            "mult": mult,
+            "lo": lo_s,
+            "hi": hi_s,
+            "segs": lo_s,
+            "abs_lo": max(6 if role != "primary_shell" else 16, mult),
+            "ref_segs": ref_s,
+            "ref_tris": ref_t,
+            "exp": exp_val,
+            "weight": w_eff,
+            "curvature": max(0.05, min(1.0, float(c.curvature))),
+            "coupled_to": c.coupled_to,
+            "coupling_ratio": float(c.coupling_ratio),
+            "coupling_mode": str(c.coupling_mode),
+            "coupling_fixed_extra_segs": int(c.coupling_fixed_extra_segs),
+            "children": [],
+        }
+        state.append(st_entry)
+        by_name[c.name] = st_entry
+
+    # Validate coupled-loop DAG (reject missing parents, self-coupling, and cycles) & topologically sort
+    for st in state:
+        parent_name = st["coupled_to"]
+        if parent_name is None:
+            continue
+        if parent_name == st["name"]:
+            raise ValueError(f"ComponentBudgetSpec({st['name']!r}) cannot be coupled to itself")
+        if parent_name not in by_name:
+            raise ValueError(
+                f"ComponentBudgetSpec({st['name']!r}) coupled_to unknown parent {parent_name!r}; "
+                f"available: {sorted(by_name)}"
+            )
+        by_name[parent_name]["children"].append(st)
+
+    topo_order: list[dict[str, Any]] = []
+    visit_mark: dict[str, int] = {}
+
+    def _dfs_dag(node: dict[str, Any], path: list[str]) -> None:
+        nm = node["name"]
+        mk = visit_mark.get(nm, 0)
+        if mk == 1:
+            cyc = " -> ".join(path[path.index(nm):] + [nm])
+            raise ValueError(f"Cyclic component coupling detected: {cyc}")
+        if mk == 2:
+            return
+        visit_mark[nm] = 1
+        p_nm = node["coupled_to"]
+        if p_nm is not None:
+            _dfs_dag(by_name[p_nm], path + [nm])
+        visit_mark[nm] = 2
+        topo_order.append(node)
+
+    for st in state:
+        if visit_mark.get(st["name"], 0) == 0:
+            _dfs_dag(st, [])
+
+    # Bottom-up LCM step-size lifting for exact_divisor coupled children (e.g. 2:1 cavity ratio=0.5,
+    # mult=4 lifts parent crown_and_band mult to lcm(4, round(4/0.5)) = 8 -> 32/40/48/56 automatically!)
+    for st in reversed(topo_order):
+        p_nm = st["coupled_to"]
+        if p_nm is not None and st["coupling_mode"] == "exact_divisor":
+            parent_st = by_name[p_nm]
+            req_step = max(1, int(round(float(st["mult"]) / max(float(st["coupling_ratio"]), 1e-6))))
+            new_mult = math.lcm(int(parent_st["mult"]), req_step)
+            if new_mult <= max(parent_st["hi"], 64):
+                parent_st["mult"] = new_mult
+                parent_st["abs_lo"] = _ceil_multiple(parent_st["abs_lo"], mult=new_mult, lo=new_mult, hi=max(parent_st["hi"], new_mult))
+                parent_st["lo"] = _ceil_multiple(parent_st["lo"], mult=new_mult, lo=new_mult, hi=max(parent_st["hi"], new_mult))
+                parent_st["hi"] = max(parent_st["lo"], (parent_st["hi"] // new_mult) * new_mult)
+                parent_st["segs"] = parent_st["lo"]
+
+    def _derive_child_segs(child_st: dict[str, Any], parent_segs: int) -> int:
+        ratio = float(child_st["coupling_ratio"])
+        extra = int(child_st["coupling_fixed_extra_segs"])
+        mode = child_st["coupling_mode"]
+        raw = float(parent_segs) * ratio
+        if mode == "exact_divisor":
+            derived = max(4, int(round(raw))) + extra
+        elif mode == "arc_slice":
+            derived = max(4, int(round(raw))) + extra
+        else:
+            derived = _round_multiple(raw, mult=child_st["mult"], lo=max(4, child_st["abs_lo"]), hi=max(child_st["hi"], 64)) + extra
+        c_spec: ComponentBudgetSpec = child_st["spec"]
+        if c_spec.min_segs is not None:
+            derived = max(int(c_spec.min_segs), derived)
+        if c_spec.max_segs is not None:
+            derived = min(int(c_spec.max_segs), derived)
+        return max(4, int(derived))
+
+    def _descendants(root_st: dict[str, Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        queue = list(root_st["children"])
+        while queue:
+            cur = queue.pop(0)
+            out.append(cur)
+            queue.extend(cur["children"])
+        return out
+
+    def _propagate_coupled(root_st: dict[str, Any], root_segs: int) -> dict[str, int]:
+        vals: dict[str, int] = {root_st["name"]: int(root_segs)}
+        for child_st in _descendants(root_st):
+            p_val = vals[child_st["coupled_to"]]
+            vals[child_st["name"]] = _derive_child_segs(child_st, p_val)
+        return vals
+
+    def _sync_all_coupled() -> None:
+        for st in topo_order:
+            p_nm = st["coupled_to"]
+            if p_nm is not None:
+                st["segs"] = _derive_child_segs(st, int(by_name[p_nm]["segs"]))
+
+    _sync_all_coupled()
+    roots = [st for st in state if st["coupled_to"] is None]
+    root_descendants = {st["name"]: _descendants(st) for st in roots}
 
     def _cost(st: dict[str, Any], s_val: int) -> float:
         return _est_component_tris(
@@ -894,29 +1029,46 @@ def allocate_component_budgets(
             scaling_exp=st["exp"],
         )
 
+    def _group_cost(root_st: dict[str, Any], root_segs: int) -> float:
+        vals = _propagate_coupled(root_st, root_segs)
+        return sum(_cost(by_name[nm], sv) for nm, sv in vals.items())
+
     est_total = sum(_cost(st, st["segs"]) for st in state)
 
-    # Step 1 guard: if floors already exceed hard_cap_tris, step down lowest-weight components safely
+    # Step 1 guard: if floors already exceed hard_cap_tris, step down lowest-weight uncoupled roots safely
     for _ in range(256):
         if est_total <= hard_cap_tris:
             break
-        candidates = [st for st in state if st["segs"] - st["mult"] >= st["abs_lo"]]
+        candidates = [st for st in roots if st["segs"] - st["mult"] >= st["abs_lo"]]
         if not candidates:
             break
-        victim = min(
-            candidates,
-            key=lambda st: (
-                st["weight"] * st["curvature"] * ((1.0 / ((st["segs"] - st["mult"]) ** 2)) - (1.0 / (st["segs"] ** 2)))
-                / max(_cost(st, st["segs"]) - _cost(st, st["segs"] - st["mult"]), 1.0)
-            ),
-        )
-        old_c = _cost(victim, victim["segs"])
-        victim["segs"] -= victim["mult"]
-        est_total += _cost(victim, victim["segs"]) - old_c
 
-    # Step 2: Marginal sagitta-error-per-triangle water-filling up to target_tris (never > hard_cap_tris).
-    # Weight by visual silhouette importance * radius-normalized angular smoothness (`role_scale`), so
-    # tiny low-tri hardware gets upgraded past faceted thresholds FIRST without starving primary_shell!
+        def _victim_score(rt: dict[str, Any]) -> float:
+            s_cur = rt["segs"]
+            s_prev = s_cur - rt["mult"]
+            v_cur = _propagate_coupled(rt, s_cur)
+            v_prev = _propagate_coupled(rt, s_prev)
+            loss = 0.0
+            saved_t = 0.0
+            for nm in v_cur:
+                node = by_name[nm]
+                sc_i, sp_i = float(v_cur[nm]), float(v_prev[nm])
+                saved_t += _cost(node, int(sc_i)) - _cost(node, int(sp_i))
+                if sp_i < sc_i:
+                    loss += node["weight"] * node["curvature"] * ((1.0 / (sp_i * sp_i)) - (1.0 / (sc_i * sc_i)))
+            return loss / max(saved_t, 1.0)
+
+        victim = min(candidates, key=_victim_score)
+        old_c = _group_cost(victim, victim["segs"])
+        victim["segs"] -= victim["mult"]
+        new_c = _group_cost(victim, victim["segs"])
+        for nm, sv in _propagate_coupled(victim, victim["segs"]).items():
+            by_name[nm]["segs"] = sv
+        est_total += new_c - old_c
+
+    # Step 2: Marginal sagitta-error-per-triangle water-filling over UNCOUPLED roots only!
+    # Coupled children never allocate independent budget; upgrading a parent prices the FULL joint
+    # triangle delta AND joint sagitta-error reduction across the parent + all coupled descendants.
     _ROLE_VISUAL_EXP = {
         "primary_shell": 6.5,
         "secondary_silhouette": 1.6,
@@ -931,30 +1083,42 @@ def allocate_component_budgets(
         best_st = None
         best_gain = -1.0
         best_delta = 0.0
-        for st in state:
+        best_vals: dict[str, int] | None = None
+        for st in roots:
             nxt = st["segs"] + st["mult"]
             if nxt > st["hi"]:
                 continue
-            delta_t = _cost(st, nxt) - _cost(st, st["segs"])
+            v_cur = _propagate_coupled(st, st["segs"])
+            v_nxt = _propagate_coupled(st, nxt)
+            delta_t = sum(_cost(by_name[nm], v_nxt[nm]) - _cost(by_name[nm], v_cur[nm]) for nm in v_cur)
             if est_total + delta_t > hard_cap_tris:
                 continue
-            s_cur = float(st["segs"])
-            s_nxt = float(nxt)
-            err_drop = (1.0 / (s_cur * s_cur)) - (1.0 / (s_nxt * s_nxt))
-            vis_scale = _ROLE_VISUAL_EXP.get(st["role"], 1.0)
+            joint_util = 0.0
+            for nm in v_cur:
+                node = by_name[nm]
+                s_c = float(v_cur[nm])
+                s_n = float(v_nxt[nm])
+                if s_n > s_c:
+                    err_drop = (1.0 / (s_c * s_c)) - (1.0 / (s_n * s_n))
+                    vis_scale = _ROLE_VISUAL_EXP.get(node["role"], 1.0)
+                    joint_util += node["weight"] * vis_scale * node["curvature"] * err_drop
             # Soft diminishing-returns cost denominator prevents large primary shells from being
             # starved by tiny hardware already well above smooth circular thresholds (`>= 20` segs)
             cost_norm = (max(delta_t, 1.0) ** 0.72)
-            gain = (st["weight"] * vis_scale * st["curvature"] * err_drop) / cost_norm
+            gain = joint_util / cost_norm
             if gain > best_gain:
                 best_gain = gain
                 best_st = st
                 best_delta = delta_t
-        if best_st is None or best_gain <= 0.0:
+                best_vals = v_nxt
+        if best_st is None or best_gain <= 0.0 or best_vals is None:
             break
-        best_st["segs"] += best_st["mult"]
+        for nm, sv in best_vals.items():
+            by_name[nm]["segs"] = sv
         est_total += best_delta
 
+    _sync_all_coupled()
+    est_total = sum(_cost(st, st["segs"]) for st in state)
     est_total_int = int(round(est_total))
     comp_out: dict[str, dict[str, Any]] = {}
     role_max_segs: dict[str, int] = {}
@@ -990,6 +1154,11 @@ def allocate_component_budgets(
             "tri_share_pct": round(100.0 * c_tris / max(est_total_int, 1), 1),
             "curvature": round(st["curvature"], 3),
             "silhouette_weight": round(float(c_spec.silhouette_weight), 3),
+            "coupled_to": st["coupled_to"],
+            "coupling_ratio": round(float(st["coupling_ratio"]), 4) if st["coupled_to"] else None,
+            "coupling_mode": st["coupling_mode"] if st["coupled_to"] else None,
+            "coupling_fixed_extra_segs": int(st["coupling_fixed_extra_segs"]) if st["coupled_to"] else 0,
+            "coupled_children": [ch["name"] for ch in root_descendants.get(st["name"], ())],
         }
         role_max_segs[role] = max(role_max_segs.get(role, 0), int(st["segs"]))
         max_ring_found = max(max_ring_found, int(st["segs"]))

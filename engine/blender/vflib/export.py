@@ -30,6 +30,36 @@ ROLE_DEFAULTS = {
     "glass": dict(material="Glass", transparency=0.55),
     "neon": dict(material="Neon", transparency=0.0),
 }
+_VALID_UGC_SCALE_MODES = ("classic", "normal", "slender")
+
+
+def _velum_forge_version() -> str:
+    try:
+        from . import get_velum_forge_version
+        return str(get_velum_forge_version())
+    except Exception:
+        return "3.0.0"
+
+
+def _resolve_ugc_scale_mode(scale_mode, mesh_ob=None, scene=None) -> str:
+    """Resolve UGC `scale_mode` cleanly: explicit -> env -> mesh/scene prop -> dummy collection -> 'normal'."""
+    for cand in (
+        scale_mode,
+        os.environ.get("VELUM_SCALE_MODE"),
+        os.environ.get("VELUM_UGC_SCALE_MODE"),
+        mesh_ob.get("vf_ugc_scale_mode") if mesh_ob is not None else None,
+        scene.get("vf_ugc_scale_mode") if scene is not None else None,
+    ):
+        if cand is not None:
+            s = str(cand).strip().lower()
+            if s in _VALID_UGC_SCALE_MODES:
+                return s
+    dcol = bpy.data.collections.get("VF_UGC_Dummy_ref") if bpy is not None else None
+    if dcol is not None:
+        ds = str(dcol.get("vf_ugc_dummy_scale") or "").strip().lower()
+        if ds in _VALID_UGC_SCALE_MODES:
+            return ds
+    return "normal"
 
 
 def to_roblox(v):
@@ -62,6 +92,8 @@ def parts_from_collection(col):
     """Group meshes by their `sc_part` tag -> list of part specs (role from `sc_role`)."""
     groups = {}
     for ob in core.objects_in(col):
+        if bool(ob.get("vf_no_export")) or bool(ob.get("vf_ignore_qa")):
+            continue
         name = ob.get("sc_part")
         if not name or ob.hide_render:
             continue
@@ -224,6 +256,11 @@ def _split_export_glass_mesh(ob, glass_name, exp_col):
     bm_g = bmesh.new()
     src_uv = bm.loops.layers.uv.get("UVMap")
     dst_uv = bm_g.loops.layers.uv.new("UVMap") if src_uv is not None else None
+    src_face_ints = [
+        (lname, lay) for lname, lay in bm.faces.layers.int.items()
+        if str(lname).startswith("vf_")
+    ]
+    dst_face_ints = [(lname, bm_g.faces.layers.int.new(lname)) for lname, _ in src_face_ints]
     vmap = {}
     for f in g_faces:
         nverts = []
@@ -235,6 +272,8 @@ def _split_export_glass_mesh(ob, glass_name, exp_col):
             nverts.append(nv)
         nf = bm_g.faces.new(nverts)
         nf.material_index = 0
+        for (_ln, s_fl), (_dn, d_fl) in zip(src_face_ints, dst_face_ints):
+            nf[d_fl] = f[s_fl]
         if src_uv is not None and dst_uv is not None:
             for slp, dlp in zip(f.loops, nf.loops):
                 dlp[dst_uv].uv = slp[src_uv].uv.copy()
@@ -267,6 +306,8 @@ def _split_export_glass_mesh(ob, glass_name, exp_col):
     g_me.update()
     g_ob = bpy.data.objects.new(glass_name, g_me)
     g_ob.matrix_world = ob.matrix_world.copy()
+    if ob.get("vf_zone_names") is not None:
+        g_ob["vf_zone_names"] = ob.get("vf_zone_names")
     exp_col.objects.link(g_ob)
     return g_ob, first_glass_mat
 
@@ -721,6 +762,8 @@ def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary
             prim = dict(name=primary.get("name", "Primary"), position=to_roblox(c), look=[0, 0, -1], up=[0, 1, 0],
                         size=[round(sz.x, 3), round(sz.z, 3), round(sz.y, 3)])
 
+        eff_attrs = dict(attributes or {})
+        eff_attrs.setdefault("VelumForgeVersion", _velum_forge_version())
         manifest = dict(
             schemaVersion=1,
             asset=asset_name,
@@ -739,7 +782,7 @@ def export_roblox(asset_name, out_dir, parts, *, source_collection=None, primary
             seats=seats,
             hinges=list(hinges),
             bay_doors=bay_doors_manifest,
-            attributes=attributes or {},
+            attributes=eff_attrs,
             tags=list(tags),
             totalTris=sum(p["tris"] for p in manifest_parts.values()),
         )
@@ -858,7 +901,7 @@ def export_roblox_ugc(
     attachment_ob=None,
     dummy_obs=None,
     textures=None,
-    scale_mode="normal",
+    scale_mode=None,
     spm=ugc.UGC_STUDS_PER_METER,
     export_glb=True,
     attributes=None,
@@ -870,6 +913,8 @@ def export_roblox_ugc(
     Authors build UGC in `1:1 m` real physical meters (NEVER `ARCH_SCALE = 4.0x`).
     Outputs `<asset_name>.fbx` (studs), optional `<asset_name>.glb` (`1:1 m`), `1024x1024`
     `SurfaceAppearance` textures, `ugc_manifest.json`, and `<asset_name>.studio_setup.luau`.
+    When `scale_mode` is omitted (`None`), cleanly inherits from `VELUM_SCALE_MODE`,
+    `mesh_ob["vf_ugc_scale_mode"]`, `scene["vf_ugc_scale_mode"]`, or `VF_UGC_Dummy_ref`.
     """
     from mathutils import Euler
 
@@ -884,6 +929,7 @@ def export_roblox_ugc(
         raise ValueError(f"export_roblox_ugc requires a MESH object (got {mesh_ob!r})")
 
     sc_cur = bpy.context.scene
+    scale_mode = _resolve_ugc_scale_mode(scale_mode, mesh_ob=mesh_ob, scene=sc_cur)
     sc_scale = core.get_scene_scale(sc_cur)
     eff_spm = float(spm) / sc_scale
     manifest_spm = round(eff_spm * sc_scale, 6)
@@ -1041,6 +1087,9 @@ def export_roblox_ugc(
             scale_mode=scale_mode,
         )
 
+        eff_attrs = dict(attributes or {})
+        eff_attrs.setdefault("VelumForgeVersion", _velum_forge_version())
+        eff_attrs.setdefault("ScaleMode", scale_mode)
         manifest = {
             "schemaVersion": 1,
             "asset": asset_name,
@@ -1071,7 +1120,7 @@ def export_roblox_ugc(
             "within_limits": {sm: res["within_bounds"] for sm, res in limits_check.items()},
             "attachment": att_info,
             "textures": tex_dict,
-            "attributes": attributes or {},
+            "attributes": eff_attrs,
             "tags": list(tags),
             "audit": ugc_audit,
         }
