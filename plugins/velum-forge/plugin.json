@@ -1,8 +1,8 @@
 {
   "name": "velum-forge",
   "displayName": "Velum Forge 3D Studio",
-  "version": "2.5.0",
-  "description": "Velum Forge v2.5 end-to-end AI 3D asset engineering suite (8 bundled skills): Stage 0 Normal-First Nano Banana 3 forensics & calibrated profiles, matched perspective reference cameras & ortho blueprints, precision tier-calibrated build123d B-Rep CAD, Blender 5.2+/5.3 welded architecture & usable doors (`vflib.arch`/`vflib.doors`), pure-quad modular weapons (`vflib.weapons` + 12 non-copy-paste part presets), closed S^2 organic/creature manifolds, Roblox rigid UGC (`vflib.ugc`), dedicated in-place `.blend` UV unwrapping/texturing/1:1 ridge-traced Substance-grade engraving (`vflib.retexture`), BVH shell-clipping, seam-light-leak & mating-profile-continuity QA gates, optional Iterative Honest 10.0/10 Rating Loop (10/session budget & 3-iter plateau hard-pass), hardware-safe dedicated 2K Cycles GPU PBR baking per asset set (1 primary finish + LOD0 default, opt-in `--variants`/`--lods`), and `vforge verify-export` round-trip validation.",
+  "version": "3.0.0",
+  "description": "Velum Forge v3.0 end-to-end AI 3D asset engineering suite (8 bundled skills): Stage 0 Normal-First Nano Banana 3 forensics, optional local ONNX depth cross-check & opt-in 3D guide cages, ~4s Workbench/EEVEE `vforge verify-ref --fast` with semantic per-zone mm deltas, 6 universal QA-safe conformed primitives (`vflib.quadflow`) & coupled-loop density budgets (`vflib.detail`), closed-loop AgX `vforge calibrate-materials`, 18 physical-mm PBR micro-texture generators (`vflib.pbr_patterns`), hero-weighted UV packing (`vflib.uv`), `BakeContext` 2K Cycles GPU PBR baking, welded architecture/doors, pure-quad weapons, S^2 organics, Roblox rigid UGC w/ eye-sightline QA, non-destructive in-place `.blend` retexturing, semantic zone QA diagnostics, and `vforge verify-export` round-trip validation.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Velumix",

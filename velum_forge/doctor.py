@@ -670,6 +670,36 @@ def run_doctor() -> dict[str, Any]:
     }
 
 
+def _sync_tree_in_place(
+    src: Path,
+    dst: Path,
+    *,
+    keep_names: tuple[str, ...] = (),
+) -> None:
+    """Copy `src` into `dst` safely on Windows even when an IDE holds directory watch handles.
+
+    Avoids `shutil.rmtree(dst)` (which raises `[WinError 32]` mid-delete when Antigravity/Claude
+    Code watches a plugin folder), copying files in place via `dirs_exist_ok=True` and pruning
+    only stale files/empty dirs absent from `src`.
+    """
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dst, dirs_exist_ok=True)
+    expected = {p.relative_to(src) for p in src.rglob("*")}
+    keep_set = set(keep_names)
+    for existing in sorted(dst.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        rel = existing.relative_to(dst)
+        if rel.parts and rel.parts[0] in keep_set:
+            continue
+        if rel not in expected:
+            try:
+                if existing.is_file() or existing.is_symlink():
+                    existing.unlink()
+                elif existing.is_dir():
+                    existing.rmdir()
+            except OSError:
+                pass
+
+
 def install_ai_integrations(
     *,
     antigravity: bool = True,
@@ -686,11 +716,8 @@ def install_ai_integrations(
 
     if antigravity:
         dst_plugin = home / ".gemini" / "config" / "plugins" / "velum-forge"
-        if dst_plugin.exists():
-            shutil.rmtree(dst_plugin)
-        dst_plugin.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(PLUGIN_SRC_DIR, dst_plugin)
-        (dst_plugin / ".velum_forge_root").write_text(str(REPO_ROOT), encoding="utf-8")
+        _sync_tree_in_place(PLUGIN_SRC_DIR, dst_plugin, keep_names=(".velum_forge_root",))
+        (dst_plugin / ".velum_forge_root").write_text(str(REPO_ROOT), encoding="utf-8", newline="\n")
         installed["antigravity_plugin"] = str(dst_plugin)
 
     if claude_code:
@@ -701,9 +728,7 @@ def install_ai_integrations(
         for sk_dir in sorted(src_skills.iterdir()):
             if sk_dir.is_dir() and (sk_dir / "SKILL.md").is_file():
                 dst_sk = claude_skills / sk_dir.name
-                if dst_sk.exists():
-                    shutil.rmtree(dst_sk)
-                shutil.copytree(sk_dir, dst_sk)
+                _sync_tree_in_place(sk_dir, dst_sk)
                 copied_skills.append(sk_dir.name)
         installed["claude_skills"] = copied_skills
 
@@ -714,9 +739,7 @@ def install_ai_integrations(
         for sk_dir in sorted((PLUGIN_SRC_DIR / "skills").iterdir()):
             if sk_dir.is_dir():
                 dst_sk = ws_agents / sk_dir.name
-                if dst_sk.exists():
-                    shutil.rmtree(dst_sk)
-                shutil.copytree(sk_dir, dst_sk)
+                _sync_tree_in_place(sk_dir, dst_sk)
         cursor_rules = ws / ".cursor" / "rules"
         cursor_rules.mkdir(parents=True, exist_ok=True)
         rules_body = (PLUGIN_SRC_DIR / "rules" / "AGENTS.md").read_text(encoding="utf-8")
@@ -728,7 +751,7 @@ def install_ai_integrations(
             "---\n\n"
             + rules_body
         )
-        (cursor_rules / "velum-forge.mdc").write_text(mdc, encoding="utf-8")
+        (cursor_rules / "velum-forge.mdc").write_text(mdc, encoding="utf-8", newline="\n")
         installed["workspace_configured"] = str(ws)
 
     return installed
