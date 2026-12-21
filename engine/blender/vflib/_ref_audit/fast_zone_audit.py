@@ -727,9 +727,29 @@ def compute_semantic_zone_3d_deltas(
         ang_mt = normal_arrays.get("ang_macro_tol", normal_arrays.get("ang_deg"))
 
     ref_dep_u8 = mod_dep_u8 = None
+    ref_dep_aligned = None
     if isinstance(depth_arrays, dict) and "ref_depth_u8" in depth_arrays and "mod_depth_u8" in depth_arrays:
         ref_dep_u8 = depth_arrays["ref_depth_u8"].astype(np.float32)
         mod_dep_u8 = depth_arrays["mod_depth_u8"].astype(np.float32)
+        # Fit global positive-slope affine alignment (a * ref_depth + b ~= mod_depth) on foreground overlap
+        # so independent [12..244] normalization offsets between Poisson normal-depth and camera Z-buffer
+        # never fabricate absurd ~80 mm recess hints on 3 mm parts!
+        fg_dep = r_m & m_m & (ref_dep_u8 > 0.5) & (mod_dep_u8 > 0.5)
+        if int(fg_dep.sum()) >= 32:
+            rv = ref_dep_u8[fg_dep].astype(np.float64)
+            mv = mod_dep_u8[fg_dep].astype(np.float64)
+            r_mu = float(np.mean(rv))
+            m_mu = float(np.mean(mv))
+            r_var = float(np.mean((rv - r_mu) ** 2))
+            if r_var > 1e-4:
+                cov = float(np.mean((rv - r_mu) * (mv - m_mu)))
+                a_fit = max(0.25, min(3.0, cov / r_var))
+                b_fit = m_mu - a_fit * r_mu
+                ref_dep_aligned = np.clip(ref_dep_u8 * float(a_fit) + float(b_fit), 0.0, 255.0).astype(np.float32)
+            else:
+                ref_dep_aligned = ref_dep_u8
+        else:
+            ref_dep_aligned = ref_dep_u8
 
     ov_total = max(1, int((r_m | m_m).sum()))
     per_zone: list[dict[str, Any]] = []
@@ -798,15 +818,21 @@ def compute_semantic_zone_3d_deltas(
 
         # Signed depth delta (mm; positive = model sticks out farther toward camera than ref)
         depth_delta_mm = None
-        if ref_dep_u8 is not None and mod_dep_u8 is not None and ov_px >= 12:
+        depth_hint_low_conf = False
+        if ref_dep_aligned is not None and mod_dep_u8 is not None and ov_px >= 12:
             d_span_mm = (
                 (z_far_m - z_near_m) * 1000.0
                 if (z_near_m is not None and z_far_m is not None and z_far_m > z_near_m)
                 else (float(ref_length_mm) * 0.28 if ref_length_mm else None)
             )
             if d_span_mm is not None:
-                diff_norm = float(np.median(mod_dep_u8[z_ov] - ref_dep_u8[z_ov])) / 232.0
+                diff_norm = float(np.median(mod_dep_u8[z_ov] - ref_dep_aligned[z_ov])) / 232.0
                 depth_delta_mm = round(diff_norm * d_span_mm, 2)
+                if mm_per_px is not None and bool(np.any(zm_m)):
+                    mx0_d, my0_d, mx1_d, my1_d = _mask_bbox(zm_m)
+                    zone_span_mm = max(1, max(mx1_d - mx0_d, my1_d - my0_d)) * float(mm_per_px)
+                    if abs(depth_delta_mm) > max(25.0, 0.45 * zone_span_mm):
+                        depth_hint_low_conf = True
 
         # World centroid (1:1 mm) via camera basis if available
         world_centroid_mm = None
@@ -838,7 +864,10 @@ def compute_semantic_zone_3d_deltas(
                 hint_bits.append(f"{verb} {best_edge} {abs(best_val):.1f}mm")
         if depth_delta_mm is not None and abs(depth_delta_mm) >= 2.0:
             verb_d = "recess" if depth_delta_mm > 0 else "project"
-            hint_bits.append(f"{verb_d} {abs(depth_delta_mm):.1f}mm")
+            if depth_hint_low_conf:
+                hint_bits.append(f"{verb_d} (relative depth cue; low-conf single-view scale)")
+            else:
+                hint_bits.append(f"{verb_d} {abs(depth_delta_mm):.1f}mm")
         action_hint = f"{zn}: " + (", ".join(hint_bits) if hint_bits else "within tolerance")
 
         entry = {
@@ -850,6 +879,7 @@ def compute_semantic_zone_3d_deltas(
             "mm_per_px": round(mm_per_px, 4) if mm_per_px is not None else None,
             "silhouette_delta_mm": sil_delta_mm,
             "depth_delta_mm": depth_delta_mm,
+            "depth_hint_low_confidence": depth_hint_low_conf,
             "world_centroid_mm": world_centroid_mm,
             "world_delta_mm": world_delta_mm,
             "normal_err_deg": n_err_deg,

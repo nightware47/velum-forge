@@ -316,6 +316,7 @@ def cap_ring_coons_quad(
     dome_h: float = 0.0,
     dome_profile: str = "parabolic",
     mid_ring_scale: float | None = 0.58,
+    relax_iters: int = 3,
     flip_winding: bool = False,
     uv_lay: Any = None,
     uv_box: tuple[float, float, float, float] = (0.02, 0.02, 0.98, 0.98),
@@ -532,10 +533,44 @@ def cap_ring_coons_quad(
                 grid_d[i][0] * mv + grid_d[i][nb] * v + grid_d[0][j] * mu + grid_d[na][j] * u
                 - d00 * mu * mv - d10 * u * mv - d11 * u * v - d01 * mu * v
             )
-            nv = bm.verts.new(_eval_3d(lx, ly, bd))
-            grid[i][j] = nv
             grid_xy[i][j] = (lx, ly)
             grid_d[i][j] = bd
+
+    # Tangential 2D Laplacian relaxation on interior grid nodes keeps oval/high-seg corner quads
+    # well-proportioned (aspect << 8x, min_angle >= 24 deg -> NEVER trips elongated-face-audit!)
+    # while keeping the boundary ring 100% fixed and re-evaluating the exact dome/height_fn surface.
+    # For high-segment rings (`na >= 8`), automatically scale iterations up so relaxation diffuses cleanly
+    # to the 4 Coons corners `(1, 1)`, `(na-1, 1)`, `(na-1, nb-1)`, `(1, nb-1)`!
+    eff_relax = int(relax_iters)
+    if eff_relax > 0 and max(na, nb) >= 6:
+        eff_relax = max(eff_relax, int(max(na, nb)))
+    if na >= 2 and nb >= 2 and eff_relax > 0:
+        for _ in range(eff_relax):
+            nxt_xy = [row[:] for row in grid_xy]
+            nxt_d = [row[:] for row in grid_d]
+            for i in range(1, na):
+                for j in range(1, nb):
+                    ax = 0.25 * (
+                        grid_xy[i - 1][j][0] + grid_xy[i + 1][j][0]
+                        + grid_xy[i][j - 1][0] + grid_xy[i][j + 1][0]
+                    )
+                    ay = 0.25 * (
+                        grid_xy[i - 1][j][1] + grid_xy[i + 1][j][1]
+                        + grid_xy[i][j - 1][1] + grid_xy[i][j + 1][1]
+                    )
+                    ad = 0.25 * (
+                        grid_d[i - 1][j] + grid_d[i + 1][j]
+                        + grid_d[i][j - 1] + grid_d[i][j + 1]
+                    )
+                    nxt_xy[i][j] = (0.35 * grid_xy[i][j][0] + 0.65 * ax, 0.35 * grid_xy[i][j][1] + 0.65 * ay)
+                    nxt_d[i][j] = 0.35 * grid_d[i][j] + 0.65 * ad
+            grid_xy, grid_d = nxt_xy, nxt_d
+
+    for i in range(1, na):
+        for j in range(1, nb):
+            lx, ly = grid_xy[i][j]
+            nv = bm.verts.new(_eval_3d(lx, ly, grid_d[i][j]))
+            grid[i][j] = nv
             created_v.append(nv)
 
     for i in range(na):
@@ -679,7 +714,7 @@ def extrude_welded_rim_flange_bmesh(
     u_coords: Sequence[float] | None = None,
     s_stations: Sequence[float] = (0.42, 0.85, 1.00),
     corner_mode: str = "crescent_quad",
-    corner_fracs: Sequence[float] = (0.34, 0.64, 0.86),
+    corner_fracs: Sequence[float] = (0.28, 0.56, 0.80),
     delete_mouth_faces: bool = True,
     split_warped_quads: bool = True,
     max_quad_warp_deg: float = 22.0,
@@ -900,10 +935,40 @@ def extrude_welded_rim_flange_bmesh(
             c_uvs: list[float] = []
             for r_idx, fr in enumerate(c_fracs):
                 u_c = u_end + fr * (u_adj - u_end)
-                # For fillet_quad, blend radial s slightly inward along a quarter-circle curve
+                # For fillet_quad, blend radial s slightly inward along a quarter-circle curve.
+                # For crescent_quad, evaluate along the smooth crescent arc while ensuring the
+                # first corner vertex `r_idx == 0` stays clearly offset from the root chord
+                # `(vt0, vt1)` (prevents acute < 15 deg tapered temple corner slivers!).
                 s_c = 1.0 if cmode == "crescent_quad" else min(1.0, math.sin(0.5 * math.pi * (r_idx + 1.0) / float(k_s + 0.25)))
                 pt_t = Vector(eval_flange_pt_fn(u_c, s_c, True))
                 pt_b = Vector(eval_flange_pt_fn(u_c, s_c, False))
+                if r_idx == 0:
+                    # Ensure BOTH corner ends (`vt0 -> pt_t` vs `vt0 -> vt1` AND `vt1 -> top_rows[0][i_adj]`
+                    # vs `pt_t -> top_rows[0][i_adj]`) stay >= 24 deg so the first corner quad never collapses
+                    # into an acute < 22 deg trapezoid on high-segment tapering crescent visors!
+                    chord_v = vt1.co - vt0.co
+                    chord_l = float(chord_v.length)
+                    out_ref = top_rows[0][i_adj].co - vt1.co
+                    out_l = float(out_ref.length)
+                    if chord_l > 1e-6 and out_l > 1e-6:
+                        chord_u = chord_v / chord_l
+                        out_perp = out_ref - chord_u * float(out_ref.dot(chord_u))
+                        if out_perp.length > 1e-6:
+                            out_dir = out_perp.normalized()
+                            to_ct = pt_t - vt0.co
+                            cur_out = float(to_ct.dot(out_dir))
+                            cur_along = float(to_ct.dot(chord_u))
+                            # Keep outward offset >= max(0.55 * out_perp, 0.48 * cur_along) AND
+                            # keep `pt_t` clearly separated from `vt1` along `chord_u` (`<= 0.55 * chord_l`)
+                            want_out = max(0.58 * float(out_perp.length), 0.48 * max(0.0, cur_along))
+                            shift_v = Vector((0.0, 0.0, 0.0))
+                            if cur_out < want_out:
+                                shift_v = shift_v + out_dir * (want_out - cur_out)
+                            if cur_along > 0.55 * chord_l:
+                                shift_v = shift_v - chord_u * (cur_along - 0.55 * chord_l)
+                            if shift_v.length > 1e-7:
+                                pt_t = pt_t + shift_v
+                                pt_b = pt_b + shift_v
                 if (pt_t - pt_b).length < 0.00025:
                     d_ref = vt0.co - vb0.co
                     up_d = d_ref.normalized() if d_ref.length > 1e-6 else Vector((0.0, 0.0, 1.0))
@@ -1003,7 +1068,9 @@ def extrude_welded_rim_flange_bmesh(
                     False,
                 )
 
-    # Measure quad warp & optionally split quads exceeding `max_quad_warp_deg` with >= 15 deg sliver guard
+    # Measure quad warp & optionally split quads exceeding `max_quad_warp_deg` with >= 15 deg sliver guard,
+    # and also split any acute crescent/fillet corner quad (`min_angle < 22 deg`, e.g. tapering temple tips)
+    # ONLY if splitting into 2 clean triangles keeps both triangles >= `min_split_tri_angle_deg` (`15 deg`)!
     max_warp_found = 0.0
     final_faces: list[Any] = []
     for f in created_f:
@@ -1014,11 +1081,26 @@ def extrude_welded_rim_flange_bmesh(
             mw, _, _ = _quad_warp_deg(p0, p1, p2, p3)
             if mw > max_warp_found:
                 max_warp_found = mw
-            if split_warped_quads and mw > float(max_quad_warp_deg):
+            need_split = bool(split_warped_quads and mw > float(max_quad_warp_deg))
+            if not need_split and split_warped_quads:
+                # Check minimum interior corner angle of this quad
+                q_pts = (p0, p1, p2, p3)
+                q_min_ang = 180.0
+                for qi in range(4):
+                    ea = q_pts[(qi - 1) % 4] - q_pts[qi]
+                    eb = q_pts[(qi + 1) % 4] - q_pts[qi]
+                    la, lb = float(ea.length), float(eb.length)
+                    if la > 1e-9 and lb > 1e-9:
+                        ang_q = math.degrees(math.acos(max(-1.0, min(1.0, float(ea.dot(eb)) / (la * lb)))))
+                        if ang_q < q_min_ang:
+                            q_min_ang = ang_q
+                if q_min_ang < 22.5:
+                    need_split = True
+            if need_split:
                 final_faces.extend(
                     _split_warped_quad_safe(
                         bm, f, uv_lay=uv_l,
-                        max_quad_warp_deg=float(max_quad_warp_deg),
+                        max_quad_warp_deg=0.0,
                         min_tri_angle_deg=float(min_split_tri_angle_deg),
                     )
                 )
@@ -1039,6 +1121,7 @@ def extrude_welded_rim_flange_bmesh(
         "max_warp_deg": round(max_warp_found, 2),
         "role_code": role_code,
         "zone_id": zid,
+        "recommended_obj_props": {"vf_beveled_rim": True, "vf_variable_wall_shell": True},
     }
 
 
@@ -1549,7 +1632,7 @@ def _expand_slim_rounded_tab_stations(
             (-0.42, 0.98, 0.99),
             (0.00, 1.00, 0.97),
             (+0.56, 0.86, 0.5 * (1.0 + eff_skive)),
-            (+0.98, 0.44, eff_skive),
+            (+0.98, 0.40, eff_skive),
         )
     else:
         specs = []
@@ -1663,7 +1746,8 @@ def add_conformed_strap_bmesh(
 
     rings: list[list[Any]] = []
     created_v: list[Any] = []
-    for s in st_list:
+    front_cap_idxs = (3, 4) if use_8v else (2, 3)
+    for st_i, s in enumerate(st_list):
         pos = Vector(s["pos"])
         nrm = Vector(s["normal"]).normalized()
         binrm = Vector(s.get("binormal", (0.0, 0.0, 1.0)))
@@ -1704,7 +1788,28 @@ def add_conformed_strap_bmesh(
                 (t_out + tilt - ch_n, +hh),
                 (-tuck_i, +hh),
             )
-        rg = [bm.verts.new(pos + nrm * dn + binrm * db) for dn, db in prof]
+
+        # Subtle inward end-tip chamfer (~20 deg) on open strap ends (`st_i == 0` or `n_st - 1`):
+        # gives realistic skived leather/webbing beveled tips AND prevents coplanar long-edge
+        # elongated-face false positives on thin wide straps without protruding past the footprint!
+        end_t_shift = Vector((0.0, 0.0, 0.0))
+        if not closed and n_st >= 2 and (st_i == 0 or st_i == n_st - 1):
+            nbr_pos = Vector(st_list[1]["pos"]) if st_i == 0 else Vector(st_list[-2]["pos"])
+            dv_in = nbr_pos - pos
+            dv_tan = dv_in - nrm * float(dv_in.dot(nrm))
+            span_l = float(dv_tan.length)
+            if span_l > 1e-5:
+                t_in = dv_tan / span_l
+                end_ch_t = min(0.42 * ch_n, 0.16 * span_l, 0.00055)
+                if end_ch_t >= 5e-5:
+                    end_t_shift = t_in * end_ch_t
+
+        rg = [
+            bm.verts.new(
+                pos + nrm * dn + binrm * db + (end_t_shift if p_idx in front_cap_idxs else Vector((0.0, 0.0, 0.0)))
+            )
+            for p_idx, (dn, db) in enumerate(prof)
+        ]
         rings.append(rg)
         created_v.extend(rg)
 

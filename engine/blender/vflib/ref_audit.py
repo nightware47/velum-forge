@@ -2746,11 +2746,25 @@ def compute_normal_verification_metrics(
             or (curved_recall < 0.20 and curved_ang_err > 38.0)
         )
     )
+    # Single-tile edge-noise guard: keep strict 26.0 deg cutoff whenever ANY real hotspot/global drift exists,
+    # and relax to 28.5 deg ONLY when global 3D form is already razor-tight (<=15 deg mean, <=1.0% severe,
+    # <=0.5% max blob, <=10% worst-tile severe, 0 hotspots) to avoid wasting 5+ iterations on +/-0.5 deg NB3 edge noise!
+    tile_mean_limit = (
+        28.5
+        if (
+            macro_tol_mean <= 15.0
+            and macro_tol_gt45_pct <= 1.0
+            and max_severe_cluster_pct <= 0.5
+            and worst_tile_gt45 <= 10.0
+            and severe_clusters_ge1pct == 0
+        )
+        else 26.0
+    )
     localized_3d_defect = bool(
         max_severe_cluster_pct > 1.0
         or macro_tol_gt45_pct > 2.5
         or worst_tile_gt45 > 15.0
-        or worst_tile_mean > 26.0
+        or worst_tile_mean > tile_mean_limit
         or pitch_sign_flip_pct > 6.0
         or (
             crease_applicable

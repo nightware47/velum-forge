@@ -1162,9 +1162,51 @@ def calibrate_materials_closed_loop(
         xs_nn = np.clip(np.rint(np.linspace(mx0, mx1 - 1, nw_a)).astype(np.int32), 0, ren_x - 1)
         ys_nn = np.clip(np.rint(np.linspace(my0, my1 - 1, nh_a)).astype(np.int32), 0, ren_y - 1)
 
+        # Refine `(ox_a, oy_a)` with a fast micro core-shift maximizing foreground IoU against `ref_fg_mask`
+        # so thin stripes/bands (e.g. gold braid between dark wool & mohair) align cleanly before sampling!
+        fg_patch = mod_fg[ys_nn[:, None], xs_nn[None, :]]
+        best_iou = -1.0
+        best_ox, best_oy = ox_a, oy_a
+        step_s = max(1, int(round(0.015 * float(max(bw, bh)))))
+        for pass_step in (step_s, max(1, step_s // 2)):
+            cand_ox, cand_oy = best_ox, best_oy
+            for dy_s in (-pass_step, 0, pass_step):
+                for dx_s in (-pass_step, 0, pass_step):
+                    tx, ty = cand_ox + dx_s, cand_oy + dy_s
+                    px0, py0 = max(0, tx), max(0, ty)
+                    px1, py1 = min(rw, tx + nw_a), min(rh, ty + nh_a)
+                    if px1 <= px0 or py1 <= py0:
+                        continue
+                    sub_m = fg_patch[py0 - ty : py1 - ty, px0 - tx : px1 - tx]
+                    sub_r = ref_fg_mask[py0:py1, px0:px1]
+                    inter = int(np.logical_and(sub_m, sub_r).sum())
+                    union = int(fg_patch.sum()) + int(ref_fg_mask.sum()) - inter
+                    sc_iou = float(inter) / float(max(union, 1))
+                    if sc_iou > best_iou + 1e-6:
+                        best_iou = sc_iou
+                        best_ox, best_oy = tx, ty
+        ox_a, oy_a = best_ox, best_oy
+
         dx0_c, dy0_c = max(0, ox_a), max(0, oy_a)
         dx1_c, dy1_c = min(rw, ox_a + nw_a), min(rh, oy_a + nh_a)
 
+        def _erode4(m_in: np.ndarray, iters: int = 1) -> np.ndarray:
+            out_m = m_in
+            for _ in range(max(0, int(iters))):
+                if out_m.shape[0] < 3 or out_m.shape[1] < 3:
+                    break
+                nxt = np.zeros_like(out_m)
+                nxt[1:-1, 1:-1] = (
+                    out_m[1:-1, 1:-1]
+                    & out_m[:-2, 1:-1]
+                    & out_m[2:, 1:-1]
+                    & out_m[1:-1, :-2]
+                    & out_m[1:-1, 2:]
+                )
+                out_m = nxt
+            return out_m
+
+        erode_px = max(1, min(3, int(round(0.004 * float(max(bw, bh))))))
         ref_region_masks: dict[str, np.ndarray] = {}
         for zname, mk in mod_region_masks.items():
             patch = mk[ys_nn[:, None], xs_nn[None, :]]
@@ -1172,10 +1214,17 @@ def calibrate_materials_closed_loop(
             if dx1_c > dx0_c and dy1_c > dy0_c:
                 canvas[dy0_c:dy1_c, dx0_c:dx1_c] = patch[dy0_c - oy_a : dy1_c - oy_a, dx0_c - ox_a : dx1_c - ox_a]
             ref_ov = canvas & ref_fg_mask
-            if int(ref_ov.sum()) >= 12:
-                ref_region_masks[zname] = ref_ov
-            elif int(canvas.sum()) >= 12:
-                ref_region_masks[zname] = canvas
+            base_m = ref_ov if int(ref_ov.sum()) >= 12 else (canvas if int(canvas.sum()) >= 12 else None)
+            if base_m is None:
+                continue
+            # Trim outer 1..3 px zone border when enough core pixels survive so adjacent dark/light zones
+            # never bleed into narrow bands (e.g. wool/mohair contaminating a thin gold braid stripe!)
+            eroded = _erode4(base_m, iters=erode_px)
+            if int(eroded.sum()) >= max(24, int(0.25 * int(base_m.sum()))):
+                ref_region_masks[zname] = eroded
+            else:
+                eroded1 = _erode4(base_m, iters=1)
+                ref_region_masks[zname] = eroded1 if int(eroded1.sum()) >= 16 else base_m
 
         # 2. Extract clean diffuse reference targets per semantic region
         ref_targets = extract_region_pbr_targets(
@@ -1303,6 +1352,19 @@ def calibrate_materials_closed_loop(
 
         is_eevee_actual = str(sc.render.engine).upper().startswith("BLENDER_EEVEE")
 
+        # Detect single-material multi-zone texture atlases (e.g. Roblox UGC 1-material hats where
+        # dark wool + bright gold + patent leather share ONE Principled BSDF!). Mutating that shared
+        # material with the first zone's multiplier would destroy every other zone on the atlas!
+        mat_ptr_to_zones: dict[int, set[str]] = {}
+        for zn in ref_targets:
+            for m_obj in (zone_to_mats.get(zn) or []):
+                mat_ptr_to_zones.setdefault(m_obj.as_pointer(), set()).add(zn)
+        shared_atlas_mat_ptrs = {ptr for ptr, zset in mat_ptr_to_zones.items() if len(zset) >= 2}
+        all_zones_shared_atlas = bool(ref_targets) and all(
+            bool(zone_to_mats.get(zn)) and all(m_obj.as_pointer() in shared_atlas_mat_ptrs for m_obj in (zone_to_mats.get(zn) or []))
+            for zn in ref_targets
+        )
+
         for it in range(eff_iters + 1):
             meas, r_png = _measure_render(it)
             iter_de: dict[str, float] = {}
@@ -1325,6 +1387,9 @@ def calibrate_materials_closed_loop(
                 # Check Gotcha #12 (matte sky-glare) & Gotcha #18 (EEVEE flat metallic dark-out) on Iter 0
                 if it == 0:
                     mats_for_z = zone_to_mats.get(zn) or []
+                    if mats_for_z and all(m.as_pointer() in shared_atlas_mat_ptrs for m in mats_for_z):
+                        if "shared_atlas_per_zone_only" not in region_flags[zn]:
+                            region_flags[zn].append("shared_atlas_per_zone_only")
                     cur_r_vals = [float(m.get("sc_roughness", getattr(m, "roughness", 0.5))) for m in mats_for_z]
                     cur_m_vals = [float(m.get("sc_metallic", getattr(m, "metallic", 0.0))) for m in mats_for_z]
                     avg_r = sum(cur_r_vals) / len(cur_r_vals) if cur_r_vals else 0.5
@@ -1368,12 +1433,11 @@ def calibrate_materials_closed_loop(
                     "per_region_de00": iter_de,
                 }
             )
-            if it >= eff_iters or all_converged or not iter_de:
-                break
 
-            # Compute next calibration step & apply to scene materials for the verification render
+            # Always compute per-zone AgX-compensated recommended multipliers even on single-material atlases!
             ref_lin_by_z = {zn: _srgb_to_linear_np(np.array(tgt.diffuse_srgb, dtype=np.float64)) for zn, tgt in ref_targets.items()}
             applied_mat_ptrs: set[int] = set()
+            did_mutate_any_mat = False
             for zn, tgt in ref_targets.items():
                 m_info = meas.get(zn)
                 if m_info is None:
@@ -1393,7 +1457,11 @@ def calibrate_materials_closed_loop(
                 new_cum = tuple(max(0.18, min(4.5, cum_mult[zn][c] * step_m[c])) for c in range(3))
                 cum_mult[zn] = new_cum
 
-                # Apply fresh from snapshot so cumulative multipliers stay exact and never double-clamp
+                if it >= eff_iters or all_converged or all_zones_shared_atlas:
+                    continue
+
+                # Apply fresh from snapshot ONLY to dedicated per-zone materials (never overwrite a shared
+                # multi-zone texture atlas BSDF with one single zone's multiplier!)
                 calib_payload: dict[str, Any] = {
                     "base_color_mult": new_cum,
                     "roughness_delta": region_rough_delta[zn] if abs(region_rough_delta[zn]) > 1e-3 else None,
@@ -1402,12 +1470,16 @@ def calibrate_materials_closed_loop(
                 }
                 for m_obj in zone_to_mats.get(zn) or []:
                     ptr = m_obj.as_pointer()
-                    if ptr in applied_mat_ptrs:
+                    if ptr in applied_mat_ptrs or ptr in shared_atlas_mat_ptrs:
                         continue
                     applied_mat_ptrs.add(ptr)
                     if m_obj in mat_snapshot:
                         _restore_material_state({m_obj: mat_snapshot[m_obj]})
                     vf_mats.apply_pbr_calibration(m_obj, calib_payload, strength=1.0)
+                    did_mutate_any_mat = True
+
+            if it >= eff_iters or all_converged or not iter_de or not did_mutate_any_mat:
+                break
 
         # Build structured per-region calibration recommendations
         regions_out: dict[str, dict[str, Any]] = {}
@@ -1447,6 +1519,7 @@ def calibrate_materials_closed_loop(
             "lighting_rig": rig.to_dict(),
             "mask_source": mask_source,
             "segmentation_mode": seg_mode,
+            "shared_multi_zone_atlas": bool(shared_atlas_mat_ptrs),
             "applied_to_scene": bool(apply_to_scene),
             "target_de00": float(target_de00),
             "initial_mean_de00": round(sum(init_vals) / max(len(init_vals), 1), 3) if init_vals else None,

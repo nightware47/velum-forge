@@ -21,10 +21,11 @@ from typing import Any
 try:
     import bmesh
     import bpy
-    from mathutils import Vector
+    from mathutils import Quaternion, Vector
 except ImportError:  # Pure-Python import path (e.g. unit testing `load_depth_normal_guide` outside Blender)
     bmesh = None  # type: ignore
     bpy = None  # type: ignore
+    Quaternion = None  # type: ignore
     Vector = None  # type: ignore
 
 if bpy is not None:
@@ -88,6 +89,22 @@ def _create_metric_ortho_grid(
     return ob
 
 
+def _is_helper_or_ref_object(ob: Any) -> bool:
+    """True for non-export QA/dummy/reference/cage/guide objects that must NOT pollute camera framing."""
+    if ob is None or getattr(ob, "type", "") != "MESH":
+        return True
+    name = str(getattr(ob, "name", "") or "")
+    if name.startswith(("QA_", "SC_", "VF_", "UGC_Dummy_", "UGC_BoundsCage_")):
+        return True
+    if bool(ob.get("vf_no_export")) or bool(ob.get("vf_ignore_qa")) or bool(ob.get("vf_ugc_bounds_cage")):
+        return True
+    for col in (getattr(ob, "users_collection", None) or ()):
+        cname = str(getattr(col, "name", "") or "")
+        if cname.endswith("_ref") or bool(col.get("vf_no_export")) or bool(col.get("vf_ignore_qa")):
+            return True
+    return False
+
+
 def add_perspective_ref_camera(
     name: str,
     image_path: str = "",
@@ -95,6 +112,7 @@ def add_perspective_ref_camera(
     location: tuple[float, float, float] | Vector,
     target: tuple[float, float, float] | Vector,
     lens_mm: float = 35.0,
+    roll_deg: float = 0.0,
     view_label: str = "perspective",
     alpha: float = 0.35,
     col: bpy.types.Collection | None = None,
@@ -109,7 +127,7 @@ def add_perspective_ref_camera(
     cam_data = bpy.data.cameras.new(cam_name)
     cam_data.type = "PERSP"
     cam_data.lens = float(lens_mm)
-    cam_data.clip_start = 0.02
+    cam_data.clip_start = 0.005
     cam_data.clip_end = 500.0
 
     loc_v = Vector(location)
@@ -118,12 +136,17 @@ def add_perspective_ref_camera(
     if direction.length < 1e-6:
         direction = Vector((0.0, 1.0, 0.0))
 
+    rot_q = direction.to_track_quat("-Z", "Y")
+    if abs(float(roll_deg)) > 1e-5 and Quaternion is not None:
+        rot_q = rot_q @ Quaternion((0.0, 0.0, 1.0), math.radians(float(roll_deg)))
+
     cam_ob = bpy.data.objects.new(cam_name, cam_data)
     cam_ob.location = loc_v
-    cam_ob.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+    cam_ob.rotation_euler = rot_q.to_euler()
     cam_ob["vf_ref_projection"] = "perspective"
     cam_ob["vf_ref_view"] = view_label
     cam_ob["vf_ref_lens_mm"] = float(lens_mm)
+    cam_ob["vf_ref_roll_deg"] = float(roll_deg)
     if image_path:
         cam_ob["vf_ref_image"] = os.path.abspath(image_path)
         if os.path.isfile(image_path):
@@ -140,6 +163,84 @@ def add_perspective_ref_camera(
 
     target_col.objects.link(cam_ob)
     return cam_ob
+
+
+def place_camera_from_pose(
+    cam_ob: bpy.types.Object,
+    subject_objects: Any = None,
+    *,
+    lo: tuple[float, float, float] | Vector | None = None,
+    hi: tuple[float, float, float] | Vector | None = None,
+    lens_mm: float = 50.0,
+    azimuth_deg: float = 35.0,
+    elevation_deg: float = 16.0,
+    roll_deg: float = 0.0,
+    distance_scale: float = 1.15,
+    res_x: int | None = None,
+    res_y: int | None = None,
+    target_override: tuple[float, float, float] | Vector | None = None,
+    dist_override: float | None = None,
+) -> dict[str, Any]:
+    """Position & orient ANY Blender camera using Velum Forge's canonical `(az, el, roll, lens)` pose math.
+
+    Matches `ref_audit.py`'s `_frame_pose_camera` bit-for-bit (`+Y` forward, `+X` right, `+Z` up,
+    `+azimuth_deg` rotating camera from `+Y` toward `+X`, `+roll_deg` around local camera `+Z`),
+    eliminating mirrored/un-rolled showcase cameras across builders and `bake_lod_variants.py`.
+    """
+    if lo is not None and hi is not None:
+        lo_v, hi_v = Vector(lo), Vector(hi)
+    else:
+        if subject_objects is None:
+            meshes = [o for o in bpy.context.scene.objects if not _is_helper_or_ref_object(o)]
+        elif hasattr(subject_objects, "type"):
+            meshes = [subject_objects]
+        else:
+            meshes = [o for o in subject_objects if o is not None and getattr(o, "type", "") == "MESH"]
+        if meshes:
+            lo_v, hi_v = core.world_bbox(meshes)
+        else:
+            lo_v, hi_v = Vector((-0.5, -0.5, 0.0)), Vector((0.5, 0.5, 1.0))
+
+    ctr = Vector(target_override) if target_override is not None else (lo_v + hi_v) * 0.5
+    radius = max((hi_v - lo_v).length * 0.5, 0.02)
+
+    cam_ob.data.type = "PERSP"
+    cam_ob.data.lens = float(lens_mm)
+    cam_ob.data.sensor_width = 36.0
+
+    sc = bpy.context.scene
+    rx = int(res_x) if res_x else int(getattr(sc.render, "resolution_x", 1024) or 1024)
+    ry = int(res_y) if res_y else int(getattr(sc.render, "resolution_y", 1024) or 1024)
+    aspect = float(rx) / float(max(ry, 1))
+    fov_h = 2.0 * math.atan(float(cam_ob.data.sensor_width) / (2.0 * max(float(lens_mm), 8.0)))
+    fov_v = 2.0 * math.atan(math.tan(fov_h * 0.5) / max(aspect, 0.1))
+    dist = (
+        float(dist_override)
+        if dist_override is not None
+        else (radius / max(math.sin(min(fov_h, fov_v) * 0.5), 0.12)) * float(distance_scale)
+    )
+
+    az = math.radians(float(azimuth_deg))
+    el = math.radians(float(elevation_deg))
+    d_vec = Vector((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el)))
+    loc = ctr + d_vec * dist
+    rot_q = (ctr - loc).normalized().to_track_quat("-Z", "Y")
+    if abs(float(roll_deg)) > 1e-5 and Quaternion is not None:
+        rot_q = rot_q @ Quaternion((0.0, 0.0, 1.0), math.radians(float(roll_deg)))
+
+    cam_ob.location = loc
+    cam_ob.rotation_euler = rot_q.to_euler()
+    cam_ob.data.clip_start = max(0.002, min(0.01, dist / 500.0))
+    cam_ob.data.clip_end = max(dist * 25.0, 200.0)
+    return {
+        "location": [round(loc.x, 5), round(loc.y, 5), round(loc.z, 5)],
+        "target": [round(ctr.x, 5), round(ctr.y, 5), round(ctr.z, 5)],
+        "distance_m": round(dist, 5),
+        "lens_mm": float(lens_mm),
+        "azimuth_deg": float(azimuth_deg),
+        "elevation_deg": float(elevation_deg),
+        "roll_deg": float(roll_deg),
+    }
 
 
 def _compute_auto_perspective_camera(
@@ -159,7 +260,7 @@ def _compute_auto_perspective_camera(
     # Sensor width 36mm standard full-frame Blender camera
     fov_h = 2.0 * math.atan(36.0 / (2.0 * max(lens_mm, 8.0)))
     fov_v = 2.0 * math.atan(math.tan(fov_h * 0.5) / (4.0 / 3.0))
-    dist = max(radius, 0.25) / max(math.sin(min(fov_h, fov_v) * 0.5), 0.12) * dist_scale
+    dist = max(float(radius), 0.02) / max(math.sin(min(fov_h, fov_v) * 0.5), 0.08) * dist_scale
 
     # +Y forward, +X right, +Z up
     dx = math.sin(az) * math.cos(el)
@@ -224,18 +325,19 @@ def load_references(
 
     use_ortho_grid = spec_ortho_grid if show_ortho_grid is None else bool(show_ortho_grid)
 
-    # Determine bounding box for smart perspective camera auto-framing
-    meshes = subject_objects or [
-        o for o in bpy.context.scene.objects
-        if o.type == "MESH" and not o.name.startswith(("QA_", "SC_", "VF_"))
-    ]
+    # Determine tight subject bounding box (explicitly excluding `vf_no_export` / `vf_ignore_qa` / `*_ref` rigs & cages!)
+    meshes = (
+        [o for o in subject_objects if o is not None and getattr(o, "type", "") == "MESH"]
+        if subject_objects
+        else [o for o in bpy.context.scene.objects if not _is_helper_or_ref_object(o)]
+    )
     if meshes:
         lo, hi = core.world_bbox(meshes)
         center = (lo + hi) * 0.5
-        radius = max((hi - lo).length * 0.5, target_len * 0.5)
+        radius = max((hi - lo).length * 0.5, 0.02)
     else:
         center = Vector((0.0, 0.0, target_len * 0.25))
-        radius = max(target_len * 0.5, 0.35)
+        radius = max(target_len * 0.5, 0.15)
 
     # Suffix `_ref` ensures `qa_pipeline.py` automatically excludes reference objects from mesh QA!
     ref_col = core.fresh_collection("VF_References_ref")
@@ -269,6 +371,7 @@ def load_references(
                 location=loc,
                 target=tgt,
                 lens_mm=lens_mm,
+                roll_deg=float(cam_cfg.get("roll_deg", 0.0)),
                 view_label=view,
                 col=ref_col,
             )

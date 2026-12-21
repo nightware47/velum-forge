@@ -370,6 +370,149 @@ def _dummy_dimensions_studs(scale: str = "classic") -> dict[str, Any]:
     }
 
 
+def interpolate_head_radius_m(envelope: dict[str, Any], z_m: float) -> float:
+    """Linearly interpolate the head's `max_r_m` at any HatAttachment-relative `z_m` (in meters)."""
+    rings = list(envelope.get("head_rings_m") or [])
+    if not rings:
+        return 0.145
+    rings_sorted = sorted(rings, key=lambda r: float(r["z_m"]), reverse=True)
+    zf = float(z_m)
+    if zf >= float(rings_sorted[0]["z_m"]):
+        return float(rings_sorted[0]["max_r_m"])
+    if zf <= float(rings_sorted[-1]["z_m"]):
+        return float(rings_sorted[-1]["max_r_m"])
+    for a, b in zip(rings_sorted, rings_sorted[1:]):
+        za, zb = float(a["z_m"]), float(b["z_m"])
+        if zb <= zf <= za and abs(za - zb) > 1e-8:
+            t = (za - zf) / (za - zb)
+            return float(a["max_r_m"]) * (1.0 - t) + float(b["max_r_m"]) * t
+    return float(rings_sorted[-1]["max_r_m"])
+
+
+def get_roblox_head_envelope(
+    scale_mode: str = "classic",
+    *,
+    rig_path: str | None = None,
+) -> dict[str, Any]:
+    """Return exact HatAttachment-relative (`(0,0,0)`) head contour & eye-band limits in 1:1 meters.
+
+    Pure-Python safe (zero `bpy` dependency). Gives UGC hat/hair/helmet builders exact first-try
+    inner sweatband radii and frontal visor/brim Z clearance so hats pass BOTH Classic `block.obj`
+    AND Rthro Normal fit + `audit_ugc_eye_sightlines` (`0%` eye occlusion) on Iteration 1!
+    """
+    sm = str(scale_mode or "classic").strip().lower()
+    if sm not in ("classic", "normal", "slender"):
+        sm = "classic"
+
+    if sm == "classic":
+        rings = [
+            {"z_m": 0.0000, "rx_m": 0.0894, "ry_m": 0.0894, "max_r_m": 0.0894},
+            {"z_m": -0.0067, "rx_m": 0.1194, "ry_m": 0.1194, "max_r_m": 0.1194},
+            {"z_m": -0.0244, "rx_m": 0.1458, "ry_m": 0.1458, "max_r_m": 0.1458},
+            {"z_m": -0.0518, "rx_m": 0.1636, "ry_m": 0.1636, "max_r_m": 0.1636},
+            {"z_m": -0.0850, "rx_m": 0.1680, "ry_m": 0.1680, "max_r_m": 0.1680},
+            {"z_m": -0.3360, "rx_m": 0.1680, "ry_m": 0.1680, "max_r_m": 0.1680},
+        ]
+        import os as _os
+
+        cand_path = rig_path or (
+            find_roblox_block_rig_path() if "find_roblox_block_rig_path" in globals() else None
+        )
+        if cand_path and _os.path.isfile(cand_path):
+            try:
+                raw_vs: list[tuple[float, float, float]] = []
+                head_vis: set[int] = set()
+                cur_g = ""
+                with open(cand_path, "r", encoding="utf-8", errors="ignore") as fh:
+                    for ln in fh:
+                        if ln.startswith("v "):
+                            p = ln.split()
+                            if len(p) >= 4:
+                                raw_vs.append((float(p[1]), float(p[2]), float(p[3])))
+                        elif ln.startswith(("g ", "o ")):
+                            cur_g = ln.split()[1].strip() if len(ln.split()) > 1 else ""
+                        elif ln.startswith("f ") and cur_g == "Rig1":
+                            for tok in ln.split()[1:]:
+                                vi = int(tok.split("/")[0]) - 1
+                                if 0 <= vi < len(raw_vs):
+                                    head_vis.add(vi)
+                if head_vis:
+                    h_pts = [raw_vs[i] for i in head_vis]
+                    cx = 0.5 * (min(p[0] for p in h_pts) + max(p[0] for p in h_pts))
+                    cz = 0.5 * (min(p[2] for p in h_pts) + max(p[2] for p in h_pts))
+                    top_y = max(p[1] for p in h_pts)
+                    rel_m = [
+                        (
+                            (p[0] - cx) * UGC_METERS_PER_STUD,
+                            -(p[2] - cz) * UGC_METERS_PER_STUD,
+                            (p[1] - top_y) * UGC_METERS_PER_STUD,
+                        )
+                        for p in h_pts
+                    ]
+                    z_buckets: dict[int, list[tuple[float, float, float]]] = {}
+                    for bx, by, bz in rel_m:
+                        if bz >= -0.35:
+                            z_buckets.setdefault(int(round(bz * 1000.0)), []).append((bx, by, bz))
+                    parsed_rings = []
+                    for _zk, pts_b in sorted(z_buckets.items(), key=lambda kv: -kv[0]):
+                        if len(pts_b) < 4:
+                            continue
+                        z_avg = sum(p[2] for p in pts_b) / float(len(pts_b))
+                        rx = max(abs(p[0]) for p in pts_b)
+                        ry = max(abs(p[1]) for p in pts_b)
+                        mr = max(math.hypot(p[0], p[1]) for p in pts_b)
+                        parsed_rings.append({
+                            "z_m": round(z_avg, 4),
+                            "rx_m": round(rx, 4),
+                            "ry_m": round(ry, 4),
+                            "max_r_m": round(mr, 4),
+                        })
+                    if len(parsed_rings) >= 3:
+                        rings = parsed_rings
+            except Exception:
+                pass
+    else:
+        rx_max = 0.1120 if sm == "normal" else 0.1060
+        ry_max = 0.1204 if sm == "normal" else 0.1140
+        rings = [
+            {"z_m": 0.0000, "rx_m": round(rx_max * 0.55, 4), "ry_m": round(ry_max * 0.55, 4), "max_r_m": round(ry_max * 0.55, 4)},
+            {"z_m": -0.0150, "rx_m": round(rx_max * 0.80, 4), "ry_m": round(ry_max * 0.80, 4), "max_r_m": round(ry_max * 0.80, 4)},
+            {"z_m": -0.0450, "rx_m": round(rx_max * 0.96, 4), "ry_m": round(ry_max * 0.96, 4), "max_r_m": round(ry_max * 0.96, 4)},
+            {"z_m": -0.1000, "rx_m": rx_max, "ry_m": ry_max, "max_r_m": ry_max},
+            {"z_m": -0.2576, "rx_m": round(rx_max * 0.72, 4), "ry_m": round(ry_max * 0.72, 4), "max_r_m": round(ry_max * 0.72, 4)},
+        ]
+
+    eye_bands_m: dict[str, dict[str, float]] = {}
+    for k_eye, eb in UGC_EYE_BAND_SPECS.items():
+        eye_bands_m[k_eye] = {
+            "x_half_m": round(float(eb["x_half_studs"]) * UGC_METERS_PER_STUD, 4),
+            "z_top_m": round(float(eb["z_top_studs"]) * UGC_METERS_PER_STUD, 4),
+            "z_bot_m": round(float(eb["z_bot_studs"]) * UGC_METERS_PER_STUD, 4),
+            "front_y_m": round(float(eb["front_y_studs"]) * UGC_METERS_PER_STUD, 4),
+            "forehead_safe_z_m": round(float(eb["forehead_safe_z_studs"]) * UGC_METERS_PER_STUD, 4),
+        }
+
+    strictest_eye_top_z = max(eb["z_top_m"] for eb in eye_bands_m.values())
+    active_eye_key = "classic" if sm == "classic" else "normal"
+    z_rim_rec = -0.0030 if sm == "classic" else -0.0150
+    r_at_rim = interpolate_head_radius_m({"head_rings_m": rings}, z_rim_rec)
+    lim_lo, lim_hi = resolve_ugc_bounds_blender_studs("hat", scale_mode=sm)
+    return {
+        "scale_mode": sm,
+        "studs_per_meter": UGC_STUDS_PER_METER,
+        "head_rings_m": rings,
+        "eye_band_m": eye_bands_m[active_eye_key],
+        "eye_bands_all_m": eye_bands_m,
+        "recommended_hat_fit_m": {
+            "z_rim_recommended_m": z_rim_rec,
+            "min_inner_rx_m": round(r_at_rim + 0.012, 4),
+            "min_inner_ry_m": round(r_at_rim + 0.014, 4),
+            "visor_tip_min_z_m": round(strictest_eye_top_z + 0.0020, 4),
+            "max_bounds_studs": [round(lim_hi[i] - lim_lo[i], 3) for i in range(3)],
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # Lazy Blender helpers & reference dummy / fit cage spawners
 # ---------------------------------------------------------------------------

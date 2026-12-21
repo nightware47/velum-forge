@@ -1009,6 +1009,20 @@ def audit_intra_mesh_clipping(
                 sz_id, sz_lbl = dominant_zone_for_faces(ob, bm, sf)
                 s_cen, s_bbox = faces_world_centroid_and_bbox_mm(sf)
                 same_isl_tag = format_zone_tag(sz_lbl, s_cen)
+                # Surface top-3 distinct offending face pairs `(zone_a<->zone_b @ (x,y,z)mm)` directly in QA output!
+                pair_snips: list[str] = []
+                for idx_p, (fi_a, fi_b) in enumerate(sorted(same_isl_bvh)[:3], start=1):
+                    if 0 <= fi_a < len(bm.faces) and 0 <= fi_b < len(bm.faces):
+                        fa_p, fb_p = bm.faces[fi_a], bm.faces[fi_b]
+                        _za_id, za_lbl = dominant_zone_for_faces(ob, bm, [fa_p])
+                        _zb_id, zb_lbl = dominant_zone_for_faces(ob, bm, [fb_p])
+                        p_cen, _ = faces_world_centroid_and_bbox_mm([fa_p, fb_p])
+                        zp_str = f"{za_lbl}<->{zb_lbl}" if za_lbl != zb_lbl else za_lbl
+                        pair_snips.append(
+                            f"#{idx_p} {zp_str} @ ({p_cen[0]:.1f},{p_cen[1]:.1f},{p_cen[2]:.1f})mm"
+                        )
+                if pair_snips:
+                    same_isl_tag += " top=[" + "; ".join(pair_snips) + "]"
                 emit_diagnostic(
                     audit="intra-mesh-clipping-audit",
                     severity="error",
@@ -1018,7 +1032,7 @@ def audit_intra_mesh_clipping(
                     count=same_hits,
                     centroid_mm=s_cen,
                     bbox_mm=s_bbox,
-                    detail=f"{same_hits} same-island BVH self-intersection(s)",
+                    detail=f"{same_hits} same-island BVH self-intersection(s)" + (f" ({'; '.join(pair_snips)})" if pair_snips else ""),
                 )
             if cross_hits > int(max_bvh_overlaps) and assembly_mode != "hybrid":
                 cf = [bm.faces[fi] for pair in cross_isl_bvh for fi in pair if 0 <= fi < len(bm.faces)]
@@ -1189,6 +1203,7 @@ def audit_elongated_wrapped_faces(
         bm = _world_bmesh(ob, evaluated=False)
         bad_count = 0
         bad_faces = []
+        bad_face_records: list[tuple[float, float, Any]] = []
         worst_asp = 0.0
         worst_ang = 180.0
         el_tag = ""
@@ -1295,6 +1310,7 @@ def audit_elongated_wrapped_faces(
                 ):
                     bad_count += 1
                     bad_faces.append(f)
+                    bad_face_records.append((float(obb_asp), float(min_ang), f))
                     if obb_asp > worst_asp:
                         worst_asp = obb_asp
                     if min_ang < worst_ang:
@@ -1303,6 +1319,18 @@ def audit_elongated_wrapped_faces(
                 ez_id, ez_lbl = dominant_zone_for_faces(ob, bm, bad_faces)
                 e_cen, e_bbox = faces_world_centroid_and_bbox_mm(bad_faces)
                 el_tag = format_zone_tag(ez_lbl, e_cen)
+                # Include top-5 exact offending faces `(zone, aspect, min_ang, xyz_mm)` directly in QA output!
+                bad_face_records.sort(key=lambda r: (-r[0], r[1]))
+                top_snips: list[str] = []
+                for rank_i, (r_asp, r_ang, r_f) in enumerate(bad_face_records[:5], start=1):
+                    _fz_id, fz_lbl = dominant_zone_for_faces(ob, bm, [r_f])
+                    f_cen, _ = faces_world_centroid_and_bbox_mm([r_f])
+                    top_snips.append(
+                        f"#{rank_i} {fz_lbl} asp={r_asp:.1f}x ang={r_ang:.1f}deg @ "
+                        f"({f_cen[0]:.1f},{f_cen[1]:.1f},{f_cen[2]:.1f})mm"
+                    )
+                if top_snips:
+                    el_tag += " top=[" + "; ".join(top_snips) + "]"
                 emit_diagnostic(
                     audit="elongated-face-audit",
                     severity="error",
@@ -1312,7 +1340,11 @@ def audit_elongated_wrapped_faces(
                     count=bad_count,
                     centroid_mm=e_cen,
                     bbox_mm=e_bbox,
-                    detail=f"{bad_count} elongated/skewed flat face(s) (worst_aspect={worst_asp:.1f}x, min_angle={worst_ang:.1f} deg)",
+                    detail=(
+                        f"{bad_count} elongated/skewed flat face(s) "
+                        f"(worst_aspect={worst_asp:.1f}x, min_angle={worst_ang:.1f} deg)"
+                        + (f" top=[{'; '.join(top_snips)}]" if top_snips else "")
+                    ),
                 )
         finally:
             bm.free()
@@ -1638,6 +1670,8 @@ def audit_shell_rim_alignment_and_solidify(
             worst_tilt_overall = 0.0
             worst_ratio_overall = 1.0
             worst_wall_mm = (0.0, 0.0)
+            worst_tilt_fis: list[int] = []
+            worst_ratio_fis: list[int] = []
 
             for start_fi in bridge_info:
                 if start_fi in visited_f:
@@ -1729,6 +1763,7 @@ def audit_shell_rim_alignment_and_solidify(
                         if ring_ratio > worst_ratio_overall:
                             worst_ratio_overall = ring_ratio
                             worst_wall_mm = (t_min * 1000.0, t_max * 1000.0)
+                            worst_ratio_fis = list(ring_fis)
 
                 # Measure rim normal tilt off outer-rim plane (supports both 1-plane and multi-plane cutback rims!)
                 ring_tilt = 0.0
@@ -1812,6 +1847,7 @@ def audit_shell_rim_alignment_and_solidify(
 
                     if ring_tilt > worst_tilt_overall:
                         worst_tilt_overall = ring_tilt
+                        worst_tilt_fis = list(ring_fis)
 
             tags = classify_shell_rim_alignment(
                 0.0 if exempt_tilt else worst_tilt_overall,
@@ -1821,15 +1857,49 @@ def audit_shell_rim_alignment_and_solidify(
                 max_wall_ratio=max_wall_ratio,
             )
             if "rim_tilt" in tags:
+                t_fcs = [bm.faces[fi] for fi in worst_tilt_fis if 0 <= fi < len(bm.faces)]
+                tz_id, tz_lbl = dominant_zone_for_faces(ob, bm, t_fcs) if t_fcs else (0, "")
+                t_cen, t_bbox = faces_world_centroid_and_bbox_mm(t_fcs) if t_fcs else ([0.0, 0.0, 0.0], None)
+                t_tag = format_zone_tag(tz_lbl, t_cen) if t_fcs else ""
+                if t_fcs:
+                    emit_diagnostic(
+                        audit="shell-rim-alignment-audit",
+                        severity="error",
+                        obj_name=ob.name,
+                        zone=tz_lbl,
+                        zone_ids=[tz_id] if tz_id > 0 else [],
+                        count=len(t_fcs),
+                        centroid_mm=t_cen,
+                        bbox_mm=t_bbox,
+                        detail=f"skewed hollow shell end rim (max_rim_tilt={worst_tilt_overall:.1f} deg)",
+                    )
                 obj_issues.append(
                     f"skewed hollow shell end rim (max_rim_tilt={worst_tilt_overall:.1f} deg > {max_rim_tilt_deg:.1f} deg — "
                     f"project outer & inner rims coplanar via vflib.quadflow.project_rim_ring_coplanar or Complex Solidify boundary='FLAT'!)"
+                    + t_tag
                 )
             if "wall_thickness_ratio" in tags:
+                r_fcs = [bm.faces[fi] for fi in worst_ratio_fis if 0 <= fi < len(bm.faces)]
+                rz_id, rz_lbl = dominant_zone_for_faces(ob, bm, r_fcs) if r_fcs else (0, "")
+                r_cen, r_bbox = faces_world_centroid_and_bbox_mm(r_fcs) if r_fcs else ([0.0, 0.0, 0.0], None)
+                r_tag = format_zone_tag(rz_lbl, r_cen) if r_fcs else ""
+                if r_fcs:
+                    emit_diagnostic(
+                        audit="shell-rim-alignment-audit",
+                        severity="error",
+                        obj_name=ob.name,
+                        zone=rz_lbl,
+                        zone_ids=[rz_id] if rz_id > 0 else [],
+                        count=len(r_fcs),
+                        centroid_mm=r_cen,
+                        bbox_mm=r_bbox,
+                        detail=f"uneven hollow shell wall thickness ({worst_wall_mm[0]:.2f}..{worst_wall_mm[1]:.2f} mm, ratio={worst_ratio_overall:.2f}x)",
+                    )
                 obj_issues.append(
                     f"uneven hollow shell wall thickness ({worst_wall_mm[0]:.2f}..{worst_wall_mm[1]:.2f} mm, "
                     f"ratio={worst_ratio_overall:.2f}x > {max_wall_ratio:.2f}x — compute exact perpendicular inner profile "
                     f"via vflib.quadflow.build_even_thickness_hollow_shell_profile!)"
+                    + r_tag
                 )
         finally:
             bm.free()

@@ -1354,12 +1354,13 @@ def add_wrap_around_keeper_bmesh(
 
     # When wrapping a strap seated on a curved band, the keeper's rear inner face faces +n_ax (same as band outer wall!).
     # Sample `band_bvh` across the keeper footprint to capture chord sagitta & curvature, keeping the rear inner face
-    # strictly >= 1.18 mm behind band_n_min (clear of the 1.0 mm same-facing Z-fighting threshold) while keeping a
-    # uniform bar thickness `wt` around all 4 rounded corners (`c_segs >= 3`) so corners stay mathematically circular
-    # and the rear outer back stays <= min(2.6 mm, 0.45 * band_t) inside the band wall (zero cavity poke-through).
+    # strictly >= 1.16 mm behind band_n_min (clear of the 1.0 mm same-facing Z-fighting threshold) while keeping the
+    # buried rear outer wall <= min(2.08 mm, 0.40 * band_t) inside the band wall (passes S3 <= 2.2 mm & S4 == 1)
+    # and preserving full visible `wt` on the front & sides!
     in_hb = max(0.0020, 0.5 * float(strap_width) + float(strap_clearance))
     in_hn = max(0.0010, 0.5 * float(strap_thickness) + float(strap_clearance))
     rear_extra_in = 0.0
+    rear_outer_clip = 0.0
     if band_bvh is not None:
         band_n_samples: list[float] = []
         band_t_samples: list[float] = []
@@ -1374,26 +1375,39 @@ def add_wrap_around_keeper_bmesh(
                         band_t_samples.append(abs(float((loc_b - loc_b2).dot(n_ax))))
         if band_n_samples:
             band_n_min = min(band_n_samples)
+            band_n_max = max(band_n_samples)
             band_t = min(band_t_samples) if band_t_samples else 0.0055
-            # Seat the rear bar cleanly shallow (`<= min(0.0014, 0.25 * band_t)`) into the band
-            # WITHOUT over-stretching the inner loop open into a loose 2-5 mm floating collar gap!
-            max_rear_pen = max(0.0005, min(0.0014, 0.25 * band_t))
-            cur_pen = band_n_min + in_hn + wt
-            if cur_pen < 0.0004:
-                # Rear bar doesn't reach band yet -> extend gently just enough to seat `min(tuck, max_rear_pen)`
-                want_pen = min(float(tuck_into_band_m), max_rear_pen)
-                rear_extra_in = max(0.0, min(0.0012, want_pen - cur_pen))
-            elif cur_pen > max_rear_pen:
-                # Pull rear bar forward smoothly (and trim bar wall if needed) so penetration <= max_rear_pen!
-                excess = cur_pen - max_rear_pen
-                pull_inner = min(excess, max(0.0, in_hn - max(0.00025, -band_n_min)))
-                rear_extra_in = -pull_inner
-                rem_excess = excess - pull_inner
-                if rem_excess > 0.0:
-                    wt = max(0.00046, wt - rem_excess)
-                    rem2 = (band_n_min + in_hn + wt + rear_extra_in) - max_rear_pen
-                    if rem2 > 0.0:
-                        rear_extra_in -= min(rem2, max(0.0, in_hn + rear_extra_in - 0.0002))
+            # S3 hard limit is min(2.20 mm, 42% * band_t) measured at the DEEPEST vertex (near band_n_max!).
+            # Use band_n_max for the S3 outer cap (target <= min(1.92 mm, 38% * band_t)) and band_n_min for
+            # the 1.0 mm z-fighting rear-inner floor (>= 1.12 mm) so curved cylinders NEVER exceed 2.20 mm S3!
+            max_rear_pen = max(0.0005, min(0.00192, 0.38 * band_t))
+            min_bar_rear = 0.00046
+            curv_spread = max(0.0, band_n_max - band_n_min)
+            if max_rear_pen >= 0.00112 + min_bar_rear + curv_spread:
+                # Dual-safe window: rear inner (+n) >= 1.12 mm behind band_n_min (0 z-fighting!) AND
+                # rear outer (-n) <= max_rear_pen behind band_n_max (strictly < 2.20 mm S3 & S4 == 1!).
+                want_inner_pen = max(
+                    0.00112,
+                    min(float(tuck_into_band_m), max_rear_pen - min_bar_rear - curv_spread),
+                )
+                rear_extra_in = want_inner_pen - (band_n_min + in_hn)
+                if in_hn + rear_extra_in < 0.0004:
+                    rear_extra_in = 0.0004 - in_hn
+                pen_outer_max = (band_n_max + in_hn + rear_extra_in) + wt
+                if pen_outer_max > max_rear_pen:
+                    rear_outer_clip = min(max(0.0, wt - min_bar_rear), pen_outer_max - max_rear_pen)
+            else:
+                # Tight curvature / thin band: prioritize S3 <= max_rear_pen at band_n_max cleanly
+                cur_pen_max = band_n_max + in_hn + wt
+                if cur_pen_max < 0.0004:
+                    want_pen = min(float(tuck_into_band_m), max_rear_pen)
+                    rear_extra_in = max(0.0, min(0.0012, want_pen - cur_pen_max))
+                elif cur_pen_max > max_rear_pen:
+                    excess = cur_pen_max - max_rear_pen
+                    rear_outer_clip = min(max(0.0, wt - min_bar_rear), excess)
+                    rem_excess = excess - rear_outer_clip
+                    if rem_excess > 0.0:
+                        rear_extra_in = -min(rem_excess, max(0.0, in_hn - 0.0004))
 
     bev = min(max(0.00015, float(bevel)), 0.35 * wt, 0.35 * al)
     mid_hb = in_hb + 0.5 * wt
@@ -1446,9 +1460,11 @@ def add_wrap_around_keeper_bmesh(
     for bp, np_, nb, nn in loop_pts_2d:
         base_pt = c + b_ax * bp + n_ax * np_
         rad_dir = (b_ax * nb + n_ax * nn).normalized()
+        scale_r = (wt - rear_outer_clip * (-nn)) / wt if (rear_outer_clip > 1e-7 and nn < 0.0) else 1.0
         ring = []
         for dr, da in sec_2d:
-            v = bm.verts.new(base_pt + rad_dir * dr + t_ax * da)
+            dr_eff = (-ht + (dr + ht) * scale_r) if scale_r < 1.0 else dr
+            v = bm.verts.new(base_pt + rad_dir * dr_eff + t_ax * da)
             ring.append(v)
             created_verts.append(v)
         rings.append(ring)
