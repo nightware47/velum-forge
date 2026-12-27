@@ -95,15 +95,38 @@ def _material_issues(ob):
     return out
 
 
+_SHADING_ONLY_MOD_TYPES = {"EDGE_SPLIT", "WEIGHTED_NORMAL"}
+
+
 def _mesh_world(ob, use_mods):
-    """bmesh of the (evaluated) object in world space, triangulated copy kept separately."""
+    """bmesh of the (evaluated) object in world space, triangulated copy kept separately.
+
+    v3.3: Shading-only modifiers (`EDGE_SPLIT`, `WEIGHTED_NORMAL`) are excluded from
+    topological evaluation so non-destructive `EDGE_SPLIT` never produces false
+    `boundary_edges`, `duplicate_verts`, or fragmented islands during QA!
+    """
     bm = bmesh.new()
     if use_mods:
-        try:
-            dg = bpy.context.evaluated_depsgraph_get()
-            bm.from_object(ob, dg)
-        except (RuntimeError, ValueError):
+        active_mods = [md for md in ob.modifiers if getattr(md, "show_viewport", True)]
+        topo_mods = [md for md in active_mods if md.type not in _SHADING_ONLY_MOD_TYPES]
+        if not topo_mods:
             bm.from_mesh(ob.data)
+        else:
+            split_mods = [md for md in active_mods if md.type == "EDGE_SPLIT"]
+            try:
+                for sm in split_mods:
+                    sm.show_viewport = False
+                if split_mods:
+                    bpy.context.view_layer.update()
+                dg = bpy.context.evaluated_depsgraph_get()
+                bm.from_object(ob, dg)
+            except (RuntimeError, ValueError):
+                bm.from_mesh(ob.data)
+            finally:
+                for sm in split_mods:
+                    sm.show_viewport = True
+                if split_mods:
+                    bpy.context.view_layer.update()
     else:
         bm.from_mesh(ob.data)
     bm.transform(ob.matrix_world)
@@ -228,18 +251,30 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
     """Fast prototype-deduplicated intra-mesh + AABB-filtered inter-mesh curved/planar Z-fighting check.
 
     Detects BOTH concentric cylindrical overlap (e.g. HVAC fan shroud/motor sawtooth z-fighting)
-    AND planar coplanar overlap (e.g. forged wheel hub / brake rotor hat z-fighting):
-    - Centroid/plane distance `<= max(eps, 1.0 mm)` (same-facing) or `<= 0.5 mm` (opposite-facing coplanar)
-    - Normals parallel or anti-parallel within `8 deg`
+    AND planar coplanar overlap (e.g. forged wheel hub / stairwell fascia overlapping ceiling/floor slabs):
+    - Centroid/plane distance `<= max(eps, 1.0 mm * sc)` (same-facing) or `<= 0.5 mm * sc` (opposite-facing coplanar)
+    - v3.3: For large architectural panels (both tris `>= 0.01 m^2 * sc^2`, parallel within `4 deg`, 2D overlap
+      area `>= 0.0025 m^2 * sc^2`), catches same-facing coplanar overlaps up to `2.5 mm * sc` (like stairwell
+      fascia overlapping slab rims) while preserving `1.5–2.0 mm` small-part mechanical clearances & reveals!
     - 2D projected triangle footprints overlap by `>= 10%`
-    Cleanly allows intentional `>= 1.5–2.0 mm` architectural reveals & mechanical clearances, and
-    exempts flush anti-parallel mating between distinct closed islands inside a `"hybrid"` assembly
+    Cleanly exempts flush anti-parallel mating between distinct closed islands inside a `"hybrid"` assembly
     object (`vf_assembly_mode="hybrid"` / `roblox-ugc` Handle) while keeping same-facing & same-island
     Z-fighting 100% strict!
     """
-    zf_eps = max(float(eps), 0.0010)
-    anti_eps = 0.0005
+    sc = (
+        float(vf_integrity.get_scene_scale_factor())
+        if hasattr(vf_integrity, "get_scene_scale_factor")
+        else 1.0
+    )
+    sc = max(1e-4, sc)
+    zf_eps = max(float(eps), 0.0010 * sc)
+    arch_panel_eps = max(zf_eps, 0.0025 * sc)
+    anti_eps = 0.0005 * sc
+    large_tri_area = 0.01 * sc * sc
+    large_ov_area = 0.0025 * sc * sc
+    large_edge_sq = (0.50 * sc) ** 2
     cos_8deg = math.cos(math.radians(8.0))
+    cos_4deg = math.cos(math.radians(4.0))
     n_obs = len(obs)
     obj_is_hybrid = [
         (
@@ -271,7 +306,7 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
             else:
                 seen_proto.add(pkey)
 
-    # Find AABB-overlapping object pairs
+    # Find AABB-overlapping object pairs (padded by arch_panel_eps for large coplanar arch panels)
     overlap_pairs = []
     has_neighbor = [False] * n_obs
     for i in range(n_obs):
@@ -285,9 +320,9 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
                 continue
             lo_j, hi_j = obj_aabb[j]
             if (
-                lo_i.x - zf_eps <= hi_j.x and hi_i.x + zf_eps >= lo_j.x
-                and lo_i.y - zf_eps <= hi_j.y and hi_i.y + zf_eps >= lo_j.y
-                and lo_i.z - zf_eps <= hi_j.z and hi_i.z + zf_eps >= lo_j.z
+                lo_i.x - arch_panel_eps <= hi_j.x and hi_i.x + arch_panel_eps >= lo_j.x
+                and lo_i.y - arch_panel_eps <= hi_j.y and hi_i.y + arch_panel_eps >= lo_j.y
+                and lo_i.z - arch_panel_eps <= hi_j.z and hi_i.z + arch_panel_eps >= lo_j.z
             ):
                 overlap_pairs.append((i, j))
                 has_neighbor[i] = True
@@ -331,21 +366,30 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
             return
         a1, b1, c1 = verts[t1[0]], verts[t1[1]], verts[t1[2]]
         a2, b2, c2 = verts[t2[0]], verts[t2[1]], verts[t2[2]]
+        area1 = 0.5 * (b1 - a1).cross(c1 - a1).length
+        area2 = 0.5 * (b2 - a2).cross(c2 - a2).length
+        is_large_same = (d >= cos_4deg and area1 >= large_tri_area and area2 >= large_tri_area)
+        eff_eps = arch_panel_eps if is_large_same else zf_eps
         cen1 = (a1 + b1 + c1) / 3.0
         cen2 = (a2 + b2 + c2) / 3.0
         pd1 = abs((cen1 - a2).dot(n2))
-        if pd1 > zf_eps:
+        if pd1 > eff_eps:
             return
         pd2 = abs((cen2 - a1).dot(n1))
-        if pd2 > zf_eps:
+        if pd2 > eff_eps:
             return
-        if _tri_2d_overlap_ratio(a1, b1, c1, n1, a2, b2, c2) < 0.10:
+        ov_ratio = _tri_2d_overlap_ratio(a1, b1, c1, n1, a2, b2, c2)
+        if ov_ratio < 0.10:
             return
+        if is_large_same and max(pd1, pd2) > zf_eps:
+            # For >1mm..<=2.5mm arch panel overlap, require meaningful 2D overlap area
+            if ov_ratio * min(area1, area2) < large_ov_area:
+                return
 
         pair = (ti, tj) if ti < tj else (tj, ti)
         oi, oj = tri_meta[ti][0], tri_meta[tj][0]
         if d > 0.0:
-            # Parallel same-facing overlapping faces within <= zf_eps (1.0 mm) & 8 deg -> ALWAYS z-fighting!
+            # Parallel same-facing overlapping faces -> ALWAYS z-fighting!
             zf_pairs.add(pair)
         else:
             # Anti-parallel opposite-facing faces: ignore legitimate >= 0.5 mm thin solid sheets (back-to-back outer skins)
@@ -390,16 +434,21 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
             if n1.length < 0.5:
                 continue
             a1, b1, c1 = verts[tris[ti][0]], verts[tris[ti][1]], verts[tris[ti][2]]
+            is_large_t = (0.5 * (b1 - a1).cross(c1 - a1).length) >= large_tri_area
+            probe_eps = arch_panel_eps if is_large_t else zf_eps
             cen = (a1 + b1 + c1) / 3.0
-            hits = bvh_o.find_nearest_range(cen, zf_eps)
+            hits = bvh_o.find_nearest_range(cen, probe_eps)
             for _, _, loc_j, _ in hits:
                 if loc_j is None or loc_j == loc_i:
                     continue
                 _test_pair(ti, gtis[loc_j])
-            # For large architectural triangles (> 0.50m edge), also probe mid-lerp points
-            if (b1 - a1).length_squared > 0.25 or (c1 - a1).length_squared > 0.25:
-                for p_sub in (cen.lerp(a1, 0.55), cen.lerp(b1, 0.55), cen.lerp(c1, 0.55)):
-                    for _, _, loc_j, _ in bvh_o.find_nearest_range(p_sub, zf_eps):
+            # For large architectural triangles (> 0.50m edge), also probe mid-lerp & edge midpoints
+            if (b1 - a1).length_squared > large_edge_sq or (c1 - a1).length_squared > large_edge_sq:
+                for p_sub in (
+                    cen.lerp(a1, 0.55), cen.lerp(b1, 0.55), cen.lerp(c1, 0.55),
+                    (a1 + b1) * 0.5, (b1 + c1) * 0.5, (c1 + a1) * 0.5,
+                ):
+                    for _, _, loc_j, _ in bvh_o.find_nearest_range(p_sub, probe_eps):
                         if loc_j is None or loc_j == loc_i:
                             continue
                         _test_pair(ti, gtis[loc_j])
@@ -408,12 +457,12 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
     for oi, oj in overlap_pairs:
         lo_i, hi_i = obj_aabb[oi]
         lo_j, hi_j = obj_aabb[oj]
-        ov_lo_x = max(lo_i.x, lo_j.x) - zf_eps
-        ov_hi_x = min(hi_i.x, hi_j.x) + zf_eps
-        ov_lo_y = max(lo_i.y, lo_j.y) - zf_eps
-        ov_hi_y = min(hi_i.y, hi_j.y) + zf_eps
-        ov_lo_z = max(lo_i.z, lo_j.z) - zf_eps
-        ov_hi_z = min(hi_i.z, hi_j.z) + zf_eps
+        ov_lo_x = max(lo_i.x, lo_j.x) - arch_panel_eps
+        ov_hi_x = min(hi_i.x, hi_j.x) + arch_panel_eps
+        ov_lo_y = max(lo_i.y, lo_j.y) - arch_panel_eps
+        ov_hi_y = min(hi_i.y, hi_j.y) + arch_panel_eps
+        ov_lo_z = max(lo_i.z, lo_j.z) - arch_panel_eps
+        ov_hi_z = min(hi_i.z, hi_j.z) + arch_panel_eps
 
         # Iterate triangles of the smaller mesh inside the overlap box, query BVH of the larger mesh
         if len(obj_tri_indices[oi]) <= len(obj_tri_indices[oj]):
@@ -439,13 +488,18 @@ def _run_fast_zfighting_check(obs, verts, tris, tri_meta, obj_aabb, obj_proto_ke
                 or max(a1.z, b1.z, c1.z) < ov_lo_z or min(a1.z, b1.z, c1.z) > ov_hi_z
             ):
                 continue
+            is_large_t = (0.5 * (b1 - a1).cross(c1 - a1).length) >= large_tri_area
+            probe_eps = arch_panel_eps if is_large_t else zf_eps
             cen = (a1 + b1 + c1) / 3.0
-            for _, _, loc_j, _ in bvh_dst.find_nearest_range(cen, zf_eps):
+            for _, _, loc_j, _ in bvh_dst.find_nearest_range(cen, probe_eps):
                 if loc_j is not None:
                     _test_pair(ti, dst_gtis[loc_j])
-            if do_sub and ((b1 - a1).length_squared > 0.25 or (c1 - a1).length_squared > 0.25):
-                for p_sub in (cen.lerp(a1, 0.55), cen.lerp(b1, 0.55), cen.lerp(c1, 0.55)):
-                    for _, _, loc_j, _ in bvh_dst.find_nearest_range(p_sub, zf_eps):
+            if do_sub and ((b1 - a1).length_squared > large_edge_sq or (c1 - a1).length_squared > large_edge_sq):
+                for p_sub in (
+                    cen.lerp(a1, 0.55), cen.lerp(b1, 0.55), cen.lerp(c1, 0.55),
+                    (a1 + b1) * 0.5, (b1 + c1) * 0.5, (c1 + a1) * 0.5,
+                ):
+                    for _, _, loc_j, _ in bvh_dst.find_nearest_range(p_sub, probe_eps):
                         if loc_j is not None:
                             _test_pair(ti, dst_gtis[loc_j])
 
@@ -829,7 +883,13 @@ def _run_body(
         m["islands"] = n_isl
 
         me_ptr = ob.data.as_pointer() if ob.data is not None else 0
-        is_unmod = bool(no_modifiers or not ob.modifiers)
+        is_unmod = bool(
+            no_modifiers
+            or not any(
+                getattr(md, "show_viewport", True) and md.type not in _SHADING_ONLY_MOD_TYPES
+                for md in ob.modifiers
+            )
+        )
         s = ob.scale
         obj_proto_key.append(
             (me_ptr, round(s.x, 4), round(s.y, 4), round(s.z, 4))
@@ -1269,6 +1329,26 @@ def _run_body(
     for msg in micro_prop_viols:
         flag("arch", f"micro-prop-craft-audit: {msg}")
 
+    shading_hygiene_viols = vf_integrity.audit_shading_modifier_hygiene(
+        obs, require_modifiers=(str(resolved_tier).lower() != "off")
+    )
+    for msg in shading_hygiene_viols:
+        flag("arch", f"shading-modifier-hygiene-audit: {msg}")
+
+    coplanar_hole_viols = vf_integrity.audit_coplanar_zfighting_and_holes(obs)
+    for msg in coplanar_hole_viols:
+        flag("arch", f"coplanar-zfighting-and-hole-audit: {msg}")
+
+    trim_align_viols = vf_integrity.audit_arch_trim_alignment(obs)
+    for msg in trim_align_viols:
+        flag("arch", f"arch-trim-alignment-audit: {msg}")
+
+    first_try_craft_viols = vf_integrity.audit_first_try_craft_realism(
+        obs, detail_tier=resolved_tier, asset_kind=asset_kind, asset_dir=asset_dir
+    )
+    for msg in first_try_craft_viols:
+        flag("arch", f"first-try-craft-realism-audit: {msg}")
+
     control_clip_viols = vf_integrity.audit_control_housing_clipping_and_stray_islands(tier1_arch_obs)
     for msg in control_clip_viols:
         flag("arch", f"control-clipping-audit: {msg}")
@@ -1438,6 +1518,10 @@ def _run_body(
         "balustrade_continuity": balustrade_joint_viols,
         "cantilevered_plaques_and_sills": plaque_sill_viols,
         "micro_prop_realism": micro_prop_viols,
+        "shading_modifier_hygiene": shading_hygiene_viols,
+        "coplanar_zfighting_and_holes": coplanar_hole_viols,
+        "arch_trim_alignment": trim_align_viols,
+        "first_try_craft_realism": first_try_craft_viols,
         "control_housing_clipping": control_clip_viols,
         "weapon_rig_separation": weapon_rig_viols,
         "weapon_craft_detail": weapon_craft_viols,

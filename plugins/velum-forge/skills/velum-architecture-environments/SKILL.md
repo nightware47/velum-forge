@@ -222,5 +222,19 @@ For close-up museum-grade interiors (lounges, observation decks, revolving resta
 5. **Molded Chair Underside Mortises & Fine-Dining Tableware (`quadflow.add_molded_shell_chair_bmesh`, `props.add_fine_dining_place_setting_bmesh`, `mats.build_woven_linen_material`, `mats.build_glazed_porcelain_material` + `furniture-joint-audit` & `micro-prop-craft-audit`):**
    - Seat chair leg tops + coaxial mortise collars `>= 10 mm` strictly inside the beveled walnut under-seat apron (`boss-overhang-audit` & `furniture-joint-audit` are HARD ERRORS on interior props!).
    - NEVER use rectangular bars for cutlery or pebbled leather blocks for napkins! Compose full place settings via **`props.add_fine_dining_place_setting_bmesh`** (36-seg glazed porcelain plate, draped 3-layer woven linen napkin, sculpted 4-tine stainless fork, bolstered inward-facing forged dinner knife, 32-seg thin double-walled crystal wine glass).
-6. **Mandatory 8-Slot Seam Macro Sheet & Per-Part Macro `verify-ref`:**
-   - Inspect **`contact_sheet_seam_macros.png`** (`balustrade_cap`, `stair_arrival`, `floor_ring_wire`, `chair_underside`, `beam_ends`, `tableware_macro`, `sill_mullion`, `plaque_mount`) AND run `vforge verify-ref <target> --target-objects <csv> --macro-part <part>` (or `--all-parts`) against web/NB3 macro references (`vforge add-ref --web-research` / `vforge synth-ref`) before approving any interior!
+6. **Mandatory 12-Slot Seam Macro Sheet & Per-Part Macro `verify-ref`:**
+   - Inspect **`contact_sheet_seam_macros.png`** (`balustrade_cap`, `stair_arrival`, `floor_ring_wire`, `chair_underside`, `beam_ends`, `tableware_macro`, `sill_mullion`, `plaque_mount`, `ceiling_ring_wire`, `stairwell_fascia`, `pilaster_trim_jamb`, `hero_prop_shading`) AND run `vforge verify-ref <target> --target-objects <csv> --macro-part <part>` (or `--all-parts`) against web/NB3 macro references (`vforge add-ref --web-research` / `vforge synth-ref`) before approving any interior!
+
+---
+
+## 12. v3.3 Smooth Rounded Shading, Ceiling/Fascia Seam & Hole Elimination, and Flush Trim Alignment
+
+1. **Smooth Rounded Shading on All Furniture, Props & Architectural Trim (`geo.apply_smooth_rounded_shading` + `shading-modifier-hygiene-audit`):**
+   - NEVER stamp `sharp_edge` (`e.smooth = False` / `set_sharp_from_angle`) onto chairs, tables, barstools, tableware, lamps, balusters, or interior trim! Use **`geo.apply_smooth_rounded_shading(ob, split_angle_deg=35.0..45.0)`** (`VF_EdgeSplit` FIRST -> `VF_WeightedNormal` SECOND, `keep_sharp=False`) and `geo.copy_shading_modifiers` on linked instances.
+   - Keep curved leather/wood furniture shells unwrapped with **continuous cylindrical/parametric UVs** (`<= 35%` internal UV-seam edges across smooth curved edges) so 2K normal maps never produce per-quad MikkTSpace checkerboard faceting (`first-try-craft-realism-audit`).
+2. **Generalized Annular Slab / Ceiling / Soffit / Canopy Seam Hygiene (`floor-ring-seam-audit` / `audit_annular_slab_ring_seams`):**
+   - Apply the locked concentric ring-segment rule to **BOTH `+Z` floors AND `-Z` ceilings, soffits, dome rings, canopies, and stairwell rims** — never bridge mismatched ring counts (`48` vs `64`) that leave crescent chordal holes or open hairline slits!
+3. **Coplanar Z-Fighting & Open Bulkhead Hole Prevention (`arch.resolve_coplanar_zfighting_faces`, `arch.build_welded_opening_fascia_bmesh` + `coplanar-zfighting-and-hole-audit`):**
+   - When adding stairwell opening fascias, soffit bulkheads, or slab collars, build watertight opening fascias via **`arch.build_welded_opening_fascia_bmesh(bm, opening_loop_xy, z_bot, z_top, wall_thick=0.045)`** (or strip overlapping slab faces with **`arch.resolve_coplanar_zfighting_faces(target, ref, offset_tol_m=0.0025)`**) so ZERO coplanar faces overlap within `<= 2.5 mm` and ZERO open rectangular holes remain in closed bulkheads/fascias!
+4. **Flush Pilaster, Cornice, Baseboard & Jamb Alignment (`arch-trim-alignment-audit`):**
+   - Terminate every baseboard, crown cornice, dado rail, and brass reveal **strictly flush** against adjacent pilasters/corners (`0` protruding `1–35 mm` stubs/nubs and `0` premature `2–40 mm` short gaps), and seat every door/window jamb flush into its adjacent wall/pilaster with **zero `>= 1 mm` daylight slit**!

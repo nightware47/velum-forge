@@ -12,7 +12,9 @@ from ._zones import (
     emit_diagnostic,
     faces_world_centroid_and_bbox_mm,
     format_zone_tag,
+    get_scene_scale_factor,
     parse_obj_zone_names,
+    points_world_centroid_and_bbox_mm,
     resolve_zone_label,
     world_pt_to_mm,
 )
@@ -1485,5 +1487,471 @@ def audit_through_seam_light_leaks(
                             f"daylight rays passing through lateral split (X=[{min(xs):.4f}..{max(xs):.4f}], "
                             f"Z=[{min(zs):.4f}..{max(zs):.4f}]) — close split to 0.000 mm with recessed conical caps & interlocking overlap!"
                         )
+
+    return violations
+
+
+def audit_coplanar_zfighting_and_holes(
+    objs,
+    *,
+    zf_eps_m: float = 0.0025,
+    small_face_eps_m: float = 0.0012,
+    opp_eps_m: float = 0.0005,
+    min_panel_overlap_area_m2: float = 0.0025,
+    min_hole_perim_m: float = 0.04,
+    check_open_holes: bool = True,
+    scene_scale: float | None = None,
+) -> list[str]:
+    """HARD QA ERROR (`coplanar-zfighting-and-hole-audit`): Catch intra/inter-object coplanar Z-fighting (<= 2.5mm) & open architectural holes (v3.3).
+
+    Check A — Coplanar Overlapping Faces (Intra-Mesh & Inter-Object):
+      - Same-facing parallel faces (`dot >= cos(8 deg)`) within `<= 2.5 mm` (`zf_eps_m * sc`) on architectural
+        panels (`2D overlap area >= 0.0025 m^2`, i.e., `5cm x 5cm`) OR `<= 1.2 mm` on smaller faces (`>= 0.0004 m^2`,
+        `>= 20%` overlap ratio) — catching stairwell fascia/ceiling/floor coplanar overlaps missed by `1.0 mm` checks!
+      - Opposite-facing coplanar zero-thickness doubled sheets / overlapping fascia-soffit faces within `<= 0.5 mm`
+        inside the same object (or same connected island), exempting flush modular/floor rest contacts.
+    Check B — Unintended Open Boundary Holes / Slits in Closed Architectural Shells, Bulkheads & Fascias:
+      - Detects open boundary edge loops (`len(e.link_faces) == 1`, perimeter `>= 40 mm`) in closed 3D architectural
+        shells, bulkheads, fascias, ceilings, floors, canopies, and cores (opt-out: `vf_open_shell=True`).
+    Fix via `vflib.arch.resolve_coplanar_zfighting_faces(...)` or `vflib.arch.build_welded_opening_fascia_bmesh(...)`.
+    """
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    sc = float(scene_scale) if scene_scale is not None else float(get_scene_scale_factor())
+    sc = max(1e-4, sc)
+    eps_panel = max(0.0010, float(zf_eps_m)) * sc
+    eps_small = max(0.0006, min(float(small_face_eps_m), float(zf_eps_m))) * sc
+    eps_opp = max(0.0002, float(opp_eps_m)) * sc
+    min_panel_a = max(1e-4, float(min_panel_overlap_area_m2)) * sc * sc
+    min_small_a = 0.0004 * sc * sc
+    min_hole_p = max(0.01, float(min_hole_perim_m)) * sc
+    cos_8deg = math.cos(math.radians(8.0))
+
+    shell_kw = (
+        "wall", "shell", "ceiling", "ceil", "soffit", "floor", "slab", "deck", "fascia",
+        "bulkhead", "canopy", "marquee", "stairwell", "stair", "core", "pilaster",
+        "column", "parapet", "coping", "plinth", "arch", "frame", "jamb", "portal",
+        "casing", "roof", "coaming", "beam", "sill",
+    )
+    shell_roles = (
+        "wall_shell", "floor", "floor_slab", "slab", "ceiling", "ceiling_slab", "soffit",
+        "canopy", "fascia", "bulkhead", "stairwell", "stair", "core", "pilaster",
+        "parapet_coping", "parapet_step", "plinth", "door_frame", "window_frame",
+        "portal_frame", "skylight", "wall_vent", "roof",
+    )
+    open_exempt_kw = ("leaf", "foliage", "plant", "tree", "palm", "cloth", "curtain", "napkin", "paper", "card", "decal")
+
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        and not _is_glass_or_neon_or_helper(o)
+        and not bool(o.get("vf_ignore_qa"))
+        and not bool(o.get("vf_allow_coplanar_overlap"))
+        and not bool(o.get("vf_is_3d_text"))
+    ]
+    if not meshes:
+        return []
+
+    def _is_mutually_exclusive(oa, ob_) -> bool:
+        sa = str(oa.get("vf_modular_slot") or "").strip()
+        sb = str(ob_.get("vf_modular_slot") or "").strip()
+        if not sa or not sb or sa != sb:
+            return False
+        va = str(oa.get("vf_modular_variant") or "").strip()
+        vb = str(ob_.get("vf_modular_variant") or "").strip()
+        return bool(va and vb and va != vb)
+
+    def _face_2d_overlap_area(f1_pts: list[Vector], n1: Vector, f2_pts: list[Vector]) -> tuple[float, float, float]:
+        u, v = _ortho_basis_for_plane(n1)
+        p1 = [(float(p.dot(u)), float(p.dot(v))) for p in f1_pts]
+        p2 = [(float(p.dot(u)), float(p.dot(v))) for p in f2_pts]
+        # Fast 2D AABB pre-reject
+        if (
+            max(p[0] for p in p1) < min(p[0] for p in p2) - 1e-6
+            or max(p[0] for p in p2) < min(p[0] for p in p1) - 1e-6
+            or max(p[1] for p in p1) < min(p[1] for p in p2) - 1e-6
+            or max(p[1] for p in p2) < min(p[1] for p in p1) - 1e-6
+        ):
+            return 0.0, 0.0, 0.0
+        a1 = _poly_area_2d(p1)
+        a2 = _poly_area_2d(p2)
+        if a1 < 1e-10 or a2 < 1e-10:
+            return 0.0, a1, a2
+        # Ensure CCW winding for clipping
+        s1 = sum(p1[k][0] * p1[(k + 1) % len(p1)][1] - p1[(k + 1) % len(p1)][0] * p1[k][1] for k in range(len(p1)))
+        s2 = sum(p2[k][0] * p2[(k + 1) % len(p2)][1] - p2[(k + 1) % len(p2)][0] * p2[k][1] for k in range(len(p2)))
+        if s1 < 0.0:
+            p1.reverse()
+        if s2 < 0.0:
+            p2.reverse()
+        clipped = _clip_poly_2d(p1, p2)
+        if len(clipped) < 3:
+            return 0.0, a1, a2
+        return _poly_area_2d(clipped), a1, a2
+
+    records: list[dict] = []
+    seen_proto: set[tuple] = set()
+    violations: list[str] = []
+
+    try:
+        for ob in meshes:
+            bm = _world_bmesh(ob, dg=dg, evaluated=True)
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            if not bm.faces:
+                bm.free()
+                continue
+            xs = [float(v.co.x) for v in bm.verts]
+            ys = [float(v.co.y) for v in bm.verts]
+            zs = [float(v.co.z) for v in bm.verts]
+            lo = Vector((min(xs), min(ys), min(zs)))
+            hi = Vector((max(xs), max(ys), max(zs)))
+            vert_isl, isls = _connected_islands_data(bm)
+            isl_closed: dict[int, bool] = {}
+            for isl in isls:
+                gid = int(isl["id"])
+                isl_closed[gid] = all(
+                    len(e.link_faces) == 2
+                    for fi_i in isl["faces"]
+                    if 0 <= fi_i < len(bm.faces)
+                    for e in bm.faces[fi_i].edges
+                )
+            bvh = BVHTree.FromBMesh(bm)
+            me_ptr = ob.data.as_pointer() if ob.data is not None else 0
+            s = ob.scale
+            has_topo_mods = any(
+                getattr(md, "show_viewport", True) and md.type not in ("EDGE_SPLIT", "WEIGHTED_NORMAL")
+                for md in ob.modifiers
+            )
+            pkey = (me_ptr, round(float(s.x), 4), round(float(s.y), 4), round(float(s.z), 4)) if (me_ptr and not has_topo_mods) else None
+            is_dup_proto = bool(pkey is not None and pkey in seen_proto)
+            if pkey is not None:
+                seen_proto.add(pkey)
+            records.append({
+                "ob": ob,
+                "bm": bm,
+                "bvh": bvh,
+                "lo": lo,
+                "hi": hi,
+                "vert_isl": vert_isl,
+                "isl_closed": isl_closed,
+                "is_dup_proto": is_dup_proto,
+            })
+
+        def _is_coplanar_zfight(
+            f1: bmesh.types.BMFace,
+            f2: bmesh.types.BMFace,
+            *,
+            same_obj: bool,
+            same_isl: bool,
+            obj_is_hybrid: bool,
+            both_closed: bool = True,
+        ) -> tuple[bool, float, float]:
+            n1, n2 = f1.normal, f2.normal
+            if n1.length < 0.5 or n2.length < 0.5:
+                return False, 0.0, 0.0
+            dot_n = float(n1.dot(n2))
+            if abs(dot_n) < cos_8deg:
+                return False, 0.0, 0.0
+            pts1 = [v.co for v in f1.verts]
+            pts2 = [v.co for v in f2.verts]
+            c1 = f1.calc_center_median()
+            c2 = f2.calc_center_median()
+            pd1 = abs(float((c1 - pts2[0]).dot(n2)))
+            pd2 = abs(float((c2 - pts1[0]).dot(n1)))
+            pd = max(pd1, pd2)
+            if pd > eps_panel:
+                return False, 0.0, 0.0
+            ov_a, a1, a2 = _face_2d_overlap_area(pts1, n1, pts2)
+            if ov_a <= 1e-8:
+                return False, 0.0, 0.0
+            min_a = min(a1, a2)
+            ratio = ov_a / max(min_a, 1e-10)
+            if dot_n > 0.0:
+                if ov_a >= min_panel_a and ratio >= 0.10 and pd <= eps_panel:
+                    return True, pd, ov_a
+                if min_a >= min_small_a and ratio >= 0.20 and pd <= eps_small:
+                    return True, pd, ov_a
+                return False, 0.0, 0.0
+            # Opposite-facing: ONLY flag intra-object zero-thickness doubled sheets (same_isl)
+            # or open-sheet back-to-back collisions (`not both_closed`). Distinct closed solids
+            # resting flush back-to-back (cushion on seat pan, countertop on cabinet) are hidden
+            # interior contacts with zero visual z-fighting!
+            if same_obj and pd <= eps_opp and ratio >= 0.25 and not obj_is_hybrid:
+                if same_isl:
+                    return True, pd, ov_a
+                if (not both_closed) and ov_a >= min_panel_a:
+                    return True, pd, ov_a
+            return False, 0.0, 0.0
+
+        # ---- Check A1: Intra-Mesh Coplanar Z-Fighting ----
+        for rec in records:
+            if rec["is_dup_proto"]:
+                continue
+            ob = rec["ob"]
+            bm = rec["bm"]
+            bvh = rec["bvh"]
+            vert_isl = rec["vert_isl"]
+            is_hybrid = str(ob.get("vf_assembly_mode") or "").strip().lower() == "hybrid" or bool(ob.get("vf_ugc_type"))
+            n_f = len(bm.faces)
+            if n_f < 2:
+                continue
+            step = max(1, n_f // 25000)
+            hits_pts: list[Vector] = []
+            hit_faces: list[bmesh.types.BMFace] = []
+            max_ov_a = 0.0
+            min_pd = float("inf")
+            seen_pairs: set[tuple[int, int]] = set()
+
+            for fi in range(0, n_f, step):
+                f1 = bm.faces[fi]
+                if f1.normal.length < 0.5 or len(f1.verts) < 3:
+                    continue
+                if float(f1.calc_area()) < min_small_a:
+                    continue
+                pts1 = [v.co for v in f1.verts]
+                vset1 = {v.index for v in f1.verts}
+                c1 = f1.calc_center_median()
+                probes = [c1]
+                # Multi-point probes on large faces so long fascia slabs meet small rim quads!
+                if max((p - c1).length_squared for p in pts1) > (0.18 * sc) ** 2:
+                    for k_p in range(len(pts1)):
+                        probes.append(c1.lerp(pts1[k_p], 0.55))
+                        probes.append(0.5 * (pts1[k_p] + pts1[(k_p + 1) % len(pts1)]))
+                cand_js: set[int] = set()
+                for pr in probes[:9]:
+                    for _, _, fj_idx, _ in bvh.find_nearest_range(pr, eps_panel * 1.15):
+                        if fj_idx is not None and fj_idx != fi:
+                            cand_js.add(fj_idx)
+                for fj in cand_js:
+                    pair_k = (fi, fj) if fi < fj else (fj, fi)
+                    if pair_k in seen_pairs:
+                        continue
+                    f2 = bm.faces[fj]
+                    if any(v.index in vset1 for v in f2.verts):
+                        continue
+                    g1 = vert_isl[f1.verts[0].index]
+                    g2 = vert_isl[f2.verts[0].index]
+                    isl_cl = rec["isl_closed"]
+                    ok_zf, pd, ov_a = _is_coplanar_zfight(
+                        f1,
+                        f2,
+                        same_obj=True,
+                        same_isl=(g1 == g2),
+                        obj_is_hybrid=is_hybrid,
+                        both_closed=(isl_cl.get(g1, True) and isl_cl.get(g2, True)),
+                    )
+                    if ok_zf:
+                        seen_pairs.add(pair_k)
+                        hits_pts.append(0.5 * (c1 + f2.calc_center_median()))
+                        hit_faces.append(f1)
+                        if ov_a > max_ov_a:
+                            max_ov_a = ov_a
+                        if pd < min_pd:
+                            min_pd = pd
+                        if len(seen_pairs) >= 64:
+                            break
+                if len(seen_pairs) >= 64:
+                    break
+
+            if seen_pairs:
+                z_id, z_lbl = dominant_zone_for_faces(ob, bm, hit_faces)
+                cen_mm, bbox_mm = points_world_centroid_and_bbox_mm(hits_pts)
+                violations.append(
+                    f"INTRA-MESH COPLANAR Z-FIGHTING on '{ob.name}': {len(seen_pairs)} overlapping coplanar "
+                    f"face pair(s) (offset={min_pd / sc * 1000.0:.2f}mm <= {zf_eps_m * 1000.0:.1f}mm, "
+                    f"max_overlap={max_ov_a / (sc * sc) * 1e4:.1f}cm^2) — delete redundant coplanar backing faces "
+                    f"via vflib.arch.resolve_coplanar_zfighting_faces()!"
+                    + format_zone_tag(z_lbl, cen_mm)
+                )
+                emit_diagnostic(
+                    audit="coplanar-zfighting-and-hole-audit",
+                    severity="error",
+                    obj_name=ob.name,
+                    zone=z_lbl,
+                    zone_ids=[z_id] if z_id > 0 else [],
+                    count=len(seen_pairs),
+                    centroid_mm=cen_mm,
+                    bbox_mm=bbox_mm,
+                    detail=f"{len(seen_pairs)} intra-mesh coplanar z-fighting face pair(s) (offset {min_pd / sc * 1000.0:.2f}mm)",
+                )
+
+        # ---- Check A2: Inter-Object Coplanar Z-Fighting ----
+        n_rec = len(records)
+        for ia in range(n_rec):
+            ra = records[ia]
+            oa = ra["ob"]
+            for ib in range(ia + 1, n_rec):
+                rb = records[ib]
+                ob_ = rb["ob"]
+                if _is_mutually_exclusive(oa, ob_):
+                    continue
+                if not _aabb_overlap(ra["lo"], ra["hi"], rb["lo"], rb["hi"], margin=eps_panel):
+                    continue
+                ov_lo = Vector((max(ra["lo"].x, rb["lo"].x) - eps_panel, max(ra["lo"].y, rb["lo"].y) - eps_panel, max(ra["lo"].z, rb["lo"].z) - eps_panel))
+                ov_hi = Vector((min(ra["hi"].x, rb["hi"].x) + eps_panel, min(ra["hi"].y, rb["hi"].y) + eps_panel, min(ra["hi"].z, rb["hi"].z) + eps_panel))
+
+                src_r, dst_r = (ra, rb) if len(ra["bm"].faces) <= len(rb["bm"].faces) else (rb, ra)
+                src_bm, dst_bm, dst_bvh = src_r["bm"], dst_r["bm"], dst_r["bvh"]
+                step_b = max(1, len(src_bm.faces) // 20000)
+                pair_hits: list[Vector] = []
+                src_hit_faces: list[bmesh.types.BMFace] = []
+                min_pd = float("inf")
+                max_ov_a = 0.0
+                seen_ij: set[tuple[int, int]] = set()
+
+                for fi in range(0, len(src_bm.faces), step_b):
+                    f1 = src_bm.faces[fi]
+                    if f1.normal.length < 0.5 or len(f1.verts) < 3 or float(f1.calc_area()) < min_small_a:
+                        continue
+                    pts1 = [v.co for v in f1.verts]
+                    if (
+                        max(p.x for p in pts1) < ov_lo.x or min(p.x for p in pts1) > ov_hi.x
+                        or max(p.y for p in pts1) < ov_lo.y or min(p.y for p in pts1) > ov_hi.y
+                        or max(p.z for p in pts1) < ov_lo.z or min(p.z for p in pts1) > ov_hi.z
+                    ):
+                        continue
+                    c1 = f1.calc_center_median()
+                    probes = [c1]
+                    if max((p - c1).length_squared for p in pts1) > (0.18 * sc) ** 2:
+                        for k_p in range(len(pts1)):
+                            probes.append(c1.lerp(pts1[k_p], 0.55))
+                            probes.append(0.5 * (pts1[k_p] + pts1[(k_p + 1) % len(pts1)]))
+                    cand_js: set[int] = set()
+                    for pr in probes[:9]:
+                        for _, _, fj_idx, _ in dst_bvh.find_nearest_range(pr, eps_panel * 1.15):
+                            if fj_idx is not None:
+                                cand_js.add(fj_idx)
+                    for fj in cand_js:
+                        if (fi, fj) in seen_ij:
+                            continue
+                        f2 = dst_bm.faces[fj]
+                        ok_zf, pd, ov_a = _is_coplanar_zfight(
+                            f1, f2, same_obj=False, same_isl=False, obj_is_hybrid=False
+                        )
+                        if ok_zf:
+                            seen_ij.add((fi, fj))
+                            pair_hits.append(0.5 * (c1 + f2.calc_center_median()))
+                            src_hit_faces.append(f1)
+                            if ov_a > max_ov_a:
+                                max_ov_a = ov_a
+                            if pd < min_pd:
+                                min_pd = pd
+                            if len(seen_ij) >= 64:
+                                break
+                    if len(seen_ij) >= 64:
+                        break
+
+                if seen_ij:
+                    z_id, z_lbl = dominant_zone_for_faces(src_r["ob"], src_bm, src_hit_faces)
+                    cen_mm, bbox_mm = points_world_centroid_and_bbox_mm(pair_hits)
+                    violations.append(
+                        f"INTER-OBJECT COPLANAR Z-FIGHTING between '{oa.name}' <-> '{ob_.name}': {len(seen_ij)} "
+                        f"overlapping coplanar face pair(s) (offset={min_pd / sc * 1000.0:.2f}mm <= {zf_eps_m * 1000.0:.1f}mm, "
+                        f"max_overlap={max_ov_a / (sc * sc) * 1e4:.1f}cm^2) — delete overlapping faces or build welded "
+                        f"opening collar via vflib.arch.build_welded_opening_fascia_bmesh()!"
+                        + format_zone_tag(z_lbl, cen_mm)
+                    )
+                    emit_diagnostic(
+                        audit="coplanar-zfighting-and-hole-audit",
+                        severity="error",
+                        obj_name=f"{oa.name}<->{ob_.name}",
+                        zone=z_lbl,
+                        zone_ids=[z_id] if z_id > 0 else [],
+                        count=len(seen_ij),
+                        centroid_mm=cen_mm,
+                        bbox_mm=bbox_mm,
+                        detail=f"{len(seen_ij)} inter-object coplanar z-fighting face pair(s) (offset {min_pd / sc * 1000.0:.2f}mm)",
+                    )
+
+        # ---- Check B: Unintended Open Boundary Holes / Slits in Closed 3D Architectural Shells & Fascias ----
+        if check_open_holes:
+            for rec in records:
+                if rec["is_dup_proto"]:
+                    continue
+                ob = rec["ob"]
+                if bool(ob.get("vf_open_shell")) or bool(ob.get("vf_allow_open_shell")) or _is_exempt_organic_nature_or_cloth(ob):
+                    continue
+                low = ob.name.lower()
+                if any(k in low for k in open_exempt_kw):
+                    continue
+                role = _arch_role(ob)
+                is_arch_shell = role in shell_roles or any(k in low for k in shell_kw)
+                if not is_arch_shell:
+                    continue
+                bm = rec["bm"]
+                dims = rec["hi"] - rec["lo"]
+                # Skip intentional 1-sided zero-thickness sheets (`min_dim < 12 mm`)
+                if min(float(dims.x), float(dims.y), float(dims.z)) < 0.012 * sc:
+                    continue
+                open_edges = [e for e in bm.edges if len(e.link_faces) == 1]
+                if len(open_edges) < 3:
+                    continue
+                # Skip genuinely 1-sided open sheets/canopies (> 40% open edges, e.g. single-sheet roof/canopy),
+                # while catching 5-face missing-side bulkheads (4/12 = 33.3% open edges!) and real cutouts!
+                if len(open_edges) / max(1, len(bm.edges)) > 0.40:
+                    continue
+
+                # Trace connected open-boundary loops/chains
+                adj: dict[int, list[bmesh.types.BMEdge]] = {}
+                for e in open_edges:
+                    adj.setdefault(e.verts[0].index, []).append(e)
+                    adj.setdefault(e.verts[1].index, []).append(e)
+                visited_e: set[int] = set()
+                hole_loops: list[tuple[float, list[Vector], list[bmesh.types.BMFace]]] = []
+                for e0 in open_edges:
+                    if e0.index in visited_e:
+                        continue
+                    stack = [e0]
+                    comp_e: list[bmesh.types.BMEdge] = []
+                    visited_e.add(e0.index)
+                    while stack:
+                        ce = stack.pop()
+                        comp_e.append(ce)
+                        for v in ce.verts:
+                            for ne in adj.get(v.index, ()):
+                                if ne.index not in visited_e:
+                                    visited_e.add(ne.index)
+                                    stack.append(ne)
+                    if len(comp_e) < 3:
+                        continue
+                    perim = sum(float(ce.calc_length()) for ce in comp_e)
+                    if perim < min_hole_p:
+                        continue
+                    pts_h = [v.co.copy() for ce in comp_e for v in ce.verts]
+                    adj_f = [ce.link_faces[0] for ce in comp_e if ce.link_faces]
+                    hole_loops.append((perim, pts_h, adj_f))
+
+                if hole_loops:
+                    hole_loops.sort(key=lambda t: t[0], reverse=True)
+                    worst_perim, worst_pts, worst_faces = hole_loops[0]
+                    z_id, z_lbl = dominant_zone_for_faces(ob, bm, worst_faces)
+                    cen_mm, bbox_mm = points_world_centroid_and_bbox_mm(worst_pts)
+                    hx = (max(p.x for p in worst_pts) - min(p.x for p in worst_pts)) / sc * 1000.0
+                    hy = (max(p.y for p in worst_pts) - min(p.y for p in worst_pts)) / sc * 1000.0
+                    hz = (max(p.z for p in worst_pts) - min(p.z for p in worst_pts)) / sc * 1000.0
+                    dims_sorted = sorted((hx, hy, hz), reverse=True)
+                    violations.append(
+                        f"OPEN BOUNDARY HOLE / SLIT on architectural shell '{ob.name}': {len(hole_loops)} "
+                        f"unintended open boundary hole(s) (largest {dims_sorted[0]:.0f}x{dims_sorted[1]:.0f}mm, "
+                        f"perimeter={worst_perim / sc * 1000.0:.0f}mm, {len(open_edges)} open edges) — close "
+                        f"bulkhead/fascia/shell watertightly via vflib.arch.build_welded_opening_fascia_bmesh()!"
+                        + format_zone_tag(z_lbl, cen_mm)
+                    )
+                    emit_diagnostic(
+                        audit="coplanar-zfighting-and-hole-audit",
+                        severity="error",
+                        obj_name=ob.name,
+                        zone=z_lbl,
+                        zone_ids=[z_id] if z_id > 0 else [],
+                        count=len(hole_loops),
+                        centroid_mm=cen_mm,
+                        bbox_mm=bbox_mm,
+                        detail=f"{len(hole_loops)} open boundary hole(s), largest {dims_sorted[0]:.0f}x{dims_sorted[1]:.0f}mm",
+                    )
+    finally:
+        for rec in records:
+            rec["bm"].free()
 
     return violations

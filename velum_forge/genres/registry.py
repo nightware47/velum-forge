@@ -205,6 +205,8 @@ _ARCH_COMMON_RULES: tuple[str, ...] = (
     "Use vflib.doors.build_hinged_door_assembly for hinged doors and vflib.doors.build_sectional_bay_door for rigged/animated overhead bay doors (preserving Armature + vertex groups through baking & FBX/GLB export).",
     "Use closed-loop s=0 mitered plinths (add_plinth margin=None tucking behind door casings), parapet coping (build_parapet_coping), and wall-aligned tile shaders (vflib.mats.wall_subway_tile / make_wall_aligned_coords).",
     "Keep every light/lamp bulb or emissive lens as a separate mesh object (sc_role='neon', vf_is_bulb=True) flush-mounted against ceiling/wall datums with zero clipping.",
+    "Apply vflib.geo.apply_smooth_rounded_shading (0 sharp_edge, Shade Smooth, non-destructive VF_EdgeSplit -> VF_WeightedNormal) across ALL props, furniture, fixtures, and architectural trims, and unwrap curved upholstery/wood with continuous cylindrical/parametric UVs (zero per-face UV-seam faceting).",
+    "Match concentric floor, ceiling, soffit, and canopy ring segment counts seamlessly (zero crescent chordal holes), resolve coplanar fascia/slab overlaps via vflib.arch.resolve_coplanar_zfighting_faces / build_welded_opening_fascia_bmesh, and flush-miter baseboards, cornices, and jambs against pilasters/walls (zero protruding nubs or daylight slits).",
 )
 
 _ARCH_COMMON_BANLIST: tuple[str, ...] = (
@@ -214,6 +216,7 @@ _ARCH_COMMON_BANLIST: tuple[str, ...] = (
     "NEVER merge movable furniture or swinging door leaves into structural walls or windows.",
     "NEVER add trees, planters, roads, curbs, aprons, LOD1-LOD3, or palette variants unless explicitly opted in.",
     "NEVER stock retail/commercial rooms with Parisian bistro chairs/tables or untextured basic-shape cubes/cylinders.",
+    "NEVER stamp sharp_edge marks on props/furniture/assets, ship primitive placeholder cubes on Iter 1, leave open stairwell bulkhead holes or coplanar fascia z-fighting, or leave protruding brass nubs / short cornices / jamb daylight gaps.",
 )
 
 _UNIVERSAL_TOPO_AUDITS: tuple[str, ...] = (
@@ -221,6 +224,8 @@ _UNIVERSAL_TOPO_AUDITS: tuple[str, ...] = (
     "elongated-face-audit",
     "starburst-fan-audit",
     "shell-rim-alignment-audit",
+    "shading-modifier-hygiene-audit",
+    "first-try-craft-realism-audit",
 )
 
 _ARCH_COMMON_AUDITS: tuple[str, ...] = (
@@ -228,6 +233,9 @@ _ARCH_COMMON_AUDITS: tuple[str, ...] = (
     "frame-audit",
     "glass-separation-audit",
     "wall-continuity",
+    "floor-ring-seam-audit",
+    "coplanar-zfighting-and-hole-audit",
+    "arch-trim-alignment-audit",
     "mating-profile-continuity",
     "redundant-loop-audit",
     "corner-fillet-audit",
@@ -257,6 +265,7 @@ _ARCH_COMMON_MACROS: tuple[str, ...] = (
     "Exterior & interior close-ups of every hinged door (including [REAR] doors)",
     "Sectional bay door 3-frame animation strip (t=0.0, t=0.5, t=1.0) when bay doors exist",
     "MACRO: WINDOW-WALL JAMB SEAMS & MACRO: STEPPED PARAPET & BULKHEAD T-JUNCTION",
+    "12-slot Wireframe/Clay Seam Macros (contact_sheet_seam_macros.png: balustrade, stair, floor & ceiling ring wires, chair underside, beam ends, tableware, sill/plaque, stairwell fascia, pilaster/trim/jamb corner & hero prop smooth shading macro)",
     "Section 5 close-up macros (15-50 cm) of stocked props, signage, fixtures & hardware",
 )
 

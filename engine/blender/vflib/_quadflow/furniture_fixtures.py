@@ -2557,44 +2557,55 @@ def _add_oriented_revolved_profile_quads(
             rings.append(rg)
 
     created: list[Any] = []
+    uv_lay = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.new("UVMap")
+    n_rings = max(1, len(rings) - 1)
     for i in range(len(rings) - 1):
         r0, r1 = rings[i], rings[i + 1]
+        v0_uv, v1_uv = 0.02 + 0.96 * (i / float(n_rings)), 0.02 + 0.96 * ((i + 1) / float(n_rings))
         mi = int(mat_per_seg[i]) if (mat_per_seg is not None and i < len(mat_per_seg)) else int(mat_idx)
         if len(r0) == 1 and len(r1) == 1:
             continue
         if len(r0) == 1:
             for k in range(n_s):
                 kn = (k + 1) % n_s
+                u0_uv, u1_uv = 0.02 + 0.96 * (k / float(n_s)), 0.02 + 0.96 * ((k + 1) / float(n_s))
                 f = bm.faces.new((r0[0], r1[kn], r1[k]))
                 f.material_index = mi
                 f.smooth = True
+                for lp, uv_c in zip(f.loops, ((0.5 * (u0_uv + u1_uv), v0_uv), (u1_uv, v1_uv), (u0_uv, v1_uv))):
+                    lp[uv_lay].uv = uv_c
                 created.append(f)
         elif len(r1) == 1:
             for k in range(n_s):
                 kn = (k + 1) % n_s
+                u0_uv, u1_uv = 0.02 + 0.96 * (k / float(n_s)), 0.02 + 0.96 * ((k + 1) / float(n_s))
                 f = bm.faces.new((r0[k], r0[kn], r1[0]))
                 f.material_index = mi
                 f.smooth = True
+                for lp, uv_c in zip(f.loops, ((u0_uv, v0_uv), (u1_uv, v0_uv), (0.5 * (u0_uv + u1_uv), v1_uv))):
+                    lp[uv_lay].uv = uv_c
                 created.append(f)
         else:
             for k in range(n_s):
                 kn = (k + 1) % n_s
+                u0_uv, u1_uv = 0.02 + 0.96 * (k / float(n_s)), 0.02 + 0.96 * ((k + 1) / float(n_s))
                 f = bm.faces.new((r0[k], r0[kn], r1[kn], r1[k]))
                 f.material_index = mi
                 f.smooth = True
+                for lp, uv_c in zip(f.loops, ((u0_uv, v0_uv), (u1_uv, v0_uv), (u1_uv, v1_uv), (u0_uv, v1_uv))):
+                    lp[uv_lay].uv = uv_c
                 created.append(f)
 
     if cap_bottom and len(rings[0]) == n_s and prof[0][0] > 1e-5:
         mi_b = int(mat_per_seg[0]) if mat_per_seg else int(mat_idx)
-        res_b = cap_ring_coons_quad(bm, rings[0], flip_winding=True, mat_idx=mi_b, smooth=False)
+        res_b = cap_ring_coons_quad(bm, rings[0], flip_winding=True, mat_idx=mi_b, smooth=True, uv_lay=uv_lay)
         created.extend(res_b.get("faces", ()))
     if cap_top and len(rings[-1]) == n_s and prof[-1][0] > 1e-5:
         mi_t = int(mat_per_seg[-1]) if mat_per_seg else int(mat_idx)
-        res_t = cap_ring_coons_quad(bm, rings[-1], flip_winding=False, mat_idx=mi_t, smooth=False)
+        res_t = cap_ring_coons_quad(bm, rings[-1], flip_winding=False, mat_idx=mi_t, smooth=True, uv_lay=uv_lay)
         created.extend(res_t.get("faces", ()))
 
     bmesh.ops.recalc_face_normals(bm, faces=created)
-    _apply_uv_rect_to_faces(bm, created)
     return created
 
 
@@ -2609,7 +2620,7 @@ def _add_swept_arc_quad_manifold(
     mat_idx: int = 0,
     smooth: bool = True,
 ) -> list[Any]:
-    """Sweep a 4-vertex or even-vertex 2D `(r, z)` cross-section along an arc as a pure-quad closed manifold."""
+    """Sweep a 4-vertex or even-vertex 2D `(r, z)` cross-section along an arc as a pure-quad closed manifold with continuous UVs."""
     prof = [(float(r), float(z)) for r, z in profile_rz]
     m = len(prof)
     n_s = max(2, int(segs))
@@ -2626,17 +2637,28 @@ def _add_swept_arc_quad_manifold(
         ca, sa = math.cos(ang), math.sin(ang)
         rings.append([bm.verts.new(Vector((cx + r * ca, cy + r * sa, z))) for r, z in prof])
 
+    uv_lay = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.new("UVMap")
     created: list[Any] = []
     for i in range(n_s):
         ra, rb = rings[i], rings[i + 1]
+        u0, u1 = 0.02 + 0.96 * (i / float(n_s)), 0.02 + 0.96 * ((i + 1) / float(n_s))
         for k in range(m):
             kn = (k + 1) % m
-            vq = (ra[kn], ra[k], rb[k], rb[kn]) if flip_q else (ra[k], ra[kn], rb[kn], rb[k])
+            v0, v1 = 0.02 + 0.96 * (k / float(m)), 0.02 + 0.96 * ((k + 1) / float(m))
+            if flip_q:
+                vq = (ra[kn], ra[k], rb[k], rb[kn])
+                uvs_q = ((u0, v1), (u0, v0), (u1, v0), (u1, v1))
+            else:
+                vq = (ra[k], ra[kn], rb[kn], rb[k])
+                uvs_q = ((u0, v0), (u0, v1), (u1, v1), (u1, v0))
             f = bm.faces.new(vq)
             f.material_index = int(mat_idx)
             f.smooth = bool(smooth)
+            for lp, uvc in zip(f.loops, uvs_q):
+                lp[uv_lay].uv = uvc
             created.append(f)
 
+    cap_faces: list[Any] = []
     for end_idx, is_start in ((0, True), (-1, False)):
         ring_v = rings[end_idx]
         use_rev = (not flip_q) if is_start else flip_q
@@ -2644,31 +2666,33 @@ def _add_swept_arc_quad_manifold(
         if m == 4:
             fc = bm.faces.new(ring_ord)
             fc.material_index = int(mat_idx)
-            fc.smooth = False
-            created.append(fc)
+            fc.smooth = True
+            cap_faces.append(fc)
         elif m >= 8 and m % 2 == 0:
-            res_c = cap_ring_coons_quad(bm, ring_ord, flip_winding=False, mat_idx=int(mat_idx), smooth=False)
+            res_c = cap_ring_coons_quad(bm, ring_ord, flip_winding=False, mat_idx=int(mat_idx), smooth=True, uv_lay=uv_lay)
             created.extend(res_c.get("faces", ()))
         else:
-            # 6-vertex cross-section -> exact 2-quad split (0 ngons, 0 tris!)
-            mid_a, mid_b = ring_ord[1], ring_ord[m - 2]
             if m == 6:
                 f_a = bm.faces.new((ring_ord[0], ring_ord[1], ring_ord[4], ring_ord[5]))
                 f_b = bm.faces.new((ring_ord[1], ring_ord[2], ring_ord[3], ring_ord[4]))
                 for fc in (f_a, f_b):
                     fc.material_index = int(mat_idx)
-                    fc.smooth = False
-                    created.append(fc)
+                    fc.smooth = True
+                    cap_faces.append(fc)
             else:
                 fc = bm.faces.new(ring_ord)
                 fc.material_index = int(mat_idx)
+                fc.smooth = True
                 res_t = bmesh.ops.triangulate(bm, faces=[fc], quad_method="FIXED", ngon_method="BEAUTY")
                 for nf in res_t.get("faces", ()):
                     nf.material_index = int(mat_idx)
-                    created.append(nf)
+                    nf.smooth = True
+                    cap_faces.append(nf)
 
+    if cap_faces:
+        _apply_uv_rect_to_faces(bm, cap_faces)
+        created.extend(cap_faces)
     bmesh.ops.recalc_face_normals(bm, faces=created)
-    _apply_uv_rect_to_faces(bm, created)
     return created
 
 
@@ -2785,8 +2809,8 @@ def add_molded_shell_chair_bmesh(
                 f.material_index = int(mi_seg)
                 f.smooth = True
                 l_faces.append(f)
-        cap_b = cap_ring_coons_quad(b2, l_rings[0], flip_winding=True, mat_idx=int(mat_ferrule), smooth=False)
-        cap_t = cap_ring_coons_quad(b2, l_rings[-1], flip_winding=False, mat_idx=int(mat_leg), smooth=False)
+        cap_b = cap_ring_coons_quad(b2, l_rings[0], flip_winding=True, mat_idx=int(mat_ferrule), smooth=True)
+        cap_t = cap_ring_coons_quad(b2, l_rings[-1], flip_winding=False, mat_idx=int(mat_leg), smooth=True)
         l_faces.extend(cap_b.get("faces", ()))
         l_faces.extend(cap_t.get("faces", ()))
         bmesh.ops.recalc_face_normals(b2, faces=l_faces)
@@ -2802,7 +2826,9 @@ def add_molded_shell_chair_bmesh(
         mat_idx=int(mat_leg),
     )
 
-    # 2. Nested D-contoured bent-wood seat pan cradle (pure quads, Coons caps)
+    uv_b2 = b2.loops.layers.uv.get("UVMap") or b2.loops.layers.uv.new("UVMap")
+
+    # 2. Nested D-contoured bent-wood seat pan cradle (pure quads, Coons caps, continuous cylindrical UVs)
     n_pan = max(20, s_even)
     pan_levels = ((0.96, sh - 0.032), (1.00, sh - 0.026), (1.00, sh - 0.016), (0.97, sh - 0.010))
     pan_rings = []
@@ -2820,19 +2846,23 @@ def add_molded_shell_chair_bmesh(
             rg.append(b2.verts.new(Vector((px, py, zp))))
         pan_rings.append(rg)
     pan_faces = []
+    n_pl = max(1, len(pan_rings) - 1)
     for li in range(len(pan_rings) - 1):
+        v0_u, v1_u = 0.02 + 0.96 * (li / float(n_pl)), 0.02 + 0.96 * ((li + 1) / float(n_pl))
         for k in range(n_pan):
             kn = (k + 1) % n_pan
+            u0_u, u1_u = 0.02 + 0.96 * (k / float(n_pan)), 0.02 + 0.96 * ((k + 1) / float(n_pan))
             f = b2.faces.new((pan_rings[li][k], pan_rings[li][kn], pan_rings[li + 1][kn], pan_rings[li + 1][k]))
             f.material_index = int(mat_wood)
             f.smooth = True
+            for lp, uvc in zip(f.loops, ((u0_u, v0_u), (u1_u, v0_u), (u1_u, v1_u), (u0_u, v1_u))):
+                lp[uv_b2].uv = uvc
             pan_faces.append(f)
-    pan_faces.extend(cap_ring_coons_quad(b2, pan_rings[0], flip_winding=True, mat_idx=int(mat_wood), smooth=False).get("faces", ()))
-    pan_faces.extend(cap_ring_coons_quad(b2, pan_rings[-1], flip_winding=False, mat_idx=int(mat_wood), smooth=False).get("faces", ()))
+    pan_faces.extend(cap_ring_coons_quad(b2, pan_rings[0], flip_winding=True, mat_idx=int(mat_wood), smooth=True, uv_lay=uv_b2).get("faces", ()))
+    pan_faces.extend(cap_ring_coons_quad(b2, pan_rings[-1], flip_winding=False, mat_idx=int(mat_wood), smooth=True, uv_lay=uv_b2).get("faces", ()))
     bmesh.ops.recalc_face_normals(b2, faces=pan_faces)
-    _apply_uv_rect_to_faces(b2, pan_faces)
 
-    # 3. Contoured waterfall upholstered seat cushion strictly >= 10 mm inside backrest shell!
+    # 3. Contoured waterfall upholstered seat cushion strictly >= 10 mm inside backrest shell (continuous island UVs!)
     cush_levels = (
         (0.92, sh - 0.011, 0.000),
         (0.99, sh + 0.002, 0.000),
@@ -2856,23 +2886,27 @@ def add_molded_shell_chair_bmesh(
             rg.append(b2.verts.new(Vector((px, py, zp + dome_z + wf))))
         cush_rings.append(rg)
     cush_faces = []
+    n_cl = max(1, len(cush_rings) - 1)
     for li in range(len(cush_rings) - 1):
+        v0_u, v1_u = 0.02 + 0.96 * (li / float(n_cl)), 0.02 + 0.96 * ((li + 1) / float(n_cl))
         for k in range(n_pan):
             kn = (k + 1) % n_pan
+            u0_u, u1_u = 0.02 + 0.96 * (k / float(n_pan)), 0.02 + 0.96 * ((k + 1) / float(n_pan))
             f = b2.faces.new((cush_rings[li][k], cush_rings[li][kn], cush_rings[li + 1][kn], cush_rings[li + 1][k]))
             f.material_index = int(mat_uph)
             f.smooth = True
+            for lp, uvc in zip(f.loops, ((u0_u, v0_u), (u1_u, v0_u), (u1_u, v1_u), (u0_u, v1_u))):
+                lp[uv_b2].uv = uvc
             cush_faces.append(f)
-    cush_faces.extend(cap_ring_coons_quad(b2, cush_rings[0], flip_winding=True, mat_idx=int(mat_uph), smooth=False).get("faces", ()))
+    cush_faces.extend(cap_ring_coons_quad(b2, cush_rings[0], flip_winding=True, mat_idx=int(mat_uph), smooth=True, uv_lay=uv_b2).get("faces", ()))
     cush_faces.extend(
-        cap_ring_coons_quad(b2, cush_rings[-1], dome_h=0.008, flip_winding=False, mat_idx=int(mat_uph), smooth=True).get("faces", ())
+        cap_ring_coons_quad(b2, cush_rings[-1], dome_h=0.008, flip_winding=False, mat_idx=int(mat_uph), smooth=True, uv_lay=uv_b2).get("faces", ())
     )
     bmesh.ops.recalc_face_normals(b2, faces=cush_faces)
-    _apply_uv_rect_to_faces(b2, cush_faces)
 
-    # 4. Curved wrap-around bent-wood backrest shell (C-arc from -76 deg to +76 deg around -Y back!)
-    n_arc = max(12, s_even)
-    n_v = 5
+    # 4. Curved wrap-around bent-wood backrest shell (C-arc, ALL faces smooth, continuous parametric UVs!)
+    n_arc = max(16, s_even)
+    n_v = 6
     ang_span = math.radians(76.0)
     outer_grid, inner_grid = [], []
     for iv in range(n_v + 1):
@@ -2895,36 +2929,45 @@ def add_molded_shell_chair_bmesh(
 
     shell_faces = []
     for iv in range(n_v):
+        v0_u, v1_u = 0.02 + 0.96 * (iv / float(n_v)), 0.02 + 0.96 * ((iv + 1) / float(n_v))
         for ia in range(n_arc):
+            u0_u, u1_u = 0.02 + 0.96 * (ia / float(n_arc)), 0.02 + 0.96 * ((ia + 1) / float(n_arc))
             f1 = b2.faces.new((outer_grid[iv][ia], outer_grid[iv][ia + 1], outer_grid[iv + 1][ia + 1], outer_grid[iv + 1][ia]))
             f2 = b2.faces.new((inner_grid[iv][ia + 1], inner_grid[iv][ia], inner_grid[iv + 1][ia], inner_grid[iv + 1][ia + 1]))
+            for lp, uvc in zip(f1.loops, ((u0_u, v0_u), (u1_u, v0_u), (u1_u, v1_u), (u0_u, v1_u))):
+                lp[uv_b2].uv = uvc
+            for lp, uvc in zip(f2.loops, ((u1_u, v0_u), (u0_u, v0_u), (u0_u, v1_u), (u1_u, v1_u))):
+                lp[uv_b2].uv = uvc
             for ff in (f1, f2):
                 ff.material_index = int(mat_wood)
                 ff.smooth = True
             shell_faces.extend((f1, f2))
+    rim_shell_faces = []
     for ia in range(n_arc):
         ft = b2.faces.new((outer_grid[n_v][ia], outer_grid[n_v][ia + 1], inner_grid[n_v][ia + 1], inner_grid[n_v][ia]))
         fb = b2.faces.new((inner_grid[0][ia], inner_grid[0][ia + 1], outer_grid[0][ia + 1], outer_grid[0][ia]))
         for ff in (ft, fb):
             ff.material_index = int(mat_wood)
-            ff.smooth = False
-        shell_faces.extend((ft, fb))
+            ff.smooth = True
+        rim_shell_faces.extend((ft, fb))
     for iv in range(n_v):
         fl = b2.faces.new((inner_grid[iv][0], outer_grid[iv][0], outer_grid[iv + 1][0], inner_grid[iv + 1][0]))
         fr = b2.faces.new((outer_grid[iv][n_arc], inner_grid[iv][n_arc], inner_grid[iv + 1][n_arc], outer_grid[iv + 1][n_arc]))
         for ff in (fl, fr):
             ff.material_index = int(mat_wood)
-            ff.smooth = False
-        shell_faces.extend((fl, fr))
+            ff.smooth = True
+        rim_shell_faces.extend((fl, fr))
+    _apply_uv_rect_to_faces(b2, rim_shell_faces)
+    shell_faces.extend(rim_shell_faces)
     bmesh.ops.recalc_face_normals(b2, faces=shell_faces)
-    _apply_uv_rect_to_faces(b2, shell_faces)
 
-    # 5. Contoured upholstered inner backrest pad strictly inside shell (`>= 3 mm` clearance behind pad!)
+    # 5. Contoured upholstered inner backrest pad strictly inside shell (`n_pv=8`, continuous island UVs -> ZERO quad facets!)
     p_ang_span = math.radians(60.0)
-    n_pa = max(10, n_arc - 2)
+    n_pa = max(16, n_arc)
+    n_pv = 8
     pad_o, pad_i = [], []
-    for iv in range(5):
-        tv = iv / 4.0
+    for iv in range(n_pv + 1):
+        tv = iv / float(n_pv)
         po_r, pi_r = [], []
         for ia in range(n_pa + 1):
             ta = -1.0 + 2.0 * (ia / float(n_pa))
@@ -2933,7 +2976,9 @@ def add_molded_shell_chair_bmesh(
             z_pt = (sh + 0.036 + 0.025 * (ta ** 2)) + tv * h_col
             recline = 0.050 * tv - 0.011 * math.sin(math.pi * tv)
             r_bk = r_inner_wall - 0.003 + recline
-            puff = 0.034 * math.sin(math.pi * max(0.08, min(0.92, tv))) * max(0.18, 1.0 - 0.72 * (ta ** 2))
+            puff_v = math.sin(math.pi * max(0.05, min(0.95, tv))) ** 0.72
+            puff_a = max(0.14, (1.0 - 0.76 * (ta ** 2)) ** 0.78)
+            puff = 0.036 * puff_v * puff_a
             r_fr = r_bk - puff
             ca, sa = math.cos(ang), math.sin(ang)
             po_r.append(b2.verts.new(Vector((r_bk * ca, cy_arc + r_bk * sa, z_pt))))
@@ -2942,30 +2987,47 @@ def add_molded_shell_chair_bmesh(
         pad_i.append(pi_r)
 
     pad_faces = []
-    for iv in range(4):
+    for iv in range(n_pv):
+        v0_u, v1_u = 0.02 + 0.96 * (iv / float(n_pv)), 0.02 + 0.96 * ((iv + 1) / float(n_pv))
         for ia in range(n_pa):
+            u0_u, u1_u = 0.02 + 0.96 * (ia / float(n_pa)), 0.02 + 0.96 * ((ia + 1) / float(n_pa))
             f1 = b2.faces.new((pad_o[iv][ia], pad_o[iv][ia + 1], pad_o[iv + 1][ia + 1], pad_o[iv + 1][ia]))
             f2 = b2.faces.new((pad_i[iv][ia + 1], pad_i[iv][ia], pad_i[iv + 1][ia], pad_i[iv + 1][ia + 1]))
+            for lp, uvc in zip(f1.loops, ((u0_u, v0_u), (u1_u, v0_u), (u1_u, v1_u), (u0_u, v1_u))):
+                lp[uv_b2].uv = uvc
+            for lp, uvc in zip(f2.loops, ((u1_u, v0_u), (u0_u, v0_u), (u0_u, v1_u), (u1_u, v1_u))):
+                lp[uv_b2].uv = uvc
             for ff in (f1, f2):
                 ff.material_index = int(mat_uph)
                 ff.smooth = True
             pad_faces.extend((f1, f2))
+    pad_rim_faces = []
     for ia in range(n_pa):
-        ft = b2.faces.new((pad_o[4][ia], pad_o[4][ia + 1], pad_i[4][ia + 1], pad_i[4][ia]))
+        u0_u, u1_u = 0.02 + 0.96 * (ia / float(n_pa)), 0.02 + 0.96 * ((ia + 1) / float(n_pa))
+        ft = b2.faces.new((pad_o[n_pv][ia], pad_o[n_pv][ia + 1], pad_i[n_pv][ia + 1], pad_i[n_pv][ia]))
         fb = b2.faces.new((pad_i[0][ia], pad_i[0][ia + 1], pad_o[0][ia + 1], pad_o[0][ia]))
+        for lp, uvc in zip(ft.loops, ((u0_u, 0.96), (u1_u, 0.96), (u1_u, 0.98), (u0_u, 0.98))):
+            lp[uv_b2].uv = uvc
+        for lp, uvc in zip(fb.loops, ((u0_u, 0.02), (u1_u, 0.02), (u1_u, 0.04), (u0_u, 0.04))):
+            lp[uv_b2].uv = uvc
         for ff in (ft, fb):
             ff.material_index = int(mat_uph)
             ff.smooth = True
-        pad_faces.extend((ft, fb))
-    for iv in range(4):
+        pad_rim_faces.extend((ft, fb))
+    for iv in range(n_pv):
+        v0_u, v1_u = 0.02 + 0.96 * (iv / float(n_pv)), 0.02 + 0.96 * ((iv + 1) / float(n_pv))
         fl = b2.faces.new((pad_i[iv][0], pad_o[iv][0], pad_o[iv + 1][0], pad_i[iv + 1][0]))
         fr = b2.faces.new((pad_o[iv][n_pa], pad_i[iv][n_pa], pad_i[iv + 1][n_pa], pad_o[iv + 1][n_pa]))
+        for lp, uvc in zip(fl.loops, ((0.02, v0_u), (0.04, v0_u), (0.04, v1_u), (0.02, v1_u))):
+            lp[uv_b2].uv = uvc
+        for lp, uvc in zip(fr.loops, ((0.96, v0_u), (0.98, v0_u), (0.98, v1_u), (0.96, v1_u))):
+            lp[uv_b2].uv = uvc
         for ff in (fl, fr):
             ff.material_index = int(mat_uph)
             ff.smooth = True
-        pad_faces.extend((fl, fr))
+        pad_rim_faces.extend((fl, fr))
+    pad_faces.extend(pad_rim_faces)
     bmesh.ops.recalc_face_normals(b2, faces=pad_faces)
-    _apply_uv_rect_to_faces(b2, pad_faces)
 
     # Guarantee dead-flat floor seating (`min_z == center[2]`)
     for v in b2.verts:

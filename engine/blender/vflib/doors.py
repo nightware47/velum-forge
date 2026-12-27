@@ -583,6 +583,8 @@ def build_hinged_door_assembly(
         leaf_ob["vf_door_leaf_width"] = float(leaf_w)
         leaf_ob["vf_door_meeting_gap"] = float(meeting_gap if double else 0.0)
         col.objects.link(leaf_ob)
+        from . import geo as vf_geo
+        vf_geo.apply_smooth_rounded_shading(leaf_ob, split_angle_deg=35.0, weighted_normal_weight=50, keep_sharp=False)
         leaf_obs.append(leaf_ob)
 
         if len(bm_hw.faces) > 0:
@@ -605,6 +607,7 @@ def build_hinged_door_assembly(
             hw_ob["vf_asset_set"] = asset_set
             hw_ob["vf_detail_class"] = "secondary_prop"
             col.objects.link(hw_ob)
+            vf_geo.apply_smooth_rounded_shading(hw_ob, split_angle_deg=35.0, weighted_normal_weight=50, keep_sharp=False)
             hardware_obs.append(hw_ob)
         else:
             bm_hw.free()
@@ -1400,10 +1403,9 @@ def build_sectional_bay_door(
                     me.materials.append(m)
         if len(me.polygons) > 0:
             me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
-            try:
-                me.set_sharp_from_angle(angle=math.radians(35.0))
-            except AttributeError:
-                pass
+            sa = me.attributes.get("sharp_edge")
+            if sa is not None:
+                me.attributes.remove(sa)
         me.update()
 
         ob = bpy.data.objects.new(obj_name, me)
@@ -1466,6 +1468,11 @@ def build_sectional_bay_door(
         mod_arm = ob.modifiers.new("Armature", "ARMATURE")
         mod_arm.object = arm_ob
         mod_arm.use_vertex_groups = True
+
+        # Velum Forge v3.3 smooth rounded shading stack (EDGE_SPLIT -> WEIGHTED_NORMAL, zero sharp_edge)
+        from . import geo as vf_geo
+
+        vf_geo.apply_smooth_rounded_shading(ob, split_angle_deg=35.0)
 
         # Lock skinned child transforms so Object-mode drags NEVER explode panels or desync Glass from Frame!
         ob.lock_location = (True, True, True)

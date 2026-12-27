@@ -583,3 +583,43 @@ integrity.audit_balustrade_continuity_and_duplicate_posts(objs, *, max_rail_post
 integrity.audit_cantilevered_plaques_and_sill_gaps(objs, *, max_plaque_overhang_m=0.008, max_plaque_hover_m=0.025, max_sill_mullion_gap_m=0.003, max_unbaffled_sill_slot_m=0.025) -> list[str]  # `plaque-and-sill-audit`
 integrity.audit_micro_prop_realism(objs, *, min_tableware_circle_segs=28, min_handrail_tube_segs=20, max_curved_rail_chord_m=0.16) -> list[str]  # `micro-prop-craft-audit`
 ```
+
+---
+
+## 12. v3.3 Smooth Rounded Shading Stack, Coplanar/Hole Repair, Trim Alignment & First-Try Image-7 Craft Standard
+
+```python
+# Canonical Smooth Rounded Shading & Non-Destructive Modifier Stack (`vflib.geo`, `vflib.props`, `vflib.arch`):
+geo.clear_sharp_edges(me_or_ob) -> int  # Clears ALL mesh sharp_edge marks + e.smooth=True
+geo.add_edge_split(ob, *, angle_deg: float = 35.0, use_edge_angle: bool = True, use_edge_sharp: bool = False, name: str = "VF_EdgeSplit")
+geo.apply_smooth_rounded_shading(
+    ob, *, split_angle_deg: float = 35.0, weighted_normal_weight: int = 50,
+    keep_sharp: bool = False, clear_sharp: bool = True, use_edge_sharp: bool = False,
+) -> bpy.types.Object  # Exact Blender 5.3 order: clear sharp_edge -> Shade Smooth -> VF_EdgeSplit -> VF_WeightedNormal!
+geo.copy_shading_modifiers(src_ob, dst_ob) -> list[str]  # Copies VF_EdgeSplit + VF_WeightedNormal onto linked instances
+props.finalize_prop_object(ob, *, split_angle_deg: float = 35.0, weighted_normal_weight: int = 50) -> bpy.types.Object
+arch.finalize_hard_surface(ob, *, crease_deg: float = 35.0, use_modifier_stack: bool = True, allow_sharp_edges: bool = False, ...) -> bpy.types.Object
+
+# Coplanar Z-Fighting Elimination & Welded Opening Fascia (`vflib.arch`, re-exported in `vflib.geo`):
+arch.resolve_coplanar_zfighting_faces(
+    target: BMesh | Object, ref: BMesh | Object | None = None, *,
+    offset_tol_m: float = 0.0025, angle_tol_deg: float = 8.0, min_overlap_ratio: float = 0.35,
+    include_opposite: bool = False, keep_preference: str = "larger_area",
+) -> dict[str, int]  # Deletes redundant overlapping coplanar faces (intra-mesh or against ref)
+arch.build_welded_opening_fascia_bmesh(
+    bm, opening_loop_xy: Sequence[tuple[float, float]], z_bot: float, z_top: float, *,
+    wall_thick: float = 0.045, mat_idx: int = 0, mat_trim_idx: int | None = None,
+    trim_height: float = 0.025, trim_proj: float = 0.008, uv_scale: float = 1.0,
+    zone_name: str = "opening_fascia", zone_meta=None,
+) -> dict[str, Any]  # Closed watertight quad opening fascia collar with optional integrated trim!
+
+# Stage 0 Component Craft Manifest (`velum_forge.brief`):
+brief.build_default_component_craft_manifest(kind: str, subcategory: str = "", detail_tier: str = "standard", prompt: str = "") -> list[dict]
+
+# v3.3 Four New HARD ERROR Audits + Generalized Annular Slab Audit (`vflib.integrity`, wired into `qa_check.py` & `review.py` <=4.9/10 caps):
+integrity.audit_shading_modifier_hygiene(objs, *, require_modifiers: bool = True, allow_baked_without_modifiers: bool = True) -> list[str]  # `shading-modifier-hygiene-audit`
+integrity.audit_annular_slab_ring_seams(objs, *, z_coplanar_tol_m=0.008, radial_overlap_tol_m=0.002) -> list[str]  # alias of upgraded `floor-ring-seam-audit` (floors + ceilings + soffits + canopies + stairwell rims!)
+integrity.audit_coplanar_zfighting_and_holes(objs, *, coplanar_tol_m: float = 0.0025, min_overlap_area_m2: float = 0.0025, min_hole_span_m: float = 0.020) -> list[str]  # `coplanar-zfighting-and-hole-audit`
+integrity.audit_arch_trim_alignment(objs, *, min_nub_m: float = 0.001, max_nub_m: float = 0.035, min_short_gap_m: float = 0.002, max_short_gap_m: float = 0.040, min_jamb_gap_m: float = 0.001, max_jamb_gap_m: float = 0.040) -> list[str]  # `arch-trim-alignment-audit`
+integrity.audit_first_try_craft_realism(objs, *, detail_tier: str = "standard", asset_kind=None, asset_dir=None, max_curved_uv_seam_frac: float = 0.35) -> list[str]  # `first-try-craft-realism-audit`
+```

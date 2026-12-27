@@ -90,8 +90,9 @@ def sub_collection(name, parent=None):
 
 
 def spawn_instance(name, mesh_data, col, *, loc=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0),
-                   scale=(1.0, 1.0, 1.0), asset_set=None, instanced=True):
-    """Create a linked Object referencing `mesh_data` with transform & `vf_asset_set` metadata."""
+                   scale=(1.0, 1.0, 1.0), asset_set=None, instanced=True,
+                   source_ob=None, apply_shading_stack=True, split_angle_deg=35.0):
+    """Create a linked Object referencing `mesh_data` with transform, `vf_asset_set`, & v3.3 shading modifiers."""
     ob = bpy.data.objects.new(name, mesh_data)
     ob.location = Vector(loc)
     ob.rotation_euler = Vector(rot)
@@ -101,6 +102,12 @@ def spawn_instance(name, mesh_data, col, *, loc=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 
     if asset_set:
         ob["vf_asset_set"] = str(asset_set)
     col.objects.link(ob)
+    geo_mod = _import_vflib_sibling("geo")
+    if geo_mod is not None:
+        if source_ob is not None:
+            geo_mod.copy_shading_modifiers(source_ob, ob)
+        elif apply_shading_stack and mesh_data is not None and len(mesh_data.polygons) > 0:
+            geo_mod.apply_smooth_rounded_shading(ob, split_angle_deg=float(split_angle_deg), clear_sharp=False)
     return ob
 
 
@@ -187,8 +194,9 @@ def _clamp_then_nudge_uvs(bm, margin=0.001):
 
 
 def finalize_mesh_data(bm, name, mats=None, *, smooth=True, sharp_angle=35.0, auto_uv=True,
-                       triangulate=True, weld_tol=0.0, preserve_uvs=False):
-    """Convert `bm` into a standalone `bpy.types.Mesh` with outward normals, clean UVs & `FIXED` tris."""
+                       triangulate=True, weld_tol=0.0, preserve_uvs=False, allow_sharp_edges=False,
+                       pack_existing_uvs=False):
+    """Convert `bm` into a standalone `bpy.types.Mesh` with outward normals, clean UVs & ZERO stamped `sharp_edge` (v3.3)."""
     if weld_tol > 0.0:
         bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=weld_tol)
     for v in list(bm.verts):
@@ -212,14 +220,24 @@ def finalize_mesh_data(bm, name, mats=None, *, smooth=True, sharp_angle=35.0, au
                 mesh.materials.append(m)
 
     if smooth:
-        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
-        if sharp_angle is not None:
+        if len(mesh.polygons) > 0:
+            mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+        if allow_sharp_edges and sharp_angle is not None:
             try:
                 mesh.set_sharp_from_angle(angle=math.radians(sharp_angle))
             except AttributeError:
                 pass
+        else:
+            # Velum Forge v3.3: strip ALL stamped sharp_edge marks; objects use EDGE_SPLIT -> WEIGHTED_NORMAL!
+            try:
+                sa = mesh.attributes.get("sharp_edge")
+                if sa is not None:
+                    mesh.attributes.remove(sa)
+            except Exception:
+                pass
     else:
-        mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
+        if len(mesh.polygons) > 0:
+            mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
 
     should_auto_uv = auto_uv and len(mesh.polygons) > 0 and not (preserve_uvs and has_existing_uv)
     if should_auto_uv:
@@ -249,18 +267,42 @@ def finalize_mesh_data(bm, name, mats=None, *, smooth=True, sharp_angle=35.0, au
     elif has_existing_uv and mesh.uv_layers:
         uv_layer = mesh.uv_layers.get("UVMap") or mesh.uv_layers[0]
         mesh.uv_layers.active = uv_layer
+        if pack_existing_uvs and len(mesh.polygons) > 0:
+            tmp_ob = bpy.data.objects.new(f"__vf_uvp_{name}", mesh)
+            bpy.context.scene.collection.objects.link(tmp_ob)
+            try:
+                core.ensure_object_mode()
+                for o in bpy.context.view_layer.objects:
+                    o.select_set(False)
+                tmp_ob.select_set(True)
+                bpy.context.view_layer.objects.active = tmp_ob
+                bpy.ops.object.mode_set(mode="EDIT")
+                bpy.ops.mesh.select_all(action="SELECT")
+                bpy.ops.uv.select_all(action="SELECT")
+                bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.012)
+                bpy.ops.object.mode_set(mode="OBJECT")
+                tmp_ob.select_set(False)
+            finally:
+                bpy.data.objects.remove(tmp_ob, do_unlink=True)
+            bm_uv = bmesh.new()
+            bm_uv.from_mesh(mesh)
+            _clamp_then_nudge_uvs(bm_uv)
+            bm_uv.to_mesh(mesh)
+            bm_uv.free()
     mesh.update()
     return mesh
 
 
 def finalize_part(bm, name, col, mats=None, *, smooth=True, sharp_angle=35.0, auto_uv=True,
                   triangulate=True, weld_tol=0.0, asset_set=None, preserve_uvs=False,
-                  zone_meta=None):
-    """Finalize `bm` into an Object linked into `col` at origin with `vf_asset_set` & optional `vf_zone_names`."""
+                  zone_meta=None, allow_sharp_edges=False, use_modifier_stack=True,
+                  pack_existing_uvs=False):
+    """Finalize `bm` into an Object linked into `col` at origin with `vf_asset_set`, zones & v3.3 shading stack."""
     mesh = finalize_mesh_data(
         bm, name, mats=mats, smooth=smooth, sharp_angle=sharp_angle,
         auto_uv=auto_uv, triangulate=triangulate, weld_tol=weld_tol,
-        preserve_uvs=preserve_uvs,
+        preserve_uvs=preserve_uvs, allow_sharp_edges=allow_sharp_edges,
+        pack_existing_uvs=pack_existing_uvs,
     )
     ob = bpy.data.objects.new(name, mesh)
     if asset_set:
@@ -269,6 +311,10 @@ def finalize_part(bm, name, col, mats=None, *, smooth=True, sharp_angle=35.0, au
         from .zones import apply_zone_metadata
         apply_zone_metadata(ob, zone_meta)
     col.objects.link(ob)
+    if smooth and use_modifier_stack and not allow_sharp_edges and sharp_angle is not None:
+        geo_mod = _import_vflib_sibling("geo")
+        if geo_mod is not None:
+            geo_mod.apply_smooth_rounded_shading(ob, split_angle_deg=float(sharp_angle))
     return ob
 
 

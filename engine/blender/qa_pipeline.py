@@ -889,7 +889,7 @@ def _should_render_seam_macros(
         return True
     for ob in targets:
         nm = ob.name.lower()
-        if any(k in nm for k in ("chair", "table", "dining", "stool", "balustrade", "handrail", "stair", "sill", "beam", "floor", "plaque", "place_setting")):
+        if any(k in nm for k in ("chair", "table", "dining", "stool", "balustrade", "handrail", "stair", "sill", "beam", "floor", "ceiling", "soffit", "fascia", "bulkhead", "pilaster", "cornice", "plaque", "place_setting")):
             return True
     return False
 
@@ -905,18 +905,22 @@ def _render_seam_macro_tiles(
     out_dir: str,
     forward_axis: str,
 ) -> list[dict[str, Any]]:
-    """Render Velum Forge v3.2 mandatory 8-slot Wireframe & Clay Seam Macro Audit tiles (`960x720`).
+    """Render Velum Forge v3.3 mandatory 12-slot Wireframe & Clay Seam Macro Audit tiles (`960x720`).
 
-    Targets exact critical joinery spots (prioritizing any diagnostic centroid emitted by the 6 v3.2
+    Targets exact critical joinery spots (prioritizing any diagnostic centroid emitted by the v3.2/v3.3
     HARD ERROR audits!):
-      1. `balustrade_cap`  — handrail-to-post cap junction (0.28 m cube, Clay + Wireframe)
-      2. `stair_arrival`   — stair-to-landing arrival & post junction (0.90 m cube, Clay + Wireframe)
-      3. `floor_ring_wire` — concentric floor ring / carpet-to-track seam (1.20 m downward, Clay + Cyan Wireframe)
-      4. `chair_underside` — chair/stool leg-to-apron underside (-25 deg elev upward, Clay + Wireframe)
-      5. `beam_ends`       — ceiling radial/linear beam inner/outer termination (0.95 m upward, Clay + Wireframe)
-      6. `tableware_macro` — tabletop place setting / cutlery / linen macro (Shaded Material + Clay/Wireframe)
-      7. `sill_mullion`    — perimeter sill deck + louver slot + mullion base (0.75 m grazing, Clay + Wireframe)
-      8. `plaque_mount`    — sill-mounted plaque + rear pedestals + foreground handrail (0.75 m side grazing)
+      1.  `balustrade_cap`    — handrail-to-post cap junction (0.28 m cube, Clay + Wireframe)
+      2.  `stair_arrival`     — stair-to-landing arrival & post junction (0.90 m cube, Clay + Wireframe)
+      3.  `floor_ring_wire`   — concentric floor ring / carpet-to-track seam (1.20 m downward, Clay + Cyan Wireframe)
+      4.  `chair_underside`   — chair/stool leg-to-apron underside (-25 deg elev upward, Clay + Wireframe)
+      5.  `beam_ends`         — ceiling radial/linear beam inner/outer termination (0.95 m upward, Clay + Wireframe)
+      6.  `tableware_macro`   — tabletop place setting / cutlery / linen macro (Shaded Material + Clay/Wireframe)
+      7.  `sill_mullion`      — perimeter sill deck + louver slot + mullion base (0.75 m grazing, Clay + Wireframe)
+      8.  `plaque_mount`      — sill-mounted plaque + rear pedestals + foreground handrail (0.75 m side grazing)
+      9.  `ceiling_ring_wire` — ceiling/soffit/canopy concentric ring seams (1.20 m upward, Clay + Cyan Wireframe)
+      10. `stairwell_fascia`  — stairwell opening fascia & bulkhead coplanar/hole check (1.10 m, Clay + Wireframe)
+      11. `pilaster_trim_jamb`— core pilaster, cornice, baseboard & jamb corner alignment (0.85 m, Clay + Wireframe)
+      12. `hero_prop_shading` — hero prop/furniture curved smooth shading & bevel macro (0.65 m, Material + Wire)
     """
     seam_tiles: list[dict[str, Any]] = []
     mesh_targets = [
@@ -960,8 +964,12 @@ def _render_seam_macro_tiles(
     tableware_obs = _find_obs("place_setting", "tableware", "cutlery", "plate", "napkin", "diningset", "dining", "table", "barprops")
     sill_obs = _find_obs("sill", "mullion", "convector", "window", "glaz", "pier", roles=("sill", "window", "mullion"))
     plaque_obs = _find_obs("plaque", "panorama", "sign", "lectern", "info_board", "display_card", roles=("plaque", "signage"))
+    ceil_obs = _find_obs("ceiling", "ceil", "soffit", "canopy", "coffer", roles=("ceiling", "ceiling_slab", "soffit"))
+    fascia_obs = _find_obs("stairwell", "fascia", "bulkhead", "well", "apron", "stair", roles=("fascia", "bulkhead", "stairwell"))
+    trim_jamb_obs = _find_obs("pilaster", "cornice", "baseboard", "jamb", "casing", "trim", "core", "molding", roles=("pilaster", "cornice", "baseboard", "door_frame", "window_frame", "trim"))
+    hero_shading_obs = chair_obs or tableware_obs or _find_obs("counter", "bar", "lamp", "pedestal", "cabinet", "prop", "furniture", roles=("furniture", "hero_prop"))
 
-    # Discover 8 slot targets (always lock onto QA diagnostic centroid first when available!)
+    # Discover 12 slot targets (always lock onto QA diagnostic centroid first when available!)
     p_bal = (
         _diagnostic_centroid_for_audit(qa, ("balustrade-joint-audit",))
         or _first_center(bal_obs, z_frac=0.88)
@@ -1004,6 +1012,28 @@ def _render_seam_macro_tiles(
         or _first_center(sill_obs, z_frac=0.55)
         or Vector((lo.x + 0.10 * size.x, center.y, lo.z + min(1.05, 0.44 * size.z)))
     )
+    p_ceiling = (
+        _diagnostic_centroid_for_audit(qa, ("floor-ring-seam-audit", "ceiling"))
+        or _first_center(ceil_obs, z_frac=0.10)
+        or _first_center(beam_obs, z_frac=0.65)
+        or Vector((center.x, center.y, hi.z - min(0.15, 0.08 * size.z)))
+    )
+    p_fascia = (
+        _diagnostic_centroid_for_audit(qa, ("coplanar-zfighting-and-hole-audit", "zfighting"))
+        or _first_center(fascia_obs, z_frac=0.55)
+        or _first_center(stair_obs, z_frac=0.92)
+        or Vector((center.x - 0.12 * size.x, center.y + 0.12 * size.y, hi.z - min(0.35, 0.18 * size.z)))
+    )
+    p_trim_jamb = (
+        _diagnostic_centroid_for_audit(qa, ("arch-trim-alignment-audit", "wall-continuity", "trim-clearance-audit"))
+        or _first_center(trim_jamb_obs, z_frac=0.75)
+        or Vector((center.x - 0.18 * size.x, center.y - 0.10 * size.y, lo.z + min(2.10, 0.65 * size.z)))
+    )
+    p_hero_shade = (
+        _diagnostic_centroid_for_audit(qa, ("shading-modifier-hygiene-audit", "first-try-craft-realism-audit"))
+        or _first_center(hero_shading_obs, z_frac=0.62)
+        or Vector((center.x + 0.10 * size.x, center.y - 0.10 * size.y, lo.z + min(0.75, 0.35 * size.z)))
+    )
 
     slot_specs: list[tuple[str, str, Vector, float, tuple[float, float, float], tuple[float, float, float, float], list[bpy.types.Object], bool]] = [
         ("balustrade_cap", "1. BALUSTRADE POST CAP & HANDRAIL JOINT (CLAY + WIRE)", p_bal, 0.28, (0.76, -0.58, 0.34), (0.06, 0.08, 0.10, 1.0), bal_obs, False),
@@ -1014,6 +1044,10 @@ def _render_seam_macro_tiles(
         ("tableware_macro", "6. TABLEWARE / CUTLERY / LINEN MACRO (MATERIAL + WIRE)", p_tableware, 0.55, (0.50, -0.56, 0.66), (0.06, 0.08, 0.10, 1.0), tableware_obs, True),
         ("sill_mullion", "7. PERIMETER SILL & MULLION BASE JUNCTION (CLAY + WIRE)", p_sill, 0.75, (0.78, -0.46, 0.42), (0.06, 0.08, 0.10, 1.0), sill_obs, False),
         ("plaque_mount", "8. PLAQUE MOUNT & FOREGROUND HANDRAIL (CLAY + WIRE)", p_plaque, 0.75, (0.86, -0.38, 0.34), (0.06, 0.08, 0.10, 1.0), plaque_obs or sill_obs, False),
+        ("ceiling_ring_wire", "9. CEILING / SOFFIT RING SEAMS (UPWARD WIREFRAME)", p_ceiling, 1.20, (0.35, -0.45, -0.82), (0.05, 0.86, 0.96, 1.0), ceil_obs or beam_obs, False),
+        ("stairwell_fascia", "10. STAIRWELL FASCIA & BULKHEAD HOLES (CLAY + WIRE)", p_fascia, 1.10, (0.62, -0.58, -0.45), (0.06, 0.08, 0.10, 1.0), fascia_obs or stair_obs or ceil_obs, False),
+        ("pilaster_trim_jamb", "11. PILASTER, CORNICE, BASEBOARD & JAMB (CLAY + WIRE)", p_trim_jamb, 0.85, (0.74, -0.54, 0.30), (0.06, 0.08, 0.10, 1.0), trim_jamb_obs, False),
+        ("hero_prop_shading", "12. HERO PROP SMOOTH SHADING & BEVEL MACRO (MAT + WIRE)", p_hero_shade, 0.65, (0.64, -0.60, 0.44), (0.06, 0.08, 0.10, 1.0), hero_shading_obs, True),
     ]
 
     wire_temps: list[bpy.types.Object] = []
@@ -1054,6 +1088,8 @@ def _render_seam_macro_tiles(
                     continue
                 w = wob.copy()
                 w.data = wob.data
+                for _smd in [m for m in w.modifiers if m.type in ("EDGE_SPLIT", "WEIGHTED_NORMAL")]:
+                    w.modifiers.remove(_smd)
                 w.color = wire_col
                 wf = w.modifiers.new("QA_SeamMacroWire", "WIREFRAME")
                 wf.thickness = wire_t

@@ -24,18 +24,119 @@ def xform(points, matrix):
 
 
 # ---------------------------------------------------------------------------
-# Shading & cleanup
+# Shading & cleanup (Velum Forge v3.3: Smooth Rounded Shading + Modifier Stack)
 # ---------------------------------------------------------------------------
-def shade(ob, sharp_angle=35.0):
-    """Smooth shading with sharp edges above `sharp_angle` degrees (None = fully smooth)."""
+def clear_sharp_edges(ob):
+    """Strip ALL stamped `sharp_edge` attributes / hard edge flags from `ob.data` (Blender 5.x)."""
+    if ob is None or ob.type != "MESH" or ob.data is None:
+        return ob
     me = ob.data
-    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
-    if sharp_angle is not None:
-        try:
-            me.set_sharp_from_angle(angle=math.radians(sharp_angle))
-        except AttributeError:  # Blender < 4.1
-            me.use_auto_smooth = True
-            me.auto_smooth_angle = math.radians(sharp_angle)
+    try:
+        sharp_attr = me.attributes.get("sharp_edge")
+        if sharp_attr is not None:
+            me.attributes.remove(sharp_attr)
+    except Exception:
+        pass
+    try:
+        if len(me.edges) > 0 and hasattr(me.edges[0], "use_edge_sharp"):
+            me.edges.foreach_set("use_edge_sharp", [False] * len(me.edges))
+    except Exception:
+        pass
+    me.update()
+    return ob
+
+
+def add_edge_split(ob, split_angle_deg=35.0, use_edge_sharp=False, name="VF_EdgeSplit"):
+    """Attach an angle-based `EDGE_SPLIT` modifier (`use_edge_sharp=False` by default, v3.3)."""
+    m = ob.modifiers.new(name, "EDGE_SPLIT")
+    m.use_edge_angle = True
+    m.split_angle = math.radians(float(split_angle_deg))
+    m.use_edge_sharp = bool(use_edge_sharp)
+    return m
+
+
+def apply_smooth_rounded_shading(
+    ob,
+    *,
+    split_angle_deg=35.0,
+    weighted_normal_weight=50,
+    weighted_normal_mode="FACE_AREA",
+    keep_sharp=False,
+    clear_sharp=True,
+    use_edge_sharp=False,
+):
+    """Canonical Velum Forge v3.3 shading stack: Shade Smooth + ZERO `sharp_edge` + `EDGE_SPLIT` -> `WEIGHTED_NORMAL`.
+
+    Empirically verified in Blender 5.3.1:
+      1. Strips all stamped `sharp_edge` marks (`e.smooth = True` everywhere).
+      2. Sets every polygon `use_smooth = True` (`Shade Smooth`).
+      3. Attaches non-destructive `VF_EdgeSplit` (`use_edge_angle=True`, `use_edge_sharp=False`)
+         STRICTLY BEFORE `VF_WeightedNormal` (`mode='FACE_AREA'`, `weight=50`, `keep_sharp=False`).
+         (Reverse order smears normals `2.6° -> 45.4°`!)
+      - Recommended `split_angle_deg`: `35.0` for hard-surface/arch/metal props; `45.0` for curved
+        upholstered furniture/cushions/organic props.
+    """
+    if ob is None or ob.type != "MESH" or ob.data is None:
+        return ob
+    me = ob.data
+    if clear_sharp:
+        clear_sharp_edges(ob)
+    if len(me.polygons) > 0:
+        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+    me.update()
+
+    # Remove any prior shading modifiers so repeated calls stay idempotent & enforce exact order:
+    #   [geometry modifiers...] -> VF_EdgeSplit -> VF_WeightedNormal
+    for m in list(ob.modifiers):
+        if m.type in ("EDGE_SPLIT", "WEIGHTED_NORMAL"):
+            ob.modifiers.remove(m)
+
+    add_edge_split(ob, split_angle_deg=float(split_angle_deg), use_edge_sharp=bool(use_edge_sharp), name="VF_EdgeSplit")
+    m_wn = ob.modifiers.new("VF_WeightedNormal", "WEIGHTED_NORMAL")
+    m_wn.mode = str(weighted_normal_mode or "FACE_AREA")
+    m_wn.weight = int(weighted_normal_weight)
+    m_wn.keep_sharp = bool(keep_sharp)
+    ob["vf_smooth_shading_stack"] = True
+    return ob
+
+
+def copy_shading_modifiers(src_ob, dst_ob):
+    """Copy `EDGE_SPLIT` -> `WEIGHTED_NORMAL` modifiers from `src_ob` onto linked instance `dst_ob`."""
+    if src_ob is None or dst_ob is None or dst_ob.type != "MESH":
+        return dst_ob
+    es = next((m for m in src_ob.modifiers if m.type == "EDGE_SPLIT"), None)
+    wn = next((m for m in src_ob.modifiers if m.type == "WEIGHTED_NORMAL"), None)
+    if es is None and wn is None:
+        return dst_ob
+    return apply_smooth_rounded_shading(
+        dst_ob,
+        split_angle_deg=math.degrees(float(es.split_angle)) if es is not None else 35.0,
+        weighted_normal_weight=int(wn.weight) if wn is not None else 50,
+        weighted_normal_mode=str(wn.mode) if wn is not None else "FACE_AREA",
+        keep_sharp=bool(wn.keep_sharp) if wn is not None else False,
+        clear_sharp=False,
+        use_edge_sharp=bool(es.use_edge_sharp) if es is not None else False,
+    )
+
+
+def shade(ob, sharp_angle=35.0, *, allow_sharp_edges=False, use_modifier_stack=True):
+    """Smooth rounded shading via `EDGE_SPLIT` -> `WEIGHTED_NORMAL` (zero stamped `sharp_edge` by default, v3.3)."""
+    me = ob.data
+    if allow_sharp_edges:
+        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+        if sharp_angle is not None:
+            try:
+                me.set_sharp_from_angle(angle=math.radians(sharp_angle))
+            except AttributeError:  # Blender < 4.1
+                me.use_auto_smooth = True
+                me.auto_smooth_angle = math.radians(sharp_angle)
+        me.update()
+        return ob
+    if sharp_angle is not None and use_modifier_stack:
+        return apply_smooth_rounded_shading(ob, split_angle_deg=float(sharp_angle))
+    clear_sharp_edges(ob)
+    if len(me.polygons) > 0:
+        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
     me.update()
     return ob
 
@@ -116,11 +217,11 @@ def add_bevel(ob, width, segments=None, angle=30.0, profile=0.5, clamp=True, har
     return m
 
 
-def add_weighted_normal(ob, weight=50, keep_sharp=True):
-    m = ob.modifiers.new("WeightedNormal", "WEIGHTED_NORMAL")
-    m.weight = weight
-    m.keep_sharp = keep_sharp
-    m.mode = "FACE_AREA"
+def add_weighted_normal(ob, weight=50, keep_sharp=False, mode="FACE_AREA"):
+    m = ob.modifiers.new("VF_WeightedNormal", "WEIGHTED_NORMAL")
+    m.weight = int(weight)
+    m.keep_sharp = bool(keep_sharp)
+    m.mode = str(mode or "FACE_AREA")
     return m
 
 
@@ -170,11 +271,11 @@ def add_mirror(ob, x=True, y=False, z=False, merge=1e-4, clip=True):
     return m
 
 
-def finish_hard_surface(ob, bevel=0.004, segments=None, angle=30.0):
-    """The standard game-ready look: small angle bevel + weighted normals."""
+def finish_hard_surface(ob, bevel=0.004, segments=None, angle=30.0, split_angle_deg=35.0):
+    """Velum Forge v3.3 smooth rounded look: angle bevel -> `VF_EdgeSplit` -> `VF_WeightedNormal`."""
     if bevel:
         add_bevel(ob, bevel, segments, angle)
-    add_weighted_normal(ob)
+    apply_smooth_rounded_shading(ob, split_angle_deg=float(split_angle_deg))
     return ob
 
 
@@ -380,12 +481,12 @@ def box(name, size, col, mats=None, location=(0, 0, 0), rotation=(0, 0, 0), beve
     bmesh.ops.create_cube(bm, size=1.0)
     for v in bm.verts:
         v.co = Vector((v.co.x * size[0], v.co.y * size[1], v.co.z * size[2]))
-    ob = obj_from_bmesh(name, bm, col, mats, True, 35.0, parent, recalc=True)
+    ob = obj_from_bmesh(name, bm, col, mats, True, None, parent, recalc=True)
     _place(ob, location, rotation)
     if bevel:
         add_bevel(ob, bevel, segments, bevel_angle)
     if weighted:
-        add_weighted_normal(ob)
+        apply_smooth_rounded_shading(ob, split_angle_deg=35.0)
     return ob
 
 
@@ -396,11 +497,11 @@ def cylinder(name, radius, depth, col, mats=None, location=(0, 0, 0), rotation=(
     bm = bmesh.new()
     bmesh.ops.create_cone(bm, cap_ends=cap, cap_tris=False, segments=seg, radius1=radius,
                           radius2=radius if radius2 is None else radius2, depth=depth)
-    ob = obj_from_bmesh(name, bm, col, mats, True, 40.0, parent, recalc=True)
+    ob = obj_from_bmesh(name, bm, col, mats, True, None, parent, recalc=True)
     _place(ob, location, rotation)
     if bevel:
         add_bevel(ob, bevel, segments, 40.0)
-        add_weighted_normal(ob)
+    apply_smooth_rounded_shading(ob, split_angle_deg=40.0)
     return ob
 
 
@@ -437,7 +538,9 @@ from .arch import (  # noqa: E402, F401
     add_breeze_block_screen,
     apply_clean_boolean,
     build_streetlight_fixture,
+    build_welded_opening_fascia_bmesh,
     finalize_hard_surface,
+    resolve_coplanar_zfighting_faces,
     sweep_profile_along_path,
 )
 from .detail import (  # noqa: E402, F401

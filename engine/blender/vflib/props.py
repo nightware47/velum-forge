@@ -3051,13 +3051,38 @@ def add_fine_dining_place_setting_bmesh(
 
 
 # ---------------------------------------------------------------------------
-# v3.1 Commercial Retail & Hospitality Fixture Re-Exports (`vflib.props.*`)
+# v3.1 / v3.3 Commercial Retail, Hospitality Fixture & Smooth Prop Finalizer Re-Exports (`vflib.props.*`)
 # ---------------------------------------------------------------------------
+def finalize_prop_object(
+    ob,
+    *,
+    curved_organic: bool = False,
+    split_angle_deg: float | None = None,
+    weighted_normal_weight: int = 50,
+):
+    """Apply canonical Velum Forge v3.3 smooth rounded shading + `EDGE_SPLIT` -> `WEIGHTED_NORMAL` to any prop/furniture object."""
+    if bpy is None or ob is None or ob.type != "MESH":
+        return ob
+    from . import geo as vf_geo
+
+    ang = float(split_angle_deg) if split_angle_deg is not None else (45.0 if curved_organic else 35.0)
+    return vf_geo.apply_smooth_rounded_shading(
+        ob,
+        split_angle_deg=ang,
+        weighted_normal_weight=int(weighted_normal_weight),
+        weighted_normal_mode="FACE_AREA",
+        keep_sharp=False,
+        clear_sharp=True,
+    )
+
+
 if bpy is not None:
     from ._quadflow.furniture_fixtures import (
         add_acoustic_slat_panel,
         add_beveled_signage_plaque,
+        add_curved_back_barstool_bmesh,
         add_curved_reception_counter,
+        add_molded_shell_chair_bmesh,
         add_recessed_display_bay,
         add_sculpted_apparel_rack,
         add_sculpted_display_pedestal,
@@ -3067,7 +3092,9 @@ if bpy is not None:
 else:  # Pure-Python headless import outside Blender
     add_acoustic_slat_panel = None  # type: ignore[assignment]
     add_beveled_signage_plaque = None  # type: ignore[assignment]
+    add_curved_back_barstool_bmesh = None  # type: ignore[assignment]
     add_curved_reception_counter = None  # type: ignore[assignment]
+    add_molded_shell_chair_bmesh = None  # type: ignore[assignment]
     add_recessed_display_bay = None  # type: ignore[assignment]
     add_sculpted_apparel_rack = None  # type: ignore[assignment]
     add_sculpted_display_pedestal = None  # type: ignore[assignment]

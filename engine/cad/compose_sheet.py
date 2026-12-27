@@ -780,7 +780,7 @@ def compose_seam_macros_sheet(
     *,
     review_badge: str = "",
 ) -> str:
-    """Compose mandatory 8-slot Wireframe & Clay Seam Macro Audit Sheet (`contact_sheet_seam_macros.png`)."""
+    """Compose mandatory 12-slot (or N-slot) Wireframe & Clay Seam Macro Audit Sheet (`contact_sheet_seam_macros.png`)."""
     if not seam_tiles:
         return ""
     s_specs = [

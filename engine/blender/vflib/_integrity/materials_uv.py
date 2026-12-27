@@ -1731,3 +1731,332 @@ def audit_micro_prop_realism(
             bm.free()
 
     return violations
+
+
+def audit_first_try_craft_realism(
+    objs,
+    *,
+    detail_tier: str = "standard",
+    asset_kind: str | None = None,
+    asset_dir: str | None = None,
+    max_curved_uv_seam_frac: float = 0.35,
+    scene_scale: float | None = None,
+) -> list[str]:
+    """HARD QA ERROR (`first-try-craft-realism-audit`): Universal First-Try Image-7 Realism & Craft Gate across ALL 8 categories (v3.3).
+
+    Prevents low-effort placeholder iterations BEFORE visual review:
+      1. Rejects primitive-fallback un-beveled boxes/slabs (`<= 24` faces, `>= 90%` local-ortho, `0` bevel edges)
+         on ANY hero prop, furniture, seating, table, fixture, appliance, weapon part, vehicle part, or UGC accessory.
+      2. Rejects low-segment faceted curved hero silhouettes (`< 16` standard / `< 20` high/ultra on circular rims >= 8 cm).
+      3. Rejects shattered per-face UV seams on smooth curved surfaces (`> 35%` internal UV-seam edges across smooth
+         curved edges `1.5° < dihedral < 30°` — directly catching MikkTSpace tangent-flipping normal-map faceting like Image 5!).
+      4. Enforces Stage 0 `component_craft_manifest` declared in `<asset_dir>/asset_brief.json` when present.
+    """
+    tier_low = str(detail_tier or "standard").strip().lower()
+    if tier_low == "off":
+        return []
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    sc = float(scene_scale) if scene_scale is not None else float(get_scene_scale_factor())
+    sc = max(1e-4, sc)
+
+    min_curve_segs = 20 if tier_low in ("high", "ultra") else (16 if tier_low == "standard" else 12)
+    arch_shell_roles = {
+        "wall_shell", "floor", "floor_slab", "slab", "ceiling", "ceiling_slab", "soffit",
+        "site_ground", "site_pavement", "plinth", "parapet_coping", "parapet_step", "roof",
+        "door_frame", "window_frame", "portal_frame", "skylight", "wall_vent", "curtain_wall",
+        "beam", "ceiling_beam", "radial_beam", "pilaster", "sill", "window_sill", "stairwell",
+        "bulkhead", "fascia", "core",
+    }
+    arch_shell_kw = (
+        "wall", "floor", "ceiling", "ceil", "soffit", "slab", "roof", "parapet", "coping",
+        "plinth", "site_ground", "pavement", "road", "sidewalk", "curb", "apron", "beam",
+        "pilaster", "mullion", "sill", "jamb", "frame", "casing", "threshold", "bulkhead",
+        "fascia", "stair", "tread", "riser", "core", "shaft", "deck", "terrazzo", "carpet",
+        "sign_plate", "plaque", "screen", "window", "door_leaf", "baydoor", "bay_door",
+    )
+    hero_prop_kw = (
+        "chair", "stool", "barstool", "table", "dining", "banquette", "sofa", "couch", "bench",
+        "counter", "bar", "pedestal", "rack", "cabinet", "shelf", "display", "lamp", "pendant",
+        "sconce", "chandelier", "vase", "bottle", "cup", "mug", "plate", "bowl", "fork", "knife",
+        "napkin", "tableware", "furniture", "receiver", "handguard", "grip", "stock", "barrel",
+        "optic", "magazine", "trigger", "selector", "hull", "wheel", "seat", "console", "helm",
+        "hat", "cap", "helmet", "visor", "handle", "prop", "fixture", "faucet", "sink", "espresso",
+    )
+
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        and not _is_glass_or_neon_or_helper(o)
+        and not bool(o.get("vf_ignore_qa"))
+        and not bool(o.get("vf_no_export"))
+        and not bool(o.get("vf_is_3d_text"))
+        and not bool(o.get("vf_allow_primitive_fallback"))
+        and not bool(o.get("vf_allow_simple_hull"))
+    ]
+    if not meshes:
+        return []
+
+    violations: list[str] = []
+    seen_data: set[int] = set()
+    kind_low = str(asset_kind or "").strip().lower()
+
+    # Load optional Stage 0 component_craft_manifest from asset_brief.json
+    manifest_entries: list[dict] = []
+    if asset_dir:
+        brief_p = os.path.join(str(asset_dir), "asset_brief.json")
+        if os.path.isfile(brief_p):
+            try:
+                with open(brief_p, encoding="utf-8-sig") as fh:
+                    bdoc = json.load(fh)
+                raw_m = bdoc.get("component_craft_manifest")
+                if isinstance(raw_m, list):
+                    manifest_entries = [e for e in raw_m if isinstance(e, dict)]
+            except Exception:
+                pass
+
+    for ob in meshes:
+        me_ptr = ob.data.as_pointer()
+        if me_ptr in seen_data:
+            continue
+        seen_data.add(me_ptr)
+
+        low = ob.name.lower()
+        role = _arch_role(ob)
+        dcls = _infer_detail_class(ob)
+        is_arch_struct = (role in arch_shell_roles) or (dcls == "arch_shell") or (
+            any(k in low for k in arch_shell_kw) and not any(k in low for k in ("chair", "table", "stool", "dining", "banquette", "lamp", "sofa", "prop", "furniture"))
+        )
+        is_hero_prop = (
+            dcls in ("hero_prop", "furniture", "cad_hardware")
+            or kind_low in ("prop", "weapon", "vehicle", "ugc", "organic", "cad")
+            or any(k in low for k in hero_prop_kw)
+            or bool(ob.get("vf_ugc_type"))
+        )
+
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            n_faces = len(bm.faces)
+            if n_faces < 4:
+                continue
+            _, isls = _connected_islands_data(bm)
+            uv_lay = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.active
+
+            # ---- Check 1: Primitive-Fallback Un-Beveled Box Placeholder on Hero Props/Furniture/Assets ----
+            if is_hero_prop and not is_arch_struct and not bool(ob.get("vf_allow_orthogonal_grid")):
+                dims_all = Vector((
+                    max(float(v.co.x) for v in bm.verts) - min(float(v.co.x) for v in bm.verts),
+                    max(float(v.co.y) for v in bm.verts) - min(float(v.co.y) for v in bm.verts),
+                    max(float(v.co.z) for v in bm.verts) - min(float(v.co.z) for v in bm.verts),
+                ))
+                max_d = max(float(dims_all.x), float(dims_all.y), float(dims_all.z))
+                if max_d >= 0.08 * sc and n_faces <= 24 and len(isls) <= 2:
+                    all_faces = list(bm.faces)
+                    tot_a = sum(float(f.calc_area()) for f in all_faces)
+                    if tot_a > 1e-8:
+                        ax0 = max(all_faces, key=lambda f: float(f.calc_area())).normal
+                        if ax0.length > 1e-6:
+                            ax0 = ax0.normalized()
+                            ax1 = None
+                            best_a1 = -1.0
+                            for f in all_faces:
+                                if f.normal.length < 1e-6:
+                                    continue
+                                nn = f.normal.normalized()
+                                if abs(float(nn.dot(ax0))) > 0.30:
+                                    continue
+                                fa = float(f.calc_area())
+                                if fa > best_a1:
+                                    proj = nn - ax0 * float(nn.dot(ax0))
+                                    if proj.length > 1e-6:
+                                        best_a1 = fa
+                                        ax1 = proj.normalized()
+                            if ax1 is None:
+                                ref = Vector((0.0, 0.0, 1.0)) if abs(ax0.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+                                ax1 = (ref - ax0 * float(ref.dot(ax0))).normalized()
+                            ax2 = ax0.cross(ax1).normalized()
+                            ortho_a = sum(
+                                float(f.calc_area()) for f in all_faces
+                                if f.normal.length > 1e-6
+                                and max(
+                                    abs(float(f.normal.normalized().dot(ax0))),
+                                    abs(float(f.normal.normalized().dot(ax1))),
+                                    abs(float(f.normal.normalized().dot(ax2))),
+                                ) >= 0.985
+                            )
+                            bevel_e = sum(
+                                1 for e in bm.edges
+                                if len(e.link_faces) == 2 and (5.0 < _edge_dihedral_deg(e) < 80.0)
+                            )
+                            if (ortho_a / tot_a) >= 0.90 and bevel_e == 0:
+                                z_id, z_lbl = dominant_zone_for_faces(ob, bm, all_faces)
+                                cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(all_faces)
+                                violations.append(
+                                    f"PRIMITIVE-FALLBACK PLACEHOLDER MESH on '{ob.name}': hero asset/prop has only "
+                                    f"{n_faces} faces, 0 bevels, and {ortho_a / tot_a * 100.0:.0f}% orthogonal box faces "
+                                    f"— build real sculpted multi-part anatomy from Iteration 1 (Image-7 craft standard)!"
+                                    + format_zone_tag(z_lbl, cen_mm)
+                                )
+                                emit_diagnostic(
+                                    audit="first-try-craft-realism-audit",
+                                    severity="error",
+                                    obj_name=ob.name,
+                                    zone=z_lbl,
+                                    zone_ids=[z_id] if z_id > 0 else [],
+                                    count=n_faces,
+                                    centroid_mm=cen_mm,
+                                    bbox_mm=bbox_mm,
+                                    detail=f"primitive-fallback box ({n_faces} faces, 0 bevels, {ortho_a / tot_a * 100.0:.0f}% ortho)",
+                                )
+
+            # ---- Check 2: Faceted Circular Hero Silhouettes (`< 16` std / `< 20` high) ----
+            if is_hero_prop and not is_arch_struct:
+                for isl in isls:
+                    ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                    iverts = [bm.verts[vi] for vi in isl["verts"] if 0 <= vi < len(bm.verts)]
+                    if len(ifaces) < 8 or len(iverts) < 12:
+                        continue
+                    dims = isl["dims"]
+                    d_xy_max = max(float(dims.x), float(dims.y))
+                    d_xy_min = min(float(dims.x), float(dims.y))
+                    if d_xy_max < 0.08 * sc or d_xy_min / max(d_xy_max, 1e-6) < 0.86:
+                        continue
+                    req_s = min_curve_segs if d_xy_max >= 0.18 * sc else min(16, min_curve_segs)
+                    cx_i = 0.5 * (float(isl["lo"].x) + float(isl["hi"].x))
+                    cy_i = 0.5 * (float(isl["lo"].y) + float(isl["hi"].y))
+                    v_rads = [(math.hypot(float(v.co.x) - cx_i, float(v.co.y) - cy_i), float(v.co.z), v) for v in iverts]
+                    r_max, z_at_rmax, _ = max(v_rads, key=lambda t: t[0])
+                    if r_max < 0.04 * sc:
+                        continue
+                    rim_vs = [
+                        (r_v, v_obj) for r_v, z_v, v_obj in v_rads
+                        if r_v >= 0.95 * r_max and abs(z_v - z_at_rmax) <= max(0.002 * sc, 0.04 * float(dims.z))
+                    ]
+                    if len(rim_vs) >= 6:
+                        angs = sorted(math.atan2(float(v_obj.co.y) - cy_i, float(v_obj.co.x) - cx_i) for _, v_obj in rim_vs)
+                        max_gap = max((angs[(k + 1) % len(angs)] - angs[k]) % math.tau for k in range(len(angs)))
+                        if (math.tau - max_gap) >= math.radians(300.0):
+                            uniq = [angs[0]]
+                            for a in angs[1:]:
+                                if (a - uniq[-1]) > math.radians(1.5):
+                                    uniq.append(a)
+                            if len(uniq) > 1 and (math.tau - (uniq[-1] - uniq[0])) <= math.radians(1.5):
+                                uniq.pop()
+                            if 6 <= len(uniq) < req_s:
+                                z_id, z_lbl = dominant_zone_for_faces(ob, bm, ifaces)
+                                cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(ifaces)
+                                violations.append(
+                                    f"FACETED CURVED HERO SILHOUETTE on '{ob.name}': circular island "
+                                    f"(dia={d_xy_max / sc * 1000.0:.0f}mm) has only {len(uniq)} rim segments "
+                                    f"(< {req_s} required for tier '{tier_low}') — increase curve segments!"
+                                    + format_zone_tag(z_lbl, cen_mm)
+                                )
+                                emit_diagnostic(
+                                    audit="first-try-craft-realism-audit",
+                                    severity="error",
+                                    obj_name=ob.name,
+                                    zone=z_lbl,
+                                    zone_ids=[z_id] if z_id > 0 else [],
+                                    count=len(uniq),
+                                    centroid_mm=cen_mm,
+                                    bbox_mm=bbox_mm,
+                                    detail=f"faceted hero curve ({len(uniq)} segs < {req_s})",
+                                )
+                                break
+
+            # ---- Check 3: Shattered Per-Face UV Seams on Smooth Curved Surfaces (Image-5 Normal-Map Faceting!) ----
+            if uv_lay is not None and not bool(ob.get("vf_allow_per_face_uvs")):
+                curved_smooth_edges = 0
+                curved_uv_seam_edges = 0
+                curved_area_tot = 0.0
+                curved_area_broken = 0.0
+                min_face_a = 0.00008 * sc * sc  # Ignore sub-0.8cm^2 micro-chamfer edge bevels (e.g. 4mm step flashings)
+                min_broken_area = 0.004 * sc * sc  # >= 40 cm^2 of visibly curved surface
+                seam_faces: list[bmesh.types.BMFace] = []
+                for e in bm.edges:
+                    if len(e.link_faces) != 2:
+                        continue
+                    f0, f1 = e.link_faces[0], e.link_faces[1]
+                    if not (f0.smooth and f1.smooth):
+                        continue
+                    if f0.material_index != f1.material_index:
+                        continue
+                    dih = _edge_dihedral_deg(e)
+                    if 1.5 < dih < 30.0:
+                        a0, a1 = float(f0.calc_area()), float(f1.calc_area())
+                        if min(a0, a1) < min_face_a:
+                            continue
+                        w_a = 0.5 * (a0 + a1)
+                        curved_smooth_edges += 1
+                        curved_area_tot += w_a
+                        if not _edge_uv_continuous(e, uv_lay, tol=2e-3):
+                            curved_uv_seam_edges += 1
+                            curved_area_broken += w_a
+                            if len(seam_faces) < 32:
+                                seam_faces.append(f0)
+                if curved_smooth_edges >= 24 and curved_area_tot > 1e-8 and curved_area_broken >= min_broken_area:
+                    seam_frac = curved_area_broken / curved_area_tot
+                    eff_uv_seam_lim = (
+                        max(float(max_curved_uv_seam_frac), 0.45)
+                        if (bool(ob.get("vf_cad_source")) and bool(ob.get("vf_cad_weighted_normals")))
+                        else float(max_curved_uv_seam_frac)
+                    )
+                    if seam_frac > eff_uv_seam_lim:
+                        z_id, z_lbl = dominant_zone_for_faces(ob, bm, seam_faces or list(bm.faces))
+                        cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(seam_faces or list(bm.faces))
+                        violations.append(
+                            f"SHATTERED PER-FACE UV SEAMS ON CURVED SURFACE on '{ob.name}': "
+                            f"{curved_uv_seam_edges}/{curved_smooth_edges} ({seam_frac * 100.0:.1f}% area > "
+                            f"{eff_uv_seam_lim * 100.0:.0f}% max) smooth curved edges break UV continuity — "
+                            f"rotates MikkTSpace tangents per quad causing checkerboard normal-map faceting! "
+                            f"Unwrap curved upholstery/wood/organic islands with continuous cylindrical/parametric UVs!"
+                            + format_zone_tag(z_lbl, cen_mm)
+                        )
+                        emit_diagnostic(
+                            audit="first-try-craft-realism-audit",
+                            severity="error",
+                            obj_name=ob.name,
+                            zone=z_lbl,
+                            zone_ids=[z_id] if z_id > 0 else [],
+                            count=curved_uv_seam_edges,
+                            centroid_mm=cen_mm,
+                            bbox_mm=bbox_mm,
+                            detail=f"{seam_frac * 100.0:.1f}% shattered UV seams on curved surface ({curved_uv_seam_edges}/{curved_smooth_edges})",
+                        )
+        finally:
+            bm.free()
+
+    # ---- Check 4: Stage 0 `component_craft_manifest` Compliance (from asset_brief.json) ----
+    if manifest_entries:
+        for entry in manifest_entries:
+            comp_id = str(entry.get("component_id") or entry.get("name") or "").strip()
+            pattern = str(entry.get("match_token") or comp_id).strip().lower()
+            if not pattern:
+                continue
+            min_f = int(entry.get("min_faces") or 48)
+            matched = [o for o in meshes if pattern in o.name.lower()]
+            for mob in matched:
+                if len(mob.data.polygons) < min_f:
+                    corners = [mob.matrix_world @ Vector(c) for c in mob.bound_box]
+                    cen_mm = world_pt_to_mm(sum(corners, Vector((0.0, 0.0, 0.0))) / float(max(1, len(corners))))
+                    violations.append(
+                        f"CRAFT MANIFEST UNDER-SCULPTED COMPONENT on '{mob.name}' (manifest '{comp_id}'): "
+                        f"{len(mob.data.polygons)} faces < declared min_faces={min_f} — build full sculpted "
+                        f"sub-part anatomy ({entry.get('required_subparts', [])}) on Iteration 1!"
+                        + format_zone_tag(f"{mob.name}:{comp_id}", cen_mm)
+                    )
+                    emit_diagnostic(
+                        audit="first-try-craft-realism-audit",
+                        severity="error",
+                        obj_name=mob.name,
+                        zone=f"{mob.name}:{comp_id}",
+                        zone_ids=[],
+                        count=len(mob.data.polygons),
+                        centroid_mm=cen_mm,
+                        detail=f"manifest '{comp_id}': {len(mob.data.polygons)} faces < min_faces={min_f}",
+                    )
+
+    return violations

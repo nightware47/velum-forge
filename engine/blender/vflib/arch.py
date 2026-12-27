@@ -3588,6 +3588,12 @@ def apply_clean_boolean(
             cut_col.objects.link(c)
 
     def _run_solver(solver_name: str) -> tuple[bpy.types.Mesh, int, int]:
+        # v3.3: Never bake pre-existing EDGE_SPLIT / WEIGHTED_NORMAL shading modifiers into boolean topology!
+        muted_shading = []
+        for _md in ob.modifiers:
+            if _md.type in ("EDGE_SPLIT", "WEIGHTED_NORMAL") and getattr(_md, "show_viewport", True):
+                _md.show_viewport = False
+                muted_shading.append(_md)
         mod = ob.modifiers.new("VF_Cut", "BOOLEAN")
         mod.operation = str(operation).upper()
         mod.operand_type = "COLLECTION"
@@ -3597,11 +3603,15 @@ def apply_clean_boolean(
         if mod.solver == "EXACT":
             mod.use_self = True
             mod.use_hole_tolerant = True
-        bpy.context.view_layer.update()
-        dg = bpy.context.evaluated_depsgraph_get()
-        ev = ob.evaluated_get(dg)
-        eval_me = bpy.data.meshes.new_from_object(ev, preserve_all_data_layers=True, depsgraph=dg)
-        ob.modifiers.remove(mod)
+        try:
+            bpy.context.view_layer.update()
+            dg = bpy.context.evaluated_depsgraph_get()
+            ev = ob.evaluated_get(dg)
+            eval_me = bpy.data.meshes.new_from_object(ev, preserve_all_data_layers=True, depsgraph=dg)
+        finally:
+            ob.modifiers.remove(mod)
+            for _md in muted_shading:
+                _md.show_viewport = True
 
         bm = bmesh.new()
         bm.from_mesh(eval_me)
@@ -6694,7 +6704,8 @@ def build_parapet_coping(
         mats=[mat] if mat is not None else None,
         smooth=True,
         sharp_angle=35.0,
-        auto_uv=True,
+        auto_uv=False,
+        pack_existing_uvs=True,
         triangulate=False,
         asset_set=asset_set,
     )
@@ -6806,7 +6817,8 @@ def add_plinth(
         mats=[mat] if mat is not None else None,
         smooth=True,
         sharp_angle=35.0,
-        auto_uv=True,
+        auto_uv=False,
+        pack_existing_uvs=True,
         triangulate=False,
         asset_set=asset_set,
     )
@@ -11210,14 +11222,17 @@ def finalize_hard_surface(
     clean_coplanar_loops: bool = False,
     preserve_bay_boundaries: bool = True,
     max_quad_aspect: float = 8.0,
+    use_modifier_stack: bool = True,
+    allow_sharp_edges: bool = False,
+    weighted_normal_mode: str = "FACE_AREA",
+    weighted_normal_weight: int = 50,
 ) -> bpy.types.Object:
-    """Apply verified Blender 5.2/5.3 hard-surface stack: Bevel (`MITER_ARC`) -> Weighted Normal -> Ngon-only or Full Triangulate.
+    """Apply verified Blender 5.2/5.3 hard-surface stack: Bevel (`MITER_ARC`) -> Ngon-only/Full Triangulate -> Shade Smooth + `VF_EdgeSplit` -> `VF_WeightedNormal` (v3.3).
 
-    Defaults to `triangulate=False, triangulate_ngons_only=True` (`keep_quads=True`) so architectural
-    walls & mullions remain crisp quad meshes in `.blend` (zero spiderweb diagonals in Edit Mode)
-    with zero ngons, while glTF/FBX exporters still triangulate cleanly on export.
-    Set `clean_coplanar_loops=True` to collapse redundant interior coplanar grid loops via
-    `quadflow.dissolve_redundant_coplanar_loops` prior to beveling.
+    Defaults to `use_modifier_stack=True, allow_sharp_edges=False` (Velum Forge v3.3 Smooth Rounded
+    Shading standard: ZERO stamped `sharp_edge` marks, all faces smooth, non-destructive `EDGE_SPLIT`
+    strictly before `WEIGHTED_NORMAL` (`mode='FACE_AREA'`, `weight=50`, `keep_sharp=False`)).
+    Set `allow_sharp_edges=True` ONLY when machined CAD planar creases strictly require sharp tags.
     """
     if ob is None or ob.type != "MESH" or ob.data is None:
         return ob
@@ -11322,7 +11337,12 @@ def finalize_hard_surface(
                     uv_data[l_start + 1].uv = (min(hi, base_u + step), base_v)
                     uv_data[l_start + 2].uv = (base_u, min(hi, base_v + step))
 
-    # Pass 1: Angle Bevel (`MITER_ARC`) baked so newly generated chamfer loops exist for sharp-angle tagging
+    # v3.3: Strip any pre-existing shading-only modifiers (EDGE_SPLIT / WEIGHTED_NORMAL) BEFORE baking
+    # topological modifiers (BEVEL / TRIANGULATE) so EDGE_SPLIT is NEVER baked into raw mesh boundary edges!
+    for _smd in [m for m in ob.modifiers if m.type in ("EDGE_SPLIT", "WEIGHTED_NORMAL")]:
+        ob.modifiers.remove(_smd)
+
+    # Pass 1: Angle Bevel (`MITER_ARC`) baked so newly generated chamfer loops exist cleanly in base topology
     if bevel_width is not None and float(bevel_width) > 1e-6 and b_segs >= 1:
         mod_bev = ob.modifiers.new("VF_Bevel", "BEVEL")
         mod_bev.limit_method = "ANGLE"
@@ -11334,43 +11354,70 @@ def finalize_hard_surface(
         mod_bev.harden_normals = False
         _bake_modifiers()
 
-    # Smooth shading + angle sharp marking (Blender 5.2/5.3 alive API!)
-    me = ob.data
-    if len(me.polygons) > 0:
-        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
-        try:
-            me.set_sharp_from_angle(angle=sharp_rad)
-        except AttributeError:
-            pass
-    me.update()
+    if allow_sharp_edges or not use_modifier_stack:
+        # Explicit opt-out path (e.g. machined CAD B-Rep planar creases)
+        me = ob.data
+        if len(me.polygons) > 0:
+            me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+            if allow_sharp_edges:
+                try:
+                    me.set_sharp_from_angle(angle=sharp_rad)
+                except AttributeError:
+                    pass
+        me.update()
 
-    # Pass 2: Weighted Normal (`FACE_AREA_WITH_ANGLE`) + optional `FIXED` Triangulate preserving split normals
-    mod_wn = ob.modifiers.new("VF_WeightedNormal", "WEIGHTED_NORMAL")
-    mod_wn.mode = "FACE_AREA_WITH_ANGLE"
-    mod_wn.weight = 50
-    mod_wn.keep_sharp = True
+        mod_wn = ob.modifiers.new("VF_WeightedNormal", "WEIGHTED_NORMAL")
+        mod_wn.mode = "FACE_AREA_WITH_ANGLE"
+        mod_wn.weight = int(weighted_normal_weight)
+        mod_wn.keep_sharp = bool(allow_sharp_edges)
 
-    if triangulate:
-        mod_tri = ob.modifiers.new("VF_Triangulate", "TRIANGULATE")
+        if triangulate:
+            mod_tri = ob.modifiers.new("VF_Triangulate", "TRIANGULATE")
+            mod_tri.quad_method = "FIXED"
+            mod_tri.ngon_method = "BEAUTY"
+            if hasattr(mod_tri, "min_vertices"):
+                mod_tri.min_vertices = 4
+            if hasattr(mod_tri, "keep_custom_normals"):
+                mod_tri.keep_custom_normals = True
+        elif triangulate_ngons_only:
+            mod_tri = ob.modifiers.new("VF_TriangulateNgons", "TRIANGULATE")
+            mod_tri.quad_method = "FIXED"
+            mod_tri.ngon_method = "BEAUTY"
+            if hasattr(mod_tri, "min_vertices"):
+                mod_tri.min_vertices = 5
+            if hasattr(mod_tri, "keep_custom_normals"):
+                mod_tri.keep_custom_normals = True
+
+        _bake_modifiers()
+        if len(ob.data.uv_layers) > 0:
+            _repair_mesh_uvs_in_place(ob.data)
+            ob.data.update()
+        return ob
+
+    # Pass 2 (Default v3.3): Bake optional triangulate onto base mesh, repair UVs, then attach live
+    # `VF_EdgeSplit` -> `VF_WeightedNormal` with ZERO stamped `sharp_edge` marks!
+    if triangulate or triangulate_ngons_only:
+        mod_tri = ob.modifiers.new("VF_Triangulate" if triangulate else "VF_TriangulateNgons", "TRIANGULATE")
         mod_tri.quad_method = "FIXED"
         mod_tri.ngon_method = "BEAUTY"
         if hasattr(mod_tri, "min_vertices"):
-            mod_tri.min_vertices = 4
-        if hasattr(mod_tri, "keep_custom_normals"):
-            mod_tri.keep_custom_normals = True
-    elif triangulate_ngons_only:
-        mod_tri = ob.modifiers.new("VF_TriangulateNgons", "TRIANGULATE")
-        mod_tri.quad_method = "FIXED"
-        mod_tri.ngon_method = "BEAUTY"
-        if hasattr(mod_tri, "min_vertices"):
-            mod_tri.min_vertices = 5
-        if hasattr(mod_tri, "keep_custom_normals"):
-            mod_tri.keep_custom_normals = True
+            mod_tri.min_vertices = 4 if triangulate else 5
+        _bake_modifiers()
 
-    _bake_modifiers()
     if len(ob.data.uv_layers) > 0:
         _repair_mesh_uvs_in_place(ob.data)
         ob.data.update()
+
+    from . import geo as vf_geo
+
+    vf_geo.apply_smooth_rounded_shading(
+        ob,
+        split_angle_deg=float(sharp_angle_deg),
+        weighted_normal_weight=int(weighted_normal_weight),
+        weighted_normal_mode=str(weighted_normal_mode or "FACE_AREA"),
+        keep_sharp=False,
+        clear_sharp=True,
+    )
     return ob
 
 
@@ -12934,6 +12981,400 @@ def add_sloped_mullion_plinth_bmesh(
     }
 
 
+# ---------------------------------------------------------------------------
+# v3.3 Coplanar Z-Fighting Resolver & Welded Opening Fascia Builder (`vflib.arch.*`)
+# ---------------------------------------------------------------------------
+
+def _v33_clip_poly_2d(
+    subject: list[tuple[float, float]],
+    clip: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    out = list(subject)
+    nc = len(clip)
+    for i in range(nc):
+        if not out:
+            return []
+        ax, ay = clip[i]
+        bx, by = clip[(i + 1) % nc]
+        ex, ey = bx - ax, by - ay
+        inp = out
+        out = []
+        sx, sy = inp[-1]
+        s_in = (ex * (sy - ay) - ey * (sx - ax)) >= -1e-10
+        for px, py in inp:
+            p_in = (ex * (py - ay) - ey * (px - ax)) >= -1e-10
+            if p_in:
+                if not s_in:
+                    dx, dy = px - sx, py - sy
+                    denom = ex * dy - ey * dx
+                    if abs(denom) > 1e-14:
+                        t = ((ax - sx) * ey - (ay - sy) * ex) / (-denom)
+                        out.append((sx + t * dx, sy + t * dy))
+                out.append((px, py))
+            elif s_in:
+                dx, dy = px - sx, py - sy
+                denom = ex * dy - ey * dx
+                if abs(denom) > 1e-14:
+                    t = ((ax - sx) * ey - (ay - sy) * ex) / (-denom)
+                    out.append((sx + t * dx, sy + t * dy))
+            sx, sy, s_in = px, py, p_in
+    return out
+
+
+def _v33_face_overlap_fraction(
+    pts_a: Sequence[Vector],
+    n_a: Vector,
+    pts_b: Sequence[Vector],
+) -> tuple[float, float]:
+    """Return `(overlap_area / area_a, overlap_area)` projected onto `n_a`'s tangent plane."""
+    u = n_a.orthogonal()
+    if u.length < 1e-8:
+        return 0.0, 0.0
+    u.normalize()
+    v = n_a.cross(u)
+    if v.length < 1e-8:
+        return 0.0, 0.0
+    v.normalize()
+
+    pa = [(float(p.dot(u)), float(p.dot(v))) for p in pts_a]
+    pb = [(float(p.dot(u)), float(p.dot(v))) for p in pts_b]
+    sa = _signed_area_2d(pa)
+    sb = _signed_area_2d(pb)
+    area_a = abs(sa)
+    area_b = abs(sb)
+    if area_a < 1e-10 or area_b < 1e-10:
+        return 0.0, 0.0
+    if sa < 0.0:
+        pa.reverse()
+    if sb < 0.0:
+        pb.reverse()
+    # Fast 2D AABB reject
+    if (
+        max(p[0] for p in pa) < min(p[0] for p in pb) - 1e-7
+        or max(p[0] for p in pb) < min(p[0] for p in pa) - 1e-7
+        or max(p[1] for p in pa) < min(p[1] for p in pb) - 1e-7
+        or max(p[1] for p in pb) < min(p[1] for p in pa) - 1e-7
+    ):
+        return 0.0, 0.0
+    clipped = _v33_clip_poly_2d(pa, pb)
+    if len(clipped) < 3:
+        return 0.0, 0.0
+    ov_a = abs(_signed_area_2d(clipped))
+    return ov_a / area_a, ov_a
+
+
+def resolve_coplanar_zfighting_faces(
+    target: bmesh.types.BMesh | bpy.types.Object,
+    ref: bmesh.types.BMesh | bpy.types.Object | None = None,
+    *,
+    offset_tol_m: float = 0.0025,
+    angle_tol_deg: float = 8.0,
+    min_overlap_ratio: float = 0.35,
+    include_opposite: bool = False,
+    keep_preference: str = "larger_area",
+) -> dict[str, int]:
+    """Delete redundant coplanar Z-fighting faces from `target` (intra-mesh OR against `ref`, v3.3).
+
+    Accepts either `bmesh.types.BMesh` or `bpy.types.Object` for both `target` and `ref`.
+    When `ref` is provided, deletes any face in `target` whose plane lies within `offset_tol_m`
+    (`2.5 mm` default) of a parallel same-facing face in `ref` with `>= min_overlap_ratio` 2D overlap.
+    When `ref is None`, resolves intra-mesh duplicate/overlapping coplanar faces (keeping the
+    larger-area or lower-index face per `keep_preference`).
+    """
+    from mathutils.bvhtree import BVHTree
+
+    target_ob = target if isinstance(target, bpy.types.Object) else None
+    ref_ob = ref if isinstance(ref, bpy.types.Object) else None
+
+    if target_ob is not None:
+        bm_t = bmesh.new()
+        bm_t.from_mesh(target_ob.data)
+        mw_t = target_ob.matrix_world.copy()
+        inv_t = mw_t.inverted_safe()
+        bm_t.transform(mw_t)
+    else:
+        bm_t = target
+        inv_t = None
+
+    bm_r = None
+    free_ref = False
+    if ref_ob is not None:
+        bm_r = bmesh.new()
+        bm_r.from_mesh(ref_ob.data)
+        bm_r.transform(ref_ob.matrix_world)
+        free_ref = True
+    elif ref is not None:
+        bm_r = ref
+
+    cos_ang = math.cos(math.radians(max(0.5, float(angle_tol_deg))))
+    tol = max(1e-5, float(offset_tol_m))
+    opp_tol = min(tol, 0.0005)
+    min_ov = max(0.05, min(1.0, float(min_overlap_ratio)))
+
+    try:
+        bm_t.verts.ensure_lookup_table()
+        bm_t.edges.ensure_lookup_table()
+        bm_t.faces.ensure_lookup_table()
+        bm_t.normal_update()
+
+        to_delete: set[int] = set()
+        t_faces = list(bm_t.faces)
+
+        if bm_r is not None:
+            bm_r.verts.ensure_lookup_table()
+            bm_r.faces.ensure_lookup_table()
+            bm_r.normal_update()
+            bvh_r = BVHTree.FromBMesh(bm_r)
+            for ft in t_faces:
+                nt = ft.normal
+                if nt.length < 0.5 or len(ft.verts) < 3:
+                    continue
+                pts_t = [v.co for v in ft.verts]
+                cen = ft.calc_center_median()
+                probes = [cen] + [cen.lerp(p, 0.55) for p in pts_t[:4]]
+                cand_ids: set[int] = set()
+                for pr in probes:
+                    for _, _, r_idx, _ in bvh_r.find_nearest_range(pr, tol * 1.5):
+                        if r_idx is not None:
+                            cand_ids.add(r_idx)
+                for r_idx in cand_ids:
+                    fr = bm_r.faces[r_idx]
+                    nr = fr.normal
+                    if nr.length < 0.5 or len(fr.verts) < 3:
+                        continue
+                    dot_n = float(nt.dot(nr))
+                    if dot_n >= cos_ang:
+                        lim_d = tol
+                    elif include_opposite and dot_n <= -cos_ang:
+                        lim_d = opp_tol
+                    else:
+                        continue
+                    pd = abs(float((cen - fr.verts[0].co).dot(nr)))
+                    if pd > lim_d:
+                        continue
+                    pts_r = [v.co for v in fr.verts]
+                    if max(abs(float((p - fr.verts[0].co).dot(nr))) for p in pts_t) > lim_d * 1.5:
+                        continue
+                    frac, _ = _v33_face_overlap_fraction(pts_t, nt, pts_r)
+                    if frac >= min_ov:
+                        to_delete.add(ft.index)
+                        break
+        else:
+            bvh_t = BVHTree.FromBMesh(bm_t)
+            for ft in t_faces:
+                if ft.index in to_delete:
+                    continue
+                nt = ft.normal
+                if nt.length < 0.5 or len(ft.verts) < 3:
+                    continue
+                pts_t = [v.co for v in ft.verts]
+                vset_t = {v.index for v in ft.verts}
+                cen = ft.calc_center_median()
+                probes = [cen] + [cen.lerp(p, 0.55) for p in pts_t[:4]]
+                cand_ids = set()
+                for pr in probes:
+                    for _, _, j_idx, _ in bvh_t.find_nearest_range(pr, tol * 1.5):
+                        if j_idx is not None and j_idx > ft.index and j_idx not in to_delete:
+                            cand_ids.add(j_idx)
+                for j_idx in sorted(cand_ids):
+                    if ft.index in to_delete:
+                        break
+                    fj = bm_t.faces[j_idx]
+                    if any(v.index in vset_t for v in fj.verts):
+                        continue
+                    nj = fj.normal
+                    if nj.length < 0.5 or len(fj.verts) < 3:
+                        continue
+                    dot_n = float(nt.dot(nj))
+                    if dot_n >= cos_ang:
+                        lim_d = tol
+                    elif include_opposite and dot_n <= -cos_ang:
+                        lim_d = opp_tol
+                    else:
+                        continue
+                    if abs(float((cen - fj.verts[0].co).dot(nj))) > lim_d:
+                        continue
+                    pts_j = [v.co for v in fj.verts]
+                    if max(abs(float((p - fj.verts[0].co).dot(nj))) for p in pts_t) > lim_d * 1.5:
+                        continue
+                    frac_t, ov_a = _v33_face_overlap_fraction(pts_t, nt, pts_j)
+                    area_t = max(1e-10, float(ft.calc_area()))
+                    area_j = max(1e-10, float(fj.calc_area()))
+                    frac_min = ov_a / min(area_t, area_j)
+                    if frac_min >= min_ov or frac_t >= min_ov:
+                        if keep_preference == "larger_area":
+                            if area_t < area_j:
+                                to_delete.add(ft.index)
+                            else:
+                                to_delete.add(fj.index)
+                        else:
+                            to_delete.add(fj.index)
+
+        del_faces = [bm_t.faces[i] for i in sorted(to_delete) if 0 <= i < len(bm_t.faces)]
+        n_del_faces = len(del_faces)
+        if del_faces:
+            bmesh.ops.delete(bm_t, geom=del_faces, context="FACES")
+        orphan_e = [e for e in bm_t.edges if not e.link_faces]
+        if orphan_e:
+            bmesh.ops.delete(bm_t, geom=orphan_e, context="EDGES")
+        orphan_v = [v for v in bm_t.verts if not v.link_faces]
+        n_del_verts = len(orphan_v)
+        if orphan_v:
+            bmesh.ops.delete(bm_t, geom=orphan_v, context="VERTS")
+        bm_t.normal_update()
+        rem_faces = len(bm_t.faces)
+
+        if target_ob is not None and inv_t is not None:
+            bm_t.transform(inv_t)
+            bm_t.to_mesh(target_ob.data)
+            target_ob.data.update()
+        return {
+            "deleted_faces": n_del_faces,
+            "deleted_verts": n_del_verts,
+            "remaining_faces": rem_faces,
+        }
+    finally:
+        if free_ref and bm_r is not None:
+            bm_r.free()
+        if target_ob is not None:
+            bm_t.free()
+
+
+def build_welded_opening_fascia_bmesh(
+    bm: bmesh.types.BMesh,
+    opening_loop_xy: Sequence[tuple[float, float]],
+    z_bot: float,
+    z_top: float,
+    *,
+    wall_thick: float = 0.045,
+    mat_idx: int = 0,
+    mat_trim_idx: int | None = None,
+    trim_height: float = 0.025,
+    trim_proj: float = 0.008,
+    uv_scale: float = 1.0,
+    zone_name: str = "opening_fascia",
+    zone_meta: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Build a 100% closed, watertight, welded pure-quad opening perimeter fascia collar (v3.3).
+
+    Replaces ad-hoc stacked fascia boxes around stairwell cutouts, mezzanine wells, and ceiling
+    openings with ONE single manifold quad loop:
+      - Exact mitered outer backing wall (`wall_thick`) around `opening_loop_xy` (ZERO corner holes!).
+      - Optional integrated flush bottom trim molding (`mat_trim_idx`, `trim_height`, `trim_proj`)
+        on shared vertices (ZERO coplanar Z-fighting strips!).
+      - Guaranteed outward normals (`+` signed volume), `0` open boundary edges, `0` ngons, clean UVs.
+    """
+    pts_raw = [(float(p[0]), float(p[1])) for p in opening_loop_xy]
+    # Remove consecutive duplicates
+    pts: list[tuple[float, float]] = []
+    for p in pts_raw:
+        if not pts or math.hypot(p[0] - pts[-1][0], p[1] - pts[-1][1]) > 1e-5:
+            pts.append(p)
+    if len(pts) >= 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 1e-5:
+        pts.pop()
+    n = len(pts)
+    if n < 3:
+        raise ValueError(f"build_welded_opening_fascia_bmesh requires >= 3 unique loop points (got {n})")
+    zb = float(z_bot)
+    zt = float(z_top)
+    if zt <= zb + 1e-4:
+        raise ValueError(f"build_welded_opening_fascia_bmesh requires z_top > z_bot (got {zt:.4f} <= {zb:.4f})")
+
+    # Enforce CCW winding in XY so outward normal from opening (into solid slab) is `(dy, -dx)`
+    if _signed_area_2d(pts) < 0.0:
+        pts.reverse()
+
+    wt = max(0.006, float(wall_thick))
+    use_trim = (mat_trim_idx is not None) and (float(trim_height) > 1e-4) and (float(trim_height) < (zt - zb) - 0.005)
+    th = min(float(trim_height), (zt - zb) * 0.40) if use_trim else 0.0
+    tp = max(0.0, float(trim_proj)) if use_trim else 0.0
+
+    def _offset_loop(offset_out: float) -> list[tuple[float, float]]:
+        out_pts: list[tuple[float, float]] = []
+        for i in range(n):
+            p_prev = pts[(i - 1) % n]
+            p_cur = pts[i]
+            p_next = pts[(i + 1) % n]
+            e0 = Vector((p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]))
+            e1 = Vector((p_next[0] - p_cur[0], p_next[1] - p_cur[1]))
+            if e0.length < 1e-8 or e1.length < 1e-8:
+                out_pts.append(p_cur)
+                continue
+            e0.normalize()
+            e1.normalize()
+            # Outward (right-hand of CCW edge) normal
+            n0 = Vector((e0.y, -e0.x))
+            n1 = Vector((e1.y, -e1.x))
+            bis = n0 + n1
+            if bis.length < 1e-6:
+                m_vec = n0 * offset_out
+            else:
+                bis.normalize()
+                denom = max(0.32, float(bis.dot(n0)))  # Clamp miter factor <= ~3.1x
+                m_vec = bis * (offset_out / denom)
+            out_pts.append((p_cur[0] + float(m_vec.x), p_cur[1] + float(m_vec.y)))
+        return out_pts
+
+    outer_pts = _offset_loop(wt)
+    # Closed cross-section profile around each station `i`: list of `(offset_from_inner, z, mat_seg)`
+    # Ordered around perimeter of wall cross-section:
+    if use_trim and tp > 1e-5:
+        trim_pts = _offset_loop(-tp)
+        # 6-point stepped cross-section: outer-bot -> outer-top -> inner-top -> inner-trim-top -> trim-proj-top -> trim-proj-bot
+        ring_coords = [
+            [(outer_pts[i][0], outer_pts[i][1], zb) for i in range(n)],
+            [(outer_pts[i][0], outer_pts[i][1], zt) for i in range(n)],
+            [(pts[i][0], pts[i][1], zt) for i in range(n)],
+            [(pts[i][0], pts[i][1], zb + th) for i in range(n)],
+            [(trim_pts[i][0], trim_pts[i][1], zb + th) for i in range(n)],
+            [(trim_pts[i][0], trim_pts[i][1], zb) for i in range(n)],
+        ]
+        seg_mats = [int(mat_idx), int(mat_idx), int(mat_idx), int(mat_trim_idx), int(mat_trim_idx), int(mat_trim_idx)]
+    elif use_trim:
+        # Flush mitered trim band (tp == 0, shared vertices at z = zb + th)
+        ring_coords = [
+            [(outer_pts[i][0], outer_pts[i][1], zb) for i in range(n)],
+            [(outer_pts[i][0], outer_pts[i][1], zt) for i in range(n)],
+            [(pts[i][0], pts[i][1], zt) for i in range(n)],
+            [(pts[i][0], pts[i][1], zb + th) for i in range(n)],
+            [(pts[i][0], pts[i][1], zb) for i in range(n)],
+        ]
+        seg_mats = [int(mat_idx), int(mat_idx), int(mat_idx), int(mat_trim_idx), int(mat_trim_idx)]
+    else:
+        ring_coords = [
+            [(outer_pts[i][0], outer_pts[i][1], zb) for i in range(n)],
+            [(outer_pts[i][0], outer_pts[i][1], zt) for i in range(n)],
+            [(pts[i][0], pts[i][1], zt) for i in range(n)],
+            [(pts[i][0], pts[i][1], zb) for i in range(n)],
+        ]
+        seg_mats = [int(mat_idx)] * 4
+
+    m_prof = len(ring_coords)
+    bm_local = bmesh.new()
+    uv_lay = bm_local.loops.layers.uv.new("UVMap")
+    v_rings = [[bm_local.verts.new(co) for co in r_list] for r_list in ring_coords]
+    for i in range(n):
+        j = (i + 1) % n
+        for k in range(m_prof):
+            kn = (k + 1) % m_prof
+            f = bm_local.faces.new((v_rings[k][i], v_rings[k][j], v_rings[kn][j], v_rings[kn][i]))
+            f.material_index = seg_mats[k]
+            f.smooth = True
+
+    quadflow.ensure_all_islands_outward(bm_local)
+    bm_local.normal_update()
+    _v32_apply_box_uvs(bm_local, uv_lay, list(bm_local.faces), uv_scale=max(1e-4, float(uv_scale)))
+    created = _v32_copy_local_bmesh_into(bm, bm_local, zone_name=zone_name, zone_meta=zone_meta)
+    bm_local.free()
+    return {
+        "faces": created,
+        "loop_verts": n,
+        "z_bot": zb,
+        "z_top": zt,
+        "wall_thick": wt,
+    }
+
+
 __all__ = [
     "Footprint2D",
     "OpeningRecord",
@@ -12975,10 +13416,12 @@ __all__ = [
     "build_quad_extruded_threshold_bmesh",
     "build_streetlight_fixture",
     "build_watertight_pavement_regions",
+    "build_welded_opening_fascia_bmesh",
     "collect_glass_objects",
     "extrude_quad_pad_hinge_bmesh",
     "extrude_quad_pad_pull_handle_bmesh",
     "finalize_hard_surface",
+    "resolve_coplanar_zfighting_faces",
     "snap_boundary_vertices_to_mesh_surface",
     "snap_bridge_to_host_bmesh",
     "split_glass_from_object",

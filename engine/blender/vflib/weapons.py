@@ -9681,17 +9681,10 @@ def finalize_quad_weapon_part(
             bmesh.ops.reverse_faces(bm, faces=island_faces)
 
     bm.normal_update()
-    thresh = math.radians(eff_sharp_deg)
     for f in bm.faces:
         f.smooth = True
     for e in bm.edges:
-        if len(e.link_faces) == 2:
-            e.smooth = float(e.calc_face_angle(0.0)) < thresh
-        else:
-            e.smooth = False
-    for f in bm.faces:
-        if all(not e.smooth for e in f.edges):
-            f.smooth = False
+        e.smooth = True
 
     me = bpy.data.meshes.new(f"{name}_Mesh")
     bm.to_mesh(me)
@@ -9718,14 +9711,16 @@ def finalize_quad_weapon_part(
 
     if weighted_normal:
         try:
-            wn = ob.modifiers.new("VF_WeightedNormal", "WEIGHTED_NORMAL")
-            wn.mode = "FACE_AREA_WITH_ANGLE"
-            wn.keep_sharp = True
-            wn.weight = 50
-            bpy.context.view_layer.objects.active = ob
-            ob.select_set(True)
-            bpy.ops.object.modifier_apply(modifier=wn.name)
-            ob.select_set(False)
+            from . import geo as vf_geo
+
+            vf_geo.apply_smooth_rounded_shading(
+                ob,
+                split_angle_deg=float(eff_sharp_deg),
+                weighted_normal_weight=50,
+                weighted_normal_mode="FACE_AREA",
+                keep_sharp=False,
+                clear_sharp=True,
+            )
             ob["vf_cad_weighted_normals"] = True
         except Exception:
             pass

@@ -180,8 +180,14 @@ def export_animated_glb(
     export_animations=True,
     export_skins=True,
     export_nla_strips=True,
+    export_apply=None,
 ):
-    """Export selected meshes & armatures to 1:1m glTF 2.0 (`.glb`) preserving Blender 5.x Slotted NLA clips."""
+    """Export selected meshes & armatures to 1:1m glTF 2.0 (`.glb`) preserving Blender 5.x Slotted NLA clips & v3.3 shading modifiers.
+
+    When `export_apply is None` (default), automatically evaluates modifiers (`export_apply=True`) on
+    non-skinned exports so live `VF_EdgeSplit` -> `VF_WeightedNormal` split normals bake bit-exact into `.glb`
+    (while keeping `export_apply=False` on skinned Armature exports so bone weights stay intact!).
+    """
     core.ensure_object_mode()
     os.makedirs(os.path.dirname(os.path.abspath(out_glb)), exist_ok=True)
     sc = bpy.context.scene
@@ -193,6 +199,11 @@ def export_animated_glb(
     saved_frame = sc.frame_current
     saved_subframe = sc.frame_subframe
     objs = [o for o in objects if o is not None]
+    has_armature = any(
+        o.type == "ARMATURE" or any(getattr(m, "type", "") == "ARMATURE" for m in getattr(o, "modifiers", ()))
+        for o in objs
+    )
+    eff_apply = (not has_armature) if export_apply is None else bool(export_apply)
     for o in bpy.context.view_layer.objects:
         o.select_set(False)
     for o in objs:
@@ -204,7 +215,7 @@ def export_animated_glb(
         export_format="GLB",
         use_selection=True,
         export_yup=True,
-        export_apply=False,
+        export_apply=eff_apply,
         export_animations=bool(export_animations),
         export_skins=bool(export_skins),
     )

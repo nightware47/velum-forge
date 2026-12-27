@@ -1,4 +1,4 @@
-# CLAUDE.md — Claude Code Instructions for Velum Forge (v2.5)
+# CLAUDE.md — Claude Code Instructions for Velum Forge (v3.3)
 
 Follow all rules in [`AGENTS.md`](AGENTS.md), [`docs/AI_AGENT_PLAYBOOK.md`](docs/AI_AGENT_PLAYBOOK.md), and the **8** bundled skills mirrored to `~/.claude/skills/velum-*` (`velum-3d-workflow`, `velum-architecture-environments`, `velum-weapons-firearms`, `velum-cad-brep`, `velum-organic-species`, `velum-ugc-accessories`, `velum-pbr-bake-lods`, `velum-in-place-retexture`).
 

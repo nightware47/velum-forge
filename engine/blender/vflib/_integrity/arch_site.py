@@ -2989,16 +2989,22 @@ def _v32_seg2d_proper_cross(
 def audit_concentric_floor_ring_seams(
     objs,
     *,
-    z_coplanar_tol_m: float = 0.008,
+    z_coplanar_tol_m: float = 0.004,
     radial_overlap_tol_m: float = 0.002,
     min_ring_edges: int = 12,
+    min_slit_gap_m: float = 0.00025,
+    max_slit_gap_m: float = 0.025,
     scene_scale: float | None = None,
 ) -> list[str]:
-    """HARD QA ERROR (`floor-ring-seam-audit`): Detect mismatched angular grids & crossing concentric floor seams (v3.2).
+    """HARD QA ERROR (`floor-ring-seam-audit`): Generalized annular slab / floor / ceiling / soffit / canopy / stairwell-rim seam & hole audit (v3.3).
 
-    Catches coplanar floor rings, terrazzo/carpet transitions, and inlaid brass divider strips built with
-    mismatched radial segment counts (`N_A != N_B`) or phase offsets where boundary chords slice across
-    each other in 2D (`>= 2` proper X-crossings). Fix via `vflib.arch.add_concentric_ring_floor_bmesh(...)`.
+    Covers ALL horizontal concentric/annular architectural surfaces — BOTH upward (`+Z`) floors/decks/slabs
+    AND downward (`-Z`) ceilings/soffits/canopies/stairwell rims — catching:
+      1. Mismatched angular segment counts (`N_A != N_B`) or phase offsets where boundary chords cross in 2D (`>= 2`).
+      2. Coplanar radial ring overlap bands (e.g. Ring A overlapping Ring B on the same horizontal plane).
+      3. Crescent chordal holes / open annular slits (`0.25..25 mm` empty void) between adjacent concentric rings.
+      4. Intra-patch unwelded open-boundary slits/cracks (`len(e.link_faces) == 1` opposing edges across an empty gap).
+    Fix via `vflib.arch.add_concentric_ring_floor_bmesh(...)` on ONE shared angular grid with `weld_shared_radii=True`.
     """
     bpy.context.view_layer.update()
     dg = bpy.context.evaluated_depsgraph_get()
@@ -3006,17 +3012,28 @@ def audit_concentric_floor_ring_seams(
     sc = max(1e-4, sc)
     z_tol = max(0.001, float(z_coplanar_tol_m)) * sc
     r_tol = max(0.0005, float(radial_overlap_tol_m)) * sc
+    slit_lo = max(0.00015, float(min_slit_gap_m)) * sc
+    slit_hi = max(slit_lo + 0.002 * sc, float(max_slit_gap_m) * sc)
     min_span = 0.80 * sc
     min_patch_area = 0.20 * sc * sc
 
-    floor_kw = (
-        "floor", "deck", "slab", "terrazzo", "carpet", "divider", "ring",
+    slab_kw = (
+        "floor", "slab", "terrazzo", "carpet", "divider", "ring",
         "landing", "mezzanine", "platform", "patio", "pavement", "walkway", "coaming",
+        "ceiling", "ceil", "soffit", "canopy", "marquee", "stairwell", "fascia",
+        "plenum", "roof", "balcony", "_deck", "deck_floor",
+    )
+    slab_roles = (
+        "floor", "slab", "floor_slab", "site_pavement", "ceiling", "ceiling_slab",
+        "soffit", "canopy", "stairwell", "roof", "bulkhead",
     )
     skip_kw = (
-        "chair", "table", "stool", "sofa", "bench", "cutlery", "fork", "knife", "plate",
+        "chair", "table", "stool", "sofa", "bench", "banquette", "bar", "counter",
+        "turnstile", "speedgate", "kiosk", "desk", "cabinet", "shelf", "rack", "pedestal",
+        "sill", "pilaster", "core", "wall", "column", "cutlery", "fork", "knife", "plate",
         "napkin", "glass", "lamp", "light", "bulb", "neon", "sign", "plaque", "botanical",
         "plant", "tree", "rail", "balustr", "beam", "mullion", "window", "door", "hvac",
+        "trim", "cornice", "baseboard", "plinth", "dining", "tread", "riser",
     )
 
     meshes = [
@@ -3029,14 +3046,53 @@ def audit_concentric_floor_ring_seams(
     if not meshes:
         return []
 
-    # Collect coplanar horizontal upward-facing patches grouped by `(ob.name, isl_id, mat_idx, z_bin)`
+    def _closest_pt_on_seg2d(
+        px: float, py: float, ax: float, ay: float, bx: float, by: float
+    ) -> tuple[float, float, float]:
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-12:
+            return ax, ay, math.hypot(px - ax, py - ay)
+        t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / l2))
+        qx, qy = ax + t * dx, ay + t * dy
+        return qx, qy, math.hypot(px - qx, py - qy)
+
+    def _closest_on_segs2d(
+        px: float, py: float, segs_l: list[tuple[tuple[float, float], tuple[float, float]]]
+    ) -> tuple[float, float, float]:
+        best_d = float("inf")
+        best_x, best_y = px, py
+        for (ax, ay), (bx, by) in segs_l:
+            qx, qy, d = _closest_pt_on_seg2d(px, py, ax, ay, bx, by)
+            if d < best_d:
+                best_d = d
+                best_x, best_y = qx, qy
+        return best_x, best_y, best_d
+
+    def _dist2d_pt_to_segs(px: float, py: float, segs_l: list[tuple[tuple[float, float], tuple[float, float]]]) -> float:
+        return _closest_on_segs2d(px, py, segs_l)[2]
+
+    violations: list[str] = []
+    dn_v = Vector((0.0, 0.0, -1.0))
+
+    # Collect coplanar horizontal upward (+1) AND downward (-1) patches grouped by `(ob.name, isl_id, mat_idx, z_bin, facing)`
     patches: list[dict] = []
     for ob in meshes:
         low = ob.name.lower()
         role = _arch_role(ob)
-        is_explicit_floor = role in ("floor", "slab", "site_pavement") or any(k in low for k in floor_kw)
-        if not is_explicit_floor and any(k in low for k in skip_kw):
+        is_explicit_slab = (role in slab_roles) or (
+            any(k in low for k in slab_kw) and not any(k in low for k in skip_kw)
+        )
+        if not is_explicit_slab:
             continue
+        is_ceil_hint = (role in ("ceiling", "ceiling_slab", "soffit", "canopy")) or any(
+            k in low for k in ("ceiling", "ceil", "soffit", "canopy", "marquee", "coffer")
+        )
+        is_floor_hint = (role in ("floor", "floor_slab", "site_pavement")) or any(
+            k in low for k in ("floor", "terrazzo", "carpet", "landing", "pavement", "walkway", "patio", "mezzanine", "platform")
+        )
+        allow_up = not (is_ceil_hint and not is_floor_hint)
+        allow_dn = not (is_floor_hint and not is_ceil_hint)
         corners = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
         span_xy = max(
             max(c.x for c in corners) - min(c.x for c in corners),
@@ -3052,10 +3108,17 @@ def audit_concentric_floor_ring_seams(
             bm.faces.ensure_lookup_table()
             vert_isl, _ = _connected_islands_data(bm)
 
-            # Group upward horizontal faces by `(isl_id, mat_idx, quantized_z)`
-            groups: dict[tuple[int, int, int], list[bmesh.types.BMFace]] = {}
+            # Group horizontal faces (upward `+Z` floors AND/OR downward `-Z` ceilings/soffits/canopies)
+            groups: dict[tuple[int, int, int, int], list[bmesh.types.BMFace]] = {}
             for f in bm.faces:
-                if f.normal.length < 0.5 or float(f.normal.z) < 0.96:
+                if f.normal.length < 0.5:
+                    continue
+                nz = float(f.normal.z)
+                if nz >= 0.96 and allow_up:
+                    facing = 1
+                elif nz <= -0.96 and allow_dn:
+                    facing = -1
+                else:
                     continue
                 if float(f.calc_area()) < 1e-5 * sc * sc:
                     continue
@@ -3065,15 +3128,15 @@ def audit_concentric_floor_ring_seams(
                 z_avg = sum(zs) / len(zs)
                 z_key = int(round(z_avg / max(1e-5, z_tol)))
                 gi = vert_isl[f.verts[0].index]
-                groups.setdefault((gi, int(f.material_index), z_key), []).append(f)
+                groups.setdefault((gi, int(f.material_index), z_key, facing), []).append(f)
 
-            for (gi, mi, _zk), gfaces in groups.items():
+            for (gi, mi, _zk, facing), gfaces in groups.items():
                 area_tot = sum(float(f.calc_area()) for f in gfaces)
                 if area_tot < min_patch_area:
                     continue
                 fset = {f.index for f in gfaces}
-                # Extract 2D boundary edges of this horizontal patch
                 bdy_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+                open_bdy_segs: list[tuple[tuple[float, float], tuple[float, float], int, int]] = []
                 xs: list[float] = []
                 ys: list[float] = []
                 zs_all: list[float] = []
@@ -3088,6 +3151,8 @@ def audit_concentric_floor_ring_seams(
                                 xs.extend((p0[0], p1[0]))
                                 ys.extend((p0[1], p1[1]))
                                 zs_all.extend((float(e.verts[0].co.z), float(e.verts[1].co.z)))
+                                if len(e.link_faces) == 1:
+                                    open_bdy_segs.append((p0, p1, e.verts[0].index, e.verts[1].index))
                 if len(bdy_segs) < 4:
                     continue
                 p_span = max(max(xs) - min(xs), max(ys) - min(ys))
@@ -3100,7 +3165,6 @@ def audit_concentric_floor_ring_seams(
                     if (0 <= mi < len(ob.material_slots) and ob.material_slots[mi].material is not None)
                     else f"slot_{mi}"
                 )
-                # Build compact horizontal surface BVH for coplanar concentric radial-overlap detection
                 p_verts: list[Vector] = []
                 p_tris: list[tuple[int, int, int]] = []
                 p_vmap: dict[int, int] = {}
@@ -3118,11 +3182,66 @@ def audit_concentric_floor_ring_seams(
                     for k in range(1, len(f_ids) - 1):
                         p_tris.append((f_ids[0], f_ids[k], f_ids[k + 1]))
                 p_bvh = BVHTree.FromPolygons(p_verts, p_tris, epsilon=0.0) if p_tris else None
+
+                # Intra-patch open-boundary hairline slit / crescent crack check (catches partially welded ceiling cracks!)
+                if len(open_bdy_segs) >= 4 and p_bvh is not None:
+                    slit_pts: list[Vector] = []
+                    n_ob = len(open_bdy_segs)
+                    step_ob = max(1, n_ob // 160)
+                    for ia_e in range(0, n_ob, step_ob):
+                        p0, p1, va0, va1 = open_bdy_segs[ia_e]
+                        dax, day = p1[0] - p0[0], p1[1] - p0[1]
+                        la = math.hypot(dax, day)
+                        if la < 1e-4 * sc:
+                            continue
+                        mx, my = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
+                        for ib_e in range(ia_e + 1, n_ob):
+                            q0, q1, vb0, vb1 = open_bdy_segs[ib_e]
+                            if va0 == vb0 or va0 == vb1 or va1 == vb0 or va1 == vb1:
+                                continue
+                            dbx, dby = q1[0] - q0[0], q1[1] - q0[1]
+                            lb = math.hypot(dbx, dby)
+                            if lb < 1e-4 * sc:
+                                continue
+                            if abs((dax * dbx + day * dby) / (la * lb)) < 0.85:
+                                continue
+                            qx, qy, d_slit = _closest_pt_on_seg2d(mx, my, q0[0], q0[1], q1[0], q1[1])
+                            if slit_lo <= d_slit <= slit_hi:
+                                gx, gy = 0.5 * (mx + qx), 0.5 * (my + qy)
+                                hit_loc, _, _, _ = p_bvh.ray_cast(Vector((gx, gy, z_mean + 0.02 * sc)), dn_v, 0.05 * sc)
+                                if hit_loc is None:
+                                    slit_pts.append(Vector((gx, gy, z_mean)))
+                                    break
+                        if len(slit_pts) >= 16:
+                            break
+                    if len(slit_pts) >= 2:
+                        cen_mm, bbox_mm = points_world_centroid_and_bbox_mm(slit_pts)
+                        surf_lbl = "CEILING/SOFFIT" if facing < 0 else "FLOOR/SLAB"
+                        violations.append(
+                            f"OPEN ANNULAR SLIT / CRESCENT HOLE on {surf_lbl} '{ob.name}'[{mat_nm}] at "
+                            f"Z={z_mean / sc:.3f}m: {len(slit_pts)} unwelded open-boundary hairline crack/slit "
+                            f"samples — rebuild concentric rings on ONE shared angular grid via "
+                            f"vflib.arch.add_concentric_ring_floor_bmesh(weld_shared_radii=True)!"
+                            + format_zone_tag(z_lbl, cen_mm)
+                        )
+                        emit_diagnostic(
+                            audit="floor-ring-seam-audit",
+                            severity="error",
+                            obj_name=ob.name,
+                            zone=z_lbl,
+                            zone_ids=[z_id] if z_id > 0 else [],
+                            count=len(slit_pts),
+                            centroid_mm=cen_mm,
+                            bbox_mm=bbox_mm,
+                            detail=f"open annular hairline slit ({len(slit_pts)} samples) on {surf_lbl} at Z={z_mean / sc:.3f}m",
+                        )
+
                 patches.append({
                     "ob": ob.name,
                     "isl_id": gi,
                     "mat_idx": mi,
                     "mat_name": mat_nm,
+                    "facing": facing,
                     "z": z_mean,
                     "aabb2": (min(xs), min(ys), max(xs), max(ys)),
                     "segs": bdy_segs,
@@ -3134,36 +3253,22 @@ def audit_concentric_floor_ring_seams(
             bm.free()
 
     if len(patches) < 2:
-        return []
+        return violations
 
-    def _dist2d_pt_to_segs(px: float, py: float, segs_l: list[tuple[tuple[float, float], tuple[float, float]]]) -> float:
-        best = float("inf")
-        for (ax, ay), (bx, by) in segs_l:
-            dx, dy = bx - ax, by - ay
-            l2 = dx * dx + dy * dy
-            if l2 < 1e-12:
-                d = math.hypot(px - ax, py - ay)
-            else:
-                t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / l2))
-                d = math.hypot(px - (ax + t * dx), py - (ay + t * dy))
-            if d < best:
-                best = d
-        return best
-
-    violations: list[str] = []
-    reported_pairs: set[tuple[str, str, int]] = set()
-    dn_v = Vector((0.0, 0.0, -1.0))
+    reported_pairs: set[tuple[str, str, int, int]] = set()
     for ia in range(len(patches)):
         pa = patches[ia]
         xa0, ya0, xa1, ya1 = pa["aabb2"]
         for ib in range(ia + 1, len(patches)):
             pb = patches[ib]
+            if pa["facing"] != pb["facing"]:
+                continue
             if abs(pa["z"] - pb["z"]) > z_tol:
                 continue
             xb0, yb0, xb1, yb1 = pb["aabb2"]
-            if xa1 < xb0 - r_tol or xb1 < xa0 - r_tol or ya1 < yb0 - r_tol or yb1 < ya0 - r_tol:
+            pad_xy = max(r_tol, slit_hi)
+            if xa1 < xb0 - pad_xy or xb1 < xa0 - pad_xy or ya1 < yb0 - pad_xy or yb1 < ya0 - pad_xy:
                 continue
-            # Only flag crossing/overlapping seams when at least one patch is multi-segment curved/polygonal
             if len(pa["segs"]) < int(min_ring_edges) and len(pb["segs"]) < int(min_ring_edges):
                 continue
 
@@ -3183,7 +3288,7 @@ def audit_concentric_floor_ring_seams(
                 if len(cross_pts) >= 64:
                     break
 
-            # Also catch coplanar radial overlap bands (e.g. Ring A r_out=5.53 overlapping Ring B r_in=5.47!)
+            # Coplanar radial overlap bands (e.g. Ring A r_out=5.53 overlapping Ring B r_in=5.47)
             overlap_pts: list[Vector] = []
             if len(cross_pts) < 2 and pa["bvh"] is not None and pb["bvh"] is not None:
                 for src_p, dst_p in ((pa, pb), (pb, pa)):
@@ -3198,7 +3303,6 @@ def audit_concentric_floor_ring_seams(
                             Vector((mx, my, dst_p["z"] + 0.02 * sc)), dn_v, 0.05 * sc
                         )
                         if hit_loc is not None:
-                            # Confirm boundary midpoint sits STRICTLY inside `dst_p` (> r_tol from dst_p boundary!)
                             if _dist2d_pt_to_segs(mx, my, dst_p["segs"]) > r_tol:
                                 overlap_pts.append(Vector((mx, my, z_mid)))
                                 if len(overlap_pts) >= 24:
@@ -3206,12 +3310,39 @@ def audit_concentric_floor_ring_seams(
                     if len(overlap_pts) >= 24:
                         break
 
-            defect_pts = cross_pts if len(cross_pts) >= 2 else (overlap_pts if len(overlap_pts) >= 2 else [])
+            # Crescent chordal hole / unwelded concentric ring gap detector (`slit_lo <= d_2d <= slit_hi`, empty void!)
+            crescent_pts: list[Vector] = []
+            if len(cross_pts) < 2 and len(overlap_pts) < 2 and pa["bvh"] is not None and pb["bvh"] is not None:
+                for src_p, dst_p in ((pa, pb), (pb, pa)):
+                    dx0, dy0, dx1, dy1 = dst_p["aabb2"]
+                    step = max(1, len(src_p["segs"]) // 72)
+                    for seg_i in range(0, len(src_p["segs"]), step):
+                        p0, p1 = src_p["segs"][seg_i]
+                        mx, my = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
+                        if mx < dx0 - slit_hi or mx > dx1 + slit_hi or my < dy0 - slit_hi or my > dy1 + slit_hi:
+                            continue
+                        qx, qy, d_gap = _closest_on_segs2d(mx, my, dst_p["segs"])
+                        if slit_lo <= d_gap <= slit_hi:
+                            gx, gy = 0.5 * (mx + qx), 0.5 * (my + qy)
+                            hit_a = pa["bvh"].ray_cast(Vector((gx, gy, pa["z"] + 0.02 * sc)), dn_v, 0.05 * sc)[0]
+                            hit_b = pb["bvh"].ray_cast(Vector((gx, gy, pb["z"] + 0.02 * sc)), dn_v, 0.05 * sc)[0]
+                            if hit_a is None and hit_b is None:
+                                crescent_pts.append(Vector((gx, gy, z_mid)))
+                                if len(crescent_pts) >= 24:
+                                    break
+                    if len(crescent_pts) >= 24:
+                        break
+
+            defect_pts = (
+                cross_pts if len(cross_pts) >= 2
+                else (overlap_pts if len(overlap_pts) >= 2 else (crescent_pts if len(crescent_pts) >= 3 else []))
+            )
             if defect_pts:
                 pkey = (
                     min(pa["ob"], pb["ob"]),
                     max(pa["ob"], pb["ob"]),
                     int(round(z_mid / max(1e-4, z_tol))),
+                    int(pa["facing"]),
                 )
                 if pkey in reported_pairs:
                     continue
@@ -3224,15 +3355,18 @@ def audit_concentric_floor_ring_seams(
                     if pa["ob"] != pb["ob"]
                     else f"{pa['ob']}[{pa['mat_name']} <-> {pb['mat_name']}]"
                 )
-                kind_desc = (
-                    f"{len(cross_pts)} proper 2D boundary edge crossings"
-                    if len(cross_pts) >= 2
-                    else f"{len(overlap_pts)} coplanar radial ring overlap samples"
-                )
+                surf_lbl = "CEILING/SOFFIT" if pa["facing"] < 0 else "FLOOR/SLAB"
+                if len(cross_pts) >= 2:
+                    kind_desc = f"{len(cross_pts)} proper 2D boundary edge crossings"
+                elif len(overlap_pts) >= 2:
+                    kind_desc = f"{len(overlap_pts)} coplanar radial ring overlap samples"
+                else:
+                    kind_desc = f"{len(crescent_pts)} crescent chordal hole / open annular slit samples"
                 violations.append(
-                    f"CROSSING / OVERLAPPING CONCENTRIC FLOOR SEAM on {pair_desc} at Z={z_mid / sc:.3f}m: "
-                    f"{kind_desc} (mismatched ring segment counts, phase, or radial overlap!) — "
-                    f"author concentric floors & dividers on ONE shared angular grid via vflib.arch.add_concentric_ring_floor_bmesh!"
+                    f"CONCENTRIC {surf_lbl} RING SEAM / HOLE DEFECT on {pair_desc} at Z={z_mid / sc:.3f}m: "
+                    f"{kind_desc} (mismatched ring segment counts, chordal gap, or radial overlap!) — "
+                    f"author concentric slabs/floors/ceilings on ONE shared angular grid via "
+                    f"vflib.arch.add_concentric_ring_floor_bmesh(weld_shared_radii=True)!"
                     + format_zone_tag(z_lbl, cen_mm)
                 )
                 emit_diagnostic(
@@ -3244,10 +3378,14 @@ def audit_concentric_floor_ring_seams(
                     count=len(defect_pts),
                     centroid_mm=cen_mm,
                     bbox_mm=bbox_mm,
-                    detail=f"{kind_desc} at Z={z_mid / sc:.3f}m",
+                    detail=f"{kind_desc} on {surf_lbl} at Z={z_mid / sc:.3f}m",
                 )
 
     return violations
+
+
+# Canonical v3.3 alias covering ALL annular slabs, ceilings, soffits, canopies & floors
+audit_annular_slab_ring_seams = audit_concentric_floor_ring_seams
 
 
 def audit_floating_beam_ends(
@@ -3470,6 +3608,465 @@ def audit_floating_beam_ends(
                             detail=f"floating beam {end_lbl} end ({gap_desc})",
                         )
                         break  # Report once per floating beam island to keep diagnostics focused
+    finally:
+        for _, _, bm, _ in bm_records:
+            bm.free()
+
+    return violations
+
+
+def audit_arch_trim_alignment(
+    objs,
+    *,
+    min_nub_overhang_m: float = 0.001,
+    max_nub_overhang_m: float = 0.035,
+    min_short_gap_m: float = 0.002,
+    max_short_gap_m: float = 0.040,
+    min_jamb_slit_m: float = 0.001,
+    max_jamb_slit_m: float = 0.035,
+    scene_scale: float | None = None,
+) -> list[str]:
+    """HARD QA ERROR (`arch-trim-alignment-audit`): Catch protruding trim nubs, short baseboards/cornices & jamb-to-wall daylight slits (v3.3).
+
+    Detects the 3 architectural trim/joinery misalignment defects:
+      1. Protruding thin trim nubs/stubs sticking `1–35 mm` past pilasters/corners into open air with no host backing.
+      2. Horizontal baseboard/cornice/molding strips stopping `2–40 mm` short of an adjacent vertical pilaster/wall/casing.
+      3. Unsealed vertical jamb-to-wall daylight slits (`>= 1.0 mm`) between a door/window/portal frame jamb and adjacent wall/pilaster.
+    """
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    sc = float(scene_scale) if scene_scale is not None else float(get_scene_scale_factor())
+    sc = max(1e-4, sc)
+
+    nub_lo = max(0.0005, float(min_nub_overhang_m)) * sc
+    nub_hi = max(nub_lo + 0.002 * sc, float(max_nub_overhang_m) * sc)
+    short_lo = max(0.001, float(min_short_gap_m)) * sc
+    short_hi = max(short_lo + 0.002 * sc, float(max_short_gap_m) * sc)
+    slit_lo = max(0.0008, float(min_jamb_slit_m)) * sc
+    slit_hi = max(slit_lo + 0.002 * sc, float(max_jamb_slit_m) * sc)
+
+    skip_obj_kw = (
+        "chair", "table", "stool", "sofa", "bench", "banquette", "booth", "dining",
+        "cutlery", "fork", "knife", "plate", "napkin", "glass", "lamp", "light", "bulb",
+        "neon", "botanical", "plant", "tree", "vehicle", "car", "boat", "wheel", "weapon",
+        "rifle", "pistol", "smg", "handguard", "receiver", "barrel", "stock", "magazine",
+        "optic", "fish", "creature", "ugc", "hat", "cap", "helmet", "tableware", "barprops",
+        "plaque", "sign", "signage", "poster", "screen", "text", "rail", "balustr", "handrail",
+        "stair", "tread", "riser", "mullion", "sill", "convector", "grille", "louver",
+        "counter", "bar", "turnstile", "speedgate", "kiosk", "desk", "cabinet", "shelf",
+        "rack", "pedestal", "display",
+    )
+    trim_obj_kw = (
+        "trim", "cornice", "baseboard", "skirting", "molding", "moulding", "plinth",
+        "pilaster", "core", "wall", "wainscot", "dado", "fascia", "casing", "crown",
+        "brass", "band", "belt", "frame", "door", "entry", "portal", "column",
+    )
+    jamb_obj_kw = (
+        "jamb", "frame", "door", "portal", "casing", "entry", "opening", "core",
+        "pilaster", "wall", "window", "pass", "alcove",
+    )
+
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        and not _is_glass_or_neon_or_helper(o)
+        and not bool(o.get("vf_ignore_qa"))
+        and not bool(o.get("vf_is_3d_text"))
+        and not bool(o.get("vf_ugc_type"))
+    ]
+    if not meshes:
+        return []
+
+    # Build combined structural BVH tracking owner `(oi, isl_id)` and island vertical height `dz`
+    all_verts: list[Vector] = []
+    all_tris: list[tuple[int, int, int]] = []
+    tri_owner: list[tuple[int, int]] = []
+    tri_is_leaf: list[bool] = []
+    isl_heights: dict[tuple[int, int], float] = {}
+    bm_records: list[tuple[int, bpy.types.Object, bmesh.types.BMesh, list[dict]]] = []
+
+    try:
+        for oi, ob in enumerate(meshes):
+            low = ob.name.lower()
+            is_leaf = bool(ob.get("vf_door_leaf")) or str(ob.get("vf_door_role") or "").strip().lower() == "leaf"
+            bm = _world_bmesh(ob, dg=dg, evaluated=True)
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            vert_isl, isls = _connected_islands_data(bm)
+            bm_records.append((oi, ob, bm, isls))
+            for isl in isls:
+                isl_heights[(oi, isl["id"])] = float(isl["dims"].z)
+            base = len(all_verts)
+            for v in bm.verts:
+                all_verts.append(v.co.copy())
+            for f in bm.faces:
+                if len(f.verts) >= 3:
+                    gi = vert_isl[f.verts[0].index]
+                    v0 = base + f.verts[0].index
+                    for k in range(1, len(f.verts) - 1):
+                        all_tris.append((v0, base + f.verts[k].index, base + f.verts[k + 1].index))
+                        tri_owner.append((oi, gi))
+                        tri_is_leaf.append(is_leaf)
+
+        if not all_tris:
+            return []
+        scene_bvh = BVHTree.FromPolygons(all_verts, all_tris, epsilon=0.0)
+
+        def _ray_other(
+            origin: Vector,
+            direction: Vector,
+            max_d: float,
+            self_key: tuple[int, int],
+            *,
+            skip_leaves: bool = True,
+            min_host_h: float = 0.0,
+        ):
+            cur_o = origin.copy()
+            rem = float(max_d)
+            for _ in range(16):
+                if rem <= 1e-6:
+                    return None
+                loc, nrm, idx, dist = scene_bvh.ray_cast(cur_o, direction, rem)
+                if loc is None or idx is None or dist is None:
+                    return None
+                owner = tri_owner[idx]
+                ok_owner = owner != self_key
+                if ok_owner and skip_leaves and tri_is_leaf[idx]:
+                    ok_owner = False
+                if ok_owner and min_host_h > 0.0 and isl_heights.get(owner, 0.0) < min_host_h:
+                    ok_owner = False
+                if ok_owner:
+                    return loc, nrm, float((loc - origin).length), owner
+                step = float(dist) + 1e-4 * sc
+                cur_o = cur_o + direction * step
+                rem -= step
+            return None
+
+        violations: list[str] = []
+        reported_keys: set[tuple[str, int, int, int]] = set()
+
+        for oi, ob, bm, isls in bm_records:
+            if bool(ob.get("vf_allow_trim_overhang")) or bool(ob.get("vf_door_leaf")):
+                continue
+            low = ob.name.lower()
+            role = _arch_role(ob)
+            dcls = _infer_detail_class(ob)
+            if dcls in ("furniture", "hero_prop", "botanical") and role not in (
+                "trim_belt", "baseboard", "cornice", "plinth", "pilaster", "wall_shell",
+                "door_frame", "window_frame", "portal_frame", "jamb", "casing",
+            ):
+                continue
+            if any(k in low for k in skip_obj_kw) and role not in (
+                "trim_belt", "baseboard", "cornice", "plinth", "pilaster", "wall_shell",
+                "door_frame", "window_frame", "portal_frame", "jamb", "casing",
+            ):
+                continue
+
+            is_trim_cand_ob = role in (
+                "trim_belt", "baseboard", "cornice", "molding", "plinth", "pilaster", "wall_shell", "core",
+            ) or any(k in low for k in trim_obj_kw)
+            is_jamb_cand_ob = (
+                bool(ob.get("vf_door_frame"))
+                or bool(ob.get("vf_window_role"))
+                or role in ("door_frame", "window_frame", "portal_frame", "jamb", "casing", "pilaster", "wall_shell")
+                or any(k in low for k in jamb_obj_kw)
+            )
+            if not is_trim_cand_ob and not is_jamb_cand_ob:
+                continue
+
+            # ---- Checks 1 & 2: Horizontal Trim / Cornice / Baseboard End Alignment ----
+            if is_trim_cand_ob:
+                for isl in isls:
+                    dims = isl["dims"]
+                    dz = float(dims.z)
+                    max_xy = max(float(dims.x), float(dims.y))
+                    if not (0.004 * sc <= dz <= 0.16 * sc) or max_xy < 0.12 * sc:
+                        continue
+                    ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                    if len(ifaces) < 6:
+                        continue
+                    self_key = (oi, isl["id"])
+                    z_id, z_lbl = dominant_zone_for_faces(ob, bm, ifaces)
+
+                    # Extract finite horizontal trim end-cap faces (vertical small faces pointing outward along trim!)
+                    end_caps: list[tuple[Vector, Vector, float, bmesh.types.BMFace]] = []
+                    seen_cap_bins: set[tuple[int, int, int, int]] = set()
+                    for f in ifaces:
+                        fn = f.normal
+                        if fn.length < 0.5 or abs(float(fn.z)) > 0.22:
+                            continue
+                        d_xy = Vector((float(fn.x), float(fn.y), 0.0))
+                        if d_xy.length < 0.5:
+                            continue
+                        d_xy.normalize()
+                        u_lat = Vector((-d_xy.y, d_xy.x, 0.0))
+                        fpts = [v.co for v in f.verts]
+                        w_cap = max(float(p.dot(u_lat)) for p in fpts) - min(float(p.dot(u_lat)) for p in fpts)
+                        h_cap = max(float(p.z) for p in fpts) - min(float(p.z) for p in fpts)
+                        if not (0.002 * sc <= w_cap <= 0.14 * sc and 0.003 * sc <= h_cap <= 0.16 * sc):
+                            continue
+                        fc = f.calc_center_median()
+                        # Verify this face is an actual END cap (trim extends >= 0.08m behind `-d_xy`, NOT forward!)
+                        iv_pts = [bm.verts[vi].co for vi in isl["verts"]]
+                        projs_d = [float((p - fc).dot(d_xy)) for p in iv_pts]
+                        if max(projs_d) > 0.015 * sc or min(projs_d) > -0.08 * sc:
+                            continue
+                        cbin = (
+                            int(round(fc.x / (0.02 * sc))),
+                            int(round(fc.y / (0.02 * sc))),
+                            int(round(fc.z / (0.02 * sc))),
+                            int(round(math.atan2(d_xy.y, d_xy.x) * 4.0)),
+                        )
+                        if cbin in seen_cap_bins:
+                            continue
+                        seen_cap_bins.add(cbin)
+                        end_caps.append((fc, d_xy, w_cap, f))
+
+                    for p_tip, d_out, w_cap, cap_f in end_caps:
+                        u_lat = Vector((-d_out.y, d_out.x, 0.0))
+                        # Determine which lateral side (`u_in`) is backed by a tall wall/pilaster 4.5cm behind tip
+                        back_dist = min(0.045 * sc, max(0.025 * sc, 0.25 * max_xy))
+                        p_body = p_tip - d_out * back_dist
+                        u_in = None
+                        best_bd = float("inf")
+                        for cand_u in (u_lat, -u_lat):
+                            hit_b = _ray_other(
+                                p_body - cand_u * (0.5 * w_cap),
+                                cand_u,
+                                w_cap + 0.045 * sc,
+                                self_key,
+                                min_host_h=0.40 * sc,
+                            )
+                            if hit_b is not None and hit_b[1] is not None and abs(float(hit_b[1].z)) < 0.35:
+                                if hit_b[2] < best_bd:
+                                    best_bd = hit_b[2]
+                                    u_in = cand_u
+                        if u_in is None:
+                            continue
+
+                        # Check 1: Protruding thin trim nub sticking `1..35mm` past pilaster/wall edge!
+                        hit_ahead = _ray_other(p_tip + d_out * (0.0005 * sc), d_out, 0.012 * sc, self_key)
+                        if hit_ahead is None:
+                            # Test whether tip itself (`2mm` inside tip) still has wall/pilaster backing along `u_in`
+                            p_near_tip = p_tip - d_out * (0.0008 * sc)
+                            hit_tip_back = _ray_other(
+                                p_near_tip - u_in * (0.5 * w_cap),
+                                u_in,
+                                w_cap + 0.045 * sc,
+                                self_key,
+                                min_host_h=0.40 * sc,
+                            )
+                            if hit_tip_back is None:
+                                # Also verify no perpendicular return trim meets the tip on either lateral side
+                                hit_ret_a = _ray_other(p_near_tip, u_lat, w_cap + 0.015 * sc, self_key)
+                                hit_ret_b = _ray_other(p_near_tip, -u_lat, w_cap + 0.015 * sc, self_key)
+                                if hit_ret_a is None and hit_ret_b is None:
+                                    # March back along `-d_out` to find exact overhang length past host wall edge!
+                                    d_ov = None
+                                    step_m = 0.0015 * sc
+                                    for k_s in range(1, int(math.ceil((nub_hi + 0.010 * sc) / step_m)) + 1):
+                                        dk = k_s * step_m
+                                        p_q = p_tip - d_out * dk
+                                        h_q = _ray_other(
+                                            p_q - u_in * (0.5 * w_cap),
+                                            u_in,
+                                            w_cap + 0.045 * sc,
+                                            self_key,
+                                            min_host_h=0.40 * sc,
+                                        )
+                                        if h_q is not None and h_q[1] is not None and abs(float(h_q[1].z)) < 0.35:
+                                            d_ov = dk
+                                            break
+                                    if d_ov is not None and nub_lo <= d_ov <= nub_hi:
+                                        rkey = (
+                                            "nub",
+                                            int(round(p_tip.x / (0.03 * sc))),
+                                            int(round(p_tip.y / (0.03 * sc))),
+                                            int(round(p_tip.z / (0.03 * sc))),
+                                        )
+                                        if rkey not in reported_keys:
+                                            reported_keys.add(rkey)
+                                            cen_mm = world_pt_to_mm(p_tip)
+                                            _, bbox_mm = faces_world_centroid_and_bbox_mm([cap_f])
+                                            violations.append(
+                                                f"PROTRUDING TRIM NUB / OVERHANG on '{ob.name}': thin horizontal "
+                                                f"trim sticks out {d_ov / sc * 1000.0:.1f}mm past adjacent pilaster/wall "
+                                                f"edge into open air (limit <= {min_nub_overhang_m * 1000.0:.1f}mm) — "
+                                                f"terminate trim flush or miter cleanly into pilaster corner!"
+                                                + format_zone_tag(z_lbl, cen_mm)
+                                            )
+                                            emit_diagnostic(
+                                                audit="arch-trim-alignment-audit",
+                                                severity="error",
+                                                obj_name=ob.name,
+                                                zone=z_lbl,
+                                                zone_ids=[z_id] if z_id > 0 else [],
+                                                count=1,
+                                                centroid_mm=cen_mm,
+                                                bbox_mm=bbox_mm,
+                                                detail=f"protruding trim nub {d_ov / sc * 1000.0:.1f}mm past pilaster/wall edge",
+                                            )
+                                            continue
+
+                        # Check 2: Baseboard / cornice strip stopping short `2..40mm` from adjacent pilaster/wall!
+                        hit_short = _ray_other(
+                            p_tip + d_out * (0.0005 * sc),
+                            d_out,
+                            short_hi + 0.004 * sc,
+                            self_key,
+                            min_host_h=0.40 * sc,
+                        )
+                        if hit_short is not None and hit_short[1] is not None:
+                            _hloc, hn, hdist, h_owner = hit_short
+                            gap_m = hdist + 0.0005 * sc
+                            if (
+                                short_lo <= gap_m <= short_hi
+                                and abs(float(hn.z)) < 0.35
+                                and float(hn.dot(d_out)) <= -0.45
+                            ):
+                                rkey = (
+                                    "short",
+                                    int(round(p_tip.x / (0.03 * sc))),
+                                    int(round(p_tip.y / (0.03 * sc))),
+                                    int(round(p_tip.z / (0.03 * sc))),
+                                )
+                                if rkey not in reported_keys:
+                                    reported_keys.add(rkey)
+                                    cen_mm = world_pt_to_mm(p_tip)
+                                    _, bbox_mm = faces_world_centroid_and_bbox_mm([cap_f])
+                                    h_ob_nm = bm_records[h_owner[0]][1].name if 0 <= h_owner[0] < len(bm_records) else "wall"
+                                    violations.append(
+                                        f"SHORT BASEBOARD / CORNICE GAP on '{ob.name}': horizontal trim stops "
+                                        f"{gap_m / sc * 1000.0:.1f}mm short of adjacent pilaster/wall '{h_ob_nm}' "
+                                        f"(allowed <= {min_short_gap_m * 1000.0:.1f}mm) — extend & flush-join or "
+                                        f"tuck cleanly into the pilaster/casing!"
+                                        + format_zone_tag(z_lbl, cen_mm)
+                                    )
+                                    emit_diagnostic(
+                                        audit="arch-trim-alignment-audit",
+                                        severity="error",
+                                        obj_name=ob.name,
+                                        zone=z_lbl,
+                                        zone_ids=[z_id] if z_id > 0 else [],
+                                        count=1,
+                                        centroid_mm=cen_mm,
+                                        bbox_mm=bbox_mm,
+                                        detail=f"trim stops {gap_m / sc * 1000.0:.1f}mm short of '{h_ob_nm}'",
+                                    )
+
+            # ---- Check 3: Vertical Jamb-to-Wall Unsealed Daylight Slit (`>= 1.0mm`) ----
+            if is_jamb_cand_ob and not bool(ob.get("vf_allow_jamb_gap")):
+                for isl in isls:
+                    dims = isl["dims"]
+                    dz = float(dims.z)
+                    min_xy = min(float(dims.x), float(dims.y))
+                    max_xy = max(float(dims.x), float(dims.y))
+                    is_explicit_frame = bool(ob.get("vf_door_frame")) or role in (
+                        "door_frame", "window_frame", "portal_frame", "jamb", "casing",
+                    )
+                    if dz < 0.70 * sc:
+                        continue
+                    if not is_explicit_frame and not (0.015 * sc <= min_xy <= 0.30 * sc and max_xy <= 0.45 * sc):
+                        continue
+                    ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                    if len(ifaces) < 6:
+                        continue
+                    self_key = (oi, isl["id"])
+                    z_id, z_lbl = dominant_zone_for_faces(ob, bm, ifaces)
+
+                    # Group tall vertical faces by outward normal direction
+                    side_groups: dict[int, list[bmesh.types.BMFace]] = {}
+                    for f in ifaces:
+                        fn = f.normal
+                        if fn.length < 0.5 or abs(float(fn.z)) > 0.20:
+                            continue
+                        fzs = [float(v.co.z) for v in f.verts]
+                        if (max(fzs) - min(fzs)) < 0.35 * sc:
+                            continue
+                        ang_bin = int(round(math.degrees(math.atan2(fn.y, fn.x)) / 5.0))
+                        side_groups.setdefault(ang_bin, []).append(f)
+
+                    for _abin, sfaces in side_groups.items():
+                        n_avg = sum((f.normal for f in sfaces), Vector((0.0, 0.0, 0.0)))
+                        n_lat = Vector((float(n_avg.x), float(n_avg.y), 0.0))
+                        if n_lat.length < 0.5:
+                            continue
+                        n_lat.normalize()
+                        t_thru = Vector((-n_lat.y, n_lat.x, 0.0))
+                        s_pts = [v.co for f in sfaces for v in f.verts]
+                        z_lo_f = min(float(p.z) for p in s_pts)
+                        z_hi_f = max(float(p.z) for p in s_pts)
+                        if (z_hi_f - z_lo_f) < 0.50 * sc:
+                            continue
+                        n_projs = [float(p.dot(n_lat)) for p in s_pts]
+                        t_projs = [float(p.dot(t_thru)) for p in s_pts]
+                        n_face = max(n_projs)
+                        t_lo, t_hi = min(t_projs), max(t_projs)
+                        jamb_depth = t_hi - t_lo
+                        if jamb_depth < 0.012 * sc or jamb_depth > 0.55 * sc:
+                            continue
+                        t_mid = 0.5 * (t_lo + t_hi)
+
+                        slit_samples: list[tuple[float, Vector, str]] = []
+                        for frac_z in (0.20, 0.35, 0.50, 0.65, 0.80):
+                            zq = z_lo_f + frac_z * (z_hi_f - z_lo_f)
+                            p_side = n_lat * n_face + t_thru * t_mid + Vector((0.0, 0.0, zq))
+                            hit_w = _ray_other(
+                                p_side + n_lat * (0.0004 * sc),
+                                n_lat,
+                                slit_hi,
+                                self_key,
+                                min_host_h=0.70 * sc,
+                            )
+                            if hit_w is None or hit_w[1] is None:
+                                continue
+                            _hl, hnw, hdist, h_own = hit_w
+                            d_gap = hdist + 0.0004 * sc
+                            if not (slit_lo <= d_gap <= slit_hi):
+                                continue
+                            if abs(float(hnw.z)) > 0.25 or float(hnw.dot(n_lat)) > -0.70:
+                                continue
+                            # Check if daylight passes straight through the gap midpoint along `±t_thru`!
+                            p_gap = p_side + n_lat * (0.5 * d_gap)
+                            seal_dist = max(0.06 * sc, jamb_depth * 0.90)
+                            hit_f = scene_bvh.ray_cast(p_gap, t_thru, seal_dist)[0]
+                            hit_b = scene_bvh.ray_cast(p_gap, -t_thru, seal_dist)[0]
+                            if hit_f is None and hit_b is None:
+                                h_nm = bm_records[h_own[0]][1].name if 0 <= h_own[0] < len(bm_records) else "wall"
+                                slit_samples.append((d_gap, p_gap, h_nm))
+
+                        if len(slit_samples) >= 2:
+                            avg_gap = sum(s[0] for s in slit_samples) / len(slit_samples)
+                            mid_pt = slit_samples[len(slit_samples) // 2][1]
+                            h_nm = slit_samples[0][2]
+                            rkey = (
+                                "jamb_slit",
+                                int(round(mid_pt.x / (0.05 * sc))),
+                                int(round(mid_pt.y / (0.05 * sc))),
+                                int(round(mid_pt.z / (0.20 * sc))),
+                            )
+                            if rkey not in reported_keys:
+                                reported_keys.add(rkey)
+                                cen_mm, bbox_mm = points_world_centroid_and_bbox_mm([s[1] for s in slit_samples])
+                                violations.append(
+                                    f"JAMB-TO-WALL DAYLIGHT SLIT on '{ob.name}' <-> '{h_nm}': unsealed vertical "
+                                    f"gap of {avg_gap / sc * 1000.0:.1f}mm ({len(slit_samples)}/5 height samples "
+                                    f"pass daylight straight through — limit < {min_jamb_slit_m * 1000.0:.1f}mm) — "
+                                    f"seat jamb/casing flush or embed >= 8mm into adjacent wall/pilaster!"
+                                    + format_zone_tag(z_lbl, cen_mm)
+                                )
+                                emit_diagnostic(
+                                    audit="arch-trim-alignment-audit",
+                                    severity="error",
+                                    obj_name=f"{ob.name}<->{h_nm}" if ob.name != h_nm else ob.name,
+                                    zone=z_lbl,
+                                    zone_ids=[z_id] if z_id > 0 else [],
+                                    count=len(slit_samples),
+                                    centroid_mm=cen_mm,
+                                    bbox_mm=bbox_mm,
+                                    detail=f"unsealed jamb-to-wall daylight slit {avg_gap / sc * 1000.0:.1f}mm",
+                                )
     finally:
         for _, _, bm, _ in bm_records:
             bm.free()

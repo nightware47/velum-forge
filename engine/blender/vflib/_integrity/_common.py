@@ -247,16 +247,45 @@ def _tri_metrics_bm(f) -> tuple[float, float, float, list[float], float]:
     return min_ang, max_ang, aspect, adj_dihs, area
 
 
-def _world_bmesh(ob: bpy.types.Object, dg=None, evaluated: bool = True) -> bmesh.types.BMesh:
-    """Create a world-space BMesh for `ob` (caller must call `.free()`)."""
+_SHADING_ONLY_MOD_TYPES = frozenset({"EDGE_SPLIT", "WEIGHTED_NORMAL"})
+
+
+def _world_bmesh(ob: bpy.types.Object, dg=None, evaluated: bool = True, *, include_edge_split: bool = False) -> bmesh.types.BMesh:
+    """Create a world-space BMesh for `ob` (caller must call `.free()`).
+
+    Velum Forge v3.3: shading-only `EDGE_SPLIT` / `WEIGHTED_NORMAL` modifiers are ignored during
+    topological/watertightness/island queries (`include_edge_split=False`) so non-destructive
+    `VF_EdgeSplit` shading never triggers false `boundary_edges`, `duplicate_verts`, or fragmented
+    islands, while geometry modifiers (`BEVEL`, `SOLIDIFY`, `MIRROR`, `ARMATURE`, `SUBSURF`) still evaluate!
+    """
     bm = bmesh.new()
     if evaluated:
-        try:
-            if dg is None:
-                dg = bpy.context.evaluated_depsgraph_get()
-            bm.from_object(ob, dg)
-        except (RuntimeError, ValueError):
+        active_mods = [m for m in (getattr(ob, "modifiers", None) or ()) if getattr(m, "show_viewport", True)]
+        if not active_mods or (
+            not include_edge_split and all(m.type in _SHADING_ONLY_MOD_TYPES for m in active_mods)
+        ):
             bm.from_mesh(ob.data)
+        else:
+            muted_es = []
+            if not include_edge_split:
+                for m in active_mods:
+                    if m.type == "EDGE_SPLIT":
+                        muted_es.append((m, bool(m.show_viewport)))
+                        m.show_viewport = False
+            try:
+                if muted_es or dg is None:
+                    bpy.context.view_layer.update()
+                    dg_use = bpy.context.evaluated_depsgraph_get()
+                else:
+                    dg_use = dg
+                bm.from_object(ob, dg_use)
+            except (RuntimeError, ValueError):
+                bm.from_mesh(ob.data)
+            finally:
+                for m, prev in muted_es:
+                    m.show_viewport = prev
+                if muted_es:
+                    bpy.context.view_layer.update()
     else:
         bm.from_mesh(ob.data)
     bm.transform(ob.matrix_world)

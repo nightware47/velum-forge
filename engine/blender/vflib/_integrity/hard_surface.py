@@ -382,6 +382,12 @@ def audit_mesh_topology_hygiene(
                 sliver_tris += 1
 
         # 3. Smooth-shading diagonal kinks (smooth edge bridging faces with dihedral > 38 deg)
+        # v3.3: Respect active angle-based EDGE_SPLIT modifiers (cleanly splits edges >= split_angle at render/export!)
+        es_split_rad = None
+        for _md in ob.modifiers:
+            if _md.type == "EDGE_SPLIT" and getattr(_md, "show_viewport", True) and getattr(_md, "use_edge_angle", False):
+                sa = float(getattr(_md, "split_angle", math.radians(35.0)))
+                es_split_rad = sa if es_split_rad is None else min(es_split_rad, sa)
         smooth_kinks = 0
         for e in bm.edges:
             if len(e.link_faces) != 2 or not e.smooth:
@@ -389,7 +395,10 @@ def audit_mesh_topology_hygiene(
             f0, f1 = e.link_faces[0], e.link_faces[1]
             if not (f0.smooth and f1.smooth):
                 continue
-            if float(e.calc_face_angle(0.0)) > kink_rad:
+            ang_e = float(e.calc_face_angle(0.0))
+            if es_split_rad is not None and ang_e >= es_split_rad - 1e-4:
+                continue
+            if ang_e > kink_rad:
                 smooth_kinks += 1
 
         bm.free()
@@ -3229,5 +3238,169 @@ def audit_furniture_joint_overhangs(
     finally:
         for _, bm, _, _ in bm_cache.values():
             bm.free()
+
+    return violations
+
+
+def audit_shading_modifier_hygiene(
+    objs,
+    *,
+    require_modifiers: bool = True,
+    check_order: bool = True,
+) -> list[str]:
+    """HARD QA ERROR (`shading-modifier-hygiene-audit`): Enforce smooth rounded shading + `EDGE_SPLIT` -> `WEIGHTED_NORMAL` with ZERO stamped `sharp_edge` marks (v3.3).
+
+    Checks every non-baked, non-CAD-B-Rep, non-exempt mesh:
+      1. ZERO stamped `sharp_edge` attributes / hard-edge marks (unless explicitly exempt via `vf_cad_brep=True` or `vf_allow_sharp_edges=True`).
+      2. Modifier stack order strictly `EDGE_SPLIT` BEFORE `WEIGHTED_NORMAL` (reverse order smears flat normals `2.6° -> 45.4°`!), with `EDGE_SPLIT.use_edge_sharp == False`.
+      3. When `require_modifiers=True`: enforces `Shade Smooth` (`use_smooth=True` on polygons) AND live `EDGE_SPLIT` + `WEIGHTED_NORMAL` modifiers on non-baked source meshes (opt-out: `vf_is_baked=True` or `vf_allow_no_shading_modifiers=True`).
+    Fix via `vflib.geo.apply_smooth_rounded_shading(ob, split_angle_deg=35.0|45.0)` (or `copy_shading_modifiers` for linked instances).
+    """
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        and not _is_glass_or_neon_or_helper(o)
+        and not bool(o.get("vf_ignore_qa"))
+        and not bool(o.get("vf_no_export"))
+        and not bool(o.get("vf_is_3d_text"))
+        and not bool(o.get("vf_is_baked"))
+        and not _is_cad_brep_mesh(o)
+        and not (bool(o.get("vf_cad_source")) and bool(o.get("vf_cad_weighted_normals")) and len(o.modifiers) == 0)
+    ]
+    if not meshes:
+        return []
+
+    violations: list[str] = []
+    seen_sharp_meshes: set[int] = set()
+
+    for ob in meshes:
+        me = ob.data
+        allow_sharp = bool(ob.get("vf_allow_sharp_edges"))
+        allow_no_mods = bool(ob.get("vf_allow_no_shading_modifiers"))
+        me_ptr = me.as_pointer() if me is not None else 0
+
+        # World centroid for semantic zone diagnostic
+        corners = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
+        cen = sum(corners, Vector((0.0, 0.0, 0.0))) / float(max(1, len(corners)))
+        cen_mm = world_pt_to_mm(cen)
+        z_lbl = f"{ob.name}:shading"
+
+        # 1. Stamped `sharp_edge` check (deduplicated per Mesh datablock)
+        if not allow_sharp and me_ptr not in seen_sharp_meshes:
+            seen_sharp_meshes.add(me_ptr)
+            sharp_cnt = 0
+            sharp_attr = me.attributes.get("sharp_edge")
+            if sharp_attr is not None and len(sharp_attr.data) > 0:
+                vals = [False] * len(sharp_attr.data)
+                sharp_attr.data.foreach_get("value", vals)
+                sharp_cnt = sum(1 for v in vals if v)
+            elif len(me.edges) > 0 and hasattr(me.edges[0], "use_edge_sharp"):
+                vals = [False] * len(me.edges)
+                me.edges.foreach_get("use_edge_sharp", vals)
+                sharp_cnt = sum(1 for v in vals if v)
+            if sharp_cnt > 0:
+                violations.append(
+                    f"STAMPED SHARP EDGES on '{ob.name}': {sharp_cnt} sharp_edge mark(s) found — "
+                    f"strip all sharp_edge marks and apply Shade Smooth + EDGE_SPLIT -> WEIGHTED_NORMAL "
+                    f"via vflib.geo.apply_smooth_rounded_shading()!"
+                    + format_zone_tag(z_lbl, cen_mm)
+                )
+                emit_diagnostic(
+                    audit="shading-modifier-hygiene-audit",
+                    severity="error",
+                    obj_name=ob.name,
+                    zone=z_lbl,
+                    zone_ids=[],
+                    count=sharp_cnt,
+                    centroid_mm=cen_mm,
+                    detail=f"{sharp_cnt} stamped sharp_edge mark(s)",
+                )
+
+        # 2. Modifier stack inspection (per-object — modifiers live on Object, NOT Mesh!)
+        es_idx = None
+        es_mod = None
+        wn_idx = None
+        wn_mod = None
+        for idx_m, md in enumerate(ob.modifiers):
+            if not getattr(md, "show_viewport", True):
+                continue
+            if md.type == "EDGE_SPLIT" and es_idx is None:
+                es_idx, es_mod = idx_m, md
+            elif md.type == "WEIGHTED_NORMAL" and wn_idx is None:
+                wn_idx, wn_mod = idx_m, md
+
+        if check_order and es_idx is not None and wn_idx is not None and wn_idx < es_idx:
+            violations.append(
+                f"REVERSED SHADING MODIFIER ORDER on '{ob.name}': WEIGHTED_NORMAL (idx={wn_idx}) appears "
+                f"BEFORE EDGE_SPLIT (idx={es_idx}) — smears flat normals up to 45°! Place EDGE_SPLIT strictly "
+                f"BEFORE WEIGHTED_NORMAL via vflib.geo.apply_smooth_rounded_shading()!"
+                + format_zone_tag(z_lbl, cen_mm)
+            )
+            emit_diagnostic(
+                audit="shading-modifier-hygiene-audit",
+                severity="error",
+                obj_name=ob.name,
+                zone=z_lbl,
+                zone_ids=[],
+                count=1,
+                centroid_mm=cen_mm,
+                detail=f"WEIGHTED_NORMAL (idx {wn_idx}) placed before EDGE_SPLIT (idx {es_idx})",
+            )
+
+        if es_mod is not None and bool(getattr(es_mod, "use_edge_sharp", False)) and not allow_sharp:
+            violations.append(
+                f"EDGE_SPLIT USES SHARP MARKS on '{ob.name}': set use_edge_sharp=False & use_edge_angle=True "
+                f"via vflib.geo.apply_smooth_rounded_shading()!"
+                + format_zone_tag(z_lbl, cen_mm)
+            )
+            emit_diagnostic(
+                audit="shading-modifier-hygiene-audit",
+                severity="error",
+                obj_name=ob.name,
+                zone=z_lbl,
+                zone_ids=[],
+                count=1,
+                centroid_mm=cen_mm,
+                detail="EDGE_SPLIT modifier has use_edge_sharp=True",
+            )
+
+        # 3. Shade Smooth + EDGE_SPLIT + WEIGHTED_NORMAL presence check
+        if require_modifiers and not allow_no_mods and len(me.polygons) >= 4:
+            smooth_flags = [False] * len(me.polygons)
+            me.polygons.foreach_get("use_smooth", smooth_flags)
+            flat_cnt = sum(1 for s in smooth_flags if not s)
+            # Purely flat-authored structural horizontal slabs (`floor_slab`/`roof_slab`/`site_ground`) with 0 sharp marks
+            role_sh = _arch_role(ob)
+            if (
+                flat_cnt == len(me.polygons)
+                and role_sh in ("floor", "floor_slab", "slab", "roof", "roof_slab", "site_ground", "site_pavement")
+                and es_mod is None
+                and wn_mod is None
+            ):
+                continue
+            missing_parts: list[str] = []
+            if flat_cnt > 0:
+                missing_parts.append(f"{flat_cnt}/{len(me.polygons)} flat-shaded polygon(s)")
+            if es_mod is None:
+                missing_parts.append("missing EDGE_SPLIT modifier")
+            if wn_mod is None:
+                missing_parts.append("missing WEIGHTED_NORMAL modifier")
+            if missing_parts:
+                violations.append(
+                    f"MISSING SMOOTH ROUNDED SHADING STACK on '{ob.name}': {', '.join(missing_parts)} — "
+                    f"apply Shade Smooth + EDGE_SPLIT -> WEIGHTED_NORMAL via "
+                    f"vflib.geo.apply_smooth_rounded_shading(ob) (and copy_shading_modifiers on linked instances)!"
+                    + format_zone_tag(z_lbl, cen_mm)
+                )
+                emit_diagnostic(
+                    audit="shading-modifier-hygiene-audit",
+                    severity="error",
+                    obj_name=ob.name,
+                    zone=z_lbl,
+                    zone_ids=[],
+                    count=len(missing_parts),
+                    centroid_mm=cen_mm,
+                    detail=", ".join(missing_parts),
+                )
 
     return violations

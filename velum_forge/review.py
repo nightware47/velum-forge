@@ -829,6 +829,10 @@ def score_qa_report(
         "balustrade-joint-audit:",
         "micro-prop-craft-audit:",
         "plaque-and-sill-audit:",
+        "shading-modifier-hygiene-audit:",
+        "coplanar-zfighting-and-hole-audit:",
+        "arch-trim-alignment-audit:",
+        "first-try-craft-realism-audit:",
     )
     severe_asset_errs = [
         e for e in errors

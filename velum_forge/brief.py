@@ -3623,6 +3623,178 @@ def _default_anchor_datum(kind: str, subcategory: str, ugc_type: str | None) -> 
     }
 
 
+def build_default_component_craft_manifest(
+    kind: str,
+    subcategory: str = "",
+    detail_tier: str = "standard",
+    prompt: str = "",
+) -> list[dict[str, Any]]:
+    """Build Stage 0 First-Try Image-7 Component Craft & Shading Manifest (v3.3) across ALL 8 categories.
+
+    Locks concrete sub-part anatomy, bevel/chamfer expectations, curved segment floors, continuous
+    curved UV continuity, and the `vflib.geo.apply_smooth_rounded_shading` modifier stack BEFORE
+    Iteration 1 modeling begins — enforced automatically by `first-try-craft-realism-audit`.
+    """
+    c_kind = canonical_kind(kind)
+    tier = str(detail_tier or "standard").strip().lower()
+    curve_segs = 32 if tier == "ultra" else (24 if tier == "high" else (16 if tier == "standard" else 12))
+    face_mult = 1.6 if tier == "ultra" else (1.25 if tier == "high" else (1.0 if tier == "standard" else 0.7))
+    shading_rule = (
+        "vflib.geo.apply_smooth_rounded_shading(ob, split_angle_deg=35.0..45.0): "
+        "0 sharp_edge marks, Shade Smooth, non-destructive VF_EdgeSplit -> VF_WeightedNormal"
+    )
+    uv_rule = (
+        "Continuous cylindrical/parametric UVs on curved upholstery/wood/organic/cylindrical surfaces "
+        "(<=35% internal UV-seam edges; zero per-face MikkTSpace tangent faceting)"
+    )
+    bevel_rule = (
+        "2-3 seg rounded bevels/chamfers on every exposed edge; ZERO un-beveled primitive boxes or flat slabs"
+    )
+
+    def _entry(
+        comp_id: str,
+        match_token: str,
+        base_faces: int,
+        subparts: list[str],
+        primitives: list[str],
+    ) -> dict[str, Any]:
+        return {
+            "component_id": comp_id,
+            "match_token": match_token,
+            "min_faces": max(32, int(round(base_faces * face_mult))),
+            "min_curve_segs": curve_segs,
+            "required_subparts": subparts,
+            "bevel_chamfer_rule": bevel_rule,
+            "uv_continuity_rule": uv_rule,
+            "shading_modifier_stack": shading_rule,
+            "recommended_primitives": primitives,
+        }
+
+    if c_kind == "building":
+        items = [
+            _entry(
+                "dining_chair",
+                "chair",
+                120,
+                ["tapered_legs_with_ferrules", "beveled_apron_frame", "domed_upholstered_seat_cushion", "curved_wrap_backrest_shell_and_pad"],
+                ["vflib.props.add_molded_shell_chair_bmesh", "vflib.props.add_curved_back_barstool_bmesh", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+            _entry(
+                "table_unit",
+                "table",
+                96,
+                ["bullnose_beveled_top", "under_table_apron_or_pedestal_column", "weighted_base_plinth_or_tapered_legs"],
+                ["vflib.quadflow.add_conformed_domed_disc_bmesh", "vflib.props.add_curved_reception_counter", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+            _entry(
+                "tableware_setting",
+                "place_setting",
+                120,
+                ["concave_porcelain_plate_with_foot_ring", "folded_linen_napkin_with_pocket", "sculpted_fork_and_knife", "stemmed_crystal_wine_glass"],
+                ["vflib.quadflow.add_fine_dining_place_setting_bmesh", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+            _entry(
+                "balustrade_railing",
+                "balustrade",
+                96,
+                ["continuous_swept_curved_handrail_24seg", "centered_saddle_neck_posts", "single_corner_newel_inside_curb"],
+                ["vflib.arch.add_continuous_balustrade_bmesh", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+        ]
+        return items
+    if c_kind == "weapon":
+        return [
+            _entry(
+                "receiver_chassis",
+                "receiver",
+                180,
+                ["sculpted_milled_upper_lower_chassis", "45deg_chamfered_bevels", "recessed_ejection_port_and_pockets", "welded_picatinny_rail"],
+                ["vflib.weapons.add_quad_sculpted_milled_shell_y", "vflib.weapons.add_quad_monolithic_lower_chassis", "vflib.weapons.add_welded_picatinny_rail_on_shell_y"],
+            ),
+            _entry(
+                "handguard_barrel",
+                "handguard",
+                140,
+                ["octagonal_perforated_handguard_with_mlok_slots", "inner_gas_block_and_barrel", "muzzle_device"],
+                ["vflib.weapons.add_perforated_octagonal_handguard", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+            _entry(
+                "ergonomic_grip_stock",
+                "grip",
+                96,
+                ["contoured_ergonomic_grip_with_beavertail", "ribbed_stock_with_buttpad", "separate_pivoted_controls"],
+                ["vflib.weapons.add_quad_ergonomic_grip", "vflib.weapons.add_quad_ribbed_stock_body", "vflib.weapons.finalize_pivoted_weapon_control"],
+            ),
+        ]
+    if c_kind == "vehicle":
+        return [
+            _entry(
+                "vehicle_hull_body",
+                "hull",
+                240,
+                ["smooth_contoured_outer_body_or_hull", "chamfered_trim_and_panel_breaks", "separate_glass_canopy_or_windshield"],
+                ["vflib.quadflow.finalize_part", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+            _entry(
+                "vehicle_wheel_or_console",
+                "wheel",
+                120,
+                ["multi_piece_rim_or_helm_spokes", "rounded_tire_profile_or_seat_bolsters", "fastener_lug_hardware"],
+                ["vflib.cad_bridge.import_cad_glb", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+        ]
+    if c_kind == "ugc":
+        return [
+            _entry(
+                "ugc_handle_mesh",
+                "handle",
+                180,
+                ["hollow_thickened_shell_complex_solidify", "smooth_primary_silhouette_16plus_segs", "beveled_brim_or_hardware_trim"],
+                ["vflib.quadflow.build_even_thickness_hollow_shell_profile", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+        ]
+    if c_kind == "organic":
+        return [
+            _entry(
+                "organic_body_manifold",
+                "body",
+                240,
+                ["closed_s2_all_quad_body_contour", "sculpted_appendages_or_fins_merged_smoothly", "separate_polar_jewel_eyes"],
+                ["vflib.quadflow.add_conformed_domed_disc_bmesh", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+        ]
+    if c_kind == "cad":
+        return [
+            _entry(
+                "cad_precision_part",
+                "part",
+                120,
+                ["true_filleted_brep_edges", "countersunk_bores_and_chamfers", "clearance_verified_mating_faces"],
+                ["vflib.cad_bridge.import_cad_glb", "vflib.geo.apply_smooth_rounded_shading"],
+            ),
+        ]
+    if c_kind == "retexture":
+        return [
+            _entry(
+                "retexture_target_mesh",
+                "target",
+                32,
+                ["preserved_source_topology_and_transform", "isotropic_low_stretch_uv_islands", "1to1_ridge_engraving_and_substance_pbr_maps"],
+                ["vflib.retexture.unwrap_conformal_by_regions", "vflib.retexture.wire_substance_pbr_material"],
+            ),
+        ]
+    # Default: prop / furniture / fixture
+    return [
+        _entry(
+            "hero_prop_assembly",
+            "prop",
+            96,
+            ["sculpted_primary_body_with_bevels", "secondary_functional_hardware_or_frame", "tertiary_fasteners_feet_or_trim"],
+            ["vflib.props.finalize_prop_object", "vflib.geo.apply_smooth_rounded_shading"],
+        ),
+    ]
+
+
 def _render_proportion_sheet_md(brief: dict[str, Any]) -> str:
     meth = brief["methodology"]
     lines = [
@@ -3763,6 +3935,23 @@ def _render_proportion_sheet_md(brief: dict[str, Any]) -> str:
             json.dumps(brief["detail_strategy"], indent=2),
             "```",
             "",
+            "## 4B. First-Try Image-7 Component Craft & Shading Manifest (v3.3)",
+            "- **HARD LAW:** Build sculpted multi-part anatomy, 2–3 seg rounded bevels, continuous curved UVs, and `vflib.geo.apply_smooth_rounded_shading` (`0` stamped `sharp_edge`, `VF_EdgeSplit -> VF_WeightedNormal`) on **Iteration 1** (ZERO placeholder boxes!).",
+        ]
+    )
+    for cm in brief.get("component_craft_manifest") or []:
+        if not isinstance(cm, dict):
+            continue
+        subs = ", ".join(f"`{s}`" for s in (cm.get("required_subparts") or []))
+        prims = ", ".join(f"`{p}`" for p in (cm.get("recommended_primitives") or []))
+        lines.append(
+            f"- **`{cm.get('component_id', 'component')}`** (`match='{cm.get('match_token', '')}'`, "
+            f"`min_faces>={cm.get('min_faces', 48)}`, `min_curve_segs>={cm.get('min_curve_segs', 16)}`): "
+            f"subparts=[{subs}] | primitives=[{prims}]"
+        )
+    lines.extend(
+        [
+            "",
             "## 5. Subcategory Construction Rules",
         ]
     )
@@ -3795,6 +3984,7 @@ def build_asset_brief(
     feature_inventory: list[str] | None = None,
     real_world_specs: dict[str, Any] | None = None,
     detail_strategy: dict[str, Any] | None = None,
+    component_craft_manifest: list[dict[str, Any]] | None = None,
     run_ref_analysis: bool = True,
     require_references: bool = True,
     allow_no_refs: bool = False,
@@ -3924,6 +4114,17 @@ def build_asset_brief(
     if isinstance(detail_strategy, dict):
         det_strat.update(detail_strategy)
 
+    craft_manifest = (
+        [dict(e) for e in component_craft_manifest if isinstance(e, dict)]
+        if component_craft_manifest is not None
+        else build_default_component_craft_manifest(
+            methodology.kind,
+            subcategory=methodology.subcategory,
+            detail_tier=str(det_strat.get("detail_tier") or "standard"),
+            prompt=resolved_prompt,
+        )
+    )
+
     brief: dict[str, Any] = {
         "schema": "velum-forge/asset-brief/v2",
         "slug": str(spec.get("slug") or ad.name),
@@ -3940,6 +4141,7 @@ def build_asset_brief(
         "measured_proportions": merged_props,
         "feature_inventory": inv,
         "detail_strategy": det_strat,
+        "component_craft_manifest": craft_manifest,
         "methodology": methodology.to_dict(),
         "reference_analysis": ref_analysis,
     }
