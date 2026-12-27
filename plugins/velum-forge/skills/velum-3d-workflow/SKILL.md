@@ -3,7 +3,7 @@ name: velum-3d-workflow
 description: Master 6-stage Velum Forge runbook for building production-grade, zero-clipping, Cycles-baked 2K PBR 3D assets (vehicles, boats, architecture/environments, props, wildlife/fish) with Mandatory Pre-Build Grill-Me Interviews, 4 OFF-by-default opt-in toggles, configurable Detail Tiers, welded hard-surface walls & usable/animated doors, matched perspective cameras, optional Honest Rating Reviews, and hard detail-consistency QA. Activate first on any end-to-end 3D asset build or overhaul request.
 ---
 
-# Velum Forge — Master 6-Stage 3D Asset Workflow (v3.1)
+# Velum Forge — Master 6-Stage 3D Asset Workflow (v3.2)
 
 Use this skill whenever asked to create, overhaul, or productionize a 3D model. Every Velum Forge asset passes **6 deterministic engineering gates** plus an **optional Iterative Visual Critic & Honest 10.0/10 Rating Loop** (with `10`/session budget & `3`-iteration plateau hard-pass at `0` QA errors).
 
@@ -177,4 +177,24 @@ Check `asset_spec.json["review_loop"]["enabled"]` (or whether iterative review w
    - Tag semantic sub-parts during build via `vflib.quadflow.tag_faces_zone(bm, faces, zone_name, zone_meta)` (`vf_zone_id` `FACE`/`INT` + `ob["vf_zone_names"]` JSON, persisted through `bake`/`lod`/`gameready.join`/`export`).
    - `qa_check.py` and `vflib/_integrity/*` lazily append `[zone=<name> @ (x, y, z)mm]` (`vf_scene_scale`-normalized) to every failure and emit additive `qa_report["diagnostics"]` across `zfighting`, `uv-zero-area`, `island-normal-uv`, `elongated-face`, `starburst`, `cylinder-twist`, `S0..S6-C`, `boss-overhang`, `seam-gap`, and `ref_audit` hotspots — with O(0) cost on passing meshes and 100% backward compatibility on untagged legacy meshes.
    - `vflib/integrity.py` and `vflib/quadflow.py` act as thin dual-mode facades over strictly acyclic `vflib/_integrity/*` and `vflib/_quadflow/*` sub-packages.
+
+---
+
+### Velum Forge v3.2 — Reference-First Mandate, Realistic Micro-Prop/Joinery Primitives & Mandatory Seam Macro Sheet
+1. **Hard Reference-First Mandate (NEVER Build From Memory!):**
+   - Before writing any Stage 2 geometry code for a real-world or bespoke asset (except `--kind retexture`), acquire verified references:
+     - **Real-world landmark / vehicle / object:** `vforge add-ref <asset_dir> --web-research --query "<terms>" [--ref-url <url> ...] [--max-images 6] [--views hero,3q,interior_hero,macro_detail]` (downloads, validates dimensions `>= 640px`, deduplicates via SHA-256 + dHash, and builds `references/reference_manifest.json` + `reference_dossier.json`).
+     - **Original / interior / bespoke macro joinery:** `vforge synth-ref <asset_dir> --prompt "<desc>" --kind <kind> --views hero,ortho,macro,joinery --parts "dining_chair,place_setting,stair_balustrade" [--nanobanana]` (synthesizes photorealistic studio & macro joinery reference sheets via NB3; exits code `3` with `references/nanobanana_prompts.json` if offline).
+   - **`vforge brief` Hard Reference Gate:** Fails with exit code **`2`** (`ReferenceGateError`) when `0` verified references exist unless `--allow-no-refs` is explicitly passed; zero-ref / bypassed builds are hard-capped at **`<= 7.5/10`** in `velum_forge/review.py` (NEVER `10/10`!).
+2. **Per-Part & Close-Up Macro 1:1 Reference Verification (`vforge verify-ref`):**
+   - Never rely solely on wide exterior hero shots for complex interiors/furniture/tableware! Run `vforge verify-ref <target> --target-objects <csv> --macro-part <part_or_zone>` (or `--target-pattern "<glob>"`, `--interior-elevation`, `--all-parts`) to isolate individual sub-assemblies (`DiningChair`, `PlaceSetting`, `Balustrade`, `BarCounter`) and compare them 1:1 against their matching macro/joinery references (`ref_verify_parts_report.json` + `reference_audit.per_part`).
+3. **Six v3.2 Realism Primitives & Six New `HARD ERROR` QA Gates (ALL wired into `qa_check.py` & `review.py` severe caps `<= 4.9/10`):**
+   - **Shared-Grid Concentric Floors (`arch.add_concentric_ring_floor_bmesh` + `floor-ring-seam-audit`):** ONE locked `(segs, ang_phase_rad)` across ALL concentric rings, dividers & cutouts -> `0` crossing 2D seams or radial overlaps.
+   - **Anchored Radial Ceiling Beams (`arch.add_anchored_radial_beam_bmesh` + `beam-termination-audit`):** Enforces `embed_in >= 15 mm`, `embed_out >= 15 mm`, `embed_top >= 5 mm` into structural wall/header faces -> `0` floating beam ends.
+   - **Continuous Balustrades & Centered Saddle-Necks (`arch.add_continuous_balustrade_bmesh` + `balustrade-joint-audit`):** `tube_segs >= 24`, arc chords `<= 120 mm`, post XY snapped `0.000 mm` to rail centerline, domed cap + vertical saddle-neck + curved U-saddle, ONE shared corner newel post seated inside curb bounds (`>= 180 mm` min spacing, `<= 3 mm` lateral offset, `<= 2 mm` flange overhang).
+   - **Flush Sill Plaques & Sloped Mullion Plinths (`arch.add_flush_mounted_plaque_bmesh`, `arch.add_sloped_mullion_plinth_bmesh` + `plaque-and-sill-audit`):** Sill-contained plaques on twin rear standoffs (`<= 8 mm` overhang, `<= 25 mm` hover), horizontal mitered mullion shoes (`<= 3 mm` wedge gap), and shallow `<= 22 mm` baffled sill grilles.
+   - **Molded Chair Underside Mortises (`quadflow.add_molded_shell_chair_bmesh` + `furniture-joint-audit` & promoted `boss-overhang-audit`):** Beveled mitered walnut apron + coaxial mortise collars seated `>= 10 mm` inside apron bounds (`<= 2 mm` leg/post cap overhang — HARD ERROR on interior props too!).
+   - **Sculpted Fine-Dining Tableware & Linen (`props.add_fine_dining_place_setting_bmesh`, `add_porcelain_plate_bmesh`, `add_folded_linen_napkin_bmesh`, `add_sculpted_cutlery_fork_bmesh`, `add_sculpted_cutlery_knife_bmesh`, `add_crystal_wine_glass_bmesh`, `mats.build_woven_linen_material`, `mats.build_glazed_porcelain_material` + `micro-prop-craft-audit`):** Zero flat-bar cutlery/napkin bricks, `>= 28`-seg circular plates/glasses, `>= 20`-seg smooth curved handrails (`<= 160 mm` chord), zero leather-on-linen material mismatches!
+4. **Mandatory 8-Slot Seam & Joint Macro Contact Sheet (`contact_sheet_seam_macros.png`):**
+   - `qa_pipeline.py` + `compose_sheet.py` automatically render 8 `960x720` Clay+Wireframe close-ups (`balustrade_cap`, `stair_arrival`, `floor_ring_wire`, `chair_underside`, `beam_ends`, `tableware_macro`, `sill_mullion`, `plaque_mount`, prioritizing `qa["diagnostics"]` centroids) into `contact_sheet_seam_macros.png` (`qa["seam_macros_sheet"]`, Studio Viewer `"Seam & Joint Macros"` tab). Building/interior/furniture reviews require this sheet before `>= 9.0/10` (`<= 8.5/10` cap if missing)!
 

@@ -20,6 +20,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -3730,360 +3731,6 @@ def _compose_4panel_via_venv_or_local(
     return _save_png_rgba(arr, out_png)
 
 
-def _verify_single_reference_in_scene(
-    sc: Any,
-    base_targets: list[Any],
-    *,
-    ref_path: str,
-    ref_index: int,
-    out_dir: str,
-    spec_path: str,
-    spec_data: dict[str, Any],
-    solve_pose: bool,
-    update_spec: bool,
-    samples: int,
-    res: int,
-    geometry_engine: str,
-    enable_zone_deltas: bool,
-    sheet_suffix: str = "",
-) -> dict[str, Any]:
-    """Run pose solve / render + normal/depth + semantic per-zone 3D deltas for one reference view."""
-    bpy = _require_bpy()
-    bake, core = _load_vflib_mods()
-    from mathutils import Vector as _V3  # type: ignore
-
-    refs_list = spec_data.get("references") or []
-    ref_entry = dict(refs_list[ref_index]) if (0 <= ref_index < len(refs_list)) else {}
-    init_pose = dict(ref_entry.get("camera") or {})
-    ref_loadout_parts = [str(n) for n in (ref_entry.get("loadout_parts") or [])]
-    ref_part_offsets = dict(ref_entry.get("part_offsets") or {})
-    spec_kind = str(spec_data.get("kind") or "prop")
-    target_len_m = float(spec_data.get("target_length_m") or 0.0)
-    ref_length_mm: float | None = (target_len_m * 1000.0) if target_len_m > 1e-4 else None
-    if ref_entry.get("loadout_length_m"):
-        try:
-            ll_m = float(ref_entry["loadout_length_m"])
-            if ll_m > 1e-4:
-                ref_length_mm = ll_m * 1000.0
-        except Exception:
-            pass
-    ref_role = str(ref_entry.get("suggested_role") or ref_entry.get("view") or "")
-
-    # Snapshot object visibility + locations so `--all-refs` restores cleanly between views
-    saved_vis: dict[str, tuple[bool, bool, tuple[float, float, float]]] = {}
-    for o in bpy.data.objects:
-        if o.type == "MESH" and o.name in sc.objects:
-            saved_vis[o.name] = (
-                bool(o.hide_render),
-                bool(o.hide_viewport),
-                (float(o.location.x), float(o.location.y), float(o.location.z)),
-            )
-
-    targets = list(base_targets)
-    try:
-        if ref_loadout_parts:
-            lset = set(ref_loadout_parts)
-            for o in bpy.data.objects:
-                if o.type == "MESH" and o.name in sc.objects:
-                    o.hide_render = o.name not in lset
-                    o.hide_viewport = o.name not in lset
-            for oname, delta in ref_part_offsets.items():
-                ob_o = bpy.data.objects.get(str(oname))
-                if ob_o is not None and isinstance(delta, (list, tuple)) and len(delta) == 3:
-                    ob_o.location = ob_o.location + _V3((float(delta[0]), float(delta[1]), float(delta[2])))
-            bpy.context.view_layer.update()
-            targets = [o for o in bpy.data.objects if o.type == "MESH" and o.name in lset and o.name in sc.objects] or targets
-
-        sfx = f"_{sheet_suffix}" if sheet_suffix else ""
-        model_rgba_png = os.path.join(out_dir, f"verify_ref_model_rgba{sfx}.png")
-        pass_eng = "eevee" if geometry_engine in ("fast", "workbench", "eevee") else "cycles"
-
-        if solve_pose:
-            res_solve = solve_reference_camera_pose(
-                sc,
-                targets,
-                ref_path,
-                init_pose=init_pose,
-                samples=min(samples, 16),
-                res=res,
-                update_spec=update_spec,
-                spec_path=spec_path,
-                ref_index=ref_index,
-                out_best_png=model_rgba_png,
-                geometry_engine=geometry_engine,
-            )
-            pose = res_solve["pose"]
-            metrics = res_solve["metrics"]
-        else:
-            lo, hi = _targets_world_bbox(targets)
-            ref_rgba = _load_image_rgba(ref_path)
-            rh, rw = ref_rgba.shape[:2]
-            aspect = rw / max(rh, 1)
-            rx = res if rw >= rh else max(128, int(round(res * aspect)))
-            ry = res if rh > rw else max(128, int(round(res / max(aspect, 0.25))))
-            pose = {
-                "lens_mm": float(init_pose.get("lens_mm", 50.0)),
-                "azimuth_deg": float(init_pose.get("azimuth_deg", 30.0)),
-                "elevation_deg": float(init_pose.get("elevation_deg", 16.0)),
-                "roll_deg": float(init_pose.get("roll_deg", 0.0)),
-                "distance_scale": float(init_pose.get("distance_scale", 1.08)),
-            }
-            if geometry_engine in ("fast", "workbench", "eevee"):
-                fast_col = core.fresh_collection("VF_FastVerifyCam_ref")
-                try:
-                    cam_data = bpy.data.cameras.new("VF_VerifyRefCam")
-                    cam = bpy.data.objects.new("VF_VerifyRefCam", cam_data)
-                    fast_col.objects.link(cam)
-                    _frame_pose_camera(cam, lo, hi, res_x=rx, res_y=ry, **pose)
-                    sc.render.resolution_x = rx
-                    sc.render.resolution_y = ry
-                    render_model_silhouette_fast(sc, cam, model_rgba_png, clay_preview=True)
-                    metrics = compute_pixel_verification_metrics(
-                        ref_path,
-                        model_rgba_png,
-                        ref_length_mm=ref_length_mm,
-                        ref_role=ref_role,
-                    )
-                finally:
-                    core.clear_collection(fast_col)
-                    bpy.data.collections.remove(fast_col)
-            else:
-                studio_col, studio_world = setup_product_verification_studio(sc, lo, hi, white_bg=True)
-                try:
-                    cam_data = bpy.data.cameras.new("VF_VerifyRefCam")
-                    cam = bpy.data.objects.new("VF_VerifyRefCam", cam_data)
-                    studio_col.objects.link(cam)
-                    sc.camera = cam
-                    _frame_pose_camera(cam, lo, hi, res_x=rx, res_y=ry, **pose)
-                    bake.enable_cycles_gpu(sc, use_denoising=True)
-                    sc.cycles.samples = samples
-                    sc.render.resolution_x = rx
-                    sc.render.resolution_y = ry
-                    sc.render.film_transparent = True
-                    sc.render.image_settings.file_format = "PNG"
-                    sc.render.image_settings.color_mode = "RGBA"
-                    bake.render_still_safe(sc, model_rgba_png, cooldown=0.0)
-                    metrics = compute_pixel_verification_metrics(
-                        ref_path,
-                        model_rgba_png,
-                        ref_length_mm=ref_length_mm,
-                        ref_role=ref_role,
-                    )
-                finally:
-                    core.clear_collection(studio_col)
-                    bpy.data.collections.remove(studio_col)
-                    bpy.data.worlds.remove(studio_world)
-
-        # 3D Asset Normal, Depth & Semantic Per-Zone 3D Delta Verification (v2.7 / v3.0 / v3.1 Non-Silent Fallback)
-        ref_nrm_path = find_reference_normal_map(ref_path)
-        ref_dep_path, ref_dep_src = find_reference_depth_map(ref_path, allow_integrated=True)
-        has_nb3_normal = bool(ref_nrm_path is not None and ref_nrm_path.is_file())
-        normal_audit: dict[str, Any] | None = None
-        normal_audit_mode = "nb3_normal" if has_nb3_normal else "local_crease_fallback"
-        audit_warnings: list[str] = []
-        depth_audit: dict[str, Any] | None = None
-        semantic_zone_deltas: dict[str, Any] | None = None
-        normal_verify_png: str | None = None
-        model_normal_png: str | None = None
-        model_depth_png: str | None = None
-        model_zone_png: str | None = None
-
-        # ALWAYS render camera-space model normal map so NB3 503 NEVER silently skips 3D surface relief checks!
-        need_geom_cam = True
-        if need_geom_cam:
-            lo, hi = _targets_world_bbox(targets)
-            nrm_col = core.fresh_collection("VF_NormalVerifyCam_ref")
-            try:
-                cam_d = bpy.data.cameras.new("VF_NormalVerifyCam")
-                cam_n = bpy.data.objects.new("VF_NormalVerifyCam", cam_d)
-                nrm_col.objects.link(cam_n)
-                ref_rgba_n = _load_image_rgba(ref_path)
-                rh_n, rw_n = ref_rgba_n.shape[:2]
-                asp_n = rw_n / max(rh_n, 1)
-                rx_n = res if rw_n >= rh_n else max(128, int(round(res * asp_n)))
-                ry_n = res if rh_n > rw_n else max(128, int(round(res / max(asp_n, 0.25))))
-                _frame_pose_camera(cam_n, lo, hi, res_x=rx_n, res_y=ry_n, **pose)
-                sc.render.resolution_x = rx_n
-                sc.render.resolution_y = ry_n
-
-                c_shift = tuple(metrics.get("core_shift_px") or (0, 0))
-                az_v = float(pose.get("azimuth_deg", 0.0)) % 360.0
-                f_right = True if (45.0 <= az_v <= 135.0) else (False if (225.0 <= az_v <= 315.0) else None)
-                depth_meta: dict[str, Any] = {}
-                normal_arrays: dict[str, np.ndarray] | None = None
-                depth_arrays: dict[str, np.ndarray] | None = None
-                d_ref_for_sheet: str | None = None
-                d_mod_for_sheet: str | None = None
-                d_src_for_sheet = "integrated_from_nanobanana_normal"
-
-                model_normal_png = os.path.join(out_dir, f"verify_ref_model_normal{sfx}.png")
-                render_model_camera_normal_map(sc, cam_n, model_normal_png, samples=4, engine=pass_eng)
-
-                if has_nb3_normal:
-                    model_depth_png = os.path.join(out_dir, f"verify_ref_model_depth{sfx}.png")
-                    render_model_camera_depth_map(
-                        sc, cam_n, model_depth_png, targets=targets, samples=4, engine=pass_eng, out_meta=depth_meta
-                    )
-                    normal_audit = compute_normal_verification_metrics(
-                        str(ref_nrm_path),
-                        model_normal_png,
-                        core_shift_px=(int(c_shift[0]), int(c_shift[1])),
-                        kind=spec_kind,
-                        facing_right=f_right,
-                        return_arrays=bool(enable_zone_deltas),
-                    )
-                    if isinstance(normal_audit, dict) and "_arrays" in normal_audit:
-                        normal_arrays = normal_audit.pop("_arrays")
-
-                    if ref_dep_src in ("nanobanana", "local_onnx") and ref_dep_path is not None and ref_dep_path.is_file():
-                        depth_audit = compute_depth_verification_metrics(
-                            str(ref_dep_path),
-                            model_depth_png,
-                            core_shift_px=(int(c_shift[0]), int(c_shift[1])),
-                            depth_source=ref_dep_src,
-                            return_arrays=bool(enable_zone_deltas),
-                        )
-                        d_ref_for_sheet = str(ref_dep_path)
-                        d_mod_for_sheet = model_depth_png
-                        d_src_for_sheet = ref_dep_src
-                    else:
-                        depth_audit = compute_depth_verification_metrics(
-                            str(ref_nrm_path),
-                            model_normal_png,
-                            core_shift_px=(int(c_shift[0]), int(c_shift[1])),
-                            depth_source="integrated_from_nanobanana_normal",
-                            return_arrays=bool(enable_zone_deltas),
-                        )
-                        d_ref_for_sheet = str(ref_nrm_path)
-                        d_mod_for_sheet = model_normal_png
-                        d_src_for_sheet = "integrated_from_nanobanana_normal"
-                    if isinstance(depth_audit, dict) and "_arrays" in depth_audit:
-                        depth_arrays = depth_audit.pop("_arrays")
-                else:
-                    normal_audit = compute_local_crease_normal_fallback_metrics(
-                        os.path.abspath(ref_path),
-                        model_normal_png,
-                        core_shift_px=(int(c_shift[0]), int(c_shift[1])),
-                        kind=spec_kind,
-                        facing_right=f_right,
-                        return_arrays=bool(enable_zone_deltas),
-                    )
-                    if isinstance(normal_audit, dict) and "_arrays" in normal_audit:
-                        normal_arrays = normal_audit.pop("_arrays")
-                    if isinstance(normal_audit, dict) and normal_audit.get("warning"):
-                        audit_warnings.append(str(normal_audit["warning"]))
-
-                if enable_zone_deltas:
-                    if not depth_meta:
-                        model_depth_png = os.path.join(out_dir, f"verify_ref_model_depth{sfx}.png")
-                        try:
-                            render_model_camera_depth_map(
-                                sc, cam_n, model_depth_png, targets=targets, samples=2, engine=pass_eng, out_meta=depth_meta
-                            )
-                        except Exception:
-                            pass
-                    model_zone_png = os.path.join(out_dir, f"verify_ref_model_zone_id{sfx}.png")
-                    try:
-                        z_res = render_model_zone_id_map(sc, cam_n, targets, model_zone_png, engine=pass_eng)
-                    except Exception:
-                        z_res = None
-                        model_zone_png = None
-                    r_mask_z, r_bbox_z, _ = segment_ref_foreground(ref_path)
-                    r_bbox_z = tuple(int(v) for v in r_bbox_z)
-                    mod_rgba_z = _load_image_rgba(model_rgba_png)
-                    _, m_mask_z = place_tight_bbox_on_canvas(mod_rgba_z, (rw_n, rh_n), r_bbox_z)
-                    if int(c_shift[0]) != 0 or int(c_shift[1]) != 0:
-                        _, m_mask_z = _shift_canvas_and_mask(
-                            np.zeros((rh_n, rw_n, 3), dtype=np.uint8), m_mask_z, int(c_shift[0]), int(c_shift[1])
-                        )
-                    semantic_zone_deltas = compute_semantic_zone_3d_deltas(
-                        r_mask_z,
-                        m_mask_z,
-                        ref_bbox=r_bbox_z,
-                        core_shift_px=(int(c_shift[0]), int(c_shift[1])),
-                        zone_id_rgba=model_zone_png if (z_res and z_res.get("ok")) else None,
-                        zone_lookup=(z_res.get("zone_lookup") if isinstance(z_res, dict) else None),
-                        normal_arrays=normal_arrays,
-                        depth_arrays=depth_arrays,
-                        camera_meta=depth_meta or {"scene_scale": _get_scene_scale_safe(sc)},
-                        ref_length_mm=ref_length_mm,
-                        kind=spec_kind,
-                        facing_right=f_right,
-                        top_hotspots=(normal_audit.get("top_hotspots") if isinstance(normal_audit, dict) else None),
-                    )
-                    metrics["semantic_zone_deltas"] = semantic_zone_deltas
-
-                if has_nb3_normal and isinstance(normal_audit, dict):
-                    normal_verify_png = os.path.join(out_dir, f"normal_verification{sfx}.png")
-                    _compose_normal_4panel_via_venv_or_local(
-                        str(ref_nrm_path),
-                        model_normal_png,
-                        normal_audit,
-                        normal_verify_png,
-                        core_shift_px=(int(c_shift[0]), int(c_shift[1])),
-                        title=f"3D ASSET NORMAL & DEPTH VERIFICATION — {os.path.basename(ref_path)}",
-                        ref_depth_path=d_ref_for_sheet,
-                        model_depth_rgba_path=d_mod_for_sheet,
-                        depth_metrics=depth_audit,
-                        depth_source=d_src_for_sheet,
-                    )
-                    metrics["normal_audit_mode"] = normal_audit_mode
-                    metrics["normal_audit"] = normal_audit
-                    metrics["depth_audit"] = depth_audit
-                elif isinstance(normal_audit, dict) and model_normal_png:
-                    normal_verify_png = os.path.join(out_dir, f"normal_verification{sfx}.png")
-                    _compose_local_crease_fallback_via_venv_or_local(
-                        os.path.abspath(ref_path),
-                        model_normal_png,
-                        normal_audit,
-                        normal_verify_png,
-                        core_shift_px=(int(c_shift[0]), int(c_shift[1])),
-                        title=f"3D LOCAL CREASE FALLBACK (NO NB3) — {os.path.basename(ref_path)}",
-                    )
-                    metrics["normal_audit_mode"] = normal_audit_mode
-                    metrics["normal_audit"] = normal_audit
-                    if audit_warnings:
-                        metrics["warnings"] = list(audit_warnings)
-            finally:
-                core.clear_collection(nrm_col)
-                bpy.data.collections.remove(nrm_col)
-
-        verify_png = os.path.join(out_dir, f"pixel_verification{sfx}.png")
-        _compose_4panel_via_venv_or_local(
-            os.path.abspath(ref_path),
-            model_rgba_png,
-            metrics,
-            verify_png,
-            title=f"REFERENCE VERIFICATION — {os.path.basename(ref_path)}",
-        )
-        return {
-            "ref_index": int(ref_index),
-            "ref_path": os.path.abspath(ref_path),
-            "geometry_engine": geometry_engine,
-            "normal_audit_mode": normal_audit_mode,
-            "warnings": audit_warnings,
-            "model_rgba_path": os.path.abspath(model_rgba_png),
-            "model_normal_path": os.path.abspath(model_normal_png) if model_normal_png else None,
-            "model_depth_path": os.path.abspath(model_depth_png) if model_depth_png else None,
-            "model_zone_id_path": os.path.abspath(model_zone_png) if model_zone_png else None,
-            "pixel_verification_sheet": os.path.abspath(verify_png),
-            "normal_verification_sheet": os.path.abspath(normal_verify_png) if normal_verify_png else None,
-            "pose": pose,
-            "metrics": metrics,
-            "normal_audit": normal_audit,
-            "depth_audit": depth_audit,
-            "semantic_zone_deltas": semantic_zone_deltas,
-        }
-    finally:
-        for oname, (h_ren, h_vp, loc_t) in saved_vis.items():
-            ob_r = bpy.data.objects.get(oname)
-            if ob_r is not None:
-                ob_r.hide_render = h_ren
-                ob_r.hide_viewport = h_vp
-                ob_r.location = _V3(loc_t)
-        bpy.context.view_layer.update()
-
-
 def main(argv: list[str] | None = None) -> int:
     if argv is None:
         raw = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
@@ -4093,12 +3740,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Velum Forge Stage 2.5 Quantitative Reference Verification.")
     parser.add_argument("--script", default="", help="Builder Python script to execute before verifying")
     parser.add_argument("--blend", default="", help="Optional .blend file to open before verifying")
-    parser.add_argument("--ref", default="", help="Reference image path (optional when --all-refs is passed)")
+    parser.add_argument("--ref", default="", help="Reference image path (optional when --all-refs or --all-parts is passed)")
     parser.add_argument("--out-dir", default="", help="Output directory for pixel_verification.png & JSON")
     parser.add_argument("--solve-pose", action="store_true", help="Run 2-stage coarse->fine camera pose solver")
     parser.add_argument("--update-spec", action="store_true", help="Persist solved camera pose into asset_spec.json")
     parser.add_argument("--spec", default="", help="Optional asset_spec.json path")
     parser.add_argument("--ref-index", type=int, default=0, help="Reference index inside asset_spec.json")
+    parser.add_argument("--target-objects", default="", help="Comma-separated object names to isolate for per-part 1:1 verification")
+    parser.add_argument("--target-pattern", default="", help="Glob pattern matching Blender object names to isolate")
+    parser.add_argument("--macro-part", default="", help="Semantic part/zone tag (`vf_part_role` or `vf_zone_id`) for tight 1.15x close-up verification")
+    parser.add_argument("--interior-elevation", action="store_true", help="Interior elevation lighting & inside-room camera clip bounds")
+    parser.add_argument("--all-parts", action="store_true", help="Batch-verify every part_references entry from asset_spec.json / asset_brief.json / reference_dossier.json")
     parser.add_argument("--samples", type=int, default=16, help="Cycles samples for verification render")
     parser.add_argument("--res", type=int, default=420, help="Long-edge resolution for pose search / render")
     parser.add_argument("--fast", action="store_true", help="Use Workbench silhouette + EEVEE normal/depth/zone-ID (~20x faster than Cycles)")
@@ -4113,8 +3765,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Print JSON summary")
     args = parser.parse_args(raw)
 
-    if not args.ref and not args.all_refs:
-        print("ERROR: --ref is required unless --all-refs is passed.", file=sys.stderr)
+    if not args.ref and not args.all_refs and not args.all_parts:
+        print("ERROR: --ref is required unless --all-refs or --all-parts is passed.", file=sys.stderr)
         return 2
 
     bpy = _require_bpy()
@@ -4162,7 +3814,16 @@ def main(argv: list[str] | None = None) -> int:
         if abs(raw_scale - 1.0) > 1e-3:
             core.scale_scene_uniform(1.0 / raw_scale, scene=bpy.context.scene)
 
-    targets = _select_scene_targets()
+    all_scene_targets = _select_scene_targets()
+    if args.all_parts:
+        targets = all_scene_targets
+    else:
+        targets = _select_filtered_targets(
+            all_scene_targets,
+            target_objects=args.target_objects,
+            target_pattern=args.target_pattern,
+            macro_part=args.macro_part,
+        )
     if not targets:
         print("ERROR: No target mesh objects found for reference verification.", file=sys.stderr)
         return 1
@@ -4200,6 +3861,31 @@ def main(argv: list[str] | None = None) -> int:
 
     eff_geom_engine = "fast" if args.fast else ("fast" if args.geometry_engine == "auto" else str(args.geometry_engine))
 
+    # Velum Forge v3.2: Auto-Batch Per-Part Verification (`--all-parts`)
+    if args.all_parts:
+        parts_report = _run_all_parts_verification(
+            sc,
+            all_scene_targets,
+            base_dir=base_dir,
+            out_dir=out_dir,
+            spec_path=spec_path,
+            spec_data=spec_data,
+            solve_pose=bool(args.solve_pose),
+            samples=int(args.samples),
+            res=int(args.res),
+            geometry_engine=eff_geom_engine,
+            enable_zone_deltas=bool(args.zone_deltas),
+            interior_elevation=bool(args.interior_elevation),
+        )
+        if parts_report is None:
+            print("ERROR: --all-parts requested but no valid `part_references` found in asset_spec.json / asset_brief.json / reference_dossier.json.", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(parts_report, indent=2), flush=True)
+        else:
+            print(f"@@VERIFY_REF_PARTS@@ {json.dumps(parts_report)}", flush=True)
+        return 0
+
     ref_jobs: list[tuple[int, str, str]] = []
     if args.all_refs:
         spec_refs = spec_data.get("references") or []
@@ -4233,6 +3919,10 @@ def main(argv: list[str] | None = None) -> int:
             geometry_engine=eff_geom_engine,
             enable_zone_deltas=bool(args.zone_deltas),
             sheet_suffix=sfx,
+            target_objects=args.target_objects,
+            target_pattern=args.target_pattern,
+            macro_part=args.macro_part,
+            interior_elevation=bool(args.interior_elevation),
         )
         per_ref_reports.append(rep_one)
 
@@ -4254,7 +3944,7 @@ def main(argv: list[str] | None = None) -> int:
 # Modular `_ref_audit` Sub-Package Loader (Dual-Mode + Topological Reload)
 # ---------------------------------------------------------------------------
 
-_SUBMOD_NAMES = ("fast_zone_audit", "pbr_calibration")
+_SUBMOD_NAMES = ("fast_zone_audit", "pbr_calibration", "part_macro_audit")
 
 try:
     _IS_RELOAD = bool(_FACADE_INITIALIZED)  # type: ignore[name-defined]
@@ -4285,6 +3975,7 @@ def _load_ref_audit_subpkg():
 _EXPORT_MAP = {
     "fast_zone_audit": ('_resolve_eevee_engine_id', '_configure_eevee_geometry_pass', '_load_quadflow_zones', '_get_scene_scale_safe', 'render_model_silhouette_fast', 'render_object_alpha_mask', 'render_model_zone_id_map', '_fast_silhouette_pose_score', 'compute_semantic_zone_3d_deltas', '_sobel_xy_and_nms', 'compute_local_crease_normal_fallback_metrics', 'compose_local_crease_normal_fallback_sheet', '_compose_local_crease_fallback_via_venv_or_local'),
     "pbr_calibration": ('_srgb_to_linear_np', '_linear_to_srgb_np', 'rgb_srgb_to_lab', 'ciede2000', '_rgb01_to_hex', 'RegionPBRTarget', 'LightingRigProfile', '_estimate_coarse_key_light_dir', 'extract_region_pbr_targets', '_setup_daylight_calibration_world', '_render_slot_id_fallback_map', '_map_zones_to_materials', '_detect_viewport_studio_hdri_path', '_compute_agx_step_multiplier', '_compute_secant_step_multiplier', '_snapshot_material_state', '_restore_material_state', 'calibrate_materials_closed_loop'),
+    "part_macro_audit": ('_parse_zone_ids_for_macro_part', '_select_filtered_targets', '_compute_macro_part_world_bbox', '_discover_part_references', '_verify_single_reference_in_scene', '_run_all_parts_verification'),
 }
 
 _SUBPKG_NAME, _SUBPKG = _load_ref_audit_subpkg()

@@ -2706,7 +2706,7 @@ def add_molded_shell_chair_bmesh(
     s_even = max(12, int(segs))
     if s_even % 2 == 1:
         s_even += 1
-    leg_s = max(8, min(16, (s_even // 2) * 2))
+    leg_s = max(16, min(20, s_even))
 
     cy_arc = 0.025
     # Guarantee >= 10 mm radial clearance between cushion outer rear contour and shell inner wall (`r_sh - t_sh`)!
@@ -2714,25 +2714,28 @@ def add_molded_shell_chair_bmesh(
     r_seat_in = r_inner_wall - 0.005
     r_cush = r_inner_wall - 0.010  # >= 10 mm clear of backrest shell inner wall at all rear angles!
 
-    # 1. 4 splayed tapered legs + turned brass floor ferrules seated dead-flat at z = 0.0000
-    #    Every leg top (including full leg_r_top = 17.5 mm) seats >= 8 mm strictly INSIDE the beveled
-    #    under-seat apron/spider chassis (`|x| <= hx_apron - 0.008`, `|y| <= hy_apron - 0.008`,
-    #    and top cap vertically buried inside `[z_apron_bot + 0.004, z_apron_top - 0.004]`) so ZERO
-    #    flat leg top cap ever protrudes outside or above/below the apron frame!
+    # 1. 4 splayed tapered legs + coaxial mortise socket collars + turned brass floor ferrules at z = 0.0000
+    #    Matches ref_03 panel 4 ("Underside Joinery"): beveled walnut under-seat apron (`apron_h=32 mm`)
+    #    with every leg top + mortise socket collar strictly >= 10 mm INSIDE the apron outer perimeter walls
+    #    so ZERO flat leg cap ever overhangs or exposes beside the apron!
     leg_scale = r_sh / 0.256
-    apron_w = 0.340 * leg_scale
-    apron_d = 0.320 * leg_scale
-    apron_h = 0.026
-    apron_z_ctr = sh - 0.042
-    apron_z_top = apron_z_ctr + 0.5 * apron_h  # sh - 0.029 (embeds 3 mm cleanly into seat pan bottom sh - 0.032!)
-    apron_z_bot = apron_z_ctr - 0.5 * apron_h  # sh - 0.055
-    hx_apron = 0.5 * apron_w  # 0.170 * leg_scale
-    hy_apron = 0.5 * apron_d  # 0.160 * leg_scale
+    apron_w = 0.352 * leg_scale
+    apron_d = 0.332 * leg_scale
+    apron_h = 0.032
+    apron_z_top = sh - 0.026  # Embeds 6 mm cleanly into seat pan bottom (`sh - 0.032`)!
+    apron_z_bot = apron_z_top - apron_h  # sh - 0.058
+    apron_z_ctr = 0.5 * (apron_z_top + apron_z_bot)
+    hx_apron = 0.5 * apron_w
+    hy_apron = 0.5 * apron_d
     leg_r_top = 0.0175
-    # Inset leg-top center by `leg_r_top + 0.014` (~31.5 mm) from apron outer wall -> >= 10 mm clear even after splay tilt!
-    lx_top = max(0.06, hx_apron - leg_r_top - 0.014)  # ~0.1385 * leg_scale (outer rim <= 0.156 < 0.170!)
-    ly_top = max(0.06, hy_apron - leg_r_top - 0.014)  # ~0.1285 * leg_scale (outer rim <= 0.146 < 0.160!)
-    z_leg_top = apron_z_ctr  # Buried strictly inside `[apron_z_bot + 0.013, apron_z_top - 0.013]`
+    collar_r = leg_r_top + 0.0045  # Coaxial mortise shoulder collar seated flush on apron underside
+    # Inset leg-top center by `collar_r + 0.014` (~36 mm) from apron outer wall -> >= 12 mm clear after splay!
+    lx_top = max(0.06, hx_apron - collar_r - 0.014)
+    ly_top = max(0.06, hy_apron - collar_r - 0.014)
+    z_leg_top = apron_z_ctr  # Buried strictly inside `[apron_z_bot + 16 mm, apron_z_top - 16 mm]`
+    assert (lx_top + leg_r_top + 0.008) <= hx_apron and (ly_top + leg_r_top + 0.008) <= hy_apron, (
+        "Chair leg tops must remain strictly inside under-seat apron bounds"
+    )
     leg_specs = (
         ((-lx_top,  ly_top, z_leg_top), (-0.215 * leg_scale,  0.205 * leg_scale, 0.0)),
         (( lx_top,  ly_top, z_leg_top), ( 0.215 * leg_scale,  0.205 * leg_scale, 0.0)),
@@ -2743,17 +2746,24 @@ def add_molded_shell_chair_bmesh(
         vt, vb = Vector(p_top), Vector(p_bot)
         dir_l = (vt - vb).normalized()
         p_fer = vb.lerp(vt, 0.16)
+        # Intersection point where splayed leg enters apron underside (`z = apron_z_bot`)
+        t_apron = max(0.25, min(0.96, (apron_z_bot - vb.z) / max(1e-6, vt.z - vb.z)))
+        p_entry = vb.lerp(vt, t_apron)
+        p_collar_lo = p_entry - dir_l * 0.012
         # Keep ferrule bottom ring horizontal at z = 0.0000 and top cap horizontal at z = z_leg_top (inside apron)!
         fer_r0, fer_r1, fer_r2 = 0.0110, 0.0125, 0.0136
         ref_v = Vector((1.0, 0.0, 0.0)) if abs(dir_l.z) > 0.92 else Vector((0.0, 0.0, 1.0))
         lx_ax = ref_v.cross(dir_l).normalized()
         ly_ax = dir_l.cross(lx_ax).normalized()
 
-        # Build ferrule + upper leg as one clean pure-quad Coons-capped solid with flat z=0 floor pad & horizontal buried top!
+        # Build ferrule + tapered leg + coaxial mortise shoulder collar as one clean pure-quad Coons-capped solid!
         stations_l = [
             (vb, fer_r0, mat_ferrule, 0.0),
             (vb + dir_l * 0.008, fer_r1, mat_ferrule, None),
             (p_fer, fer_r2, mat_leg, None),
+            (p_collar_lo, leg_r_top * 0.97, mat_leg, None),
+            (p_entry - dir_l * 0.003, collar_r, mat_leg, None),
+            (p_entry + dir_l * 0.004, collar_r, mat_leg, None),
             (vt, leg_r_top, mat_leg, z_leg_top),
         ]
         l_rings = []
@@ -2782,13 +2792,13 @@ def add_molded_shell_chair_bmesh(
         bmesh.ops.recalc_face_normals(b2, faces=l_faces)
         _apply_uv_rect_to_faces(b2, l_faces)
 
-    # Under-seat beveled structural apron / spider mounting chassis enclosing all 4 leg tops cleanly
+    # Under-seat beveled structural walnut apron enclosing all 4 leg mortise pockets cleanly
     add_quad_grid_box(
         b2,
         (0.0, 0.0, apron_z_ctr),
         (apron_w, apron_d, apron_h),
         segs=(3, 3, 2),
-        radius=0.004,
+        radius=0.005,
         mat_idx=int(mat_leg),
     )
 

@@ -14,10 +14,14 @@ before writing any 3D geometry:
 from __future__ import annotations
 
 import base64
+import datetime as dt
+import hashlib
 import json
 import math
 import os
+import re
 import shutil
+import time
 import urllib.error
 import urllib.request
 from collections import deque
@@ -2782,6 +2786,408 @@ def enrich_references_with_nanobanana(
     return result
 
 
+SYNTH_REF_EXIT_ACTION_REQUIRED = 3
+
+
+class ReferenceGateError(RuntimeError):
+    """Raised by `build_asset_brief` when zero verified references exist and `require_references=True`."""
+
+
+def discover_reference_image_files(asset_dir: str | Path) -> list[Path]:
+    """Return sorted verified visual reference image files in `references/` and `references/real_photos/`."""
+    ad = Path(asset_dir).resolve()
+    ref_dir = ad / "references"
+    if not ref_dir.is_dir():
+        return []
+    found: list[Path] = []
+    seen: set[str] = set()
+    for scan_dir in (ref_dir, ref_dir / "real_photos"):
+        if not scan_dir.is_dir():
+            continue
+        for rf in sorted(scan_dir.iterdir()):
+            if not rf.is_file() or rf.suffix.lower() not in IMAGE_EXTS:
+                continue
+            if rf.stem.startswith(_GENERATED_REF_PREFIXES) or rf.stem.endswith("_mask"):
+                continue
+            key = os.path.normcase(str(rf.resolve()))
+            if key not in seen:
+                seen.add(key)
+                found.append(rf)
+    return found
+
+
+def _call_gemini_interactions_with_backoff(
+    api_key: str,
+    *,
+    model: str,
+    input_blocks: list[dict[str, Any]],
+    response_format: dict[str, Any] | None = None,
+    timeout: int = 90,
+    max_retries: int = 3,
+    base_delay: float = 1.5,
+) -> tuple[str, bytes | None]:
+    """Invoke `_call_gemini_interactions` with exponential backoff on HTTP 429/503 transient capacity errors."""
+    last_exc: Exception | None = None
+    for attempt in range(max(1, int(max_retries))):
+        try:
+            return _call_gemini_interactions(
+                api_key,
+                model=model,
+                input_blocks=input_blocks,
+                response_format=response_format,
+                timeout=timeout,
+            )
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code in (429, 503) and attempt + 1 < max_retries:
+                time.sleep(base_delay * (2 ** attempt))
+                continue
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if ("503" in str(exc) or "UNAVAILABLE" in str(exc).upper()) and attempt + 1 < max_retries:
+                time.sleep(base_delay * (2 ** attempt))
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    return "", None
+
+
+def _build_nb3_synth_prompt(
+    subject: str,
+    *,
+    kind: str,
+    view: str,
+    style: str = "photorealistic_studio",
+    part_name: str | None = None,
+) -> str:
+    """Build deterministic, zero-glare, 1:1 geometry-ready Nano Banana 3 synthesis prompt."""
+    c_kind = canonical_kind(kind)
+    v_low = str(view or "hero").strip().lower()
+    if part_name:
+        clean_part = str(part_name).replace("_", " ").strip()
+        return (
+            f"Photorealistic 1:1 macro architectural/product reference card of the {clean_part} from {subject} ({c_kind}). "
+            "Shot on a calibrated 100mm macro telephoto lens on a clean seamless neutral #EAECEF studio sweep with soft even "
+            "diffused lighting (zero harsh specular glare, zero lens distortion, zero text/watermarks). "
+            "Crystal-clear visible mechanical joinery, bevels, fasteners, seam tolerances, material grain, and true proportions."
+        )
+    if c_kind == "building" or str(kind).lower() in ("building", "arch", "interior"):
+        if v_low in ("ortho", "elevation", "ortho_elevation", "side_profile", "front_elevation"):
+            return (
+                f"Crisp architectural elevation / bay-module reference photograph of {subject}. "
+                "Orthographic-telephoto framing (85mm, strictly vertical verticals, zero fisheye, level horizon), "
+                "even overcast/interior architectural daylight showing mullions, sill-to-mullion seating, ceiling beams, "
+                "balustrades, floor joints, and true real-world proportions. Zero watermarks, zero text."
+            )
+        if v_low in ("macro", "joinery", "macro_detail"):
+            return (
+                f"Close-up architectural joinery & detail macro reference photograph of {subject}. "
+                "90mm macro lens showing authentic craftsmanship at material junctions: flush floor-ring transitions, "
+                "centered saddle-neck balustrade post caps, mitered mullion plinths, and finely crafted interior hardware. "
+                "Soft natural lighting, razor-sharp focus, zero text/watermarks."
+            )
+        return (
+            f"Editorial architectural photography hero view ({v_low}) of {subject}. "
+            "Shot on a 28mm tilt-shift architectural lens with strictly level horizon and vertical lines, "
+            "balanced natural + warm interior lighting, zero fisheye distortion, crisp authentic materials and furniture proportions. "
+            "Zero people blocking hero furniture, zero text or watermarks."
+        )
+    view_desc_map = {
+        "hero": "clean 3/4 front-hero view",
+        "front_3q": "clean 3/4 front view",
+        "ortho": "true orthographic side elevation profile",
+        "side_profile": "true orthographic side elevation profile",
+        "rear_3q": "clean 3/4 rear view showing back/underside details",
+        "macro": "close-up macro view of primary mechanical joints, fasteners, bevels and surface grain",
+        "macro_detail": "close-up macro view of primary mechanical joints, fasteners, bevels and surface grain",
+        "joinery": "close-up macro view of seam joinery, hardware interfaces and mounting collars",
+    }
+    v_desc = view_desc_map.get(v_low, f"clean {v_low.replace('_', ' ')} view")
+    style_desc = (
+        "seamless neutral #EAECEF studio sweep with calibrated 90mm telephoto lens and soft even diffused key+fill lighting"
+        if style != "architectural_editorial"
+        else "clean editorial daylight environment with calibrated 50mm lens and level horizon"
+    )
+    return (
+        f"Photorealistic studio 3D modeling reference photograph ({v_desc}) of {subject} ({c_kind}). "
+        f"Shot on a {style_desc} — zero harsh glare, zero dramatic silhouette-obscuring shadows, zero cropping of the subject. "
+        "Every bevel, chamfer, seam, curve, fastener, and material texture must be razor-sharp and unambiguous. "
+        "Zero text labels, zero borders, zero watermarks."
+    )
+
+
+def synthesize_nanobanana_reference_sheet(
+    asset_dir: str | Path,
+    *,
+    prompt: str = "",
+    kind: str = "prop",
+    views: list[str] | tuple[str, ...] | None = None,
+    parts: list[str] | tuple[str, ...] | None = None,
+    style: str = "photorealistic_studio",
+    image_model: str = DEFAULT_NANOBANANA_IMAGE_MODEL,
+    auto_analyze: bool = True,
+    use_nanobanana: bool = True,
+    api_caller: Any = None,
+) -> dict[str, Any]:
+    """Synthesize multi-angle studio/architectural & per-part macro references via Nano Banana 3.
+
+    - When `GEMINI_API_KEY` (or `GOOGLE_API_KEY` or `api_caller`) is available and Nano Banana 3
+      succeeds, writes crisp 2K PNGs into `<asset_dir>/references/`, registers them in
+      `asset_spec.json["references"]` & `part_references` + `references/reference_dossier.json`,
+      and (when `auto_analyze=True`) chains `analyze_references_dir`.
+    - When offline, missing `GEMINI_API_KEY`, or encountering persistent 503 capacity errors,
+      writes structured `<asset_dir>/references/nanobanana_prompts.json` (and legacy alias
+      `references/nb3_synth_manifest.json`) with exact ready-to-run prompts + target output paths
+      and returns `status="action_required"`, `exit_code=3` (`SYNTH_REF_EXIT_ACTION_REQUIRED`) —
+      NEVER silently skipping references!
+    """
+    from .references import analyze_reference_image, sync_references_into_spec
+
+    ad = Path(asset_dir).resolve()
+    ref_dir = ad / "references"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+
+    spec_path = ad / "asset_spec.json"
+    spec: dict[str, Any] = {}
+    if spec_path.is_file():
+        try:
+            spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            spec = {}
+
+    resolved_kind = str(kind or spec.get("kind") or "prop").strip().lower()
+    c_kind = canonical_kind(resolved_kind)
+    resolved_prompt = str(prompt or spec.get("prompt") or spec.get("title") or ad.name.replace("_", " ").title()).strip()
+
+    default_views = (
+        ["hero", "ortho", "macro", "joinery"]
+        if c_kind == "building"
+        else ["front_3q", "side_profile", "rear_3q", "macro_detail"]
+    )
+    clean_views = [re.sub(r"[^a-zA-Z0-9_-]+", "_", str(v).strip().lower()).strip("_") for v in (views or default_views) if str(v).strip()]
+    if not clean_views:
+        clean_views = default_views
+    clean_parts = [re.sub(r"[^a-zA-Z0-9_-]+", "_", str(p).strip().lower()).strip("_") for p in (parts or []) if str(p).strip()]
+
+    now_iso = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+    plan_items: list[dict[str, Any]] = []
+    for idx_v, vw in enumerate(clean_views, start=1):
+        fname = f"ref_nb3_{idx_v:02d}_{vw}.png"
+        out_path = (ref_dir / fname).resolve()
+        is_ortho = vw in ("ortho", "ortho_side", "ortho_front", "ortho_back", "ortho_top", "elevation", "side_profile")
+        role = "canonical_studio" if c_kind != "building" else ("hero_perspective" if vw in ("hero", "front_3q") else "macro_detail")
+        plan_items.append(
+            {
+                "id": f"view_{idx_v:02d}_{vw}",
+                "kind": "view",
+                "view": vw,
+                "part_id": None,
+                "role": role,
+                "projection": "ortho_blueprint" if vw == "ortho" else "perspective",
+                "target_path": str(out_path),
+                "filename": fname,
+                "prompt": _build_nb3_synth_prompt(resolved_prompt, kind=resolved_kind, view=vw, style=style),
+            }
+        )
+
+    for pid in clean_parts:
+        fname = f"part_{pid}_macro.png"
+        out_path = (ref_dir / fname).resolve()
+        plan_items.append(
+            {
+                "id": f"part_{pid}",
+                "kind": "part",
+                "view": "closeup",
+                "part_id": pid,
+                "role": "macro_part",
+                "projection": "perspective",
+                "target_path": str(out_path),
+                "filename": fname,
+                "prompt": _build_nb3_synth_prompt(resolved_prompt, kind=resolved_kind, view="macro_detail", style=style, part_name=pid),
+            }
+        )
+
+    prompts_manifest_path = ref_dir / "nanobanana_prompts.json"
+    nb3_alias_path = ref_dir / "nb3_synth_manifest.json"
+    manifest_payload: dict[str, Any] = {
+        "schema": "velum-forge/nanobanana-synth-prompts/v3.2",
+        "asset_dir": str(ad),
+        "kind": resolved_kind,
+        "prompt": resolved_prompt,
+        "style": style,
+        "image_model": image_model,
+        "created_at": now_iso,
+        "instructions": (
+            "Generate each target image via Nano Banana 3 / host `image-generator` tool into `target_path` "
+            "(1:1 clean studio/architectural framing, zero watermarks), then re-run `vforge analyze-ref` & `vforge brief`."
+        ),
+        "items": plan_items,
+    }
+    prompts_manifest_path.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
+    nb3_alias_path.write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
+
+    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+    if (not use_nanobanana) or (not api_key and api_caller is None):
+        reason = (
+            "GEMINI_API_KEY / GOOGLE_API_KEY not set — wrote Nano Banana 3 synthesis prompts to "
+            f"`{prompts_manifest_path.name}`. Fulfill each item into `target_path` via your `image-generator` tool "
+            "or export `GEMINI_API_KEY` and re-run `vforge synth-ref --nanobanana`."
+        )
+        return {
+            "ok": False,
+            "status": "action_required",
+            "exit_code": SYNTH_REF_EXIT_ACTION_REQUIRED,
+            "available": False,
+            "asset_dir": str(ad),
+            "image_model": image_model,
+            "prompts_manifest": str(prompts_manifest_path.resolve()),
+            "nb3_synth_manifest": str(nb3_alias_path.resolve()),
+            "generated": [],
+            "part_references": [],
+            "errors": {},
+            "reason": reason,
+        }
+
+    caller = api_caller or _call_gemini_interactions_with_backoff
+    generated: list[dict[str, Any]] = []
+    part_references: list[dict[str, Any]] = []
+    errors: dict[str, str] = {}
+    capacity_failed = False
+
+    for item in plan_items:
+        out_p = Path(item["target_path"])
+        try:
+            _txt, img_bytes = caller(
+                api_key or "injected",
+                model=image_model,
+                input_blocks=[{"type": "text", "text": item["prompt"]}],
+                response_format={"type": "image", "image_size": "2K"},
+                timeout=90,
+            )
+            if not img_bytes:
+                raise RuntimeError("Nano Banana 3 returned empty image payload")
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_bytes(img_bytes)
+            # Validate written bytes decode cleanly as an image
+            with Image.open(out_p) as im_chk:
+                im_chk.verify()
+            meta = analyze_reference_image(
+                out_p,
+                view="closeup" if item["part_id"] else ("ortho_side" if item["view"] == "ortho" else "auto"),
+                projection=item["projection"],
+            )
+            meta["source_type"] = "nanobanana3_synth"
+            meta["role"] = item["role"]
+            meta["suggested_role"] = item["role"]
+            meta["synth_prompt"] = item["prompt"]
+            meta["synth_model"] = image_model
+            meta["retrieved_at"] = now_iso
+            meta["sha256"] = hashlib.sha256(img_bytes).hexdigest()
+            if item["part_id"]:
+                meta["part_id"] = item["part_id"]
+                part_references.append(
+                    {
+                        "part_id": item["part_id"],
+                        "target_pattern": f"*{item['part_id']}*",
+                        "macro_part": item["part_id"],
+                        "ref_path": str(out_p.resolve()),
+                        "role": "macro_part",
+                        "source_type": "nanobanana3_synth",
+                    }
+                )
+            generated.append(meta)
+        except Exception as exc:
+            err_s = str(exc)
+            errors[item["id"]] = err_s
+            if "503" in err_s or "429" in err_s or "UNAVAILABLE" in err_s.upper():
+                capacity_failed = True
+
+    if generated:
+        sync_references_into_spec(ad, generated)
+        if spec_path.is_file() and part_references:
+            try:
+                sp_cur = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+                prev_pr = list(sp_cur.get("part_references") or [])
+                by_pid = {str(p.get("part_id") or "").lower(): i for i, p in enumerate(prev_pr)}
+                for pr in part_references:
+                    k_p = str(pr["part_id"]).lower()
+                    if k_p in by_pid:
+                        prev_pr[by_pid[k_p]] = pr
+                    else:
+                        prev_pr.append(pr)
+                sp_cur["part_references"] = prev_pr
+                spec_path.write_text(json.dumps(sp_cur, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        # Update reference_dossier.json with part_references & synth provenance
+        dossier_p = ref_dir / "reference_dossier.json"
+        dos: dict[str, Any] = {}
+        if dossier_p.is_file():
+            try:
+                dos = json.loads(dossier_p.read_text(encoding="utf-8-sig"))
+            except Exception:
+                dos = {}
+        dos.setdefault("schema", "velum-forge/reference-dossier/v3.2")
+        dos["asset_dir"] = str(ad)
+        dos["kind"] = resolved_kind
+        dos["updated_at"] = now_iso
+        p_map = dict(dos.get("part_refs") or {})
+        for pr in part_references:
+            p_map[pr["part_id"]] = pr["ref_path"]
+        dos["part_refs"] = p_map
+        dos["part_references"] = part_references or list(dos.get("part_references") or [])
+        dossier_p.write_text(json.dumps(dos, indent=2), encoding="utf-8")
+
+    analysis_summary: dict[str, Any] | None = None
+    if generated and auto_analyze:
+        try:
+            analysis_summary = analyze_references_dir(
+                ad,
+                kind=resolved_kind,
+                use_nanobanana=False,
+                prompt=resolved_prompt,
+            )
+        except Exception as exc:
+            errors["auto_analyze"] = str(exc)
+
+    if not generated:
+        return {
+            "ok": False,
+            "status": "action_required",
+            "exit_code": SYNTH_REF_EXIT_ACTION_REQUIRED,
+            "available": not capacity_failed,
+            "asset_dir": str(ad),
+            "image_model": image_model,
+            "prompts_manifest": str(prompts_manifest_path.resolve()),
+            "nb3_synth_manifest": str(nb3_alias_path.resolve()),
+            "generated": [],
+            "part_references": [],
+            "errors": errors,
+            "reason": (
+                "Nano Banana 3 image synthesis did not produce images (503/capacity or API error). "
+                f"Ready-to-run prompts saved to `{prompts_manifest_path.name}`."
+            ),
+        }
+
+    return {
+        "ok": True,
+        "status": "synthesized" if not errors else "partial",
+        "exit_code": 0,
+        "available": True,
+        "asset_dir": str(ad),
+        "image_model": image_model,
+        "prompts_manifest": str(prompts_manifest_path.resolve()),
+        "nb3_synth_manifest": str(nb3_alias_path.resolve()),
+        "count": len(generated),
+        "generated": generated,
+        "part_references": part_references,
+        "analysis": analysis_summary,
+        "errors": errors,
+    }
+
+
 def generate_ref_measurement_sheet(
     img_path: str | Path,
     out_grid_path: str | Path,
@@ -3107,14 +3513,7 @@ def analyze_references_dir(
                 if sp.resolve() != dst.resolve():
                     shutil.copy2(sp, dst)
 
-    ref_files: list[Path] = []
-    if ref_dir.is_dir():
-        for rf in sorted(ref_dir.iterdir()):
-            if not rf.is_file() or rf.suffix.lower() not in IMAGE_EXTS:
-                continue
-            if rf.stem.startswith(_GENERATED_REF_PREFIXES) or rf.stem.endswith("_mask"):
-                continue
-            ref_files.append(rf)
+    ref_files = discover_reference_image_files(ad)
 
     # Normal-Map-First Nano Banana 3 pass (Depth is opt-in via `include_depth=True` per A/B test verdict!)
     nb_maps_info: dict[str, Any] | None = None
@@ -3397,8 +3796,19 @@ def build_asset_brief(
     real_world_specs: dict[str, Any] | None = None,
     detail_strategy: dict[str, Any] | None = None,
     run_ref_analysis: bool = True,
+    require_references: bool = True,
+    allow_no_refs: bool = False,
 ) -> dict[str, Any]:
-    """Generate and persist `<asset_dir>/asset_brief.json` and `<asset_dir>/PROPORTION_SHEET.md`."""
+    """Generate and persist `<asset_dir>/asset_brief.json` and `<asset_dir>/PROPORTION_SHEET.md`.
+
+    **Velum Forge v3.2 Hard Reference Gate:**
+    When `require_references=True` and `allow_no_refs=False` (default for all non-`retexture` kinds),
+    refuses to create a locked `asset_brief.json` if ZERO verified reference images (real photos or
+    Nano Banana 3 sheets) exist in `references/` or `asset_spec.json["references"]`, raising
+    `ReferenceGateError` (mapped to exit code `2` in `vforge brief`). Passing `allow_no_refs=True`
+    (CLI `--allow-no-refs` / `--allow-no-ref`) explicitly stamps `"reference_grounded": false` and
+    `"reference_gate_bypassed": true` in `asset_brief.json` (and `asset_spec.json` if present).
+    """
     ad = Path(asset_dir).resolve()
     ad.mkdir(parents=True, exist_ok=True)
 
@@ -3419,11 +3829,66 @@ def build_asset_brief(
     if methodology.kind == "ugc" and not resolved_ugc_type:
         resolved_ugc_type = methodology.subcategory
 
+    staged_ref_files = discover_reference_image_files(ad)
+    spec_refs = [
+        r for r in (spec.get("references") or [])
+        if isinstance(r, dict) and (r.get("path") or r.get("filename"))
+    ]
+    has_verified_refs = bool(staged_ref_files or spec_refs)
+    is_retexture = methodology.kind == "retexture"
+    enforce_gate = bool(require_references and not allow_no_refs and not is_retexture and run_ref_analysis)
+    if enforce_gate and not has_verified_refs:
+        raise ReferenceGateError(
+            "ERROR [reference-gate]: 0 reference images in references/. "
+            "Fetch real photos via 'vforge add-ref <dir> --web-research --query \"...\"' OR synthesize "
+            "studio/architectural references via 'vforge synth-ref <dir> --nanobanana --prompt \"...\"' "
+            "before modeling (or pass --allow-no-refs to accept a 7.5/10 review cap)."
+        )
+
     ref_analysis = (
         analyze_references_dir(ad, kind=methodology.kind, prompt=resolved_prompt)
         if run_ref_analysis
-        else {"count": 0, "references": [], "extracted_palette": []}
+        else {"count": len(spec_refs), "references": [], "extracted_palette": []}
     )
+    reference_grounded = bool(
+        is_retexture
+        or has_verified_refs
+        or int(ref_analysis.get("count") or 0) > 0
+    )
+    reference_gate_bypassed = bool(not reference_grounded and (allow_no_refs or not require_references))
+
+    # Merge any part_references declared in asset_spec.json or references/reference_dossier.json
+    part_references: list[dict[str, Any]] = []
+    seen_part_ids: set[str] = set()
+    dossier_p = ad / "references" / "reference_dossier.json"
+    dossier_doc: dict[str, Any] = {}
+    if dossier_p.is_file():
+        try:
+            dossier_doc = json.loads(dossier_p.read_text(encoding="utf-8-sig"))
+        except Exception:
+            dossier_doc = {}
+    for src_pr_list in (spec.get("part_references"), dossier_doc.get("part_references")):
+        if isinstance(src_pr_list, list):
+            for pr in src_pr_list:
+                if not isinstance(pr, dict):
+                    continue
+                pid = str(pr.get("part_id") or pr.get("macro_part") or "").strip()
+                if pid and pid.lower() not in seen_part_ids:
+                    seen_part_ids.add(pid.lower())
+                    part_references.append(dict(pr))
+    if isinstance(dossier_doc.get("part_refs"), dict):
+        for pid, rp in dossier_doc["part_refs"].items():
+            if str(pid).lower() not in seen_part_ids and rp:
+                seen_part_ids.add(str(pid).lower())
+                part_references.append(
+                    {
+                        "part_id": str(pid),
+                        "target_pattern": f"*{pid}*",
+                        "macro_part": str(pid),
+                        "ref_path": str(rp),
+                        "role": "macro_part",
+                    }
+                )
 
     merged_anchor = _default_anchor_datum(methodology.kind, methodology.subcategory, resolved_ugc_type)
     if isinstance(anchor_datum, dict):
@@ -3467,6 +3932,9 @@ def build_asset_brief(
         "subcategory": methodology.subcategory,
         "ugc_type": resolved_ugc_type,
         "prompt": resolved_prompt,
+        "reference_grounded": reference_grounded,
+        "reference_gate_bypassed": reference_gate_bypassed,
+        "part_references": part_references,
         "real_world_specs": specs_block,
         "anchor_datum": merged_anchor,
         "measured_proportions": merged_props,
@@ -3477,6 +3945,17 @@ def build_asset_brief(
     }
     if methodology.kind == "weapon":
         brief["weapon_part_presets"] = build_weapon_brief_presets_payload(methodology.subcategory)
+
+    if spec_path.is_file():
+        try:
+            spec["reference_grounded"] = reference_grounded
+            if reference_gate_bypassed:
+                spec["reference_gate_bypassed"] = True
+            elif "reference_gate_bypassed" in spec:
+                spec["reference_gate_bypassed"] = False
+            spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+        except Exception:
+            pass
 
     brief_path = ad / "asset_brief.json"
     prop_md_path = ad / "PROPORTION_SHEET.md"

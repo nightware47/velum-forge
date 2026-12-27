@@ -243,6 +243,128 @@ def place_camera_from_pose(
     }
 
 
+def frame_macro_part_camera(
+    cam_ob: bpy.types.Object,
+    subject_objects: Any = None,
+    *,
+    lo: tuple[float, float, float] | Vector | None = None,
+    hi: tuple[float, float, float] | Vector | None = None,
+    macro_part: str = "",
+    lens_mm: float = 85.0,
+    azimuth_deg: float = 35.0,
+    elevation_deg: float = 20.0,
+    roll_deg: float = 0.0,
+    distance_scale: float = 1.15,
+    clip_start: float = 0.002,
+    interior_elevation: bool = False,
+    res_x: int | None = None,
+    res_y: int | None = None,
+) -> dict[str, Any]:
+    """Frame a Blender camera tightly (`1.15x`, `clip_start=0.002 m`) onto a single part or `vf_zone_id` sub-mesh bbox.
+
+    When `macro_part` is provided and `lo`/`hi` are omitted, searches `subject_objects` for faces whose
+    `vf_zone_id` / `vf_zone_names` attribute matches `macro_part` (falling back to objects matching
+    `vf_part_role` or object name substring), computing an exact world AABB for ONLY those faces.
+    When `interior_elevation=True`, clamps `clip_start` tightly and optionally pulls camera inside room
+    envelope so outer walls/domes do not occlude interior elevation shots.
+    """
+    if lo is not None and hi is not None:
+        lo_v, hi_v = Vector(lo), Vector(hi)
+    else:
+        if subject_objects is None:
+            meshes = [o for o in bpy.context.scene.objects if not _is_helper_or_ref_object(o)]
+        elif hasattr(subject_objects, "type"):
+            meshes = [subject_objects]
+        else:
+            meshes = [o for o in subject_objects if o is not None and getattr(o, "type", "") == "MESH"]
+
+        zone_pts: list[Vector] = []
+        mp_low = str(macro_part or "").strip().lower()
+        if mp_low and meshes:
+            for ob in meshes:
+                me = getattr(ob, "data", None)
+                if me is None:
+                    continue
+                znames_raw = ob.get("vf_zone_names")
+                znames: list[str] = []
+                if isinstance(znames_raw, str):
+                    try:
+                        parsed_z = json.loads(znames_raw)
+                        if isinstance(parsed_z, dict):
+                            znames = [str(v) for v in parsed_z.values()]
+                        elif isinstance(parsed_z, list):
+                            znames = [str(v) for v in parsed_z]
+                    except Exception:
+                        znames = [s.strip() for s in znames_raw.split(",") if s.strip()]
+                elif isinstance(znames_raw, (list, tuple)):
+                    znames = [str(v) for v in znames_raw]
+
+                zid_attr = me.attributes.get("vf_zone_id") if hasattr(me, "attributes") else None
+                matching_ids: set[int] = set()
+                if isinstance(znames_raw, str) and znames_raw.strip().startswith("{"):
+                    try:
+                        zmap = json.loads(znames_raw)
+                        for k_z, v_z in zmap.items():
+                            if mp_low in str(v_z).lower() or mp_low in str(k_z).lower():
+                                try:
+                                    matching_ids.add(int(k_z))
+                                except (TypeError, ValueError):
+                                    pass
+                    except Exception:
+                        pass
+                else:
+                    for idx_z, zn in enumerate(znames):
+                        if mp_low in str(zn).lower():
+                            matching_ids.add(idx_z)
+
+                if zid_attr is not None and matching_ids:
+                    mw = ob.matrix_world
+                    for poly in me.polygons:
+                        if poly.index < len(zid_attr.data) and int(zid_attr.data[poly.index].value) in matching_ids:
+                            for vi in poly.vertices:
+                                zone_pts.append(mw @ me.vertices[vi].co)
+                elif mp_low in str(ob.get("vf_part_role") or "").lower() or mp_low in ob.name.lower():
+                    mw = ob.matrix_world
+                    for corner in ob.bound_box:
+                        zone_pts.append(mw @ Vector(corner))
+
+        if zone_pts:
+            lo_v = Vector((min(p.x for p in zone_pts), min(p.y for p in zone_pts), min(p.z for p in zone_pts)))
+            hi_v = Vector((max(p.x for p in zone_pts), max(p.y for p in zone_pts), max(p.z for p in zone_pts)))
+        elif meshes:
+            lo_v, hi_v = core.world_bbox(meshes)
+        else:
+            lo_v, hi_v = Vector((-0.2, -0.2, 0.0)), Vector((0.2, 0.2, 0.4))
+
+    eff_lens = float(lens_mm)
+    eff_dist_scale = float(distance_scale)
+    if interior_elevation:
+        eff_lens = min(eff_lens, 35.0)
+        eff_dist_scale = min(eff_dist_scale, 0.92)
+
+    info = place_camera_from_pose(
+        cam_ob,
+        lo=lo_v,
+        hi=hi_v,
+        lens_mm=eff_lens,
+        azimuth_deg=azimuth_deg,
+        elevation_deg=elevation_deg,
+        roll_deg=roll_deg,
+        distance_scale=eff_dist_scale,
+        res_x=res_x,
+        res_y=res_y,
+    )
+    cam_ob.data.clip_start = max(0.001, float(clip_start))
+    if interior_elevation:
+        # Keep near clip safely inside room so back shell wall behind camera is clipped away cleanly
+        cam_ob.data.clip_start = max(0.02, min(0.25, float(info["distance_m"]) * 0.08))
+    info["bbox_min"] = [round(lo_v.x, 5), round(lo_v.y, 5), round(lo_v.z, 5)]
+    info["bbox_max"] = [round(hi_v.x, 5), round(hi_v.y, 5), round(hi_v.z, 5)]
+    info["macro_part"] = macro_part
+    info["interior_elevation"] = bool(interior_elevation)
+    return info
+
+
 def _compute_auto_perspective_camera(
     center: Vector,
     radius: float,

@@ -512,3 +512,74 @@ integrity.audit_shaft_enclosure_clearances(
     alcove_angle_range_deg: tuple[float, float] | None = None, min_clearance_m: float = 0.01,
 ) -> list[str]
 ```
+
+---
+
+## 11. v3.2 Reference-First, Realism Primitives, 6 Hard Interior/Prop QA Gates & Seam Macro Sheet
+
+```python
+# Stage 0 Reference-First Web Discovery, NB3 Synthesis & Per-Part Macro verify-ref (CLI + Python):
+#   vforge add-ref <asset_dir> [images...] [--web-research] [--query "<terms>"] [--ref-url <url> ...] [--max-images|--count 6] [--views hero,3q,interior_hero,macro_detail] [--min-short-edge 640] [--kind <kind>]
+#   vforge synth-ref <asset_dir> [--prompt "<desc>"] [--kind <kind>] [--views hero,ortho,macro,joinery] [--parts "chair,place_setting,..."] [--style photorealistic_studio|architectural_editorial] [--nanobanana|--no-nanobanana] [--auto-analyze]
+#   vforge brief <asset_dir> [--allow-no-refs]   # Hard exit code 2 if 0 verified refs (except retexture); zero-ref reviews capped <= 7.5/10!
+#   vforge verify-ref <target> [--target-objects <csv>] [--target-pattern "<glob>"] [--macro-part <part_or_zone>] [--interior-elevation] [--all-parts]
+
+# v3.2 High-Poly Welded Architectural Interior Primitives (`vflib.arch`):
+arch.add_concentric_ring_floor_bmesh(
+    bm, *, center_xy=(0.0, 0.0), z_top: float, thickness: float,
+    rings: list[dict], segs: int = 120, ang_phase_rad: float = 0.0,
+    divider_strips: list[dict] | None = None, weld_shared_radii: bool = True,
+    uv_scale: float = 1.0, zone_prefix: str = "concentric_floor", strict: bool = False,
+) -> dict[str, Any]  # ONE shared angular grid -> ZERO crossing floor ring seams!
+
+arch.add_anchored_radial_beam_bmesh(
+    bm, *, angle_rad: float, r_in_host: float, r_out_host: float, z_ceiling: float,
+    width: float = 0.14, depth: float = 0.16, embed_in: float = 0.025, embed_out: float = 0.025,
+    embed_top: float = 0.010, outer_slope_rad: float = 0.0, inner_slope_rad: float = 0.0,
+    chamfer: float = 0.008, center_xy=(0.0, 0.0), mat_idx: int = 0,
+    accent_strip_mat_idx: int | None = None, accent_strip_width: float = 0.0,
+) -> dict[str, Any]  # Enforces embed_in/embed_out >= 15 mm, embed_top >= 5 mm -> ZERO floating beam ends!
+
+arch.add_continuous_balustrade_bmesh(
+    bm_metal, *, rail_path_pts, post_positions, bm_glass=None,
+    rail_radius: float = 0.024, tube_segs: int = 24, max_chord_m: float = 0.12,
+    closed_loop: bool = False, end_cap_mode: str = "hemisphere_fillet",
+    post_radius: float = 0.020, saddle_neck_height: float = 0.032, saddle_neck_radius: float = 0.011,
+    min_post_spacing_m: float = 0.35, base_flange_radius: float = 0.038, curb_bounds=None,
+    glass_thickness: float = 0.015, mat_metal_idx: int = 0, mat_accent_idx=None, mat_glass_idx: int = 0,
+) -> dict[str, Any]  # Centered saddle-neck posts, 0mm rail offset, duplicate-post & curb-overhang guards!
+
+arch.add_flush_mounted_plaque_bmesh(
+    bm, *, sill_center_xy=(0.0, 0.0), angle_rad: float, r_sill_in: float, r_sill_out: float,
+    z_sill_in: float, z_sill_out: float, width: float = 0.62, height: float = 0.145,
+    thickness: float = 0.016, tilt_deg: float = 34.0, bottom_clearance_m: float = 0.006,
+    edge_margin_m: float = 0.012, curved_to_sill: bool = True, curve_segs: int = 12,
+    standoff_radius: float = 0.010, mat_frame_idx: int = 0, mat_face_idx: int = 1, mat_pedestal_idx: int = 0,
+) -> dict[str, Any]  # Sill-contained angled plaque + twin rear brass standoffs + det(J)>0 upright UVs!
+
+arch.add_sloped_mullion_plinth_bmesh(
+    bm, *, center_xy=(0.0, 0.0), angle_rad: float, r_sill_in: float, r_sill_out: float,
+    z_sill_top: float, mullion_width: float = 0.12, mullion_depth: float = 0.14,
+    slope_rad: float = 0.0, plinth_height: float = 0.045, embed_down: float = 0.006,
+    louver_arc_span_rad: float = 0.0, louver_pitch: float = 0.014, baffle_depth: float = 0.018,
+    mat_plinth_idx: int = 0, mat_louver_idx: int = 1, mat_baffle_idx: int = 2,
+) -> dict[str, Any]  # Horizontal mitered mullion shoe + shallow <=22mm baffled sill grille!
+
+# v3.2 Museum-Grade Fine-Dining Tableware (`vflib.props`) & Linen/Porcelain Materials (`vflib.mats`):
+props.add_porcelain_plate_bmesh(bm, *, center=(0,0,0), outer_radius=0.140, well_radius=0.088, height=0.022, segs=36, mat_idx=0, accent_rim_mat_idx=None)
+props.add_folded_linen_napkin_bmesh(bm, *, center=(0,0,0), width=0.095, length=0.185, height=0.016, fold_style="pocket_trifold", yaw_rad=0.0, mat_idx=0)
+props.add_sculpted_cutlery_fork_bmesh(bm, *, origin=(0,0,0), length=0.205, yaw_rad=0.0, mat_idx=0)
+props.add_sculpted_cutlery_knife_bmesh(bm, *, origin=(0,0,0), length=0.228, yaw_rad=0.0, mat_idx=0)
+props.add_crystal_wine_glass_bmesh(bm_glass, *, center=(0,0,0), total_height=0.225, segs=32, mat_idx=0)
+props.add_fine_dining_place_setting_bmesh(bm_opaque, bm_glass, *, table_center, seat_dir_xy, table_top_z, mat_porcelain=0, mat_linen=1, mat_cutlery=2, mat_glass=0, include_bread_plate=True, segs_plate=36, segs_glass=32)
+mats.build_woven_linen_material(name="Interior_Linen_Ivory", *, base_color=(0.86, 0.83, 0.77), weave_scale=420.0, roughness=0.84, sheen=0.45)
+mats.build_glazed_porcelain_material(name="Interior_Porcelain_Ivory", *, base_color=(0.95, 0.93, 0.89), roughness=0.10, coat_weight=0.85)
+
+# v3.2 Six New HARD ERROR Audits (`vflib.integrity`, wired into `qa_check.py` & `review.py` severe caps):
+integrity.audit_concentric_floor_ring_seams(objs, *, z_coplanar_tol_m=0.008, radial_overlap_tol_m=0.002) -> list[str]  # `floor-ring-seam-audit`
+integrity.audit_floating_beam_ends(objs, *, min_length_m=0.60, min_aspect=4.0, max_end_air_gap_m=0.005) -> list[str]  # `beam-termination-audit`
+integrity.audit_furniture_joint_overhangs(objs, *, max_overhang_m=0.002, max_splay_deg=35.0) -> list[str]             # `furniture-joint-audit`
+integrity.audit_balustrade_continuity_and_duplicate_posts(objs, *, max_rail_post_lateral_offset_m=0.003, min_post_spacing_m=0.180, max_base_flange_overhang_m=0.002) -> list[str]  # `balustrade-joint-audit`
+integrity.audit_cantilevered_plaques_and_sill_gaps(objs, *, max_plaque_overhang_m=0.008, max_plaque_hover_m=0.025, max_sill_mullion_gap_m=0.003, max_unbaffled_sill_slot_m=0.025) -> list[str]  # `plaque-and-sill-audit`
+integrity.audit_micro_prop_realism(objs, *, min_tableware_circle_segs=28, min_handrail_tube_segs=20, max_curved_rail_chord_m=0.16) -> list[str]  # `micro-prop-craft-audit`
+```

@@ -693,3 +693,192 @@ def build_architectural_glass_material(
     mat["sc_roblox_material"] = "Glass"
     mat["vf_arch_glass"] = True
     return mat
+
+
+def build_woven_linen_material(
+    name: str = "Interior_Linen_Ivory",
+    *,
+    base_color: tuple[float, float, float] | str = (0.86, 0.83, 0.77),
+    weave_scale: float = 420.0,
+    roughness: float = 0.84,
+    sheen: float = 0.45,
+    bump_strength: float = 0.06,
+    specular_ior: float = 0.25,
+) -> Any:
+    """Create a physically accurate high-frequency woven Belgian linen cloth material (v3.2).
+
+    Uses orthogonal X/Y warp-weft `ShaderNodeTexWave` bands + subtle yarn slub noise driving
+    micro-bump and Principled BSDF `Sheen Weight`, keeping `Roughness` matte (`~0.80..0.88`)
+    so folded dining napkins read as authentic woven cloth instead of glossy leather or plastic.
+    """
+    if bpy is None:
+        raise RuntimeError("build_woven_linen_material requires running inside Blender.")
+
+    srgb = parse_color(base_color)
+    lin = tuple(srgb_to_linear(c) for c in srgb)
+    lin_dark = tuple(max(0.0, c * 0.92) for c in lin)
+    lin_light = tuple(min(1.0, c * 1.04) for c in lin)
+
+    rgh = max(0.0, min(1.0, float(roughness)))
+    shn = max(0.0, min(1.0, float(sheen)))
+    bst = max(0.0, min(1.0, float(bump_strength)))
+    w_scl = max(10.0, float(weave_scale))
+    spec = max(0.0, min(1.0, float(specular_ior)))
+
+    mat, b = _new_node_material(name)
+    nt = mat.node_tree
+
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    tc.location = (-980, 0)
+
+    # Warp (X) and Weft (Y) orthogonal thread bands
+    wx = nt.nodes.new("ShaderNodeTexWave")
+    wx.location = (-720, 180)
+    wx.wave_type = "BANDS"
+    wx.bands_direction = "X"
+    wx.wave_profile = "SIN"
+    set_in(wx, "Scale", w_scl)
+    set_in(wx, "Distortion", 1.1)
+    set_in(wx, "Detail", 2.0)
+    nt.links.new(sock(tc, "Object", output=True), sock(wx, "Vector"))
+
+    wy = nt.nodes.new("ShaderNodeTexWave")
+    wy.location = (-720, -120)
+    wy.wave_type = "BANDS"
+    wy.bands_direction = "Y"
+    wy.wave_profile = "SIN"
+    set_in(wy, "Scale", w_scl)
+    set_in(wy, "Distortion", 1.1)
+    set_in(wy, "Detail", 2.0)
+    nt.links.new(sock(tc, "Object", output=True), sock(wy, "Vector"))
+
+    # Combine orthogonal warp + weft into woven height field
+    weave_mix = nt.nodes.new("ShaderNodeMath")
+    weave_mix.operation = "MULTIPLY_ADD"
+    weave_mix.location = (-460, 40)
+    nt.links.new(sock(wx, "Fac", output=True), weave_mix.inputs[0])
+    weave_mix.inputs[1].default_value = 0.55
+    nt.links.new(sock(wy, "Fac", output=True), weave_mix.inputs[2])
+
+    # Subtle macro yarn slub noise for organic woven variation
+    slub = nt.nodes.new("ShaderNodeTexNoise")
+    slub.location = (-720, -400)
+    set_in(slub, "Scale", w_scl * 0.12)
+    set_in(slub, "Detail", 4.0)
+    set_in(slub, "Roughness", 0.65)
+    nt.links.new(sock(tc, "Object", output=True), sock(slub, "Vector"))
+
+    height_add = nt.nodes.new("ShaderNodeMath")
+    height_add.operation = "MULTIPLY_ADD"
+    height_add.location = (-280, -80)
+    nt.links.new(sock(slub, "Fac", output=True), height_add.inputs[0])
+    height_add.inputs[1].default_value = 0.25
+    nt.links.new(sock(weave_mix, "Value", output=True), height_add.inputs[2])
+
+    # Subtle base-color yarn shade modulation (Gotcha #1: Mix data_type='RGBA')
+    col_mix = nt.nodes.new("ShaderNodeMix")
+    col_mix.data_type = "RGBA"
+    col_mix.location = (-220, 220)
+    nt.links.new(sock(weave_mix, "Value", output=True), col_mix.inputs[0])
+    col_mix.inputs[6].default_value = lin_dark + (1.0,)
+    col_mix.inputs[7].default_value = lin_light + (1.0,)
+    nt.links.new(col_mix.outputs[2], sock(b, "Base Color"))
+
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.location = (-160, -140)
+    set_in(bump, "Strength", bst)
+    set_in(bump, "Distance", 0.0008)
+    nt.links.new(sock(height_add, "Value", output=True), sock(bump, "Height"))
+    nt.links.new(sock(bump, "Normal", output=True), sock(b, "Normal"))
+
+    set_in(b, "Roughness", rgh)
+    set_in(b, "Metallic", 0.0)
+    set_in(b, ("Specular IOR Level", "Specular"), spec)
+    set_in(b, ("Sheen Weight", "Sheen"), shn)
+    set_in(b, "Sheen Roughness", 0.55)
+
+    _set_blend(mat, False)
+    try:
+        mat.diffuse_color = lin + (1.0,)
+        mat.roughness = rgh
+        mat.metallic = 0.0
+    except Exception:
+        pass
+    mat["sc_srgb"] = list(srgb)
+    mat["sc_roughness"] = rgh
+    mat["sc_metallic"] = 0.0
+    mat["sc_alpha"] = 1.0
+    mat["sc_role"] = "solid"
+    mat["sc_roblox_material"] = "Fabric"
+    mat["vf_material_role"] = "linen"
+    return mat
+
+
+def build_glazed_porcelain_material(
+    name: str = "Interior_Porcelain_Ivory",
+    *,
+    base_color: tuple[float, float, float] | str = (0.95, 0.93, 0.89),
+    roughness: float = 0.10,
+    coat_weight: float = 0.85,
+    coat_roughness: float = 0.04,
+    subsurface_weight: float = 0.08,
+    specular_ior: float = 0.52,
+    ior: float = 1.52,
+) -> Any:
+    """Create a kiln-glazed fine bone-china porcelain material with subtle clearcoat & SSS (v3.2)."""
+    if bpy is None:
+        raise RuntimeError("build_glazed_porcelain_material requires running inside Blender.")
+
+    srgb = parse_color(base_color)
+    lin = tuple(srgb_to_linear(c) for c in srgb)
+    rgh = max(0.0, min(1.0, float(roughness)))
+    cw = max(0.0, min(1.0, float(coat_weight)))
+    crgh = max(0.0, min(1.0, float(coat_roughness)))
+    sss = max(0.0, min(1.0, float(subsurface_weight)))
+    spec = max(0.0, min(1.0, float(specular_ior)))
+
+    mat, b = _new_node_material(name)
+    nt = mat.node_tree
+
+    set_in(b, "Base Color", lin + (1.0,))
+    set_in(b, "Roughness", rgh)
+    set_in(b, "Metallic", 0.0)
+    set_in(b, "IOR", float(ior))
+    set_in(b, ("Specular IOR Level", "Specular"), spec)
+    set_in(b, ("Coat Weight", "Clearcoat"), cw)
+    set_in(b, ("Coat Roughness", "Clearcoat Roughness"), crgh)
+    set_in(b, ("Subsurface Weight", "Subsurface"), sss)
+    set_in(b, "Subsurface Scale", 0.004)
+
+    # Subtle kiln-glaze micro-ripple so bright specular highlights feel organic ceramic
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    tc.location = (-620, -180)
+    ns = nt.nodes.new("ShaderNodeTexNoise")
+    ns.location = (-400, -180)
+    set_in(ns, "Scale", 38.0)
+    set_in(ns, "Detail", 3.0)
+    set_in(ns, "Roughness", 0.45)
+    nt.links.new(sock(tc, "Object", output=True), sock(ns, "Vector"))
+
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.location = (-180, -180)
+    set_in(bump, "Strength", 0.008)
+    set_in(bump, "Distance", 0.0003)
+    nt.links.new(sock(ns, "Fac", output=True), sock(bump, "Height"))
+    nt.links.new(sock(bump, "Normal", output=True), sock(b, "Normal"))
+
+    _set_blend(mat, False)
+    try:
+        mat.diffuse_color = lin + (1.0,)
+        mat.roughness = rgh
+        mat.metallic = 0.0
+    except Exception:
+        pass
+    mat["sc_srgb"] = list(srgb)
+    mat["sc_roughness"] = rgh
+    mat["sc_metallic"] = 0.0
+    mat["sc_alpha"] = 1.0
+    mat["sc_role"] = "solid"
+    mat["sc_roblox_material"] = "SmoothPlastic"
+    mat["vf_material_role"] = "porcelain"
+    return mat

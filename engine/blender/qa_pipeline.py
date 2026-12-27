@@ -845,6 +845,269 @@ def _frame_perspective_spec(
     cam.data.clip_end = max(dist_eff * 25.0, 200.0)
 
 
+def _diagnostic_centroid_for_audit(qa: dict[str, Any], audit_prefixes: tuple[str, ...]) -> Vector | None:
+    """Return the first `(x, y, z)` meter centroid from `qa['diagnostics']` matching any audit prefix."""
+    diags = qa.get("diagnostics") if isinstance(qa, dict) else None
+    if not isinstance(diags, list):
+        return None
+    for d in diags:
+        if not isinstance(d, dict):
+            continue
+        aid = str(d.get("audit") or d.get("audit_id") or d.get("code") or "").strip().lower()
+        msg = str(d.get("message") or "").strip().lower()
+        if not any(p in aid or p in msg for p in audit_prefixes):
+            continue
+        pos_m = d.get("pos_m") or d.get("center_m") or d.get("centroid_m")
+        if isinstance(pos_m, (list, tuple)) and len(pos_m) >= 3:
+            try:
+                return Vector((float(pos_m[0]), float(pos_m[1]), float(pos_m[2])))
+            except (TypeError, ValueError):
+                pass
+        pos_mm = d.get("pos_mm") or d.get("center_mm") or d.get("centroid_mm")
+        if isinstance(pos_mm, (list, tuple)) and len(pos_mm) >= 3:
+            try:
+                return Vector((float(pos_mm[0]) * 0.001, float(pos_mm[1]) * 0.001, float(pos_mm[2]) * 0.001))
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def _should_render_seam_macros(
+    targets: list[bpy.types.Object],
+    lo: Vector,
+    hi: Vector,
+    spec: dict[str, Any] | None = None,
+) -> bool:
+    """True for building/arch/interior/furniture scenes that require `contact_sheet_seam_macros.png`."""
+    spec_kind = str((spec or {}).get("kind") or "").strip().lower()
+    spec_sub = str((spec or {}).get("subcategory") or "").strip().lower()
+    if spec_kind in ("building", "arch", "interior"):
+        return True
+    if any(k in spec_sub for k in ("interior", "furniture", "hospitality", "dining", "retail", "balustrade")):
+        return True
+    if _is_architectural_scene(targets, lo, hi):
+        return True
+    for ob in targets:
+        nm = ob.name.lower()
+        if any(k in nm for k in ("chair", "table", "dining", "stool", "balustrade", "handrail", "stair", "sill", "beam", "floor", "plaque", "place_setting")):
+            return True
+    return False
+
+
+def _render_seam_macro_tiles(
+    sc: bpy.types.Scene,
+    cam: bpy.types.Object,
+    studio_col: bpy.types.Collection,
+    targets: list[bpy.types.Object],
+    lo: Vector,
+    hi: Vector,
+    qa: dict[str, Any],
+    out_dir: str,
+    forward_axis: str,
+) -> list[dict[str, Any]]:
+    """Render Velum Forge v3.2 mandatory 8-slot Wireframe & Clay Seam Macro Audit tiles (`960x720`).
+
+    Targets exact critical joinery spots (prioritizing any diagnostic centroid emitted by the 6 v3.2
+    HARD ERROR audits!):
+      1. `balustrade_cap`  — handrail-to-post cap junction (0.28 m cube, Clay + Wireframe)
+      2. `stair_arrival`   — stair-to-landing arrival & post junction (0.90 m cube, Clay + Wireframe)
+      3. `floor_ring_wire` — concentric floor ring / carpet-to-track seam (1.20 m downward, Clay + Cyan Wireframe)
+      4. `chair_underside` — chair/stool leg-to-apron underside (-25 deg elev upward, Clay + Wireframe)
+      5. `beam_ends`       — ceiling radial/linear beam inner/outer termination (0.95 m upward, Clay + Wireframe)
+      6. `tableware_macro` — tabletop place setting / cutlery / linen macro (Shaded Material + Clay/Wireframe)
+      7. `sill_mullion`    — perimeter sill deck + louver slot + mullion base (0.75 m grazing, Clay + Wireframe)
+      8. `plaque_mount`    — sill-mounted plaque + rear pedestals + foreground handrail (0.75 m side grazing)
+    """
+    seam_tiles: list[dict[str, Any]] = []
+    mesh_targets = [
+        o for o in targets
+        if o.type == "MESH" and o.data and len(o.data.polygons) > 0
+        and str(o.get("sc_role") or "").lower() != "neon"
+    ]
+    if not mesh_targets:
+        return seam_tiles
+
+    orig_rx = sc.render.resolution_x
+    orig_ry = sc.render.resolution_y
+    orig_clip_start = cam.data.clip_start
+    orig_colors = {o: tuple(o.color) for o in mesh_targets}
+    macro_rx = max(960, int(orig_rx))
+    macro_ry = max(720, int(orig_ry))
+
+    center = (lo + hi) * 0.5
+    size = hi - lo
+
+    def _find_obs(*keywords: str, roles: tuple[str, ...] = ()) -> list[bpy.types.Object]:
+        out: list[bpy.types.Object] = []
+        for o in mesh_targets:
+            nm = o.name.lower()
+            rl = str(o.get("vf_arch_role") or o.get("vf_part_role") or "").lower()
+            if (roles and rl in roles) or any(k in nm for k in keywords):
+                out.append(o)
+        return out
+
+    def _first_center(obs: list[bpy.types.Object], *, z_frac: float = 0.5) -> Vector | None:
+        if not obs:
+            return None
+        olo, ohi = _world_bbox([obs[0]])
+        return Vector((0.5 * (olo.x + ohi.x), 0.5 * (olo.y + ohi.y), olo.z + z_frac * (ohi.z - olo.z)))
+
+    bal_obs = _find_obs("balustrade", "handrail", "railing", "stanchion", "guardrail", roles=("balustrade",))
+    stair_obs = _find_obs("stair", "landing", "tread", "riser", roles=("stair",))
+    floor_obs = _find_obs("floor", "carpet", "deck", "slab", "terrazzo", "track", roles=("floor", "slab"))
+    chair_obs = _find_obs("chair", "diningset", "dining", "stool", "seat", "bench", "sofa", roles=("furniture", "seating"))
+    beam_obs = _find_obs("beam", "ceiling", "rib", "rafter", "truss", "fin", "coffer", roles=("ceiling", "beam"))
+    tableware_obs = _find_obs("place_setting", "tableware", "cutlery", "plate", "napkin", "diningset", "dining", "table", "barprops")
+    sill_obs = _find_obs("sill", "mullion", "convector", "window", "glaz", "pier", roles=("sill", "window", "mullion"))
+    plaque_obs = _find_obs("plaque", "panorama", "sign", "lectern", "info_board", "display_card", roles=("plaque", "signage"))
+
+    # Discover 8 slot targets (always lock onto QA diagnostic centroid first when available!)
+    p_bal = (
+        _diagnostic_centroid_for_audit(qa, ("balustrade-joint-audit",))
+        or _first_center(bal_obs, z_frac=0.88)
+        or Vector((center.x + 0.15 * size.x, center.y, lo.z + min(1.05, 0.45 * size.z)))
+    )
+    p_stair = (
+        _diagnostic_centroid_for_audit(qa, ("balustrade-joint-audit", "stair"))
+        or _first_center(stair_obs, z_frac=0.85)
+        or _first_center(bal_obs, z_frac=0.50)
+        or Vector((center.x - 0.15 * size.x, center.y, lo.z + min(0.95, 0.40 * size.z)))
+    )
+    p_floor = (
+        _diagnostic_centroid_for_audit(qa, ("floor-ring-seam-audit",))
+        or _first_center(floor_obs, z_frac=0.98)
+        or Vector((center.x, center.y, lo.z + 0.02))
+    )
+    p_chair = (
+        _diagnostic_centroid_for_audit(qa, ("furniture-joint-audit", "boss-overhang-audit"))
+        or _first_center(chair_obs, z_frac=0.42)
+        or Vector((center.x + 0.10 * size.x, center.y + 0.10 * size.y, lo.z + min(0.42, 0.25 * size.z)))
+    )
+    p_beam = (
+        _diagnostic_centroid_for_audit(qa, ("beam-termination-audit",))
+        or _first_center(beam_obs, z_frac=0.15)
+        or Vector((center.x, center.y, hi.z - min(0.25, 0.12 * size.z)))
+    )
+    p_tableware = (
+        _diagnostic_centroid_for_audit(qa, ("micro-prop-craft-audit", "prop-craft-audit"))
+        or _first_center(tableware_obs, z_frac=0.82)
+        or Vector((center.x, center.y - 0.10 * size.y, lo.z + min(0.78, 0.35 * size.z)))
+    )
+    p_sill = (
+        _diagnostic_centroid_for_audit(qa, ("plaque-and-sill-audit", "sill", "mullion"))
+        or _first_center(sill_obs, z_frac=0.30)
+        or Vector((hi.x - 0.10 * size.x, center.y, lo.z + min(0.90, 0.38 * size.z)))
+    )
+    p_plaque = (
+        _diagnostic_centroid_for_audit(qa, ("plaque-and-sill-audit", "plaque"))
+        or _first_center(plaque_obs, z_frac=0.45)
+        or _first_center(sill_obs, z_frac=0.55)
+        or Vector((lo.x + 0.10 * size.x, center.y, lo.z + min(1.05, 0.44 * size.z)))
+    )
+
+    slot_specs: list[tuple[str, str, Vector, float, tuple[float, float, float], tuple[float, float, float, float], list[bpy.types.Object], bool]] = [
+        ("balustrade_cap", "1. BALUSTRADE POST CAP & HANDRAIL JOINT (CLAY + WIRE)", p_bal, 0.28, (0.76, -0.58, 0.34), (0.06, 0.08, 0.10, 1.0), bal_obs, False),
+        ("stair_arrival", "2. STAIR-TO-LANDING ARRIVAL & POSTS (CLAY + WIRE)", p_stair, 0.90, (0.62, -0.58, 0.56), (0.06, 0.08, 0.10, 1.0), stair_obs or bal_obs, False),
+        ("floor_ring_wire", "3. CONCENTRIC FLOOR RING SEAMS (WIREFRAME OVERLAY)", p_floor, 1.20, (0.35, -0.45, 0.82), (0.05, 0.86, 0.96, 1.0), floor_obs, False),
+        ("chair_underside", "4. CHAIR / FURNITURE LEG-TO-APRON UNDERSIDE (CLAY + WIRE)", p_chair, 0.35, (0.68, -0.58, -0.42), (0.06, 0.08, 0.10, 1.0), chair_obs, False),
+        ("beam_ends", "5. CEILING BEAM INNER/OUTER TERMINATIONS (CLAY + WIRE)", p_beam, 0.95, (0.72, -0.60, -0.34), (0.06, 0.08, 0.10, 1.0), beam_obs, False),
+        ("tableware_macro", "6. TABLEWARE / CUTLERY / LINEN MACRO (MATERIAL + WIRE)", p_tableware, 0.55, (0.50, -0.56, 0.66), (0.06, 0.08, 0.10, 1.0), tableware_obs, True),
+        ("sill_mullion", "7. PERIMETER SILL & MULLION BASE JUNCTION (CLAY + WIRE)", p_sill, 0.75, (0.78, -0.46, 0.42), (0.06, 0.08, 0.10, 1.0), sill_obs, False),
+        ("plaque_mount", "8. PLAQUE MOUNT & FOREGROUND HANDRAIL (CLAY + WIRE)", p_plaque, 0.75, (0.86, -0.38, 0.34), (0.06, 0.08, 0.10, 1.0), plaque_obs or sill_obs, False),
+    ]
+
+    wire_temps: list[bpy.types.Object] = []
+    try:
+        sc.render.resolution_x = macro_rx
+        sc.render.resolution_y = macro_ry
+
+        for slot_id, label, tgt_pt, cube_span, raw_dir, wire_col, focus_obs, use_material_tint in slot_specs:
+            # Select local objects overlapping the macro cube (or focus_obs) for crisp wireframe overlay
+            half_s = max(0.08, float(cube_span) * 0.5)
+            m_lo = tgt_pt - Vector((half_s, half_s, half_s))
+            m_hi = tgt_pt + Vector((half_s, half_s, half_s))
+
+            if use_material_tint:
+                _set_workbench(sc, "MATERIAL", cavity=True)
+            else:
+                _set_workbench(sc, "OBJECT", cavity=True)
+                for ob in mesh_targets:
+                    ob.color = (0.80, 0.82, 0.86, 1.0)
+
+            near_obs: list[bpy.types.Object] = []
+            pad_v = Vector((half_s * 1.35, half_s * 1.35, half_s * 1.35))
+            for ob in (focus_obs or mesh_targets):
+                olo, ohi = _world_bbox([ob])
+                if (
+                    ohi.x >= m_lo.x - pad_v.x and olo.x <= m_hi.x + pad_v.x
+                    and ohi.y >= m_lo.y - pad_v.y and olo.y <= m_hi.y + pad_v.y
+                    and ohi.z >= m_lo.z - pad_v.z and olo.z <= m_hi.z + pad_v.z
+                ):
+                    near_obs.append(ob)
+            if not near_obs:
+                near_obs = (focus_obs or mesh_targets)[:4]
+
+            slot_wires: list[bpy.types.Object] = []
+            wire_t = max(half_s * 0.0045, 0.00022)
+            for wob in near_obs[:8]:
+                if len(wob.data.polygons) > 120000:
+                    continue
+                w = wob.copy()
+                w.data = wob.data
+                w.color = wire_col
+                wf = w.modifiers.new("QA_SeamMacroWire", "WIREFRAME")
+                wf.thickness = wire_t
+                wf.use_even_offset = False
+                wf.use_relative_offset = False
+                wf.use_replace = True
+                studio_col.objects.link(w)
+                w.hide_render = False
+                slot_wires.append(w)
+                wire_temps.append(w)
+
+            v_dir = _oriented_dir(raw_dir, forward_axis)
+            _frame_camera(cam, m_lo, m_hi, v_dir, "PERSP", macro_rx, macro_ry)
+            cam.data.clip_start = 0.002
+
+            tile_png = os.path.join(out_dir, f"tile_seam_macro_{slot_id}.png")
+            _render_still(sc, tile_png)
+            seam_tiles.append(
+                {
+                    "slot": slot_id,
+                    "key": f"seam_{slot_id}",
+                    "label": label,
+                    "path": tile_png,
+                    "projection": "PERSP",
+                    "target_m": [round(tgt_pt.x, 4), round(tgt_pt.y, 4), round(tgt_pt.z, 4)],
+                    "cube_span_m": round(cube_span, 3),
+                }
+            )
+
+            for w in slot_wires:
+                if w.name in bpy.data.objects:
+                    bpy.data.objects.remove(w, do_unlink=True)
+                if w in wire_temps:
+                    wire_temps.remove(w)
+    finally:
+        for w in list(wire_temps):
+            try:
+                if w and w.name in bpy.data.objects:
+                    bpy.data.objects.remove(w, do_unlink=True)
+            except ReferenceError:
+                pass
+        for ob, col_v in orig_colors.items():
+            try:
+                if ob and ob.name in bpy.data.objects:
+                    ob.color = col_v
+            except ReferenceError:
+                pass
+        sc.render.resolution_x = orig_rx
+        sc.render.resolution_y = orig_ry
+        cam.data.clip_start = orig_clip_start
+
+    return seam_tiles
+
+
 def _is_architectural_scene(targets: list[bpy.types.Object], lo: Vector, hi: Vector) -> bool:
     """Return True if the scene represents an architectural building/facade asset."""
     size = hi - lo
@@ -3167,6 +3430,32 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         except Exception as _topo_exc:
             print(f"[vforge-qa] topology macro sheet warning: {_topo_exc}", flush=True)
 
+        # 2f) Velum Forge v3.2 Mandatory 8-Slot Wireframe/Clay Seam Macro Sheet (`contact_sheet_seam_macros.png`)
+        seam_macro_tiles: list[dict] = []
+        seam_macros_sheet_path = ""
+        if _should_render_seam_macros(targets, lo, hi, spec=spec):
+            try:
+                seam_macro_tiles = _render_seam_macro_tiles(
+                    sc,
+                    cam,
+                    studio_col,
+                    targets,
+                    lo,
+                    hi,
+                    qa,
+                    args.out_dir,
+                    args.forward_axis,
+                )
+                if seam_macro_tiles:
+                    seam_macros_sheet_path = os.path.abspath(
+                        os.path.join(args.out_dir, "contact_sheet_seam_macros.png")
+                    )
+                    qa["seam_macros_sheet"] = seam_macros_sheet_path
+                    qa["seam_macro_sheet"] = seam_macros_sheet_path
+                    qa["seam_macro_count"] = len(seam_macro_tiles)
+            except Exception as _seam_exc:
+                print(f"[vforge-qa] seam macros sheet warning: {_seam_exc}", flush=True)
+
         # Restore full-asset Hero 3/4 framing before Diagnostic Part Colors & Face Orientation!
         _frame_camera(cam, lo, hi, hero_dir, "PERSP", res_x, res_y)
 
@@ -3210,6 +3499,9 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     "surface_audit_sheet": surface_audit_sheet_path,
                     "topology_audit_tiles": topology_audit_tiles,
                     "topology_audit_sheet": topology_audit_sheet_path,
+                    "seam_macro_tiles": seam_macro_tiles,
+                    "seam_macros_sheet": seam_macros_sheet_path,
+                    "seam_macro_sheet": seam_macros_sheet_path,
                 },
                 fh,
                 indent=2,

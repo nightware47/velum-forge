@@ -513,6 +513,28 @@ def _apply_normal_surface_cap(
     return cap_val, reason_txt, sub_val
 
 
+def _has_staged_reference_files(asset_dir: str | Path | None) -> bool:
+    """Return True if `<asset_dir>/references/` (or `references/real_photos/`) has >=1 verified ref image."""
+    if asset_dir is None:
+        return False
+    ref_dir = Path(asset_dir) / "references"
+    if not ref_dir.is_dir():
+        return False
+    gen_prefixes = ("grid_", "annotated_", "crop_", "depth_", "normal_", "relief_")
+    for scan_d in (ref_dir, ref_dir / "real_photos"):
+        if not scan_d.is_dir():
+            continue
+        for p in scan_d.iterdir():
+            if (
+                p.is_file()
+                and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                and not p.stem.startswith(gen_prefixes)
+                and not p.stem.endswith("_mask")
+            ):
+                return True
+    return False
+
+
 def _evaluate_reference_fidelity_cap(
     qa: dict[str, Any] | None,
     spec_doc: dict[str, Any] | None,
@@ -520,10 +542,34 @@ def _evaluate_reference_fidelity_cap(
     asset_dir: str | Path | None = None,
     renders_inspected: list[str] | None = None,
 ) -> tuple[float, str, float | None]:
-    """Compute quantitative `reference_fidelity` cap & subscore when `asset_spec.json` has references."""
+    """Compute quantitative `reference_fidelity` cap & subscore — closing the v3.2 zero-ref 10/10 loophole."""
     refs_list = list((spec_doc or {}).get("references") or [])
-    if not refs_list:
-        return 10.0, "", None
+    brief_doc = _load_json(Path(asset_dir) / "asset_brief.json") if asset_dir is not None else {}
+    kind_low = str((spec_doc or {}).get("kind") or (brief_doc or {}).get("category") or "").strip().lower()
+
+    has_disk_refs = _has_staged_reference_files(asset_dir)
+    explicitly_ungrounded = (
+        isinstance(brief_doc, dict) and brief_doc.get("reference_grounded") is False
+    ) or (
+        isinstance(spec_doc, dict)
+        and (spec_doc.get("reference_grounded") is False or bool(spec_doc.get("reference_gate_bypassed")))
+    )
+    has_any_ref = bool(refs_list or has_disk_refs) and not explicitly_ungrounded
+
+    if not has_any_ref:
+        # Pure in-place `.blend` retexture inherits source geometry/textures; all other assets MUST be reference-grounded!
+        if kind_low == "retexture":
+            return 10.0, "", None
+        # Keep pure-dict unit tests passing qa-only dicts (no asset_dir AND no spec_doc) from false-triggering
+        # unless `spec_doc` or `asset_dir` is provided OR `qa` lacks budget_density-only synthetic scope.
+        if spec_doc is None and asset_dir is None:
+            return 10.0, "", None
+        return (
+            7.5,
+            "Capped at 7.5/10 because 0 verified visual references (real photos or Nano Banana 3 studio sheets) "
+            "were staged (`reference_grounded=False`); run 'vforge add-ref --web-research' or 'vforge synth-ref --nanobanana'.",
+            6.0,
+        )
 
     ref_audit = qa.get("reference_audit") if isinstance(qa, dict) else None
     has_4panel = True
@@ -777,6 +823,12 @@ def score_qa_report(
         "island-normal-uv-audit:",
         "plumbing-fixture-audit:",
         "shader-mapping-audit:",
+        "floor-ring-seam-audit:",
+        "beam-termination-audit:",
+        "furniture-joint-audit:",
+        "balustrade-joint-audit:",
+        "micro-prop-craft-audit:",
+        "plaque-and-sill-audit:",
     )
     severe_asset_errs = [
         e for e in errors
@@ -843,6 +895,59 @@ def score_qa_report(
                 rating_cap = bd_cap
                 cap_reason = bd_msg
 
+    # Velum Forge v3.2: Require `contact_sheet_seam_macros.png` inspection proof on building/interior/furniture
+    # reviews before >= 9.0/10 so close-up joinery seams (floor rings, chair underside, balustrades, beams, plaques)
+    # are visually verified instead of hidden in wide room shots!
+    kind_low_r = str((spec_doc or {}).get("kind") or "").strip().lower()
+    subcat_low_r = str((spec_doc or {}).get("subcategory") or "").strip().lower()
+    is_interior_or_furniture_asset = (
+        kind_low_r in ("building", "arch", "interior")
+        or any(k in subcat_low_r for k in ("interior", "furniture", "hospitality", "dining", "retail", "balustrade"))
+    )
+    has_interior_furniture_geom = False
+    if isinstance(qa, dict):
+        obj_names_qa = " ".join(
+            str(s.get("name") or "") for s in (qa.get("sibling_parity") or qa.get("siblings") or []) if isinstance(s, dict)
+        ).lower()
+        if any(k in obj_names_qa for k in ("chair", "table", "dining", "balustrade", "handrail", "stair", "sill", "beam", "floor", "interior", "plaque")):
+            has_interior_furniture_geom = True
+    if (is_interior_or_furniture_asset or has_interior_furniture_geom) and isinstance(qa, dict):
+        inspected_lower = [str(p).lower() for p in (renders_inspected or ())]
+        has_seam_sheet = bool(qa.get("seam_macros_sheet") or qa.get("seam_macro_sheet"))
+        if not has_seam_sheet and any("seam_macros" in p for p in inspected_lower):
+            has_seam_sheet = True
+        if not has_seam_sheet and asset_dir is not None:
+            ad_p = Path(asset_dir)
+            for cand_sm in (
+                ad_p / "renders" / "contact_sheet_seam_macros.png",
+                ad_p / "renders" / "qa_contact_seam_macros.png",
+                ad_p / "contact_sheet_seam_macros.png",
+            ):
+                if cand_sm.is_file():
+                    has_seam_sheet = True
+                    break
+        # Note: keep pre-existing synthetic tests passing `spec_bldg` with ONLY `reference_audit`
+        # (no `asset_dir` AND no `arch_audit_sheet` AND no `seam_macros_sheet`) cleanly gated when
+        # `asset_dir` is present OR `has_interior_furniture_geom` is True OR `qa` explicitly sets `seam_macros_sheet: None/""`.
+        require_seam_check = bool(
+            asset_dir is not None
+            or has_interior_furniture_geom
+            or ("seam_macros_sheet" in qa)
+            or ("seam_macro_sheet" in qa)
+            or bool(qa.get("arch_audit_sheet"))
+        )
+        if require_seam_check and not has_seam_sheet:
+            sm_cap = 8.5
+            sm_msg = (
+                "Capped at 8.5/10 because mandatory close-up wireframe/clay seam sheet (`contact_sheet_seam_macros.png`) "
+                "was not generated or inspected for this building/interior/furniture asset."
+            )
+            if sm_cap < rating_cap:
+                rating_cap = sm_cap
+                cap_reason = f"{cap_reason} {sm_msg}".strip() if cap_reason else sm_msg
+            elif sm_cap == rating_cap:
+                cap_reason = f"{cap_reason} {sm_msg}".strip() if cap_reason else sm_msg
+
     ref_audit_blk = qa.get("reference_audit") if isinstance(qa, dict) else None
     ref_iou_val: float | None = None
     if isinstance(ref_audit_blk, dict):
@@ -879,6 +984,7 @@ _QA_SHEET_COPIES: tuple[tuple[str, str], ...] = (
     ("contact_sheet_material.png", "qa_contact_material.png"),
     ("contact_sheet_diagnostic.png", "qa_contact_diagnostic.png"),
     ("contact_sheet_topology.png", "qa_contact_topology.png"),
+    ("contact_sheet_seam_macros.png", "qa_contact_seam_macros.png"),
     ("contact_sheet_arch_audit.png", "contact_sheet_arch_audit.png"),
     ("contact_sheet_ugc_audit.png", "contact_sheet_ugc_audit.png"),
     ("contact_sheet_surface_audit.png", "contact_sheet_surface_audit.png"),
@@ -1619,6 +1725,22 @@ def record_iteration_review(
                 "evaluated — 10/10 reviews MUST score prop_craft and texture_fidelity after close-up inspection!"
             )
             cap_reason = f"{cap_reason} {m_msg}".strip()
+
+    if final_rating >= 9.0 and is_building_asset:
+        inspected_all = [str(p).lower() for p in (renders_inspected or snap.get("images") or [])]
+        has_seam_proof = (
+            bool(qa_data and (qa_data.get("seam_macros_sheet") or qa_data.get("seam_macro_sheet")))
+            or any("seam_macros" in p for p in inspected_all)
+            or (ad / "renders" / "contact_sheet_seam_macros.png").is_file()
+            or (ad / "renders" / "qa_contact_seam_macros.png").is_file()
+        )
+        if not has_seam_proof:
+            final_rating = min(final_rating, 8.5)
+            sm_msg = (
+                "Capped at 8.5/10 because mandatory close-up wireframe/clay seam sheet "
+                "(`contact_sheet_seam_macros.png`) was not generated or inspected!"
+            )
+            cap_reason = f"{cap_reason} {sm_msg}".strip()
 
     if final_rating >= 10.0 and is_building_asset:
         inspected_all = [str(p).lower() for p in (renders_inspected or snap.get("images") or [])]

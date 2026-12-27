@@ -410,6 +410,7 @@ def _collect_stage0_intel(sub: Path, qa_file: Path | None) -> tuple[dict[str, An
         ("normal_audit", "3D Normal Audit", ("qa_contact_normal_audit.png", "contact_sheet_normal_audit.png")),
         ("normal_verification", "Normal Verification", ("normal_verification.png",)),
         ("topology", "Topology & Clay Seams", ("contact_sheet_topology.png", "qa_contact_topology.png")),
+        ("seam_macros", "Seam & Joint Macros", ("contact_sheet_seam_macros.png", "qa_contact_seam_macros.png")),
     )
     audit_sheets: list[dict[str, str]] = []
     extra_images: list[dict[str, str]] = []
@@ -629,6 +630,8 @@ def discover_assets() -> list[dict[str, Any]]:
                                 lbl = "Normal Verification"
                             elif im.stem in ("qa_contact_topology", "contact_sheet_topology"):
                                 lbl = "Topology & Clay Seams"
+                            elif im.stem in ("qa_contact_seam_macros", "contact_sheet_seam_macros"):
+                                lbl = "Seam & Joint Macros"
                             elif im.stem.startswith("refcam_"):
                                 lbl = "Matched " + im.stem.replace("_", " ").title()
                             else:
@@ -648,7 +651,7 @@ def discover_assets() -> list[dict[str, Any]]:
                     return (0, item["label"])
                 if "ref vs model" in lo_l:
                     return (1, item["label"])
-                if any(k in lo_l for k in ("3d normal audit", "normal verification", "topology")):
+                if any(k in lo_l for k in ("3d normal audit", "normal verification", "topology", "seam & joint macros")):
                     return (2, item["label"])
                 if "streetview" in lo_l:
                     return (3, item["label"])

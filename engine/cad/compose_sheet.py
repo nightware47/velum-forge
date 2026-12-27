@@ -773,6 +773,39 @@ def _compose_surface_audit_sheet(
     )
 
 
+def compose_seam_macros_sheet(
+    seam_tiles: list[dict[str, Any]],
+    qa: dict[str, Any],
+    out_path: str,
+    *,
+    review_badge: str = "",
+) -> str:
+    """Compose mandatory 8-slot Wireframe & Clay Seam Macro Audit Sheet (`contact_sheet_seam_macros.png`)."""
+    if not seam_tiles:
+        return ""
+    s_specs = [
+        (
+            str(t.get("label") or t.get("slot") or t.get("key") or "SEAM MACRO"),
+            t.get("path"),
+            {"projection": t.get("projection", "PERSP")},
+        )
+        for t in seam_tiles
+    ]
+    n_rows = max(1, (len(s_specs) + 1) // 2)
+    _compose_grid(
+        s_specs,
+        cols=2,
+        rows=n_rows,
+        qa=qa,
+        subtitle="MANDATORY CLOSE-UP WIREFRAME & CLAY SEAM MACRO AUDIT",
+        out_path=out_path,
+        footer_lines=_build_footer_lines(qa),
+        ortho_grid=False,
+        review_badge=review_badge,
+    )
+    return os.path.abspath(out_path)
+
+
 def _load_review_badge(history_path: str, active_iteration: int = 0, qa: dict[str, Any] | None = None) -> str:
     last_iter = 0
     last_rating: float | None = None
@@ -816,6 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-arch-audit", default="", help="Optional output path for All-Sides & Architectural Macro Audit sheet (auto-generated alongside --out-material when arch_audit_tiles exist)")
     parser.add_argument("--out-ugc-audit", default="", help="Optional output path for Roblox UGC Avatar Fit & Bounds Audit sheet (auto-generated when ugc_audit_tiles exist)")
     parser.add_argument("--out-surface-audit", default="", help="Optional output path for non-arch Top/Bottom/Rear Surface Audit sheet")
+    parser.add_argument("--out-seam-macros", default="", help="Optional output path for 8-slot Wireframe/Clay Seam Macros sheet (contact_sheet_seam_macros.png)")
     parser.add_argument("--ortho-grid", action="store_true", help="Overlay subtle metric grid strictly on ORTHO blueprint tiles")
     parser.add_argument("--review-history", default="", help="Optional path to reviews/review_history.json for rating header badge")
     parser.add_argument("--iteration", type=int, default=0, help="Active iteration number to display on sheet badges (prevents stale ITER N labels)")
@@ -830,10 +864,12 @@ def main(argv: list[str] | None = None) -> int:
     ugc_audit_tiles: list[dict[str, Any]] = []
     surface_audit_tiles: list[dict[str, Any]] = []
     topology_audit_tiles: list[dict[str, Any]] = []
+    seam_macro_tiles: list[dict[str, Any]] = []
     manifest_arch_sheet = ""
     manifest_ugc_sheet = ""
     manifest_surface_sheet = ""
     manifest_topology_sheet = ""
+    manifest_seam_macros_sheet = ""
     manifest_ortho_grid = False
     manifest_fast = False
 
@@ -846,10 +882,12 @@ def main(argv: list[str] | None = None) -> int:
         ugc_audit_tiles.extend(manifest.get("ugc_audit_tiles", []))
         surface_audit_tiles.extend(manifest.get("surface_audit_tiles", []))
         topology_audit_tiles.extend(manifest.get("topology_audit_tiles", []))
+        seam_macro_tiles.extend(manifest.get("seam_macro_tiles", []))
         manifest_arch_sheet = str(manifest.get("arch_audit_sheet") or "")
         manifest_ugc_sheet = str(manifest.get("ugc_audit_sheet") or "")
         manifest_surface_sheet = str(manifest.get("surface_audit_sheet") or "")
         manifest_topology_sheet = str(manifest.get("topology_audit_sheet") or "")
+        manifest_seam_macros_sheet = str(manifest.get("seam_macros_sheet") or manifest.get("seam_macro_sheet") or "")
         manifest_ortho_grid = bool(manifest.get("ortho_grid", False))
         manifest_fast = bool(manifest.get("fast", False))
 
@@ -1044,6 +1082,27 @@ def main(argv: list[str] | None = None) -> int:
         if qa.get("topology_sheet") != abs_topo:
             qa["topology_sheet"] = abs_topo
             qa_dirty = True
+
+    # Velum Forge v3.2: Mandatory 8-Slot Wireframe & Clay Seam Macro Audit Sheet (`contact_sheet_seam_macros.png`)
+    if seam_macro_tiles:
+        out_seam = (
+            args.out_seam_macros
+            or manifest_seam_macros_sheet
+            or os.path.join(os.path.dirname(os.path.abspath(args.out_material)), "contact_sheet_seam_macros.png")
+        )
+        composed_seam = compose_seam_macros_sheet(
+            seam_macro_tiles,
+            qa=qa,
+            out_path=out_seam,
+            review_badge=review_badge,
+        )
+        if composed_seam:
+            abs_seam = os.path.abspath(composed_seam)
+            if qa.get("seam_macros_sheet") != abs_seam or qa.get("seam_macro_sheet") != abs_seam:
+                qa["seam_macros_sheet"] = abs_seam
+                qa["seam_macro_sheet"] = abs_seam
+                qa["seam_macro_count"] = len(seam_macro_tiles)
+                qa_dirty = True
 
     if qa_dirty:
         try:

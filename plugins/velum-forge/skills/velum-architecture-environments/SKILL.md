@@ -205,3 +205,22 @@ Whenever authoring multi-zone interiors inside an **existing curved, domed, sphe
    - Always use **`mats.build_architectural_glass_material(...)`** (symmetric `ShaderNodeLayerWeight` `Facing` clamped via `MAXIMUM(min_reflect)` + `MINIMUM(max_reflect)` driving `Transparent BSDF` + `Glossy BSDF` + `Light Path -> Is Shadow Ray` bypass).
 4. **Hard Interior Containment & Shaft Enclosure Audits (`vflib.integrity`):**
    - Pass **`integrity.audit_interior_shell_containment(interior_objs, host_shell_obs, radial_margin_m=0.015, ...)`** (zero interior vertices poking past `r_out_min(z) - margin`) and **`integrity.audit_shaft_enclosure_clearances(core_objs, shaft_obs, alcove_angle_range_deg=..., min_clearance_m=0.01)`** (zero grey structural shaft corners poking outside curved core wraps!).
+
+---
+
+## 11. v3.2 Interior Architectural Joinery, Fine-Dining Tableware, 6 Hard QA Gates & Seam Macros
+
+For close-up museum-grade interiors (lounges, observation decks, revolving restaurants, staircases, curved halls):
+1. **Concentric Multi-Zone Floors (`arch.add_concentric_ring_floor_bmesh` + `floor-ring-seam-audit`):**
+   - NEVER author adjacent concentric circular terrazzo/carpet rings or inlaid brass divider strips with mismatched segment counts (`48` vs `64`)! Build ALL concentric rings, stairwell cutout sectors, and inlaid brass strips on ONE locked `(segs, ang_phase_rad)` angular grid via **`arch.add_concentric_ring_floor_bmesh`** -> `0` crossing 2D seams or radial overlaps.
+2. **Anchored Radial Ceiling Beams (`arch.add_anchored_radial_beam_bmesh` + `beam-termination-audit`):**
+   - Author radial ceiling beams/ribs with **`embed_in >= 15 mm`**, **`embed_out >= 15 mm`**, and **`embed_top >= 5 mm`** into BOTH inner core headers and outer sloped window/dome bulkheads (with slope-sheared end caps and optional integrated underside brass inlay) -> `0` floating beam ends!
+3. **Continuous Stair-to-Mezzanine Balustrades (`arch.add_continuous_balustrade_bmesh` + `balustrade-joint-audit`):**
+   - Always sweep smooth RMF handrails (`tube_segs >= 24`, arc chords `<= 120 mm`), snap EVERY post XY `0.000 mm` onto the rail centerline atop a domed shoulder + vertical saddle-neck + tangent-oriented curved U-saddle, merge stair/mezzanine transitions into **ONE shared corner newel post** (`>= 180 mm` min spacing), and verify base escutcheon flanges fit 100% inside `curb_bounds` (`<= 2 mm` overhang)!
+4. **Sill-Contained Orientation Plaques & Horizontal Mullion Plinth Shoes (`arch.add_flush_mounted_plaque_bmesh`, `arch.add_sloped_mullion_plinth_bmesh` + `plaque-and-sill-audit`):**
+   - Guarantee angled sill plaques fit strictly inside `[r_sill_in + margin, r_sill_out - margin]` (curved concentrically via `curved_to_sill=True`, twin rear brass standoffs seated `-4 mm` into sill, right-reading `det(J) > 0` UVs). Seat sloped structural mullions on horizontal mitered plinth shoes (`<= 3 mm` wedge gap) and close sill convector vents with shallow `<= 22 mm` baffled louver grilles.
+5. **Molded Chair Underside Mortises & Fine-Dining Tableware (`quadflow.add_molded_shell_chair_bmesh`, `props.add_fine_dining_place_setting_bmesh`, `mats.build_woven_linen_material`, `mats.build_glazed_porcelain_material` + `furniture-joint-audit` & `micro-prop-craft-audit`):**
+   - Seat chair leg tops + coaxial mortise collars `>= 10 mm` strictly inside the beveled walnut under-seat apron (`boss-overhang-audit` & `furniture-joint-audit` are HARD ERRORS on interior props!).
+   - NEVER use rectangular bars for cutlery or pebbled leather blocks for napkins! Compose full place settings via **`props.add_fine_dining_place_setting_bmesh`** (36-seg glazed porcelain plate, draped 3-layer woven linen napkin, sculpted 4-tine stainless fork, bolstered inward-facing forged dinner knife, 32-seg thin double-walled crystal wine glass).
+6. **Mandatory 8-Slot Seam Macro Sheet & Per-Part Macro `verify-ref`:**
+   - Inspect **`contact_sheet_seam_macros.png`** (`balustrade_cap`, `stair_arrival`, `floor_ring_wire`, `chair_underside`, `beam_ends`, `tableware_macro`, `sill_mullion`, `plaque_mount`) AND run `vforge verify-ref <target> --target-objects <csv> --macro-part <part>` (or `--all-parts`) against web/NB3 macro references (`vforge add-ref --web-research` / `vforge synth-ref`) before approving any interior!

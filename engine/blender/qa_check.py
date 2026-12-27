@@ -1238,11 +1238,36 @@ def _run_body(
             warnings.append(f"corner-fillet-audit (interior prop): {msg}")
 
     boss_overhang_viols = vf_integrity.audit_boss_host_containment(tier1_arch_obs)
+    if interior_prop_obs:
+        boss_overhang_viols = list(boss_overhang_viols) + list(
+            vf_integrity.audit_boss_host_containment(interior_prop_obs)
+        )
     for msg in boss_overhang_viols:
         flag("arch", f"boss-overhang-audit: {msg}")
-    if interior_prop_obs:
-        for msg in vf_integrity.audit_boss_host_containment(interior_prop_obs):
-            warnings.append(f"boss-overhang-audit (interior prop): {msg}")
+
+    furniture_joint_viols = vf_integrity.audit_furniture_joint_overhangs(obs)
+    for msg in furniture_joint_viols:
+        flag("arch", f"furniture-joint-audit: {msg}")
+
+    floor_ring_seam_viols = vf_integrity.audit_concentric_floor_ring_seams(obs)
+    for msg in floor_ring_seam_viols:
+        flag("arch", f"floor-ring-seam-audit: {msg}")
+
+    beam_term_viols = vf_integrity.audit_floating_beam_ends(obs)
+    for msg in beam_term_viols:
+        flag("arch", f"beam-termination-audit: {msg}")
+
+    balustrade_joint_viols = vf_integrity.audit_balustrade_continuity_and_duplicate_posts(obs)
+    for msg in balustrade_joint_viols:
+        flag("arch", f"balustrade-joint-audit: {msg}")
+
+    plaque_sill_viols = vf_integrity.audit_cantilevered_plaques_and_sill_gaps(obs)
+    for msg in plaque_sill_viols:
+        flag("arch", f"plaque-and-sill-audit: {msg}")
+
+    micro_prop_viols = vf_integrity.audit_micro_prop_realism(obs)
+    for msg in micro_prop_viols:
+        flag("arch", f"micro-prop-craft-audit: {msg}")
 
     control_clip_viols = vf_integrity.audit_control_housing_clipping_and_stray_islands(tier1_arch_obs)
     for msg in control_clip_viols:
@@ -1407,6 +1432,12 @@ def _run_body(
         "redundant_coplanar_loops": redundant_loop_viols,
         "corner_fillet_consistency": corner_fillet_viols,
         "boss_host_containment": boss_overhang_viols,
+        "furniture_joint_overhangs": furniture_joint_viols,
+        "concentric_floor_ring_seams": floor_ring_seam_viols,
+        "floating_beam_ends": beam_term_viols,
+        "balustrade_continuity": balustrade_joint_viols,
+        "cantilevered_plaques_and_sills": plaque_sill_viols,
+        "micro_prop_realism": micro_prop_viols,
         "control_housing_clipping": control_clip_viols,
         "weapon_rig_separation": weapon_rig_viols,
         "weapon_craft_detail": weapon_craft_viols,

@@ -11374,11 +11374,1565 @@ def finalize_hard_surface(
     return ob
 
 
+# ---------------------------------------------------------------------------
+# v3.2 Universal Interior Realism Primitives (`vflib.arch.*`)
+# ---------------------------------------------------------------------------
+
+def _v32_angle_in_sector_rad(ang: float, a0: float, a1: float) -> bool:
+    """Return True if `ang` falls inside CCW angular sector `[a0, a1]` (handles wrap-around)."""
+    d = float(ang) % math.tau
+    s0 = float(a0) % math.tau
+    s1 = float(a1) % math.tau
+    if abs((float(a1) - float(a0))) >= math.tau - 1e-6:
+        return True
+    if s0 <= s1:
+        return s0 <= d <= s1
+    return d >= s0 or d <= s1
+
+
+def _v32_copy_local_bmesh_into(
+    bm_dst: bmesh.types.BMesh,
+    bm_src: bmesh.types.BMesh,
+    *,
+    zone_name: str | None = None,
+    zone_meta: dict[int, str] | None = None,
+) -> list[bmesh.types.BMFace]:
+    """Copy a local BMesh (preserving UVs, material indices, smoothness) into `bm_dst` and tag zones."""
+    quadflow.ensure_all_islands_outward(bm_src)
+    bm_src.normal_update()
+    src_uv = bm_src.loops.layers.uv.get("UVMap") or bm_src.loops.layers.uv.active
+    dst_uv = bm_dst.loops.layers.uv.get("UVMap") or bm_dst.loops.layers.uv.new("UVMap")
+
+    vmap = {v: bm_dst.verts.new(v.co) for v in bm_src.verts}
+    created: list[bmesh.types.BMFace] = []
+    for f in bm_src.faces:
+        nf = bm_dst.faces.new([vmap[v] for v in f.verts])
+        nf.material_index = f.material_index
+        nf.smooth = f.smooth
+        if src_uv is not None:
+            for lp_s, lp_d in zip(f.loops, nf.loops):
+                lp_d[dst_uv].uv = lp_s[src_uv].uv
+        created.append(nf)
+    if zone_name and created:
+        quadflow.tag_faces_zone(bm_dst, created, zone_name, zone_meta)
+    return created
+
+
+def _v32_apply_box_uvs(bm: bmesh.types.BMesh, uv_lay, faces, *, uv_scale: float = 1.0) -> None:
+    """Assign clean non-zero planar/box UVs to `faces`."""
+    scl = max(1e-4, float(uv_scale))
+    for f in faces:
+        n = f.normal
+        ax, ay, az = abs(float(n.x)), abs(float(n.y)), abs(float(n.z))
+        for lp in f.loops:
+            co = lp.vert.co
+            if az >= ax and az >= ay:
+                lp[uv_lay].uv = (float(co.x) * scl, float(co.y) * scl)
+            elif ax >= ay and ax >= az:
+                lp[uv_lay].uv = (float(co.y) * scl, float(co.z) * scl)
+            else:
+                lp[uv_lay].uv = (float(co.x) * scl, float(co.z) * scl)
+
+
+def add_concentric_ring_floor_bmesh(
+    bm: bmesh.types.BMesh,
+    *,
+    center_xy: tuple[float, float] = (0.0, 0.0),
+    z_top: float,
+    thickness: float,
+    rings: list[dict[str, Any]],
+    segs: int = 120,
+    ang_phase_rad: float = 0.0,
+    divider_strips: list[dict[str, Any]] | None = None,
+    weld_shared_radii: bool = True,
+    uv_scale: float = 1.0,
+    zone_prefix: str = "concentric_floor",
+    strict: bool = False,
+    zone_meta: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Build multi-zone concentric circular/annular floors on ONE locked shared angular grid (v3.2).
+
+    Prevents crossing polygonal seams and Z-fighting overlaps across concentric floor rings,
+    material transitions, inlaid brass divider strips, and quantized stairwell cutout sectors:
+      - ALL rings & divider strips share ONE exact `(segs, ang_phase_rad)` angular grid.
+      - Automatically enforces `segs >= max(36, ceil(2*pi*max_r / 0.35))` (or raises `ValueError`
+        if `strict=True`).
+      - Automatically splits/trims floor rings around `divider_strips` and welds shared `(r, z, i)`
+        vertices 1-to-1 when `weld_shared_radii=True` -> ZERO crossing 2D edges & pure quads!
+    """
+    if not rings:
+        return {"faces": [], "segs": int(segs), "ang_phase_rad": float(ang_phase_rad), "band_count": 0}
+    thick = max(0.005, float(thickness))
+    zt_base = float(z_top)
+    zb_base = zt_base - thick
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    phase = float(ang_phase_rad)
+
+    max_r = max(float(r["r_out"]) for r in rings)
+    min_segs = max(36, int(math.ceil(math.tau * max_r / 0.35)))
+    if min_segs % 2 == 1:
+        min_segs += 1
+    eff_segs = int(segs)
+    if eff_segs < min_segs:
+        if strict:
+            raise ValueError(
+                f"add_concentric_ring_floor_bmesh: segs={eff_segs} < required {min_segs} for max_r={max_r:.2f}m"
+            )
+        eff_segs = min_segs
+    if eff_segs % 2 == 1:
+        eff_segs += 1
+
+    # Normalize rings and split around any inlaid divider_strips so ZERO coplanar overlap occurs!
+    raw_bands: list[dict[str, Any]] = []
+    for idx, rspec in enumerate(rings):
+        r0 = max(0.0, float(rspec["r_in"]))
+        r1 = float(rspec["r_out"])
+        if r1 <= r0 + 1e-5:
+            continue
+        raw_bands.append({
+            "r_in": r0,
+            "r_out": r1,
+            "mat_idx": int(rspec.get("mat_idx", 0)),
+            "mat_side_idx": int(rspec.get("mat_side_idx", rspec.get("mat_idx", 0))),
+            "mat_bot_idx": int(rspec.get("mat_bot_idx", rspec.get("mat_idx", 0))),
+            "z_top": zt_base + float(rspec.get("z_offset", 0.0)),
+            "z_bot": zb_base,
+            "cutout_sectors": list(rspec.get("cutout_sectors") or ()),
+            "zone_name": str(rspec.get("zone_name") or f"{zone_prefix}_ring_{idx}"),
+            "is_divider": False,
+        })
+
+    if divider_strips:
+        for d_idx, dspec in enumerate(divider_strips):
+            rd = float(dspec["radius"])
+            hw = 0.5 * max(0.004, float(dspec.get("width", 0.024)))
+            dr0, dr1 = max(0.0, rd - hw), rd + hw
+            d_mat = int(dspec.get("mat_idx", 0))
+            d_ztop = zt_base + float(dspec.get("z_raise", 0.0015))
+            d_cuts = list(dspec.get("cutout_sectors") or ())
+            next_bands: list[dict[str, Any]] = []
+            for b in raw_bands:
+                if b["is_divider"] or b["r_out"] <= dr0 + 1e-5 or b["r_in"] >= dr1 - 1e-5:
+                    next_bands.append(b)
+                    continue
+                # Split band around [dr0, dr1] and inherit cutouts for divider
+                if not d_cuts and b["cutout_sectors"]:
+                    d_cuts = list(b["cutout_sectors"])
+                if b["r_in"] < dr0 - 1e-5:
+                    b_lo = dict(b)
+                    b_lo["r_out"] = dr0
+                    next_bands.append(b_lo)
+                if b["r_out"] > dr1 + 1e-5:
+                    b_hi = dict(b)
+                    b_hi["r_in"] = dr1
+                    next_bands.append(b_hi)
+            next_bands.append({
+                "r_in": dr0,
+                "r_out": dr1,
+                "mat_idx": d_mat,
+                "mat_side_idx": d_mat,
+                "mat_bot_idx": d_mat,
+                "z_top": d_ztop,
+                "z_bot": zb_base,
+                "cutout_sectors": d_cuts,
+                "zone_name": str(dspec.get("zone_name") or f"{zone_prefix}_divider_{d_idx}"),
+                "is_divider": True,
+            })
+            raw_bands = next_bands
+
+    raw_bands.sort(key=lambda b: (b["r_in"], b["r_out"]))
+    if not raw_bands:
+        return {"faces": [], "segs": eff_segs, "ang_phase_rad": phase, "band_count": 0}
+
+    # Precompute active sector mask per band on the ONE locked angular grid
+    d_ang = math.tau / float(eff_segs)
+    angs = [phase + i * d_ang for i in range(eff_segs)]
+    cos_a = [math.cos(a) for a in angs]
+    sin_a = [math.sin(a) for a in angs]
+
+    band_active: list[list[bool]] = []
+    for b in raw_bands:
+        cuts = b["cutout_sectors"]
+        act = []
+        for i in range(eff_segs):
+            a_mid = phase + (i + 0.5) * d_ang
+            skipped = any(_v32_angle_in_sector_rad(a_mid, c0, c1) for c0, c1 in cuts)
+            act.append(not skipped)
+        band_active.append(act)
+
+    bm_local = bmesh.new()
+    uv_lay = bm_local.loops.layers.uv.new("UVMap")
+    scl = max(1e-4, float(uv_scale))
+
+    # Vertex cache keyed by quantized (r, z, i) when welding shared radii across adjacent rings
+    v_cache: dict[tuple[int, int, int], bmesh.types.BMVert] = {}
+
+    def _get_vert(r_val: float, z_val: float, i_idx: int, band_key: int) -> bmesh.types.BMVert:
+        ii = i_idx % eff_segs
+        if weld_shared_radii:
+            key = (int(round(r_val * 100000.0)), int(round(z_val * 100000.0)), ii)
+            v = v_cache.get(key)
+            if v is not None:
+                return v
+            v = bm_local.verts.new((cx + r_val * cos_a[ii], cy + r_val * sin_a[ii], z_val))
+            v_cache[key] = v
+            return v
+        return bm_local.verts.new((cx + r_val * cos_a[ii], cy + r_val * sin_a[ii], z_val))
+
+    # Track per-band faces for zone tagging
+    band_face_groups: list[tuple[str, list[bmesh.types.BMFace]]] = []
+    shared_radii: list[float] = []
+    z_step_ref = min(float(bb["z_top"]) for bb in raw_bands)
+
+    for bi, b in enumerate(raw_bands):
+        r0 = float(b["r_in"])
+        r1 = float(b["r_out"])
+        zt = float(b["z_top"])
+        zb = float(b["z_bot"])
+        m_top = int(b["mat_idx"])
+        m_side = int(b["mat_side_idx"])
+        m_bot = int(b["mat_bot_idx"])
+        act = band_active[bi]
+        bfaces: list[bmesh.types.BMFace] = []
+        has_step_split = weld_shared_radii and (zt > z_step_ref + 1e-5)
+
+        # Determine if inner/outer radii are shared with adjacent bands when welding
+        prev_b = raw_bands[bi - 1] if bi > 0 else None
+        next_b = raw_bands[bi + 1] if (bi + 1) < len(raw_bands) else None
+        prev_shares_r0 = (
+            weld_shared_radii
+            and prev_b is not None
+            and abs(float(prev_b["r_out"]) - r0) < 1e-4
+        )
+        next_shares_r1 = (
+            weld_shared_radii
+            and next_b is not None
+            and abs(float(next_b["r_in"]) - r1) < 1e-4
+        )
+        if prev_shares_r0:
+            shared_radii.append(r0)
+
+        # If r0 == 0 (full center disc with no cutouts), build outer annulus + Coons quad center cap
+        use_center_disc = (r0 < 1e-4) and all(act)
+        r0_eff = max(0.02, r1 * 0.12) if use_center_disc else max(1e-4, r0)
+
+        # Pre-allocate rings for this band (reusing welded verts across shared radii!)
+        v_in_t = [_get_vert(r0_eff, zt, i, bi) for i in range(eff_segs)]
+        v_in_b = [_get_vert(r0_eff, zb, i, bi) for i in range(eff_segs)]
+        v_out_t = [_get_vert(r1, zt, i, bi) for i in range(eff_segs)]
+        v_out_b = [_get_vert(r1, zb, i, bi) for i in range(eff_segs)]
+        v_in_m = [_get_vert(r0_eff, z_step_ref, i, bi) for i in range(eff_segs)] if has_step_split else v_in_t
+        v_out_m = [_get_vert(r1, z_step_ref, i, bi) for i in range(eff_segs)] if has_step_split else v_out_t
+
+        if use_center_disc:
+            cap_t = quadflow.cap_ring_coons_quad(bm_local, v_in_t, flip_winding=False, mat_idx=m_top, smooth=False)
+            cap_b = quadflow.cap_ring_coons_quad(bm_local, v_in_b, flip_winding=True, mat_idx=m_bot, smooth=False)
+            for fc in cap_t.get("faces", ()) + cap_b.get("faces", ()):
+                bfaces.append(fc)
+
+        for i in range(eff_segs):
+            if not act[i]:
+                continue
+            j = (i + 1) % eff_segs
+
+            # Top & bottom annular quads
+            ft = bm_local.faces.new((v_in_t[i], v_out_t[i], v_out_t[j], v_in_t[j]))
+            ft.material_index = m_top
+            ft.smooth = False
+            fb = bm_local.faces.new((v_in_b[j], v_out_b[j], v_out_b[i], v_in_b[i]))
+            fb.material_index = m_bot
+            fb.smooth = False
+            bfaces.extend((ft, fb))
+
+            # Inner vertical perimeter wall (if not welded flush to an active previous band at same z_top)
+            if not use_center_disc:
+                adj_prev_active = prev_shares_r0 and band_active[bi - 1][i]
+                if not adj_prev_active:
+                    if has_step_split:
+                        fi_lo = bm_local.faces.new((v_in_b[i], v_in_b[j], v_in_m[j], v_in_m[i]))
+                        fi_hi = bm_local.faces.new((v_in_m[i], v_in_m[j], v_in_t[j], v_in_t[i]))
+                        for fw in (fi_lo, fi_hi):
+                            fw.material_index = m_side
+                            fw.smooth = True
+                            bfaces.append(fw)
+                    else:
+                        fi_w = bm_local.faces.new((v_in_b[i], v_in_b[j], v_in_t[j], v_in_t[i]))
+                        fi_w.material_index = m_side
+                        fi_w.smooth = True
+                        bfaces.append(fi_w)
+                elif prev_b is not None and zt > float(prev_b["z_top"]) + 1e-5:
+                    # Connect top height step (e.g. slightly raised brass divider strip!) watertightly
+                    zt_prev = float(prev_b["z_top"])
+                    vp0 = v_in_m[i] if (has_step_split and abs(zt_prev - z_step_ref) < 1e-5) else _get_vert(r0_eff, zt_prev, i, bi - 1)
+                    vp1 = v_in_m[j] if (has_step_split and abs(zt_prev - z_step_ref) < 1e-5) else _get_vert(r0_eff, zt_prev, j, bi - 1)
+                    fs_w = bm_local.faces.new((vp0, vp1, v_in_t[j], v_in_t[i]))
+                    fs_w.material_index = m_side
+                    fs_w.smooth = False
+                    bfaces.append(fs_w)
+
+            # Outer vertical perimeter wall (if not welded flush to an active next band at same z_top)
+            adj_next_active = next_shares_r1 and band_active[bi + 1][i]
+            if not adj_next_active:
+                if has_step_split:
+                    fo_lo = bm_local.faces.new((v_out_b[j], v_out_b[i], v_out_m[i], v_out_m[j]))
+                    fo_hi = bm_local.faces.new((v_out_m[j], v_out_m[i], v_out_t[i], v_out_t[j]))
+                    for fw in (fo_lo, fo_hi):
+                        fw.material_index = m_side
+                        fw.smooth = True
+                        bfaces.append(fw)
+                else:
+                    fo_w = bm_local.faces.new((v_out_b[j], v_out_b[i], v_out_t[i], v_out_t[j]))
+                    fo_w.material_index = m_side
+                    fo_w.smooth = True
+                    bfaces.append(fo_w)
+            elif next_b is not None and zt > float(next_b["z_top"]) + 1e-5:
+                zt_next = float(next_b["z_top"])
+                vn0 = v_out_m[i] if (has_step_split and abs(zt_next - z_step_ref) < 1e-5) else _get_vert(r1, zt_next, i, bi + 1)
+                vn1 = v_out_m[j] if (has_step_split and abs(zt_next - z_step_ref) < 1e-5) else _get_vert(r1, zt_next, j, bi + 1)
+                fs_w = bm_local.faces.new((vn1, vn0, v_out_t[i], v_out_t[j]))
+                fs_w.material_index = m_side
+                fs_w.smooth = False
+                bfaces.append(fs_w)
+
+            # Cutout radial bulkhead caps where active sector borders an inactive sector
+            if not act[(i - 1) % eff_segs]:
+                if has_step_split:
+                    fc_lo = bm_local.faces.new((v_out_b[i], v_in_b[i], v_in_m[i], v_out_m[i]))
+                    fc_hi = bm_local.faces.new((v_out_m[i], v_in_m[i], v_in_t[i], v_out_t[i]))
+                    for fc in (fc_lo, fc_hi):
+                        fc.material_index = m_side
+                        fc.smooth = False
+                        bfaces.append(fc)
+                else:
+                    fc_s = bm_local.faces.new((v_out_b[i], v_in_b[i], v_in_t[i], v_out_t[i]))
+                    fc_s.material_index = m_side
+                    fc_s.smooth = False
+                    bfaces.append(fc_s)
+            if not act[j]:
+                if has_step_split:
+                    fc_lo = bm_local.faces.new((v_in_b[j], v_out_b[j], v_out_m[j], v_in_m[j]))
+                    fc_hi = bm_local.faces.new((v_in_m[j], v_out_m[j], v_out_t[j], v_in_t[j]))
+                    for fc in (fc_lo, fc_hi):
+                        fc.material_index = m_side
+                        fc.smooth = False
+                        bfaces.append(fc)
+                else:
+                    fc_e = bm_local.faces.new((v_in_b[j], v_out_b[j], v_out_t[j], v_in_t[j]))
+                    fc_e.material_index = m_side
+                    fc_e.smooth = False
+                    bfaces.append(fc_e)
+
+        band_face_groups.append((b["zone_name"], bfaces))
+
+    # Remove any isolated unused verts (from cutout sectors)
+    unused = [v for v in bm_local.verts if not v.link_faces]
+    if unused:
+        bmesh.ops.delete(bm_local, geom=unused, context="VERTS")
+
+    quadflow.ensure_all_islands_outward(bm_local)
+    bm_local.normal_update()
+    _v32_apply_box_uvs(bm_local, uv_lay, list(bm_local.faces), uv_scale=scl)
+
+    # Copy into target bmesh preserving per-band zone tags
+    dst_uv = bm.loops.layers.uv.get("UVMap") or bm.loops.layers.uv.new("UVMap")
+    vmap = {v: bm.verts.new(v.co) for v in bm_local.verts}
+    fmap: dict[bmesh.types.BMFace, bmesh.types.BMFace] = {}
+    all_created: list[bmesh.types.BMFace] = []
+    for f in bm_local.faces:
+        nf = bm.faces.new([vmap[v] for v in f.verts])
+        nf.material_index = f.material_index
+        nf.smooth = f.smooth
+        for lp_s, lp_d in zip(f.loops, nf.loops):
+            lp_d[dst_uv].uv = lp_s[uv_lay].uv
+        fmap[f] = nf
+        all_created.append(nf)
+    for zname, bfaces in band_face_groups:
+        mapped = [fmap[f] for f in bfaces if f in fmap]
+        if mapped and zname:
+            quadflow.tag_faces_zone(bm, mapped, zname, zone_meta)
+    bm_local.free()
+
+    return {
+        "faces": all_created,
+        "segs": eff_segs,
+        "ang_phase_rad": phase,
+        "band_count": len(raw_bands),
+        "shared_radii": sorted(set(round(r, 5) for r in shared_radii)),
+    }
+
+
+def add_anchored_radial_beam_bmesh(
+    bm: bmesh.types.BMesh,
+    *,
+    angle_rad: float,
+    r_in_host: float,
+    r_out_host: float,
+    z_ceiling: float,
+    width: float = 0.14,
+    depth: float = 0.16,
+    embed_in: float = 0.025,
+    embed_out: float = 0.025,
+    embed_top: float = 0.010,
+    outer_slope_rad: float = 0.0,
+    inner_slope_rad: float = 0.0,
+    chamfer: float = 0.008,
+    center_xy: tuple[float, float] = (0.0, 0.0),
+    mat_idx: int = 0,
+    accent_strip_mat_idx: int | None = None,
+    accent_strip_width: float = 0.0,
+    zone_name: str = "ceiling_radial_beam",
+    zone_meta: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Build a chamfered pure-quad radial ceiling beam anchored >= 15 mm into BOTH host walls (v3.2).
+
+    Enforces `embed_in >= 0.015 m`, `embed_out >= 0.015 m`, and `embed_top >= 0.005 m` so radial
+    beams never terminate in mid-air before a sloped dome/window bulkhead or inner soffit drum!
+    Optional `accent_strip_mat_idx` integrates a flush inlaid underside brass trim strip directly
+    into the welded beam cross-section (ZERO coplanar Z-fighting, 100% pure quads).
+    """
+    e_in = float(embed_in)
+    e_out = float(embed_out)
+    e_top = float(embed_top)
+    if e_in < 0.015 or e_out < 0.015:
+        raise ValueError(
+            f"add_anchored_radial_beam_bmesh requires embed_in >= 0.015 m and embed_out >= 0.015 m "
+            f"(got embed_in={e_in:.4f}, embed_out={e_out:.4f}) to prevent floating radial beam ends!"
+        )
+    if e_top < 0.005:
+        raise ValueError(
+            f"add_anchored_radial_beam_bmesh requires embed_top >= 0.005 m (got {e_top:.4f}) to prevent ceiling gap!"
+        )
+    r_in = float(r_in_host)
+    r_out = float(r_out_host)
+    if r_out <= r_in + 0.05:
+        raise ValueError(f"r_out_host ({r_out:.3f}) must exceed r_in_host ({r_in:.3f}) by > 0.05 m")
+
+    w = max(0.02, float(width))
+    d = max(0.02, float(depth))
+    hw = 0.5 * w
+    ch = max(0.001, min(float(chamfer), 0.25 * min(w, d)))
+    zc = float(z_ceiling)
+    z_bot = zc - d
+    z_top = zc + e_top
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    ang = float(angle_rad)
+    u_rad = Vector((math.cos(ang), math.sin(ang), 0.0))
+    u_tan = Vector((-math.sin(ang), math.cos(ang), 0.0))
+
+    r_start = max(0.02, r_in - e_in)
+    r_end = r_out + e_out
+    span_r = r_end - r_start
+    n_span = max(1, int(math.ceil(span_r / 1.50)))
+
+    use_accent = (accent_strip_mat_idx is not None) and (float(accent_strip_width) > 0.002)
+    ha = min(hw - ch - 0.003, 0.5 * float(accent_strip_width)) if use_accent else 0.0
+    if ha < 0.002:
+        use_accent = False
+
+    # Build symmetric chamfered cross-section `(t_off, z_val)` so both end caps are exact pure quads!
+    if use_accent:
+        # 12-point profile with symmetric bottom accent inlay + matching top splits -> 5-quad end caps
+        prof = [
+            (-hw + ch, z_bot),      # 0
+            (-ha, z_bot),           # 1 (accent strip starts)
+            (ha, z_bot),            # 2 (accent strip ends)
+            (hw - ch, z_bot),       # 3
+            (hw, z_bot + ch),       # 4
+            (hw, z_top - ch),       # 5
+            (hw - ch, z_top),       # 6
+            (ha, z_top),            # 7
+            (-ha, z_top),           # 8
+            (-hw + ch, z_top),      # 9
+            (-hw, z_top - ch),      # 10
+            (-hw, z_bot + ch),      # 11
+        ]
+        accent_edge_idx = 1
+        cap_quads = (
+            (11, 0, 1, 10),
+            (10, 1, 8, 9),
+            (1, 2, 7, 8),
+            (2, 3, 6, 7),
+            (3, 4, 5, 6),
+        )
+    else:
+        # 8-point chamfered octagon -> 3-quad end caps
+        prof = [
+            (-hw + ch, z_bot),      # 0
+            (hw - ch, z_bot),       # 1
+            (hw, z_bot + ch),       # 2
+            (hw, z_top - ch),       # 3
+            (hw - ch, z_top),       # 4
+            (-hw + ch, z_top),      # 5
+            (-hw, z_top - ch),      # 6
+            (-hw, z_bot + ch),      # 7
+        ]
+        accent_edge_idx = -1
+        cap_quads = (
+            (7, 0, 1, 2),
+            (6, 7, 2, 3),
+            (5, 6, 3, 4),
+        )
+
+    tan_in = math.tan(max(-1.05, min(1.05, float(inner_slope_rad))))
+    tan_out = math.tan(max(-1.05, min(1.05, float(outer_slope_rad))))
+    n_p = len(prof)
+    bm_local = bmesh.new()
+    uv_lay = bm_local.loops.layers.uv.new("UVMap")
+
+    rings_v: list[list[bmesh.types.BMVert]] = []
+    for si in range(n_span + 1):
+        t_s = si / float(n_span)
+        r_base = r_start + t_s * span_r
+        slope_t = tan_in * (1.0 - t_s) + tan_out * t_s
+        rg: list[bmesh.types.BMVert] = []
+        for t_off, z_v in prof:
+            r_v = r_base + (z_v - zc) * slope_t
+            pt = Vector((cx, cy, z_v)) + u_rad * r_v + u_tan * t_off
+            rg.append(bm_local.verts.new(pt))
+        rings_v.append(rg)
+
+    for si in range(n_span):
+        ra, rb = rings_v[si], rings_v[si + 1]
+        for k in range(n_p):
+            kn = (k + 1) % n_p
+            f = bm_local.faces.new((ra[k], rb[k], rb[kn], ra[kn]))
+            f.material_index = int(accent_strip_mat_idx) if (use_accent and k == accent_edge_idx) else int(mat_idx)
+            f.smooth = False
+
+    # Pure-quad inner & outer end caps
+    for q in cap_quads:
+        f_in = bm_local.faces.new([rings_v[0][idx] for idx in reversed(q)])
+        f_in.material_index = int(mat_idx)
+        f_in.smooth = False
+        f_out = bm_local.faces.new([rings_v[-1][idx] for idx in q])
+        f_out.material_index = int(mat_idx)
+        f_out.smooth = False
+
+    bm_local.normal_update()
+    _v32_apply_box_uvs(bm_local, uv_lay, list(bm_local.faces), uv_scale=1.0)
+    created = _v32_copy_local_bmesh_into(bm, bm_local, zone_name=zone_name, zone_meta=zone_meta)
+    bm_local.free()
+
+    return {
+        "faces": created,
+        "r_start": r_start,
+        "r_end": r_end,
+        "z_bot": z_bot,
+        "z_top": z_top,
+        "angle_rad": ang,
+    }
+
+
+def _v32_densify_rail_polyline(
+    pts: list[Vector],
+    max_chord_m: float,
+    closed_loop: bool,
+) -> list[Vector]:
+    """Subdivide rail polyline segments exceeding `max_chord_m`, using smooth Catmull-Rom on curved arcs."""
+    n = len(pts)
+    if n < 2:
+        return list(pts)
+    mc = max(0.02, float(max_chord_m))
+    out: list[Vector] = []
+    seg_count = n if closed_loop else (n - 1)
+
+    for i in range(seg_count):
+        p1 = pts[i]
+        p2 = pts[(i + 1) % n]
+        seg_len = float((p2 - p1).length)
+        steps = max(1, int(math.ceil(seg_len / mc)))
+        if steps == 1:
+            out.append(p1.copy())
+            continue
+
+        # Check local curvature to decide smooth Catmull-Rom vs crisp linear (flight/landing)
+        if closed_loop:
+            p0 = pts[(i - 1) % n]
+            p3 = pts[(i + 2) % n]
+            has_nbrs = True
+        elif 0 < i and (i + 2) < n:
+            p0 = pts[i - 1]
+            p3 = pts[i + 2]
+            has_nbrs = True
+        else:
+            p0, p3, has_nbrs = p1, p2, False
+
+        use_smooth = False
+        if has_nbrs:
+            d0 = (p1 - p0)
+            d1 = (p2 - p1)
+            d2 = (p3 - p2)
+            if d0.length > 1e-5 and d1.length > 1e-5 and d2.length > 1e-5:
+                c_a = float(d0.normalized().dot(d1.normalized()))
+                c_b = float(d1.normalized().dot(d2.normalized()))
+                # Smoothly curve gentle arcs (5..45 deg bends), keep dead-straight or sharp miter corners linear
+                if (0.70 <= c_a <= 0.9995) and (0.70 <= c_b <= 0.9995):
+                    use_smooth = True
+
+        for s in range(steps):
+            t = s / float(steps)
+            if use_smooth:
+                t2 = t * t
+                t3 = t2 * t
+                pt = 0.5 * (
+                    (2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+                )
+            else:
+                pt = p1.lerp(p2, t)
+            out.append(pt)
+
+    if not closed_loop:
+        out.append(pts[-1].copy())
+    return out
+
+
+def _v32_project_xy_onto_polyline(
+    px: float,
+    py: float,
+    pts: list[Vector],
+    closed_loop: bool,
+) -> tuple[Vector, Vector, float]:
+    """Return `(snapped_3d_on_rail, unit_3d_tangent, arc_s)` closest in XY to `(px, py)`."""
+    n = len(pts)
+    seg_count = n if closed_loop else (n - 1)
+    best_d2 = float("inf")
+    best_pt = pts[0].copy()
+    best_tan = Vector((1.0, 0.0, 0.0))
+    best_s = 0.0
+    acc_s = 0.0
+
+    for i in range(seg_count):
+        a = pts[i]
+        b = pts[(i + 1) % n]
+        dx = float(b.x - a.x)
+        dy = float(b.y - a.y)
+        l2 = dx * dx + dy * dy
+        seg_len = float((b - a).length)
+        if l2 < 1e-12:
+            t = 0.0
+        else:
+            t = max(0.0, min(1.0, ((px - float(a.x)) * dx + (py - float(a.y)) * dy) / l2))
+        q = a.lerp(b, t)
+        d2 = (float(q.x) - px) ** 2 + (float(q.y) - py) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_pt = q
+            tv = b - a
+            best_tan = tv.normalized() if tv.length > 1e-8 else Vector((1.0, 0.0, 0.0))
+            best_s = acc_s + t * seg_len
+        acc_s += seg_len
+
+    return best_pt, best_tan, best_s
+
+
+def _v32_sweep_rmf_tube_bmesh(
+    bm: bmesh.types.BMesh,
+    pts: list[Vector],
+    radius: float,
+    tube_segs: int,
+    *,
+    closed_loop: bool = False,
+    end_cap_mode: str = "hemisphere_fillet",
+    mat_idx: int = 0,
+    smooth: bool = True,
+) -> list[bmesh.types.BMFace]:
+    """Sweep a smooth zero-twist Rotation-Minimizing Frame (Bishop) circular tube with Coons/domed caps."""
+    n = len(pts)
+    if n < 2:
+        return []
+    r = max(0.002, float(radius))
+    ns = max(8, int(tube_segs))
+    if ns % 2 == 1:
+        ns += 1
+
+    # Compute smooth tangents at every point
+    tans: list[Vector] = []
+    for i in range(n):
+        if closed_loop:
+            d = pts[(i + 1) % n] - pts[(i - 1) % n]
+        elif i == 0:
+            d = pts[1] - pts[0]
+        elif i == n - 1:
+            d = pts[-1] - pts[-2]
+        else:
+            d1 = (pts[i] - pts[i - 1])
+            d2 = (pts[i + 1] - pts[i])
+            d = (d1.normalized() if d1.length > 1e-8 else Vector()) + (d2.normalized() if d2.length > 1e-8 else Vector())
+        tans.append(d.normalized() if d.length > 1e-8 else Vector((1.0, 0.0, 0.0)))
+
+    # Double-reflection parallel transport (RMF)
+    up_ref = Vector((0.0, 0.0, 1.0)) if abs(tans[0].z) < 0.92 else Vector((1.0, 0.0, 0.0))
+    u0 = (up_ref - tans[0] * float(up_ref.dot(tans[0]))).normalized()
+    frames: list[tuple[Vector, Vector]] = [(u0, tans[0].cross(u0).normalized())]
+
+    for i in range(1, n):
+        t_prev = tans[i - 1]
+        t_cur = tans[i]
+        u_prev = frames[-1][0]
+        q_rot = t_prev.rotation_difference(t_cur)
+        u_cur = q_rot @ u_prev
+        u_cur = u_cur - t_cur * float(u_cur.dot(t_cur))
+        u_cur = u_cur.normalized() if u_cur.length > 1e-8 else u_prev
+        v_cur = t_cur.cross(u_cur).normalized()
+        frames.append((u_cur, v_cur))
+
+    # Distribute any closure twist evenly around closed loops
+    twist_step = 0.0
+    if closed_loop and n >= 3:
+        q_cl = tans[-1].rotation_difference(tans[0])
+        u_end = q_cl @ frames[-1][0]
+        u_end = (u_end - tans[0] * float(u_end.dot(tans[0]))).normalized()
+        ang_err = math.atan2(float(u_end.dot(frames[0][1])), float(u_end.dot(frames[0][0])))
+        twist_step = -ang_err / float(n)
+
+    rings: list[list[bmesh.types.BMVert]] = []
+    for i in range(n):
+        u_ax, v_ax = frames[i]
+        tw = twist_step * i
+        ctw, stw = math.cos(tw), math.sin(tw)
+        u_rot = u_ax * ctw + v_ax * stw
+        v_rot = -u_ax * stw + v_ax * ctw
+        rg = []
+        for k in range(ns):
+            a = math.tau * k / float(ns)
+            pt = pts[i] + (u_rot * math.cos(a) + v_rot * math.sin(a)) * r
+            rg.append(bm.verts.new(pt))
+        rings.append(rg)
+
+    faces: list[bmesh.types.BMFace] = []
+    seg_cnt = n if closed_loop else (n - 1)
+    for i in range(seg_cnt):
+        ra = rings[i]
+        rb = rings[(i + 1) % n]
+        for k in range(ns):
+            kn = (k + 1) % ns
+            f = bm.faces.new((ra[k], rb[k], rb[kn], ra[kn]))
+            f.material_index = int(mat_idx)
+            f.smooth = bool(smooth)
+            faces.append(f)
+
+    if not closed_loop:
+        mode = str(end_cap_mode or "hemisphere_fillet").strip().lower()
+        for is_end in (False, True):
+            idx = (n - 1) if is_end else 0
+            t_out = tans[idx] if is_end else -tans[idx]
+            u_ax, v_ax = frames[idx]
+            prev_rg = rings[idx]
+            if mode == "hemisphere_fillet":
+                # 3 smooth domed fillet rings + pure-quad Coons pole-free end cap!
+                for phi_deg in (30.0, 60.0):
+                    phi = math.radians(phi_deg)
+                    r_d = r * math.cos(phi)
+                    z_d = r * math.sin(phi)
+                    next_rg = []
+                    for k in range(ns):
+                        a = math.tau * k / float(ns)
+                        pt = pts[idx] + t_out * z_d + (u_ax * math.cos(a) + v_ax * math.sin(a)) * r_d
+                        next_rg.append(bm.verts.new(pt))
+                    for k in range(ns):
+                        kn = (k + 1) % ns
+                        if is_end:
+                            f = bm.faces.new((prev_rg[k], next_rg[k], next_rg[kn], prev_rg[kn]))
+                        else:
+                            f = bm.faces.new((next_rg[k], prev_rg[k], prev_rg[kn], next_rg[kn]))
+                        f.material_index = int(mat_idx)
+                        f.smooth = True
+                        faces.append(f)
+                    prev_rg = next_rg
+                cap = quadflow.cap_ring_coons_quad(
+                    bm, prev_rg, dome_h=r * 0.14, flip_winding=(not is_end), mat_idx=int(mat_idx), smooth=True
+                )
+            else:
+                cap = quadflow.cap_ring_coons_quad(
+                    bm, prev_rg, flip_winding=(not is_end), mat_idx=int(mat_idx), smooth=False
+                )
+            faces.extend(cap.get("faces", ()))
+
+    return faces
+
+
+def _v32_add_lathed_axis_solid(
+    bm: bmesh.types.BMesh,
+    center_xy: tuple[float, float],
+    rz_profile: list[tuple[float, float, int]],
+    segs: int,
+    *,
+    smooth: bool = True,
+) -> list[bmesh.types.BMFace]:
+    """Build a vertical pure-quad lathed solid with Coons top/bottom caps."""
+    ns = max(8, int(segs))
+    if ns % 2 == 1:
+        ns += 1
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    rings: list[list[bmesh.types.BMVert]] = []
+    for r_v, z_v, _mi in rz_profile:
+        rg = []
+        for k in range(ns):
+            a = math.tau * k / float(ns)
+            rg.append(bm.verts.new((cx + float(r_v) * math.cos(a), cy + float(r_v) * math.sin(a), float(z_v))))
+        rings.append(rg)
+
+    faces: list[bmesh.types.BMFace] = []
+    for si in range(len(rings) - 1):
+        ra, rb = rings[si], rings[si + 1]
+        mi = int(rz_profile[si][2])
+        for k in range(ns):
+            kn = (k + 1) % ns
+            f = bm.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
+            f.material_index = mi
+            f.smooth = bool(smooth)
+            faces.append(f)
+    cap_b = quadflow.cap_ring_coons_quad(bm, rings[0], flip_winding=True, mat_idx=int(rz_profile[0][2]), smooth=False)
+    cap_t = quadflow.cap_ring_coons_quad(bm, rings[-1], flip_winding=False, mat_idx=int(rz_profile[-1][2]), smooth=False)
+    faces.extend(cap_b.get("faces", ()))
+    faces.extend(cap_t.get("faces", ()))
+    return faces
+
+
+def add_continuous_balustrade_bmesh(
+    bm_metal: bmesh.types.BMesh,
+    *,
+    rail_path_pts: list[tuple[float, float, float]],
+    post_positions: list[tuple[float, float, float]],
+    bm_glass: bmesh.types.BMesh | None = None,
+    rail_radius: float = 0.024,
+    tube_segs: int = 24,
+    max_chord_m: float = 0.12,
+    closed_loop: bool = False,
+    end_cap_mode: str = "hemisphere_fillet",
+    post_radius: float = 0.020,
+    saddle_neck_height: float = 0.032,
+    saddle_neck_radius: float = 0.011,
+    min_post_spacing_m: float = 0.35,
+    base_flange_radius: float = 0.038,
+    base_flange_height: float = 0.016,
+    curb_bounds: dict[str, Any] | None = None,
+    glass_thickness: float = 0.015,
+    glass_bottom_offset: float = 0.035,
+    glass_top_clearance: float = 0.085,
+    mat_metal_idx: int = 0,
+    mat_accent_idx: int | None = None,
+    mat_glass_idx: int = 0,
+    zone_name: str = "balustrade",
+    zone_meta: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Build a continuous smooth RMF handrail balustrade with centered saddle-neck posts & glass (v3.2).
+
+    Enforces architectural realism matching `ref_05` 1:1:
+      - `tube_segs >= 20` (default `24`) and densified arc chords `<= max_chord_m` (`0.12 m`).
+      - Pairwise post spacing `>= min_post_spacing_m` (raises `ValueError` on duplicate corner posts!).
+      - Snaps EVERY post XY strictly onto the nearest `rail_path_pts` centerline (`0.000 mm` lateral
+        offset!), verifying `base_flange_radius` fits inside `curb_bounds` if supplied.
+      - Builds turned base escutcheon + cylindrical post + domed cap shoulder + centered vertical
+        saddle-neck stem + tangent-oriented curved U-saddle cradle hugging the rail underside (ZERO
+        exposed off-center post caps!).
+      - Optionally generates laminated glass infill panels on `bm_glass` + stainless D-clamp brackets.
+    """
+    if len(rail_path_pts) < 2:
+        raise ValueError("add_continuous_balustrade_bmesh requires at least 2 rail_path_pts")
+    t_segs = int(tube_segs)
+    if t_segs < 20:
+        raise ValueError(
+            f"add_continuous_balustrade_bmesh requires tube_segs >= 20 for smooth cylindrical rails (got {t_segs})"
+        )
+    if t_segs % 2 == 1:
+        t_segs += 1
+    r_rail = max(0.010, float(rail_radius))
+    r_post = max(0.010, float(post_radius))
+    h_neck = max(0.016, float(saddle_neck_height))
+    r_neck = max(0.006, min(r_post * 0.72, float(saddle_neck_radius)))
+    r_flange = max(r_post + 0.006, float(base_flange_radius))
+    h_flange = max(0.008, float(base_flange_height))
+    min_sp = max(0.20, float(min_post_spacing_m))
+    m_acc = int(mat_metal_idx if mat_accent_idx is None else mat_accent_idx)
+
+    raw_rail = [Vector((float(p[0]), float(p[1]), float(p[2]))) for p in rail_path_pts]
+    dense_rail = _v32_densify_rail_polyline(raw_rail, max_chord_m=max_chord_m, closed_loop=closed_loop)
+
+    # Snap every post XY strictly onto the rail centerline and validate spacing & curb containment!
+    snapped_posts: list[dict[str, Any]] = []
+    for idx, pp in enumerate(post_positions or ()):
+        px, py, z_fl = float(pp[0]), float(pp[1]), float(pp[2])
+        q_rail, t_rail, arc_s = _v32_project_xy_onto_polyline(px, py, dense_rail, closed_loop=closed_loop)
+        sx, sy, z_rail = float(q_rail.x), float(q_rail.y), float(q_rail.z)
+        if z_rail <= z_fl + r_rail + h_neck + h_flange + 0.05:
+            raise ValueError(
+                f"Balustrade post #{idx} height too short: z_rail={z_rail:.3f}m vs z_floor={z_fl:.3f}m"
+            )
+        if curb_bounds is not None:
+            if "r_in" in curb_bounds and "r_out" in curb_bounds:
+                ccx, ccy = curb_bounds.get("center_xy", (0.0, 0.0))
+                rp = math.hypot(sx - float(ccx), sy - float(ccy))
+                if rp - r_flange < float(curb_bounds["r_in"]) - 0.0005 or rp + r_flange > float(curb_bounds["r_out"]) + 0.0005:
+                    raise ValueError(
+                        f"Balustrade post #{idx} base flange (r={rp:.4f}m +/- {r_flange:.4f}m) "
+                        f"overhangs curb_bounds [{curb_bounds['r_in']:.4f}, {curb_bounds['r_out']:.4f}]m!"
+                    )
+            elif all(k in curb_bounds for k in ("x_min", "x_max", "y_min", "y_max")):
+                if (
+                    sx - r_flange < float(curb_bounds["x_min"]) - 0.0005
+                    or sx + r_flange > float(curb_bounds["x_max"]) + 0.0005
+                    or sy - r_flange < float(curb_bounds["y_min"]) - 0.0005
+                    or sy + r_flange > float(curb_bounds["y_max"]) + 0.0005
+                ):
+                    raise ValueError(f"Balustrade post #{idx} base flange overhangs rectangular curb_bounds!")
+        snapped_posts.append({
+            "idx": idx,
+            "x": sx,
+            "y": sy,
+            "z_floor": z_fl,
+            "z_rail": z_rail,
+            "tan": t_rail,
+            "s": arc_s,
+        })
+
+    # Hard duplicate / crowded post guard (catches Screenshot #2/#3 duplicate corner posts!)
+    for i in range(len(snapped_posts)):
+        for j in range(i + 1, len(snapped_posts)):
+            d_xy = math.hypot(snapped_posts[i]["x"] - snapped_posts[j]["x"], snapped_posts[i]["y"] - snapped_posts[j]["y"])
+            if d_xy < min_sp - 1e-5:
+                raise ValueError(
+                    f"Duplicate/crowded balustrade posts #{i} and #{j}: spacing={d_xy * 1000.0:.1f}mm "
+                    f"< min_post_spacing={min_sp * 1000.0:.1f}mm — use ONE single shared corner newel post!"
+                )
+
+    bm_m = bmesh.new()
+    uv_m = bm_m.loops.layers.uv.new("UVMap")
+
+    # 1. Smooth continuous RMF handrail tube
+    _v32_sweep_rmf_tube_bmesh(
+        bm_m,
+        dense_rail,
+        radius=r_rail,
+        tube_segs=t_segs,
+        closed_loop=closed_loop,
+        end_cap_mode=end_cap_mode,
+        mat_idx=mat_metal_idx,
+        smooth=True,
+    )
+
+    # 2. Turned cylindrical posts + base escutcheon + domed cap + centered saddle-neck + curved U-saddle
+    p_segs = max(20, min(t_segs, 24))
+    for sp in snapped_posts:
+        sx, sy, z_fl, z_rl = sp["x"], sp["y"], sp["z_floor"], sp["z_rail"]
+        z_saddle_bot = z_rl - r_rail - 0.004
+        z_neck_bot = z_saddle_bot - h_neck
+        z_cap_sh = z_neck_bot - 0.010
+
+        # Unified lathed post + stepped base escutcheon + domed top cap + centered vertical saddle-neck stem!
+        post_prof = [
+            (r_flange, z_fl, m_acc),
+            (r_flange, z_fl + h_flange * 0.65, m_acc),
+            (r_flange * 0.88, z_fl + h_flange, m_acc),
+            (r_post * 1.12, z_fl + h_flange + 0.006, mat_metal_idx),
+            (r_post, z_fl + h_flange + 0.012, mat_metal_idx),
+            (r_post, z_cap_sh, mat_metal_idx),
+            (r_post * 0.86, z_cap_sh + 0.006, mat_metal_idx),
+            (r_neck * 1.24, z_neck_bot, mat_metal_idx),
+            (r_neck, z_neck_bot + 0.004, mat_metal_idx),
+            (r_neck, z_saddle_bot + 0.002, mat_metal_idx),
+        ]
+        _v32_add_lathed_axis_solid(bm_m, (sx, sy), post_prof, segs=p_segs, smooth=True)
+
+        # Curved U-saddle cradle hugging the underside of the rail centered strictly at `(sx, sy, z_rl)`
+        t_dir = sp["tan"].normalized()
+        up_w = Vector((0.0, 0.0, 1.0))
+        side_dir = t_dir.cross(up_w)
+        side_dir = side_dir.normalized() if side_dir.length > 1e-6 else Vector((1.0, 0.0, 0.0))
+        up_loc = side_dir.cross(t_dir).normalized()
+
+        sad_len = max(0.056, r_post * 3.0)
+        r_sad_in = r_rail - 0.0008
+        r_sad_out = r_rail + 0.0048
+        n_arc = 8
+        ang_half = math.radians(52.0)
+        # Build closed pure-quad curved U-saddle shell around lower rail arc
+        ring_a: list[bmesh.types.BMVert] = []
+        ring_b: list[bmesh.types.BMVert] = []
+        c_rail = Vector((sx, sy, z_rl))
+        for k in range(n_arc + 1):
+            a = -ang_half + (2.0 * ang_half) * (k / float(n_arc))
+            rad_v = -up_loc * math.cos(a) + side_dir * math.sin(a)
+            p_in = c_rail + rad_v * r_sad_in
+            ring_a.append(bm_m.verts.new(p_in - t_dir * (0.5 * sad_len)))
+            ring_b.append(bm_m.verts.new(p_in + t_dir * (0.5 * sad_len)))
+        for k in range(n_arc, -1, -1):
+            a = -ang_half + (2.0 * ang_half) * (k / float(n_arc))
+            rad_v = -up_loc * math.cos(a) + side_dir * math.sin(a)
+            p_out = c_rail + rad_v * r_sad_out
+            ring_a.append(bm_m.verts.new(p_out - t_dir * (0.5 * sad_len)))
+            ring_b.append(bm_m.verts.new(p_out + t_dir * (0.5 * sad_len)))
+
+        n_s = len(ring_a)
+        for k in range(n_s):
+            kn = (k + 1) % n_s
+            f = bm_m.faces.new((ring_a[k], ring_b[k], ring_b[kn], ring_a[kn]))
+            f.material_index = int(mat_metal_idx)
+            f.smooth = True
+        # Cap both U-saddle ends with pure quads pairing inner[k] <-> outer[n_arc - k]
+        for k in range(n_arc):
+            o0 = n_s - 1 - k
+            o1 = n_s - 2 - k
+            fa = bm_m.faces.new((ring_a[k], ring_a[k + 1], ring_a[o1], ring_a[o0]))
+            fb = bm_m.faces.new((ring_b[k + 1], ring_b[k], ring_b[o0], ring_b[o1]))
+            for fc in (fa, fb):
+                fc.material_index = int(mat_metal_idx)
+                fc.smooth = False
+
+    # 3. Optional laminated glass panels (`bm_glass`) + machined stainless D-clamps (`bm_metal`)
+    created_glass: list[bmesh.types.BMFace] = []
+    if bm_glass is not None and len(snapped_posts) >= 2:
+        ordered_posts = sorted(snapped_posts, key=lambda d: d["s"])
+        bm_g = bmesh.new()
+        uv_g = bm_g.loops.layers.uv.new("UVMap")
+        g_half_t = 0.5 * max(0.006, float(glass_thickness))
+        pair_count = len(ordered_posts) if closed_loop else (len(ordered_posts) - 1)
+        total_rail_len = sum(
+            float((dense_rail[(k + 1) % len(dense_rail)] - dense_rail[k]).length)
+            for k in range(len(dense_rail) if closed_loop else len(dense_rail) - 1)
+        )
+
+        # Helper: sample rail point at arc distance s
+        cum_s = [0.0]
+        for k in range(len(dense_rail) - 1):
+            cum_s.append(cum_s[-1] + float((dense_rail[k + 1] - dense_rail[k]).length))
+        if closed_loop:
+            cum_s.append(cum_s[-1] + float((dense_rail[0] - dense_rail[-1]).length))
+
+        def _rail_at_s(s_val: float) -> tuple[Vector, Vector]:
+            s_q = s_val % max(1e-6, total_rail_len) if closed_loop else max(0.0, min(total_rail_len, s_val))
+            n_pts = len(dense_rail)
+            for k in range(len(cum_s) - 1):
+                if cum_s[k] <= s_q <= cum_s[k + 1] + 1e-6:
+                    a = dense_rail[k % n_pts]
+                    b = dense_rail[(k + 1) % n_pts]
+                    span = max(1e-8, cum_s[k + 1] - cum_s[k])
+                    t = max(0.0, min(1.0, (s_q - cum_s[k]) / span))
+                    tv = b - a
+                    return a.lerp(b, t), (tv.normalized() if tv.length > 1e-8 else Vector((1.0, 0.0, 0.0)))
+            return dense_rail[-1].copy(), Vector((1.0, 0.0, 0.0))
+
+        gap_post = r_post + 0.014
+        for pi in range(pair_count):
+            pa = ordered_posts[pi]
+            pb = ordered_posts[(pi + 1) % len(ordered_posts)]
+            sa = pa["s"]
+            sb = pb["s"] if pb["s"] > sa else (pb["s"] + total_rail_len)
+            span_ab = sb - sa
+            if span_ab <= 2.0 * gap_post + 0.06:
+                continue
+            s0 = sa + gap_post
+            s1 = sb - gap_post
+            n_g = max(2, int(math.ceil((s1 - s0) / max(0.10, float(max_chord_m)))))
+            zfl_a, zfl_b = pa["z_floor"], pb["z_floor"]
+
+            g_rings: list[tuple[bmesh.types.BMVert, bmesh.types.BMVert, bmesh.types.BMVert, bmesh.types.BMVert]] = []
+            for gi in range(n_g + 1):
+                u = gi / float(n_g)
+                sq = s0 + u * (s1 - s0)
+                qr, tr = _rail_at_s(sq)
+                side = tr.cross(Vector((0.0, 0.0, 1.0)))
+                side = side.normalized() if side.length > 1e-6 else Vector((1.0, 0.0, 0.0))
+                z_bot = (zfl_a + u * (zfl_b - zfl_a)) + float(glass_bottom_offset)
+                z_top = float(qr.z) - r_rail - float(glass_top_clearance)
+                if z_top <= z_bot + 0.05:
+                    z_top = z_bot + 0.05
+                c_xy = Vector((qr.x, qr.y, 0.0))
+                v_bl = bm_g.verts.new(c_xy - side * g_half_t + Vector((0.0, 0.0, z_bot)))
+                v_br = bm_g.verts.new(c_xy + side * g_half_t + Vector((0.0, 0.0, z_bot)))
+                v_tr = bm_g.verts.new(c_xy + side * g_half_t + Vector((0.0, 0.0, z_top)))
+                v_tl = bm_g.verts.new(c_xy - side * g_half_t + Vector((0.0, 0.0, z_top)))
+                g_rings.append((v_bl, v_br, v_tr, v_tl))
+
+            for gi in range(n_g):
+                a0, a1, a2, a3 = g_rings[gi]
+                b0, b1, b2, b3 = g_rings[gi + 1]
+                for quad in (
+                    (a0, b0, b3, a3),
+                    (b1, a1, a2, b2),
+                    (a3, b3, b2, a2),
+                    (b0, a0, a1, b1),
+                ):
+                    fg = bm_g.faces.new(quad)
+                    fg.material_index = int(mat_glass_idx)
+                    fg.smooth = False
+            for quad in (
+                (g_rings[0][1], g_rings[0][0], g_rings[0][3], g_rings[0][2]),
+                (g_rings[-1][0], g_rings[-1][1], g_rings[-1][2], g_rings[-1][3]),
+            ):
+                fg = bm_g.faces.new(quad)
+                fg.material_index = int(mat_glass_idx)
+                fg.smooth = False
+
+            # Add 2 machined stainless D-clamp patch brackets per post-end bridging post shaft to glass!
+            for is_start_end in (True, False):
+                s_cl = s0 if is_start_end else s1
+                u_cl = 0.0 if is_start_end else 1.0
+                qr, tr = _rail_at_s(s_cl)
+                t_into_glass = tr if is_start_end else -tr
+                t_flat = Vector((t_into_glass.x, t_into_glass.y, 0.0))
+                t_flat = t_flat.normalized() if t_flat.length > 1e-6 else Vector((1.0, 0.0, 0.0))
+                side = Vector((-t_flat.y, t_flat.x, 0.0))
+                z_gb = (zfl_a + u_cl * (zfl_b - zfl_a)) + float(glass_bottom_offset)
+                z_gt = float(qr.z) - r_rail - float(glass_top_clearance)
+                for frac in (0.22, 0.78):
+                    zc = z_gb + frac * max(0.08, z_gt - z_gb)
+                    # Clamp body spans from post surface (-0.018 along t_flat) onto glass (+0.026 along t_flat)
+                    p_cen = Vector((qr.x, qr.y, zc)) + t_flat * 0.004
+                    cl_len = 0.044
+                    cl_thk = g_half_t * 2.0 + 0.012
+                    cl_h = 0.042
+                    ch_c = 0.004
+                    # Clean beveled pure-quad D-clamp block
+                    t0, t1 = -0.5 * cl_len, 0.5 * cl_len
+                    s_half = 0.5 * cl_thk
+                    h_half = 0.5 * cl_h
+                    c_prof = [
+                        (-s_half + ch_c, -h_half),
+                        (s_half - ch_c, -h_half),
+                        (s_half, -h_half + ch_c),
+                        (s_half, h_half - ch_c),
+                        (s_half - ch_c, h_half),
+                        (-s_half + ch_c, h_half),
+                        (-s_half, h_half - ch_c),
+                        (-s_half, -h_half + ch_c),
+                    ]
+                    cr_a = [bm_m.verts.new(p_cen + t_flat * t0 + side * sv + Vector((0.0, 0.0, hv))) for sv, hv in c_prof]
+                    cr_b = [bm_m.verts.new(p_cen + t_flat * t1 + side * sv + Vector((0.0, 0.0, hv))) for sv, hv in c_prof]
+                    for ck in range(8):
+                        ckn = (ck + 1) % 8
+                        fc = bm_m.faces.new((cr_a[ck], cr_b[ck], cr_b[ckn], cr_a[ckn]))
+                        fc.material_index = int(mat_metal_idx)
+                        fc.smooth = False
+                    for cq in ((7, 0, 1, 2), (6, 7, 2, 3), (5, 6, 3, 4)):
+                        fa = bm_m.faces.new([cr_a[idx] for idx in reversed(cq)])
+                        fb = bm_m.faces.new([cr_b[idx] for idx in cq])
+                        for fc in (fa, fb):
+                            fc.material_index = int(mat_metal_idx)
+                            fc.smooth = False
+
+        bm_g.normal_update()
+        _v32_apply_box_uvs(bm_g, uv_g, list(bm_g.faces), uv_scale=1.0)
+        created_glass = _v32_copy_local_bmesh_into(
+            bm_glass, bm_g, zone_name=f"{zone_name}_glass", zone_meta=zone_meta
+        )
+        bm_g.free()
+
+    bm_m.normal_update()
+    _v32_apply_box_uvs(bm_m, uv_m, list(bm_m.faces), uv_scale=2.0)
+    created_metal = _v32_copy_local_bmesh_into(bm_metal, bm_m, zone_name=zone_name, zone_meta=zone_meta)
+    bm_m.free()
+
+    return {
+        "metal_faces": created_metal,
+        "glass_faces": created_glass,
+        "rail_point_count": len(dense_rail),
+        "tube_segs": t_segs,
+        "post_centers": [(p["x"], p["y"], p["z_floor"], p["z_rail"]) for p in snapped_posts],
+    }
+
+
+def add_flush_mounted_plaque_bmesh(
+    bm: bmesh.types.BMesh,
+    *,
+    sill_center_xy: tuple[float, float] = (0.0, 0.0),
+    angle_rad: float,
+    r_sill_in: float,
+    r_sill_out: float,
+    z_sill_in: float,
+    z_sill_out: float,
+    width: float = 0.62,
+    height: float = 0.145,
+    thickness: float = 0.016,
+    tilt_deg: float = 34.0,
+    bottom_clearance_m: float = 0.006,
+    edge_margin_m: float = 0.012,
+    frame_border_m: float = 0.010,
+    curved_to_sill: bool = True,
+    curve_segs: int = 12,
+    standoff_radius: float = 0.010,
+    mat_frame_idx: int = 0,
+    mat_face_idx: int = 1,
+    mat_pedestal_idx: int = 0,
+    zone_name: str = "sill_plaque",
+    zone_meta: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Build a sill-contained angled orientation/info plaque on twin rear brass standoff pedestals (v3.2).
+
+    Mathematically guarantees ZERO cantilevered overhang beyond `[r_sill_in + edge_margin_m,
+    r_sill_out - edge_margin_m]` (raises `ValueError` if footprint exceeds sill width!), sits flush
+    at `bottom_clearance_m` (default `6 mm`) above the sill, curves concentrically along circular
+    sills when `curved_to_sill=True`, and assigns right-reading (`det(J) > 0`) UV coordinates to
+    the recessed graphic face plate.
+    """
+    r_in = float(r_sill_in)
+    r_out = float(r_sill_out)
+    sill_w = r_out - r_in
+    if sill_w <= 0.04:
+        raise ValueError(f"add_flush_mounted_plaque_bmesh: sill width too narrow ({sill_w:.4f}m)")
+
+    w = max(0.08, float(width))
+    h = max(0.04, float(height))
+    thk = max(0.006, float(thickness))
+    tilt = math.radians(max(5.0, min(80.0, float(tilt_deg))))
+    clr_b = max(0.001, float(bottom_clearance_m))
+    margin = max(0.002, float(edge_margin_m))
+    border = max(0.004, min(0.25 * min(w, h), float(frame_border_m)))
+    cx, cy = float(sill_center_xy[0]), float(sill_center_xy[1])
+    ang0 = float(angle_rad)
+
+    r_mid = 0.5 * (r_in + r_out)
+    proj_r = h * math.cos(tilt) + thk * math.sin(tilt)
+    sag = 0.0
+    if not curved_to_sill and r_mid > 0.5 * w + 0.05:
+        sag = r_mid - math.sqrt(max(1e-6, r_mid * r_mid - (0.5 * w) ** 2))
+    req_r = proj_r + sag + 2.0 * margin
+    if req_r > sill_w + 1e-5:
+        raise ValueError(
+            f"add_flush_mounted_plaque_bmesh: plaque radial footprint ({req_r * 1000.0:.1f}mm) "
+            f"exceeds sill width ({sill_w * 1000.0:.1f}mm; overhang={(req_r - sill_w) * 1000.0:.1f}mm) — "
+            f"reduce height/tilt or enable curved_to_sill=True!"
+        )
+
+    def _z_sill(r_val: float) -> float:
+        t = (r_val - r_in) / max(1e-6, sill_w)
+        return float(z_sill_in) + t * (float(z_sill_out) - float(z_sill_in))
+
+    # Viewer stands inside (r < r_in) looking outward (+u_rad): bottom-front sits at smaller radius,
+    # top-back leans outward toward window at larger radius!
+    r_bot_front = r_mid - 0.5 * proj_r + 0.5 * sag
+    z_bot_front = _z_sill(r_bot_front) + clr_b
+    # Cross-section basis in (r, z): e_up goes along face from bottom to top, e_bk goes into thickness
+    e_up_r, e_up_z = math.cos(tilt), math.sin(tilt)
+    e_bk_r, e_bk_z = math.sin(tilt), -math.cos(tilt)
+
+    # Shift anchor slightly up if back-bottom corner drops below sill slope
+    r_bot_bk = r_bot_front + thk * e_bk_r
+    z_bot_bk = z_bot_front + thk * e_bk_z
+    min_bk_z = _z_sill(r_bot_bk) + 0.002
+    if z_bot_bk < min_bk_z:
+        z_bot_front += (min_bk_z - z_bot_bk)
+
+    ch = min(0.003, thk * 0.22, border * 0.35)
+    # 8-point chamfered plaque section in (u_height, v_depth) with border-graphic-border front -> 3 pure-quad end caps
+    sec_uv = [
+        (0.0, ch),                  # 0 front-bottom chamfer
+        (border, 0.0),              # 1 graphic face bottom
+        (h - border, 0.0),          # 2 graphic face top
+        (h, ch),                    # 3 front-top chamfer
+        (h, thk - ch),              # 4 back-top chamfer
+        (h - border, thk),          # 5 back-upper
+        (border, thk),              # 6 back-lower
+        (0.0, thk - ch),            # 7 back-bottom chamfer
+    ]
+    cap_quads = (
+        (0, 1, 6, 7),
+        (1, 2, 5, 6),
+        (2, 3, 4, 5),
+    )
+
+    n_seg = max(4, int(curve_segs)) if curved_to_sill else 4
+    d_ang_tot = w / max(0.25, r_mid)
+    bm_local = bmesh.new()
+    uv_lay = bm_local.loops.layers.uv.new("UVMap")
+
+    rings: list[list[bmesh.types.BMVert]] = []
+    u_fracs: list[float] = []
+    # Station spacing includes crisp left/right border columns so the graphic face sits cleanly inside border!
+    b_frac = min(0.18, border / max(0.04, w))
+    u_stations = [0.0, b_frac]
+    n_inner = max(2, n_seg - 2)
+    for k in range(1, n_inner):
+        u_stations.append(b_frac + (1.0 - 2.0 * b_frac) * (k / float(n_inner)))
+    u_stations.extend([1.0 - b_frac, 1.0])
+
+    for uf in u_stations:
+        u_fracs.append(uf)
+        s_off = (uf - 0.5) * w
+        rg: list[bmesh.types.BMVert] = []
+        if curved_to_sill:
+            # Viewer looking outward (+u_rad): viewer's LEFT is +angle (CCW), viewer's RIGHT is -angle (CW)
+            # so u=0 (left of text) -> ang0 + 0.5*d_ang_tot, u=1 (right of text) -> ang0 - 0.5*d_ang_tot!
+            a_st = ang0 + (0.5 - uf) * d_ang_tot
+            ca, sa = math.cos(a_st), math.sin(a_st)
+            for hu, vd in sec_uv:
+                rv = r_bot_front + hu * e_up_r + vd * e_bk_r
+                zv = z_bot_front + hu * e_up_z + vd * e_bk_z
+                rg.append(bm_local.verts.new((cx + rv * ca, cy + rv * sa, zv)))
+        else:
+            u_rad = Vector((math.cos(ang0), math.sin(ang0), 0.0))
+            u_right = Vector((math.sin(ang0), -math.cos(ang0), 0.0))
+            for hu, vd in sec_uv:
+                rv = r_bot_front + hu * e_up_r + vd * e_bk_r
+                zv = z_bot_front + hu * e_up_z + vd * e_bk_z
+                pt = Vector((cx, cy, zv)) + u_rad * rv + u_right * s_off
+                rg.append(bm_local.verts.new(pt))
+        rings.append(rg)
+
+    face_graphic_list: list[tuple[bmesh.types.BMFace, float, float]] = []
+    for si in range(len(rings) - 1):
+        ra, rb = rings[si], rings[si + 1]
+        is_inner_col = (0 < si < len(rings) - 2)
+        for k in range(8):
+            kn = (k + 1) % 8
+            f = bm_local.faces.new((ra[k], rb[k], rb[kn], ra[kn]))
+            is_graphic = is_inner_col and (k == 1)
+            f.material_index = int(mat_face_idx if is_graphic else mat_frame_idx)
+            f.smooth = False
+            if is_graphic:
+                u0 = (u_fracs[si] - b_frac) / max(1e-5, 1.0 - 2.0 * b_frac)
+                u1 = (u_fracs[si + 1] - b_frac) / max(1e-5, 1.0 - 2.0 * b_frac)
+                face_graphic_list.append((f, u0, u1))
+
+    for cq in cap_quads:
+        fl = bm_local.faces.new([rings[0][idx] for idx in reversed(cq)])
+        fr = bm_local.faces.new([rings[-1][idx] for idx in cq])
+        for fc in (fl, fr):
+            fc.material_index = int(mat_frame_idx)
+            fc.smooth = False
+
+    # Twin rear machined brass standoff pedestals seated 4 mm INTO sill and embedded 5 mm INTO plaque back!
+    r_ped_rad = max(0.005, float(standoff_radius))
+    r_wash = min(r_ped_rad * 1.75, max(r_ped_rad + 0.003, 0.25 * sill_w))
+    h_ped_u = 0.62 * h
+    r_ped = r_bot_front + h_ped_u * e_up_r + (thk - 0.004) * e_bk_r
+    r_ped = max(r_in + r_wash + 0.002, min(r_out - r_wash - 0.002, r_ped))
+    z_ped_top = z_bot_front + h_ped_u * e_up_z + (thk - 0.005) * e_bk_z
+    z_ped_bot = _z_sill(r_ped) - 0.004
+    if z_ped_top > z_ped_bot + 0.010:
+        for side_sgn in (-1.0, 1.0):
+            if curved_to_sill:
+                a_p = ang0 + side_sgn * 0.34 * d_ang_tot
+                px, py = cx + r_ped * math.cos(a_p), cy + r_ped * math.sin(a_p)
+            else:
+                u_rad = Vector((math.cos(ang0), math.sin(ang0), 0.0))
+                u_right = Vector((math.sin(ang0), -math.cos(ang0), 0.0))
+                pp = Vector((cx, cy, 0.0)) + u_rad * r_ped + u_right * (side_sgn * 0.34 * w)
+                px, py = float(pp.x), float(pp.y)
+            ped_prof = [
+                (r_wash, z_ped_bot, int(mat_pedestal_idx)),
+                (r_wash, z_ped_bot + 0.008, int(mat_pedestal_idx)),
+                (r_ped_rad * 1.15, z_ped_bot + 0.011, int(mat_pedestal_idx)),
+                (r_ped_rad, z_ped_bot + 0.014, int(mat_pedestal_idx)),
+                (r_ped_rad, z_ped_top, int(mat_pedestal_idx)),
+            ]
+            _v32_add_lathed_axis_solid(bm_local, (px, py), ped_prof, segs=16, smooth=True)
+
+    quadflow.ensure_all_islands_outward(bm_local)
+    bm_local.normal_update()
+    _v32_apply_box_uvs(bm_local, uv_lay, list(bm_local.faces), uv_scale=2.0)
+
+    # Set guaranteed right-reading (`det(J) > 0`) UV coordinates on graphic face quads!
+    for fg, u0, u1 in face_graphic_list:
+        nrm = fg.normal.normalized() if fg.normal.length > 1e-6 else Vector((0.0, -1.0, 0.0))
+        up_w = Vector((0.0, 0.0, 1.0))
+        right_v = up_w.cross(nrm)
+        right_v = right_v.normalized() if right_v.length > 1e-6 else Vector((1.0, 0.0, 0.0))
+        up_v = nrm.cross(right_v).normalized()
+        pts_l = [lp.vert.co for lp in fg.loops]
+        rs = [float(p.dot(right_v)) for p in pts_l]
+        us = [float(p.dot(up_v)) for p in pts_l]
+        r_lo, r_hi = min(rs), max(rs)
+        u_lo, u_hi = min(us), max(us)
+        for lp, rv_l, uv_l in zip(fg.loops, rs, us):
+            fu = (rv_l - r_lo) / max(1e-6, r_hi - r_lo)
+            fv = (uv_l - u_lo) / max(1e-6, u_hi - u_lo)
+            lp[uv_lay].uv = (
+                0.02 + 0.96 * (u0 + fu * (u1 - u0)),
+                0.02 + 0.96 * fv,
+            )
+
+    created = _v32_copy_local_bmesh_into(bm, bm_local, zone_name=zone_name, zone_meta=zone_meta)
+    bm_local.free()
+
+    return {
+        "faces": created,
+        "r_min_used": r_bot_front,
+        "r_max_used": r_bot_front + proj_r,
+        "sill_r_in": r_in,
+        "sill_r_out": r_out,
+        "z_bot": z_bot_front,
+    }
+
+
+def add_sloped_mullion_plinth_bmesh(
+    bm: bmesh.types.BMesh,
+    *,
+    center_xy: tuple[float, float] = (0.0, 0.0),
+    angle_rad: float,
+    r_sill_in: float,
+    r_sill_out: float,
+    z_sill_top: float,
+    mullion_width: float = 0.12,
+    mullion_depth: float = 0.14,
+    slope_rad: float = 0.0,
+    plinth_height: float = 0.045,
+    embed_down: float = 0.006,
+    louver_arc_span_rad: float = 0.0,
+    louver_pitch: float = 0.014,
+    baffle_depth: float = 0.018,
+    mat_plinth_idx: int = 0,
+    mat_louver_idx: int = 1,
+    mat_baffle_idx: int = 2,
+    zone_name: str = "mullion_plinth",
+    zone_meta: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Build a flush horizontal mitered mullion plinth shoe + optional shallow baffled sill grille (v3.2).
+
+    Seats tilted structural window mullions cleanly onto horizontal window sills with ZERO oblique
+    triangular air gaps (`embed_down >= 4 mm` below `z_sill_top`) and zero overhanging plinth corners.
+    When `louver_arc_span_rad > 0`, adds a flush stainless sill ventilation grille backed by a solid
+    recessed plenum baffle strictly `<= 25 mm` below the sill surface (ZERO open unbaffled trenches!).
+    """
+    r_in = float(r_sill_in)
+    r_out = float(r_sill_out)
+    sill_w = r_out - r_in
+    if sill_w <= 0.04:
+        raise ValueError(f"add_sloped_mullion_plinth_bmesh: sill width too narrow ({sill_w:.4f}m)")
+
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    ang = float(angle_rad)
+    z_sill = float(z_sill_top)
+    ed = max(0.004, float(embed_down))
+    ph = max(0.015, float(plinth_height))
+    mw = max(0.03, float(mullion_width))
+    md = min(sill_w - 0.008, max(0.03, float(mullion_depth)))
+    r_mid = 0.5 * (r_in + r_out)
+    r0 = max(r_in + 0.004, r_mid - 0.5 * md)
+    r1 = min(r_out - 0.004, r_mid + 0.5 * md)
+    u_rad = Vector((math.cos(ang), math.sin(ang), 0.0))
+    u_tan = Vector((-math.sin(ang), math.cos(ang), 0.0))
+
+    bm_local = bmesh.new()
+    uv_lay = bm_local.loops.layers.uv.new("UVMap")
+
+    # 1. Stepped beveled plinth shoe seated dead-flat at `z_sill - ed` up to sloped top socket!
+    tan_s = math.tan(max(-0.85, min(0.85, float(slope_rad))))
+    hw_bot = 0.5 * mw + 0.010
+    hw_top = 0.5 * mw
+    ch = min(0.005, 0.20 * min(mw, md))
+
+    def _oct_ring(r_lo: float, r_hi: float, hw_l: float, z_lvl: float, apply_slope: bool) -> list[bmesh.types.BMVert]:
+        pts_rt = [
+            (r_lo + ch, -hw_l),
+            (r_hi - ch, -hw_l),
+            (r_hi, -hw_l + ch),
+            (r_hi, hw_l - ch),
+            (r_hi - ch, hw_l),
+            (r_lo + ch, hw_l),
+            (r_lo, hw_l - ch),
+            (r_lo, -hw_l + ch),
+        ]
+        res = []
+        for rv, tv in pts_rt:
+            r_shift = (z_lvl - z_sill) * tan_s if apply_slope else 0.0
+            rv_c = max(r_in + 0.002, min(r_out - 0.002, rv + r_shift))
+            res.append(bm_local.verts.new(Vector((cx, cy, z_lvl)) + u_rad * rv_c + u_tan * tv))
+        return res
+
+    shoe_rings = [
+        _oct_ring(r0, r1, hw_bot, z_sill - ed, False),
+        _oct_ring(r0, r1, hw_bot, z_sill + ph * 0.45, False),
+        _oct_ring(r0 + 0.006, r1 - 0.006, hw_top, z_sill + ph * 0.65, True),
+        _oct_ring(r0 + 0.006, r1 - 0.006, hw_top, z_sill + ph, True),
+    ]
+    for si in range(len(shoe_rings) - 1):
+        ra, rb = shoe_rings[si], shoe_rings[si + 1]
+        for k in range(8):
+            kn = (k + 1) % 8
+            f = bm_local.faces.new((ra[k], ra[kn], rb[kn], rb[k]))
+            f.material_index = int(mat_plinth_idx)
+            f.smooth = False
+    for cq in ((7, 0, 1, 2), (6, 7, 2, 3), (5, 6, 3, 4)):
+        fb = bm_local.faces.new([shoe_rings[0][idx] for idx in reversed(cq)])
+        ft = bm_local.faces.new([shoe_rings[-1][idx] for idx in cq])
+        for fc in (fb, ft):
+            fc.material_index = int(mat_plinth_idx)
+            fc.smooth = False
+
+    # 2. Optional flush recessed baffled sill ventilation grille (`baffle_depth <= 0.022 m`)
+    louver_count = 0
+    if float(louver_arc_span_rad) > 1e-4:
+        span_a = float(louver_arc_span_rad)
+        b_dep = max(0.008, min(0.022, float(baffle_depth)))
+        rg_in = r_in + 0.025
+        rg_out = r_out - 0.025
+        if rg_out > rg_in + 0.03:
+            arc_segs = max(4, int(math.ceil(abs(span_a) * r_mid / 0.12)))
+            a0 = ang - 0.5 * span_a
+            a1 = ang + 0.5 * span_a
+            # Solid dark plenum baffle floor strictly `b_dep <= 22 mm` below sill surface
+            baf_prof = [
+                (rg_in, z_sill - b_dep - 0.006),
+                (rg_out, z_sill - b_dep - 0.006),
+                (rg_out, z_sill - b_dep),
+                (rg_in, z_sill - b_dep),
+            ]
+            add_swept_profile_arc_bmesh(
+                bm_local,
+                baf_prof,
+                a0,
+                a1,
+                arc_segs,
+                center_xy=(cx, cy),
+                mat_idx=int(mat_baffle_idx),
+                cap_ends=True,
+                closed=False,
+                smooth=False,
+            )
+            # Fine concentric stainless louver bars flush with `z_sill`
+            pitch = max(0.008, float(louver_pitch))
+            bar_w = min(0.004, pitch * 0.38)
+            bar_h = min(b_dep * 0.75, 0.010)
+            r_cur = rg_in + 0.5 * pitch
+            while r_cur < rg_out - 0.5 * pitch:
+                bar_prof = [
+                    (r_cur - 0.5 * bar_w, z_sill - bar_h),
+                    (r_cur + 0.5 * bar_w, z_sill - bar_h),
+                    (r_cur + 0.5 * bar_w, z_sill),
+                    (r_cur - 0.5 * bar_w, z_sill),
+                ]
+                add_swept_profile_arc_bmesh(
+                    bm_local,
+                    bar_prof,
+                    a0,
+                    a1,
+                    arc_segs,
+                    center_xy=(cx, cy),
+                    mat_idx=int(mat_louver_idx),
+                    cap_ends=True,
+                    closed=False,
+                    smooth=False,
+                )
+                louver_count += 1
+                r_cur += pitch
+
+    bm_local.normal_update()
+    _v32_apply_box_uvs(bm_local, uv_lay, list(bm_local.faces), uv_scale=2.0)
+    created = _v32_copy_local_bmesh_into(bm, bm_local, zone_name=zone_name, zone_meta=zone_meta)
+    bm_local.free()
+
+    return {
+        "faces": created,
+        "z_bot": z_sill - ed,
+        "z_top": z_sill + ph,
+        "r_min": r0,
+        "r_max": r1,
+        "louver_bars": louver_count,
+    }
+
+
 __all__ = [
     "Footprint2D",
     "OpeningRecord",
     "WallShellBuilder",
+    "add_anchored_radial_beam_bmesh",
     "add_breeze_block_screen",
+    "add_concentric_ring_floor_bmesh",
+    "add_continuous_balustrade_bmesh",
     "add_curtain_wall",
     "add_curtain_wall_bmesh",
     "add_curved_parapet_facade",
@@ -11388,6 +12942,7 @@ __all__ = [
     "add_fluted_column_wrap",
     "add_fluted_column_wrap_bmesh",
     "add_fluted_tambour_arc_bmesh",
+    "add_flush_mounted_plaque_bmesh",
     "add_plinth",
     "add_portal_frame",
     "add_portal_frame_bmesh",
@@ -11396,6 +12951,7 @@ __all__ = [
     "add_site_pavement_slab",
     "add_skylight",
     "add_skylight_bmesh",
+    "add_sloped_mullion_plinth_bmesh",
     "add_swept_canopy_marquee",
     "add_swept_canopy_marquee_bmesh",
     "add_swept_profile_arc_bmesh",

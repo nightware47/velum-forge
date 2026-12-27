@@ -19,7 +19,13 @@ from .bake_guard import (
     gpu_bake_lock,
     windows_creationflags,
 )
-from .brief import analyze_references_dir, build_asset_brief
+from .brief import (
+    DEFAULT_NANOBANANA_IMAGE_MODEL,
+    ReferenceGateError,
+    analyze_references_dir,
+    build_asset_brief,
+    synthesize_nanobanana_reference_sheet,
+)
 from .doctor import find_blender_exe, find_venv_python, install_ai_integrations, run_doctor, set_custom_blender_exe
 from .genres.registry import canonical_kind, resolve_methodology
 from .generator import build_agent_handoff_prompt, build_ai_cli_invocation, generate_parametric_scripts, slugify
@@ -28,6 +34,7 @@ from .pbr_audit import audit_asset_pbr
 from .references import (
     VALID_DETAIL_TIERS,
     VALID_KINDS,
+    add_references_from_web_research,
     analyze_reference_image,
     normalize_detail_overrides,
     normalize_detail_tier,
@@ -295,6 +302,8 @@ def _run_qa_cli(
         ("contact_sheet_material.png", "qa_contact_material.png"),
         ("contact_sheet_diagnostic.png", "qa_contact_diagnostic.png"),
         ("contact_sheet_topology.png", "qa_contact_topology.png"),
+        ("contact_sheet_seam_macros.png", "qa_contact_seam_macros.png"),
+        ("contact_sheet_seam_macros.png", "contact_sheet_seam_macros.png"),
         ("contact_sheet_arch_audit.png", "contact_sheet_arch_audit.png"),
         ("contact_sheet_ugc_audit.png", "contact_sheet_ugc_audit.png"),
         ("contact_sheet_surface_audit.png", "contact_sheet_surface_audit.png"),
@@ -443,13 +452,31 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     p_ret.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"])
     p_ret.add_argument("--user-addons", action="store_true")
 
-    # 2. ADD-REF, ANALYZE-REF & BRIEF
-    p_ref = sub.add_parser("add-ref", help="Attach reference image(s) to an asset folder and analyze palette/cameras")
+    # 2. ADD-REF, SYNTH-REF, ANALYZE-REF & BRIEF
+    p_ref = sub.add_parser("add-ref", help="Attach local reference image(s) OR fetch verified web photos (`--web-research`)")
     p_ref.add_argument("asset_dir", help="Target asset directory")
-    p_ref.add_argument("images", nargs="+", help="One or more PNG/JPG/WebP reference images")
+    p_ref.add_argument("images", nargs="*", default=[], help="Zero or more local PNG/JPG/WebP reference images")
     p_ref.add_argument("--view", default="auto", help="View type (auto, hero, street_view, closeup, ortho_side, ortho_front, ortho_top)")
+    p_ref.add_argument("--views", default="", help="Comma-separated view tags for web research (e.g. hero,3q,interior_hero,macro_detail)")
     p_ref.add_argument("--projection", default="auto", choices=["auto", "perspective", "ortho_blueprint"])
     p_ref.add_argument("--lens", type=float, default=None, help="Optional focal length in mm for perspective photos (e.g. 28, 35, 50)")
+    p_ref.add_argument("--web-research", action="store_true", help="Discover and download verified real-world photo references into references/real_photos/")
+    p_ref.add_argument("--query", default="", help="Search query for --web-research (e.g. 'Berliner Fernsehturm Sphere restaurant interior')")
+    p_ref.add_argument("--ref-url", action="append", default=[], help="Direct reference image URL(s) to download & validate (repeatable)")
+    p_ref.add_argument("--max-images", "--count", dest="max_images", type=int, default=6, help="Maximum images to download with --web-research (default: 6)")
+    p_ref.add_argument("--min-short-edge", type=int, default=640, help="Minimum short-edge pixel dimension for web photos (default: 640)")
+    p_ref.add_argument("--kind", default=None, choices=list(VALID_KINDS), help="Optional asset kind tag for reference manifest")
+
+    p_sref = sub.add_parser("synth-ref", help="Synthesize multi-angle studio/architectural & macro reference sheets via Nano Banana 3 (or emit offline manifest)")
+    p_sref.add_argument("asset_dir", help="Target asset directory")
+    p_sref.add_argument("--prompt", default="", help="Subject/scene prompt for reference synthesis")
+    p_sref.add_argument("--kind", default=None, choices=list(VALID_KINDS), help="Asset category (building, arch, prop, weapon, ugc, vehicle, organic, cad)")
+    p_sref.add_argument("--views", default="", help="Comma-separated views (default: hero,ortho,macro,joinery for arch or front_3q,side_profile,rear_3q,macro_detail)")
+    p_sref.add_argument("--parts", default="", help="Comma-separated per-part macro cards to synthesize (e.g. dining_chair,place_setting,balustrade_joint)")
+    p_sref.add_argument("--style", default="photorealistic_studio", choices=["photorealistic_studio", "architectural_editorial"], help="Reference visual style")
+    p_sref.add_argument("--nanobanana", action=argparse.BooleanOptionalAction, default=True, help="Invoke Nano Banana 3 API when GEMINI_API_KEY is available (default: True)")
+    p_sref.add_argument("--nanobanana-model", default=DEFAULT_NANOBANANA_IMAGE_MODEL, help=f"Nano Banana image model (default: {DEFAULT_NANOBANANA_IMAGE_MODEL})")
+    p_sref.add_argument("--auto-analyze", action=argparse.BooleanOptionalAction, default=True, help="Automatically run Stage 0 analyze-ref after synthesis (default: True)")
 
     p_anref = sub.add_parser("analyze-ref", help="Stage 0 foreground segmentation, 20px grids, Nano Banana 3 depth/normal maps, per-part feature cards & cross-ref reconciliation")
     p_anref.add_argument("asset_dir", help="Target asset directory")
@@ -475,6 +502,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     p_brf.add_argument("--ugc-type", default=None, help="Explicit UGC accessory type (hat, hair, face, neck, shoulder, front, back, waist)")
     p_brf.add_argument("--prompt", default="", help="Optional prompt text for brief generation")
     p_brf.add_argument("--write-brief", action="store_true", help="Write/refresh asset_brief.json & PROPORTION_SHEET.md")
+    p_brf.add_argument("--allow-no-refs", "--allow-no-ref", dest="allow_no_refs", action="store_true", help="Explicitly bypass Hard Reference Gate when 0 references exist (stamps reference_grounded=false & caps review <= 7.5/10)")
     p_brf.add_argument("--json", action="store_true", help="Output asset_brief.json payload instead of handoff prompt text")
     p_brf.add_argument("--next-iteration", action="store_true", help="Print the targeted Next-Iteration Defect Fix prompt instead")
     p_brf.add_argument("--rate-to-10", action=argparse.BooleanOptionalAction, default=None, help="Include or suppress strict 10/10 rating loop in printed brief")
@@ -486,13 +514,18 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     p_brf.add_argument("--variants", action=argparse.BooleanOptionalAction, default=None, help="Override Multi-Palette Variants opt-in status in printed brief")
     p_brf.add_argument("--detail-tier", default=None, choices=list(VALID_DETAIL_TIERS), help="Override Detail Tier in printed brief")
 
-    p_vref = sub.add_parser("verify-ref", help="Stage 2.5 automated camera-pose solver & 4-panel Ghost/Diff reference check")
+    p_vref = sub.add_parser("verify-ref", help="Stage 2.5 automated camera-pose solver & 4-panel Ghost/Diff reference check (whole asset OR per-part macro)")
     p_vref.add_argument("target", help="Path to build_*.py script or .blend file")
     p_vref.add_argument("--ref", default="", help="Reference image path (auto-reads asset_spec.json when omitted)")
     p_vref.add_argument("--out-dir", default="", help="Output directory for diff sheet & metrics JSON")
     p_vref.add_argument("--solve-pose", action="store_true", help="Run 2-stage coarse->fine camera pose search")
     p_vref.add_argument("--update-spec", action="store_true", help="Persist solved camera pose back into asset_spec.json")
     p_vref.add_argument("--ref-index", type=int, default=0, help="Reference index inside asset_spec.json")
+    p_vref.add_argument("--target-objects", default="", help="Comma-separated Blender object names to isolate for per-part 1:1 verification")
+    p_vref.add_argument("--target-pattern", default="", help="Glob pattern matching Blender object names to isolate (e.g. 'SphereRest_DiningSet_01*')")
+    p_vref.add_argument("--macro-part", default="", help="Semantic part/zone tag (`vf_part_role` or `vf_zone_id`) for tight 1.15x close-up verification")
+    p_vref.add_argument("--interior-elevation", action="store_true", help="Enable interior lighting rig & inside-room camera clip bounds so outer shell does not occlude")
+    p_vref.add_argument("--all-parts", action="store_true", help="Batch-verify every part_references entry from asset_spec.json / asset_brief.json / reference_dossier.json")
     p_vref.add_argument("--samples", type=int, default=16, help="Cycles samples for verification render")
     p_vref.add_argument("--res", type=int, default=420, help="Long-edge resolution for pose search / render")
     p_vref.add_argument("--fast", action="store_true", help="Use Workbench silhouette + EEVEE normal/depth/zone-ID (~20x faster than Cycles)")
@@ -855,10 +888,55 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "add-ref":
         ad = Path(args.asset_dir).resolve()
-        res = stage_local_reference_files(ad, args.images, view=args.view, projection=args.projection, lens_mm=args.lens)
-        sync_references_into_spec(ad, res)
-        print(json.dumps(res, indent=2))
+        staged_local: list[dict] = []
+        if args.images:
+            staged_local = stage_local_reference_files(
+                ad, args.images, view=args.view, projection=args.projection, lens_mm=args.lens
+            )
+            sync_references_into_spec(ad, staged_local)
+        if args.web_research or args.query or args.ref_url:
+            views_list = [v.strip() for v in str(args.views or "").split(",") if v.strip()] or None
+            web_res = add_references_from_web_research(
+                ad,
+                query=str(args.query or ""),
+                count=int(args.max_images),
+                ref_urls=list(args.ref_url or []),
+                views=views_list,
+                kind=args.kind,
+                projection=args.projection,
+                lens_mm=args.lens,
+                min_short_edge=int(args.min_short_edge),
+            )
+            if staged_local:
+                web_res["local_staged"] = staged_local
+            print(json.dumps(web_res, indent=2))
+            return 0 if (web_res.get("ok") or staged_local) else 2
+        if not staged_local:
+            print(
+                "ERROR: Provide local image path(s) OR pass --web-research --query \"...\" / --ref-url <url>.",
+                file=sys.stderr,
+            )
+            return 2
+        print(json.dumps(staged_local, indent=2))
         return 0
+
+    if args.cmd == "synth-ref":
+        ad = Path(args.asset_dir).resolve()
+        views_list = [v.strip() for v in str(args.views or "").split(",") if v.strip()] or None
+        parts_list = [p.strip() for p in str(args.parts or "").split(",") if p.strip()] or None
+        res = synthesize_nanobanana_reference_sheet(
+            ad,
+            prompt=str(args.prompt or ""),
+            kind=str(args.kind or ""),
+            views=views_list,
+            parts=parts_list,
+            style=str(args.style or "photorealistic_studio"),
+            image_model=str(args.nanobanana_model or DEFAULT_NANOBANANA_IMAGE_MODEL),
+            auto_analyze=bool(args.auto_analyze),
+            use_nanobanana=bool(args.nanobanana),
+        )
+        print(json.dumps(res, indent=2))
+        return int(res.get("exit_code", 0 if res.get("ok") else 3))
 
     if args.cmd == "analyze-ref":
         ad = Path(args.asset_dir).resolve()
@@ -906,14 +984,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "brief":
         ad = Path(args.asset_dir).resolve()
         if args.write_brief or args.kind or args.subcategory or args.ugc_type or args.json or not (ad / "asset_brief.json").is_file():
-            brief_data = build_asset_brief(
-                ad,
-                kind=args.kind,
-                subcategory=args.subcategory,
-                prompt=args.prompt,
-                ugc_type=args.ugc_type,
-                run_ref_analysis=(ad / "references").is_dir(),
-            )
+            try:
+                brief_data = build_asset_brief(
+                    ad,
+                    kind=args.kind,
+                    subcategory=args.subcategory,
+                    prompt=args.prompt,
+                    ugc_type=args.ugc_type,
+                    run_ref_analysis=True,
+                    require_references=not bool(args.allow_no_refs),
+                    allow_no_refs=bool(args.allow_no_refs),
+                )
+            except ReferenceGateError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
             if args.json:
                 print(json.dumps(brief_data, indent=2))
                 return 0
@@ -955,9 +1039,14 @@ def main(argv: list[str] | None = None) -> int:
                 if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
                 and not p.stem.startswith(("grid_", "annotated_", "crop_"))
             ]
+            if not cands and (asset_dir / "references" / "real_photos").is_dir():
+                cands = [
+                    p for p in sorted((asset_dir / "references" / "real_photos").iterdir())
+                    if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                ]
             if cands:
                 ref_file = str(cands[0])
-        if not ref_file and not bool(args.all_refs):
+        if not ref_file and not bool(args.all_refs) and not bool(args.all_parts):
             print("ERROR: No reference image found. Pass --ref <img_path> or stage references first.", file=sys.stderr)
             return 2
 
@@ -975,6 +1064,16 @@ def main(argv: list[str] | None = None) -> int:
             extra_args.extend(["--out-dir", str(Path(args.out_dir).resolve())])
         if spec_path.is_file():
             extra_args.extend(["--spec", str(spec_path)])
+        if args.target_objects:
+            extra_args.extend(["--target-objects", str(args.target_objects)])
+        if args.target_pattern:
+            extra_args.extend(["--target-pattern", str(args.target_pattern)])
+        if args.macro_part:
+            extra_args.extend(["--macro-part", str(args.macro_part)])
+        if args.interior_elevation:
+            extra_args.append("--interior-elevation")
+        if args.all_parts:
+            extra_args.append("--all-parts")
         extra_args.extend(["--ref-index", str(args.ref_index), "--samples", str(args.samples), "--res", str(args.res)])
         use_fast = bool(args.fast or args.geometry_engine in ("fast", "auto"))
         if args.fast:

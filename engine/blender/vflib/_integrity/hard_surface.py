@@ -11,6 +11,7 @@ from ._zones import (
     emit_diagnostic,
     faces_world_centroid_and_bbox_mm,
     format_zone_tag,
+    get_scene_scale_factor,
     points_world_centroid_and_bbox_mm,
     world_pt_to_mm,
 )
@@ -2966,3 +2967,267 @@ def audit_weapon_craft_detail(
             bm.free()
 
     return {"errors": errors, "warnings": warnings}
+
+
+def audit_furniture_joint_overhangs(
+    objs,
+    *,
+    max_overhang_m: float = 0.002,
+    max_splay_deg: float = 35.0,
+    scene_scale: float | None = None,
+) -> list[str]:
+    """HARD QA ERROR (`furniture-joint-audit`): Detect chair/table legs & balustrade post caps overhanging hosts (v3.2).
+
+    Catches TWO real close-up defects missed by strictly planar/orthogonal boss checks:
+      1. Splayed or vertical furniture legs (chairs, stools, tables, benches) whose cylindrical/tapered
+         top cap protrudes `> max_overhang_m` (`2 mm`) outside its under-seat apron/frame or tabletop!
+      2. Balustrade/railing vertical posts whose flat top cap is exposed laterally (`> 2 mm`) beside an
+         off-center handrail instead of seating coaxially via a centered saddle-neck stem!
+    """
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    sc = float(scene_scale) if scene_scale is not None else float(get_scene_scale_factor())
+    sc = max(1e-4, sc)
+    ov_tol = max(0.0005, float(max_overhang_m)) * sc
+    cos_splay = math.cos(math.radians(max(5.0, min(60.0, float(max_splay_deg)))))
+
+    target_kw = (
+        "chair", "stool", "table", "bench", "desk", "sofa", "couch", "seating", "dining",
+        "furniture", "balustr", "rail", "handrail", "guard", "banister", "counter", "bar", "booth",
+        "rack", "stand", "pedestal", "display",
+    )
+    skip_kw = (
+        "wall", "shell", "roof", "floor", "ceiling", "road", "sidewalk", "pavement",
+        "botanical", "plant", "tree", "palm", "hedge", "weapon", "rifle", "pistol",
+        "gun", "ugc", "hat", "helmet", "window", "door", "skylight", "hvac", "sign",
+    )
+
+    eligible = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        and not _is_glass_or_neon_or_helper(o)
+        and not _is_organic_or_deforming_surface(o)
+        and not bool(o.get("vf_allow_boss_overhang"))
+        and not bool(o.get("vf_ignore_qa"))
+        and not bool(o.get("vf_is_3d_text"))
+        and not bool(o.get("vf_font_text"))
+    ]
+    if not eligible:
+        return []
+
+    target_obs = []
+    for o in eligible:
+        low = o.name.lower()
+        aset = str(o.get("vf_asset_set") or "").lower()
+        role = _arch_role(o)
+        is_tgt = (
+            role in ("balustrade", "railing", "furniture", "seating")
+            or any(k in low or k in aset for k in target_kw)
+        )
+        if not is_tgt:
+            continue
+        if any(ex in low for ex in skip_kw) and role not in ("balustrade", "railing", "furniture", "seating"):
+            continue
+        target_obs.append(o)
+
+    if not target_obs:
+        return []
+
+    bm_cache: dict[str, tuple[bpy.types.Object, bmesh.types.BMesh, list[dict], tuple[Vector, Vector]]] = {}
+    violations: list[str] = []
+
+    try:
+        # Load target objects + any overlapping opaque neighbor objects (for cross-object post->rail checks)
+        target_aabbs: list[tuple[Vector, Vector]] = []
+        for ob in target_obs:
+            corners = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
+            lo = Vector((min(c.x for c in corners), min(c.y for c in corners), min(c.z for c in corners)))
+            hi = Vector((max(c.x for c in corners), max(c.y for c in corners), max(c.z for c in corners)))
+            target_aabbs.append((lo, hi))
+
+        load_obs = list(target_obs)
+        loaded_names = {o.name for o in load_obs}
+        for o in eligible:
+            if o.name in loaded_names:
+                continue
+            corners = [o.matrix_world @ Vector(c) for c in o.bound_box]
+            lo = Vector((min(c.x for c in corners), min(c.y for c in corners), min(c.z for c in corners)))
+            hi = Vector((max(c.x for c in corners), max(c.y for c in corners), max(c.z for c in corners)))
+            if any(_aabb_overlap(lo, hi, tlo, thi, margin=0.06 * sc) for tlo, thi in target_aabbs):
+                load_obs.append(o)
+                loaded_names.add(o.name)
+
+        for ob in load_obs:
+            bm = _world_bmesh(ob, dg=dg, evaluated=True)
+            bm.verts.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            _, isls = _connected_islands_data(bm)
+            if isls:
+                olo = Vector((min(i["lo"].x for i in isls), min(i["lo"].y for i in isls), min(i["lo"].z for i in isls)))
+                ohi = Vector((max(i["hi"].x for i in isls), max(i["hi"].y for i in isls), max(i["hi"].z for i in isls)))
+            else:
+                olo, ohi = Vector(), Vector()
+            bm_cache[ob.name] = (ob, bm, isls, (olo, ohi))
+
+        for ob in target_obs:
+            _, bm, isls, (olo, ohi) = bm_cache[ob.name]
+            if not isls:
+                continue
+            nbr_entries: list[tuple[str, bmesh.types.BMesh, dict]] = []
+            for o_nm, (_, n_bm, n_isls, (nlo, nhi)) in bm_cache.items():
+                if not _aabb_overlap(olo, ohi, nlo, nhi, margin=0.05 * sc):
+                    continue
+                for n_isl in n_isls:
+                    nbr_entries.append((o_nm, n_bm, n_isl))
+
+            reported_in_ob = 0
+            for isl in isls:
+                if reported_in_ob >= 6:
+                    break
+                d = isl["dims"]
+                dz = float(d.z)
+                if dz < 0.16 * sc or dz > 1.80 * sc:
+                    continue
+                iverts = [bm.verts[vi].co for vi in isl["verts"]]
+                if len(iverts) < 12:
+                    continue
+
+                z_lo, z_hi = float(isl["lo"].z), float(isl["hi"].z)
+                # Furniture legs & balustrade posts stand near the object's lower base (not floating 2 m up in an arch!)
+                if z_lo > float(olo.z) + 0.35 * sc:
+                    continue
+                bot_pts = [p for p in iverts if p.z <= z_lo + 0.15 * dz]
+                top_band = max(0.008 * sc, 0.04 * dz)
+                top_pts = [p for p in iverts if p.z >= z_hi - top_band]
+                mid_pts = [p for p in iverts if z_lo + 0.35 * dz <= p.z <= z_lo + 0.65 * dz]
+                if len(bot_pts) < 4 or len(top_pts) < 4:
+                    continue
+
+                c_bot = sum(bot_pts, Vector((0.0, 0.0, 0.0))) / float(len(bot_pts))
+                c_top = sum(top_pts, Vector((0.0, 0.0, 0.0))) / float(len(top_pts))
+                axis = c_top - c_bot
+                if axis.length < 0.15 * sc:
+                    continue
+                axis_n = axis.normalized()
+                if abs(float(axis_n.z)) < cos_splay:
+                    continue
+
+                chk_pts = mid_pts if len(mid_pts) >= 4 else iverts
+                rad_mid = []
+                for p in chk_pts:
+                    v_rel = p - c_bot
+                    perp = v_rel - axis_n * float(v_rel.dot(axis_n))
+                    rad_mid.append(float(perp.length))
+                d_mid = 2.0 * max(rad_mid) if rad_mid else 0.0
+                if not (0.012 * sc <= d_mid <= 0.14 * sc):
+                    continue
+                if axis.length / max(d_mid, 1e-5) < 3.0:
+                    continue
+
+                # Confirm island has an actual top-end cap (`normal.z >= 0.70`) rather than a sloped arch voussoir!
+                ifaces_isl = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                has_top_cap = any(
+                    f.normal.length > 0.5
+                    and float(f.normal.z) >= 0.70
+                    and float(f.calc_center_median().z) >= z_hi - 0.015 * sc
+                    for f in ifaces_isl
+                )
+                if not has_top_cap:
+                    continue
+
+                cap_pts = [p for p in iverts if p.z >= z_hi - 0.003 * sc]
+                if len(cap_pts) < 4:
+                    cap_pts = top_pts
+                c_cap = sum(cap_pts, Vector((0.0, 0.0, 0.0))) / float(len(cap_pts))
+                r_cap = max(math.hypot(float(p.x - c_cap.x), float(p.y - c_cap.y)) for p in cap_pts)
+                if r_cap < 0.005 * sc:
+                    continue
+                # Skip wide flared pedestal plates / bistro table bases welded to slender columns (`r_cap > 0.075 m`
+                # or `r_cap > 2.2 * (0.5 * d_mid)`) — those are mounting flanges, NOT protruding leg/post caps!
+                if r_cap > 0.075 * sc or r_cap > 2.2 * max(0.006 * sc, 0.5 * d_mid):
+                    continue
+
+                cap_lo = Vector((c_cap.x - r_cap - 0.03 * sc, c_cap.y - r_cap - 0.03 * sc, z_hi - 0.045 * sc))
+                cap_hi = Vector((c_cap.x + r_cap + 0.03 * sc, c_cap.y + r_cap + 0.03 * sc, z_hi + 0.055 * sc))
+                host_bvhs: list[BVHTree] = []
+                for h_nm, h_bm, h_isl in nbr_entries:
+                    if h_nm == ob.name and h_isl["id"] == isl["id"]:
+                        continue
+                    if not _aabb_overlap(cap_lo, cap_hi, h_isl["lo"], h_isl["hi"], margin=0.0):
+                        continue
+                    hb = _bvh_from_island(h_bm, h_isl["faces"])
+                    if hb is not None:
+                        host_bvhs.append(hb)
+                if not host_bvhs:
+                    continue
+
+                covered_pts: list[Vector] = []
+                uncovered_pts: list[Vector] = []
+                up_v = Vector((0.0, 0.0, 1.0))
+                dn_v = Vector((0.0, 0.0, -1.0))
+
+                for p in cap_pts:
+                    dv_xy = Vector((p.x - c_cap.x, p.y - c_cap.y, 0.0))
+                    if dv_xy.length < 0.50 * r_cap:
+                        continue
+                    p_test = p - dv_xy.normalized() * min(0.0004 * sc, 0.05 * dv_xy.length)
+                    is_cov = False
+                    for hb in host_bvhs:
+                        # Case 1: Directly seated under host underside/rail/saddle (`<= 12 mm` above cap)
+                        loc_u, _nu, _iu, _du = hb.ray_cast(
+                            Vector((p_test.x, p_test.y, p_test.z - 0.002 * sc)), up_v, 0.014 * sc
+                        )
+                        if loc_u is not None:
+                            is_cov = True
+                            break
+                        # Case 2: Buried strictly INSIDE immediate enclosing apron/frame host
+                        loc_top, _nt, _it, _dt = hb.ray_cast(
+                            Vector((p_test.x, p_test.y, p_test.z + 0.0003 * sc)), up_v, 0.045 * sc
+                        )
+                        if loc_top is not None:
+                            loc_bot, _nb, _ib, _db = hb.ray_cast(
+                                Vector((p_test.x, p_test.y, p_test.z - 0.0003 * sc)), dn_v, 0.045 * sc
+                            )
+                            if loc_bot is not None:
+                                is_cov = True
+                                break
+                    if is_cov:
+                        covered_pts.append(p)
+                    else:
+                        uncovered_pts.append(p)
+
+                if covered_pts and uncovered_pts:
+                    max_ov = 0.0
+                    for pu in uncovered_pts:
+                        d_min = min(math.hypot(float(pu.x - pc.x), float(pu.y - pc.y)) for pc in covered_pts)
+                        if d_min > max_ov:
+                            max_ov = d_min
+                    if max_ov > ov_tol:
+                        reported_in_ob += 1
+                        ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                        z_id, z_lbl = dominant_zone_for_faces(ob, bm, ifaces)
+                        cen_mm, bbox_mm = points_world_centroid_and_bbox_mm(uncovered_pts)
+                        violations.append(
+                            f"EXPOSED LEG / POST JOINT OVERHANG on '{ob.name}': top cap (r={r_cap / sc * 1000.0:.1f}mm) "
+                            f"protrudes {max_ov / sc * 1000.0:.1f}mm outside its mounting apron/saddle/rail host "
+                            f"({len(uncovered_pts)}/{len(covered_pts) + len(uncovered_pts)} rim verts exposed; "
+                            f"max allowed {max_overhang_m * 1000.0:.1f}mm) — inset splayed leg tops >= 10mm inside apron "
+                            f"or align balustrade post coaxially under handrail with centered saddle-neck stem!"
+                            + format_zone_tag(z_lbl, cen_mm)
+                        )
+                        emit_diagnostic(
+                            audit="furniture-joint-audit",
+                            severity="error",
+                            obj_name=ob.name,
+                            zone=z_lbl,
+                            zone_ids=[z_id] if z_id > 0 else [],
+                            count=len(uncovered_pts),
+                            centroid_mm=cen_mm,
+                            bbox_mm=bbox_mm,
+                            detail=f"leg/post top cap overhangs host by {max_ov / sc * 1000.0:.1f}mm",
+                        )
+    finally:
+        for _, bm, _, _ in bm_cache.values():
+            bm.free()
+
+    return violations

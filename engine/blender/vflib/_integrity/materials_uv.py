@@ -11,7 +11,9 @@ from ._zones import (
     emit_diagnostic,
     faces_world_centroid_and_bbox_mm,
     format_zone_tag,
+    get_scene_scale_factor,
     parse_obj_zone_names,
+    points_world_centroid_and_bbox_mm,
     world_pt_to_mm,
 )
 from ._common import (
@@ -1286,3 +1288,446 @@ def audit_uv_atlas_budget_and_orientation(
             )
 
     return {"errors": errors, "warnings": warnings, "objects": per_obj}
+
+
+def audit_micro_prop_realism(
+    objs,
+    *,
+    min_tableware_circle_segs: int = 28,
+    min_handrail_tube_segs: int = 20,
+    max_curved_rail_chord_m: float = 0.16,
+    scene_scale: float | None = None,
+) -> list[str]:
+    """HARD QA ERROR (`micro-prop-craft-audit`): Catch boxified tableware, faceted plates/rails & wrong linen materials (v3.2).
+
+    Closes the thin-prop loophole (`2..35 mm`) missed by `audit_prop_and_texture_quality`:
+      1. Flat boxified cutlery bars, rectangular napkin bricks, or un-sculpted tableware islands (`<= 36` faces & `>= 85%` ortho).
+      2. Faceted polygonal circular plates, bowls, saucers, or wine glasses (`< 28` outer-rim segments).
+      3. Forbidden material-role mismatches (e.g. `leather`/`metal`/`wood` assigned to linen napkins!).
+      4. Faceted curved balustrade handrails (`< 20` cross-section tube segs OR curved arc chords `> 160 mm`).
+    """
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    sc = float(scene_scale) if scene_scale is not None else float(get_scene_scale_factor())
+    sc = max(1e-4, sc)
+    max_chord = max(0.05, float(max_curved_rail_chord_m)) * sc
+    min_tw_segs = max(16, int(min_tableware_circle_segs))
+    min_hr_segs = max(12, int(min_handrail_tube_segs))
+
+    tableware_kw = (
+        "tableware", "place_setting", "cutlery", "fork", "knife", "spoon", "napkin",
+        "plate", "saucer", "bowl", "wine_glass", "glassware", "goblet", "tumbler",
+        "dining_set", "silverware", "flatware", "table_set", "linen", "china", "porcelain",
+    )
+    rail_kw = ("balustr", "handrail", "guardrail", "stair_rail", "mezz_rail", "railing", "banister")
+    cloth_kw = ("napkin", "linen", "tablecloth", "cloth_fold")
+    forbidden_on_cloth = ("leather", "metal", "steel", "brass", "chrome", "iron", "wood", "walnut", "oak", "concrete", "stone", "brick", "glass")
+    ceramic_kw = ("plate", "porcelain", "china", "saucer", "bowl")
+    forbidden_on_ceramic = ("leather", "wood", "walnut", "oak", "brick", "concrete", "asphalt")
+
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        and not bool(o.get("vf_ignore_qa"))
+        and not bool(o.get("vf_is_bulb"))
+        and str(o.get("sc_role") or "").strip().lower() != "neon"
+    ]
+    if not meshes:
+        return []
+
+    violations: list[str] = []
+    seen_data: set[int] = set()
+
+    for ob in meshes:
+        me_ptr = ob.data.as_pointer()
+        if me_ptr in seen_data:
+            continue
+        seen_data.add(me_ptr)
+
+        low = ob.name.lower()
+        aset = str(ob.get("vf_asset_set") or "").lower()
+        role = _arch_role(ob)
+        is_tw_obj = any(k in low or k in aset for k in tableware_kw)
+        is_rail_obj = role in ("balustrade", "railing", "handrail") or any(k in low for k in rail_kw)
+        if not is_tw_obj and not is_rail_obj:
+            continue
+
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            _, isls = _connected_islands_data(bm)
+
+            # ---- Part A: Fine-Dining Tableware & Linen Craft Checks ----
+            if is_tw_obj:
+                box_bad = 0
+                box_faces_rep: list[bmesh.types.BMFace] = []
+                box_zone_lbl = f"{ob.name}:untagged"
+                box_zone_id = 0
+
+                faceted_bad: list[tuple[int, str, int, list[bmesh.types.BMFace]]] = []
+                mat_mismatch_seen: set[tuple[str, str]] = set()
+
+                for isl in isls:
+                    ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                    iverts = [bm.verts[vi] for vi in isl["verts"] if 0 <= vi < len(bm.verts)]
+                    if len(ifaces) < 4 or len(iverts) < 6:
+                        continue
+                    dims = isl["dims"]
+                    max_d = max(float(dims.x), float(dims.y), float(dims.z))
+                    if not (0.025 * sc <= max_d <= 0.48 * sc):
+                        continue
+
+                    z_id, z_lbl = dominant_zone_for_faces(ob, bm, ifaces)
+                    z_low = f"{low} {z_lbl.lower()}"
+
+                    # (A3) Material-role mismatch check (e.g. leather on linen napkin!)
+                    used_mats = set(f.material_index for f in ifaces)
+                    for mi in used_mats:
+                        mat = ob.material_slots[mi].material if (0 <= mi < len(ob.material_slots)) else None
+                        if mat is None:
+                            continue
+                        m_low = f"{mat.name.lower()} {str(mat.get('vf_material_role') or '').lower()}"
+                        is_cloth_isl = any(k in z_lbl.lower() for k in cloth_kw) or (
+                            any(k in low for k in cloth_kw) and not any(k in z_lbl.lower() for k in ("plate", "fork", "knife", "glass"))
+                        )
+                        if is_cloth_isl and any(bk in m_low for bk in forbidden_on_cloth):
+                            mkey = (ob.name, mat.name)
+                            if mkey not in mat_mismatch_seen:
+                                mat_mismatch_seen.add(mkey)
+                                cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(ifaces)
+                                violations.append(
+                                    f"FORBIDDEN MATERIAL ON LINEN/CLOTH on '{ob.name}': material '{mat.name}' "
+                                    f"assigned to cloth/napkin zone '{z_lbl}' — use vflib.mats.build_woven_linen_material()!"
+                                    + format_zone_tag(z_lbl, cen_mm)
+                                )
+                                emit_diagnostic(
+                                    audit="micro-prop-craft-audit",
+                                    severity="error",
+                                    obj_name=ob.name,
+                                    zone=z_lbl,
+                                    zone_ids=[z_id] if z_id > 0 else [],
+                                    count=len(ifaces),
+                                    centroid_mm=cen_mm,
+                                    bbox_mm=bbox_mm,
+                                    detail=f"wrong material '{mat.name}' on linen napkin",
+                                )
+                        is_cer_isl = any(k in z_lbl.lower() for k in ceramic_kw) or (
+                            any(k in low for k in ceramic_kw) and not any(k in z_lbl.lower() for k in ("napkin", "fork", "knife", "glass"))
+                        )
+                        if is_cer_isl and any(bk in m_low for bk in forbidden_on_ceramic):
+                            mkey = (ob.name, mat.name)
+                            if mkey not in mat_mismatch_seen:
+                                mat_mismatch_seen.add(mkey)
+                                cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(ifaces)
+                                violations.append(
+                                    f"FORBIDDEN MATERIAL ON PORCELAIN/PLATE on '{ob.name}': material '{mat.name}' "
+                                    f"assigned to ceramic tableware '{z_lbl}' — use vflib.mats.build_glazed_porcelain_material()!"
+                                    + format_zone_tag(z_lbl, cen_mm)
+                                )
+                                emit_diagnostic(
+                                    audit="micro-prop-craft-audit",
+                                    severity="error",
+                                    obj_name=ob.name,
+                                    zone=z_lbl,
+                                    zone_ids=[z_id] if z_id > 0 else [],
+                                    count=len(ifaces),
+                                    centroid_mm=cen_mm,
+                                    bbox_mm=bbox_mm,
+                                    detail=f"wrong material '{mat.name}' on porcelain tableware",
+                                )
+
+                    # (A1) Boxified flat-bar cutlery / brick napkin detector (dominant local-ortho basis catches rotated bars!)
+                    tot_a = sum(float(f.calc_area()) for f in ifaces)
+                    if tot_a > 1e-8:
+                        ax0 = max(ifaces, key=lambda f: float(f.calc_area())).normal
+                        if ax0.length > 1e-6:
+                            ax0 = ax0.normalized()
+                            ax1 = None
+                            best_a1 = -1.0
+                            for f in ifaces:
+                                if f.normal.length < 1e-6:
+                                    continue
+                                nn = f.normal.normalized()
+                                if abs(float(nn.dot(ax0))) > 0.30:
+                                    continue
+                                fa = float(f.calc_area())
+                                if fa > best_a1:
+                                    proj = nn - ax0 * float(nn.dot(ax0))
+                                    if proj.length > 1e-6:
+                                        best_a1 = fa
+                                        ax1 = proj.normalized()
+                            if ax1 is None:
+                                ref = Vector((0.0, 0.0, 1.0)) if abs(ax0.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+                                ax1 = (ref - ax0 * float(ref.dot(ax0))).normalized()
+                            ax2 = ax0.cross(ax1).normalized()
+                            ortho_a = sum(
+                                float(f.calc_area()) for f in ifaces
+                                if f.normal.length > 1e-6
+                                and max(
+                                    abs(float(f.normal.normalized().dot(ax0))),
+                                    abs(float(f.normal.normalized().dot(ax1))),
+                                    abs(float(f.normal.normalized().dot(ax2))),
+                                ) >= 0.985
+                            )
+                            ortho_pct = ortho_a / tot_a
+                            bevel_e = 0
+                            seen_e: set[int] = set()
+                            for f in ifaces:
+                                for e in f.edges:
+                                    if e.index not in seen_e and len(e.link_faces) == 2:
+                                        seen_e.add(e.index)
+                                        dih = _edge_dihedral_deg(e)
+                                        if 5.0 < dih < 80.0:
+                                            bevel_e += 1
+                            is_flat_box = (
+                                (len(ifaces) <= 36 and ortho_pct >= 0.85)
+                                or (len(ifaces) <= 60 and bevel_e == 0 and ortho_pct >= 0.92)
+                            )
+                            if is_flat_box:
+                                box_bad += 1
+                                if not box_faces_rep:
+                                    box_faces_rep = ifaces
+                                    box_zone_lbl = z_lbl
+                                    box_zone_id = z_id
+                                continue
+
+                    # (A2) Faceted circular tableware detector (plates, bowls, saucers, wine glasses `< 28` rim segs)
+                    dx, dy, dz = float(dims.x), float(dims.y), float(dims.z)
+                    d_xy_max = max(dx, dy)
+                    d_xy_min = min(dx, dy)
+                    if 0.05 * sc <= d_xy_max <= 0.42 * sc and d_xy_min / max(d_xy_max, 1e-6) >= 0.84 and len(ifaces) >= 12:
+                        cx_i = 0.5 * (float(isl["lo"].x) + float(isl["hi"].x))
+                        cy_i = 0.5 * (float(isl["lo"].y) + float(isl["hi"].y))
+                        v_rads = [
+                            (math.hypot(float(v.co.x) - cx_i, float(v.co.y) - cy_i), float(v.co.z), v)
+                            for v in iverts
+                        ]
+                        r_max, z_at_rmax, _ = max(v_rads, key=lambda t: t[0])
+                        if r_max >= 0.025 * sc:
+                            # Count vertices lying strictly on the single outermost circumferential rim ring
+                            rim_vs = [
+                                (r_v, v_obj) for r_v, z_v, v_obj in v_rads
+                                if r_v >= 0.95 * r_max and abs(z_v - z_at_rmax) <= max(0.0012 * sc, 0.04 * dz)
+                            ]
+                            # Verify rim is actually circular (radial uniformity < 5% and angular coverage >= 300 deg)
+                            if len(rim_vs) >= 6:
+                                angs = sorted(
+                                    math.atan2(float(v_obj.co.y) - cy_i, float(v_obj.co.x) - cx_i)
+                                    for _, v_obj in rim_vs
+                                )
+                                max_gap = max(
+                                    (angs[(k + 1) % len(angs)] - angs[k]) % math.tau for k in range(len(angs))
+                                )
+                                if (math.tau - max_gap) >= math.radians(300.0):
+                                    # Deduplicate vertices at near-identical angles (< 1.5 deg apart)
+                                    uniq_angs = [angs[0]]
+                                    for a in angs[1:]:
+                                        if (a - uniq_angs[-1]) > math.radians(1.5):
+                                            uniq_angs.append(a)
+                                    if len(uniq_angs) > 1 and (math.tau - (uniq_angs[-1] - uniq_angs[0])) <= math.radians(1.5):
+                                        uniq_angs.pop()
+                                    ring_segs = len(uniq_angs)
+                                    if 6 <= ring_segs < min_tw_segs:
+                                        faceted_bad.append((ring_segs, z_lbl, z_id, ifaces))
+
+                if box_bad > 0:
+                    cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(box_faces_rep)
+                    violations.append(
+                        f"BOXIFIED / FLAT-BAR TABLEWARE on '{ob.name}': {box_bad} tableware/cutlery/napkin island(s) "
+                        f"are primitive boxes or flat bars (<= 36 faces & >= 85% ortho) — use sculpted "
+                        f"vflib.props.add_fine_dining_place_setting_bmesh / add_sculpted_cutlery_fork_bmesh / "
+                        f"add_sculpted_cutlery_knife_bmesh / add_folded_linen_napkin_bmesh!"
+                        + format_zone_tag(box_zone_lbl, cen_mm)
+                    )
+                    emit_diagnostic(
+                        audit="micro-prop-craft-audit",
+                        severity="error",
+                        obj_name=ob.name,
+                        zone=box_zone_lbl,
+                        zone_ids=[box_zone_id] if box_zone_id > 0 else [],
+                        count=box_bad,
+                        centroid_mm=cen_mm,
+                        bbox_mm=bbox_mm,
+                        detail=f"{box_bad} boxified flat-bar tableware/napkin island(s)",
+                    )
+                if faceted_bad:
+                    worst_segs, w_zlbl, w_zid, w_faces = min(faceted_bad, key=lambda t: t[0])
+                    cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(w_faces)
+                    violations.append(
+                        f"FACETED CIRCULAR TABLEWARE on '{ob.name}': {len(faceted_bad)} circular plate/bowl/glass "
+                        f"island(s) have only {worst_segs} rim segments (< {min_tw_segs} min) — author with "
+                        f"vflib.props.add_porcelain_plate_bmesh(segs=36) / add_crystal_wine_glass_bmesh(segs=32)!"
+                        + format_zone_tag(w_zlbl, cen_mm)
+                    )
+                    emit_diagnostic(
+                        audit="micro-prop-craft-audit",
+                        severity="error",
+                        obj_name=ob.name,
+                        zone=w_zlbl,
+                        zone_ids=[w_zid] if w_zid > 0 else [],
+                        count=len(faceted_bad),
+                        centroid_mm=cen_mm,
+                        bbox_mm=bbox_mm,
+                        detail=f"faceted circular tableware ({worst_segs} rim segs < {min_tw_segs})",
+                    )
+
+            # ---- Part B: Faceted Curved Handrail Tube & Coarse Polygonal Arc Chord Audit ----
+            if is_rail_obj:
+                for isl in isls:
+                    dims = isl["dims"]
+                    d_xy = max(float(dims.x), float(dims.y))
+                    if d_xy < 0.45 * sc:
+                        continue
+                    # Skip vertical posts (`dz / d_xy >= 3.0`) and wide solid walls/slabs
+                    if float(dims.z) / max(d_xy, 1e-5) >= 2.2:
+                        continue
+                    ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                    iverts = [bm.verts[vi] for vi in isl["verts"] if 0 <= vi < len(bm.verts)]
+                    if len(ifaces) < 16 or len(iverts) < 16:
+                        continue
+
+                    # Identify tubular handrail geometry: cylindrical quad strip with cross-section rings
+                    # Measure cross-section ring segment count via circumferential edge cycle around a mid-rail vertex!
+                    iv_set = {v.index for v in iverts}
+                    # Collect edge lengths in this island; circumferential tube edges are short (`<= 35 mm*sc`),
+                    # longitudinal spine edges are longer (`>= 30 mm*sc`) and perpendicular to circumferential edges!
+                    isl_edges = list({e for f in ifaces for e in f.edges})
+                    circ_adj: dict[int, list[int]] = {}
+                    long_edges: list[bmesh.types.BMEdge] = []
+                    for e in isl_edges:
+                        elen = float(e.calc_length())
+                        if elen < 1e-5:
+                            continue
+                        if len(e.link_faces) == 2:
+                            dih = _edge_dihedral_deg(e)
+                            # Along a tube: longitudinal meridian edges have smooth cylindrical dihedral (3..65 deg)
+                            # while circumferential cross-section ring edges are nearly coplanar (0..22 deg) and short!
+                            if elen <= 0.032 * sc:
+                                circ_adj.setdefault(e.verts[0].index, []).append(e.verts[1].index)
+                                circ_adj.setdefault(e.verts[1].index, []).append(e.verts[0].index)
+                            if elen >= 0.025 * sc and dih >= 2.0:
+                                long_edges.append(e)
+
+                    # Trace one clean circular cross-section ring (shortest closed planar circular loop `len >= 4`)
+                    detected_ring_segs: int | None = None
+                    for start_v, nbrs in list(circ_adj.items())[:80]:
+                        if len(nbrs) < 2:
+                            continue
+                        # Find planar circular cycle using smooth direction continuity
+                        for nxt_v in nbrs:
+                            path = [start_v, nxt_v]
+                            seen_p = {start_v, nxt_v}
+                            closed = False
+                            for _ in range(48):
+                                cur, prev = path[-1], path[-2]
+                                d_in = bm.verts[cur].co - bm.verts[prev].co
+                                if d_in.length < 1e-8:
+                                    break
+                                d_in.normalize()
+                                best_dot = 0.25
+                                pick = None
+                                for cand in circ_adj.get(cur, ()):
+                                    if cand == prev:
+                                        continue
+                                    d_out = bm.verts[cand].co - bm.verts[cur].co
+                                    if d_out.length < 1e-8:
+                                        continue
+                                    dot_v = float(d_in.dot(d_out.normalized()))
+                                    if cand == start_v and len(path) >= 4 and dot_v > 0.20:
+                                        closed = True
+                                        break
+                                    if cand not in seen_p and dot_v > best_dot:
+                                        best_dot = dot_v
+                                        pick = cand
+                                if closed or pick is None:
+                                    break
+                                path.append(pick)
+                                seen_p.add(pick)
+                            if closed and 4 <= len(path) <= 48:
+                                pts_r = [bm.verts[vi].co for vi in path]
+                                c_r = sum(pts_r, Vector((0.0, 0.0, 0.0))) / float(len(pts_r))
+                                rads = [float((p - c_r).length) for p in pts_r]
+                                r_mean = sum(rads) / len(rads)
+                                if 0.008 * sc <= r_mean <= 0.065 * sc:
+                                    if (max(abs(r - r_mean) for r in rads) / max(r_mean, 1e-6)) < 0.12:
+                                        detected_ring_segs = len(path)
+                                        break
+                        if detected_ring_segs is not None:
+                            break
+
+                    z_id, z_lbl = dominant_zone_for_faces(ob, bm, ifaces)
+                    if detected_ring_segs is not None and detected_ring_segs < min_hr_segs:
+                        cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(ifaces)
+                        violations.append(
+                            f"FACETED HANDRAIL TUBE CROSS-SECTION on '{ob.name}': handrail has only "
+                            f"{detected_ring_segs} circumferential segments (< {min_hr_segs} min) — author smooth "
+                            f"rails via vflib.arch.add_continuous_balustrade_bmesh(tube_segs=24)!"
+                            + format_zone_tag(z_lbl, cen_mm)
+                        )
+                        emit_diagnostic(
+                            audit="micro-prop-craft-audit",
+                            severity="error",
+                            obj_name=ob.name,
+                            zone=z_lbl,
+                            zone_ids=[z_id] if z_id > 0 else [],
+                            count=detected_ring_segs,
+                            centroid_mm=cen_mm,
+                            bbox_mm=bbox_mm,
+                            detail=f"faceted handrail cross-section ({detected_ring_segs} segs < {min_hr_segs})",
+                        )
+
+                    # Check curved arc chord lengths along longitudinal meridian edges (`2.5..42 deg` bend!)
+                    long_by_v: dict[int, list[bmesh.types.BMEdge]] = {}
+                    for e in long_edges:
+                        long_by_v.setdefault(e.verts[0].index, []).append(e)
+                        long_by_v.setdefault(e.verts[1].index, []).append(e)
+
+                    worst_chord = 0.0
+                    worst_pt = None
+                    for vi, elist in long_by_v.items():
+                        if len(elist) != 2:
+                            continue
+                        e0, e1 = elist[0], elist[1]
+                        l0, l1 = float(e0.calc_length()), float(e1.calc_length())
+                        if max(l0, l1) <= max_chord:
+                            continue
+                        v_mid = bm.verts[vi]
+                        d0 = (v_mid.co - e0.other_vert(v_mid).co)
+                        d1 = (e1.other_vert(v_mid).co - v_mid.co)
+                        if d0.length < 1e-6 or d1.length < 1e-6:
+                            continue
+                        cos_b = max(-1.0, min(1.0, float(d0.normalized().dot(d1.normalized()))))
+                        bend_deg = math.degrees(math.acos(cos_b))
+                        # Curved arc (not dead-straight stair flight < 2.5 deg and not crisp 90 deg miter corner > 45 deg)
+                        if 2.5 <= bend_deg <= 45.0:
+                            c_len = max(l0, l1)
+                            if c_len > worst_chord:
+                                worst_chord = c_len
+                                worst_pt = v_mid.co.copy()
+
+                    if worst_chord > max_chord and worst_pt is not None:
+                        cen_mm = world_pt_to_mm(worst_pt)
+                        _, bbox_mm = faces_world_centroid_and_bbox_mm(ifaces)
+                        violations.append(
+                            f"COARSE CURVED HANDRAIL CHORD on '{ob.name}': curved rail segment chord is "
+                            f"{worst_chord / sc * 1000.0:.0f}mm (> {max_curved_rail_chord_m * 1000.0:.0f}mm max) — "
+                            f"densify curved rails via vflib.arch.add_continuous_balustrade_bmesh(max_chord_m=0.12)!"
+                            + format_zone_tag(z_lbl, cen_mm)
+                        )
+                        emit_diagnostic(
+                            audit="micro-prop-craft-audit",
+                            severity="error",
+                            obj_name=ob.name,
+                            zone=z_lbl,
+                            zone_ids=[z_id] if z_id > 0 else [],
+                            count=1,
+                            centroid_mm=cen_mm,
+                            bbox_mm=bbox_mm,
+                            detail=f"coarse curved handrail chord {worst_chord / sc * 1000.0:.0f}mm > {max_curved_rail_chord_m * 1000.0:.0f}mm",
+                        )
+        finally:
+            bm.free()
+
+    return violations

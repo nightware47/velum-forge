@@ -64,6 +64,19 @@ class TestVelumForgeV12(unittest.TestCase):
             _make_sample_png(renders / "ref_comparison.png", (36, 72, 110), "Iter 1 Render")
             _make_sample_png(renders / "qa_contact_material.png", (42, 60, 88), "QA Material")
 
+            # Stage verified visual reference so v3.2 zero-ref gate allows 10.0/10 APPROVED
+            _make_sample_png(ad / "references" / "ref_01_hero.png", (36, 72, 110), "Ref Hero")
+            (ad / "asset_spec.json").write_text(
+                json.dumps(
+                    {
+                        "slug": "ocean_dr_800",
+                        "kind": "prop",
+                        "references": [{"path": str(ad / "references" / "ref_01_hero.png"), "view": "hero", "projection": "perspective"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
             # Default is OFF (optional!), but target is always strictly locked at 10.0/10
             cfg0 = review.get_review_config(ad)
             self.assertFalse(cfg0["enabled"])
@@ -77,6 +90,7 @@ class TestVelumForgeV12(unittest.TestCase):
             self.assertTrue(cfg1["strict_ten"])
 
             # QA report WITH errors must cap an inflated score at 7.9/10!
+            _good_ref_audit = {"silhouette_iou": 0.96, "slice_10_width_err_pct": 2.1, "plumb_line_overhang_err_pct": 1.0}
             (renders / "qa_report.json").write_text(
                 json.dumps(
                     {
@@ -84,6 +98,8 @@ class TestVelumForgeV12(unittest.TestCase):
                         "total_tris": 48210,
                         "errors": ["floating/detached part in BreezeBlock_04", "z-fighting: Curb<->Sidewalk"],
                         "warnings": ["UV overlap 12% on Signage"],
+                        "ref_comparison_4panel": True,
+                        "reference_audit": _good_ref_audit,
                     }
                 ),
                 encoding="utf-8",
@@ -111,6 +127,8 @@ class TestVelumForgeV12(unittest.TestCase):
                         "total_tris": 51200,
                         "errors": ["floating/detached part in BreezeBlock_04 (6mm gap)"],
                         "warnings": [],
+                        "ref_comparison_4panel": True,
+                        "reference_audit": _good_ref_audit,
                     }
                 ),
                 encoding="utf-8",
@@ -137,7 +155,7 @@ class TestVelumForgeV12(unittest.TestCase):
             # Iteration 3: QA clean (0E/0W) + 9.3/10 must STILL iterate (never approve below 10.0/10!)
             _make_sample_png(renders / "ref_comparison.png", (28, 120, 96), "Iter 3 Render")
             (renders / "qa_report.json").write_text(
-                json.dumps({"pass": True, "total_tris": 54100, "errors": [], "warnings": []}),
+                json.dumps({"pass": True, "total_tris": 54100, "errors": [], "warnings": [], "ref_comparison_4panel": True, "reference_audit": _good_ref_audit}),
                 encoding="utf-8",
             )
             it3 = review.record_iteration_review(
@@ -1864,10 +1882,31 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         self.assertIn("texture_fidelity", review.DEFAULT_RUBRIC_WEIGHTS)
         with tempfile.TemporaryDirectory() as td:
             ad = Path(td) / "wave5_store"
+            _make_sample_png(ad / "references" / "ref_01_hero.png", (44, 82, 74), "Wave5 Ref")
+            (ad / "asset_spec.json").write_text(
+                json.dumps(
+                    {
+                        "slug": "wave5_store",
+                        "kind": "prop",
+                        "references": [{"path": str(ad / "references" / "ref_01_hero.png"), "view": "hero", "projection": "perspective"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
             iter1_dir = ad / "reviews" / "iter_01"
             _make_sample_png(iter1_dir / "qa_contact_material.png", (44, 82, 74), "Iter 1 Archived")
+            _make_sample_png(ad / "renders" / "ref_comparison.png", (44, 82, 74), "Ref Comparison")
             (iter1_dir / "qa_report.json").write_text(
-                json.dumps({"pass": True, "total_tris": 42000, "errors": [], "warnings": []}),
+                json.dumps(
+                    {
+                        "pass": True,
+                        "total_tris": 42000,
+                        "errors": [],
+                        "warnings": [],
+                        "ref_comparison_4panel": True,
+                        "reference_audit": {"silhouette_iou": 0.96, "slice_10_width_err_pct": 2.0, "plumb_line_overhang_err_pct": 1.0},
+                    }
+                ),
                 encoding="utf-8",
             )
             # Claiming 10.0 while prop_craft=7.5 MUST be capped at 9.5 & stay ITERATE!
@@ -1887,6 +1926,10 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
             self.assertTrue(Path(it1["primary_image"]).is_file())
 
             # Once ALL rubric subscores including prop_craft & texture_fidelity reach 10.0 -> APPROVED!
+            (ad / "renders" / "qa_report.json").write_text(
+                (iter1_dir / "qa_report.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
             it2 = review.record_iteration_review(
                 ad,
                 honest_rating=10.0,
@@ -2049,9 +2092,21 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ad = Path(td) / "wave6_bldg"
             ad.mkdir(parents=True, exist_ok=True)
-            (ad / "asset_spec.json").write_text(json.dumps({"slug": "wave6_bldg", "kind": "building"}), encoding="utf-8")
+            _make_sample_png(ad / "references" / "ref_01_facade.png", (60, 80, 90), "Wave6 Facade Ref")
+            (ad / "asset_spec.json").write_text(
+                json.dumps(
+                    {
+                        "slug": "wave6_bldg",
+                        "kind": "building",
+                        "references": [{"path": str(ad / "references" / "ref_01_facade.png"), "view": "street_view", "projection": "perspective"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
             qa_dir = ad / "renders"
             qa_dir.mkdir(parents=True, exist_ok=True)
+            _make_sample_png(qa_dir / "ref_comparison.png", (60, 80, 90), "Ref Comparison")
+            _bldg_ref_audit = {"segmentation_mode": "outdoor_perspective", "brief_ratio_err_pct": 1.5}
             (qa_dir / "qa_report.json").write_text(
                 json.dumps(
                     {
@@ -2063,6 +2118,8 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
                             "plumbing-fixture-audit: Faucet without sink basin",
                         ],
                         "warnings": [],
+                        "ref_comparison_4panel": True,
+                        "reference_audit": _bldg_ref_audit,
                     }
                 ),
                 encoding="utf-8",
@@ -2080,7 +2137,7 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
 
             # Clean QA pass, but missing macro/audit sheet for a building -> capped <= 8.5!
             (qa_dir / "qa_report.json").write_text(
-                json.dumps({"pass": True, "total_tris": 120000, "errors": [], "warnings": []}),
+                json.dumps({"pass": True, "total_tris": 120000, "errors": [], "warnings": [], "ref_comparison_4panel": True, "reference_audit": _bldg_ref_audit}),
                 encoding="utf-8",
             )
             r_no_macro = review.record_iteration_review(
@@ -2094,8 +2151,9 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
             self.assertLessEqual(r_no_macro["honest_rating"], 8.5)
             self.assertEqual(r_no_macro["verdict"], "ITERATE")
 
-            # Add contact_sheet_arch_audit.png + prop_macro_count >= 1 -> genuine 10.0 APPROVED!
+            # Add contact_sheet_arch_audit.png + contact_sheet_seam_macros.png + prop_macro_count >= 1 -> genuine 10.0 APPROVED!
             _make_sample_png(qa_dir / "contact_sheet_arch_audit.png", (60, 80, 90), "Audit + Prop Macros")
+            _make_sample_png(qa_dir / "contact_sheet_seam_macros.png", (60, 80, 90), "Seam Macros")
             (qa_dir / "qa_report.json").write_text(
                 json.dumps(
                     {
@@ -2103,7 +2161,10 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
                         "total_tris": 120000,
                         "errors": [],
                         "warnings": [],
+                        "ref_comparison_4panel": True,
+                        "reference_audit": _bldg_ref_audit,
                         "arch_audit_sheet": str(qa_dir / "contact_sheet_arch_audit.png"),
+                        "seam_macros_sheet": str(qa_dir / "contact_sheet_seam_macros.png"),
                         "prop_macro_count": 4,
                     }
                 ),

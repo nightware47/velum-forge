@@ -6,6 +6,15 @@ import math
 import os
 import sys
 
+from ._zones import (
+    dominant_zone_for_faces,
+    emit_diagnostic,
+    faces_world_centroid_and_bbox_mm,
+    format_zone_tag,
+    get_scene_scale_factor,
+    points_world_centroid_and_bbox_mm,
+    world_pt_to_mm,
+)
 from ._common import (
     BVHTree,
     Vector,
@@ -2236,6 +2245,612 @@ def audit_shaft_enclosure_clearances(
                         f"< required {min_clr * 1000.0:.1f}mm)"
                     )
         finally:
+            bm_s.free()
+
+    return violations
+
+
+def audit_balustrade_continuity_and_duplicate_posts(
+    objs,
+    *,
+    max_rail_post_lateral_offset_m: float = 0.003,
+    min_post_spacing_m: float = 0.180,
+    max_base_flange_overhang_m: float = 0.002,
+    scene_scale: float | None = None,
+) -> list[str]:
+    """HARD QA ERROR (`balustrade-joint-audit`): Catch duplicate posts, off-center rails & overhanging flanges (v3.2).
+
+    Audits ALL balustrade / stair-rail / mezzanine-guard meshes TOGETHER (catching cross-object bugs!):
+      1. Duplicate/crowded vertical posts spaced `< min_post_spacing_m` (`180 mm`) in XY at overlapping Z.
+      2. Handrail centerline laterally eccentric `> max_rail_post_lateral_offset_m` (`3 mm`) from a post axis.
+      3. Post base escutcheon/flange overhanging a floor/curb/coaming edge by `> max_base_flange_overhang_m` (`2 mm`).
+    Fix via `vflib.arch.add_continuous_balustrade_bmesh(...)`.
+    """
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    sc = float(scene_scale) if scene_scale is not None else float(get_scene_scale_factor())
+    sc = max(1e-4, sc)
+    lat_tol = max(0.001, float(max_rail_post_lateral_offset_m)) * sc
+    min_sp = max(0.05, float(min_post_spacing_m)) * sc
+    flange_tol = max(0.0005, float(max_base_flange_overhang_m)) * sc
+
+    rail_kw = ("balustr", "handrail", "guardrail", "stair_rail", "mezz_rail", "railing", "banister", "newel")
+    support_kw = ("floor", "deck", "slab", "stair", "tread", "landing", "coaming", "curb", "mezzanine", "terrazzo", "plinth")
+
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        and not _is_glass_or_neon_or_helper(o)
+        and not bool(o.get("vf_ignore_qa"))
+    ]
+    if not meshes:
+        return []
+
+    bal_obs = [
+        o for o in meshes
+        if _arch_role(o) in ("balustrade", "railing", "handrail")
+        or any(k in o.name.lower() for k in rail_kw)
+    ]
+    if not bal_obs:
+        return []
+
+    bal_set = set(bal_obs)
+    support_obs = [
+        o for o in meshes
+        if o not in bal_set
+        and (
+            _arch_role(o) in ("floor", "slab", "plinth", "site_pavement")
+            or any(k in o.name.lower() for k in support_kw)
+        )
+    ]
+
+    # Build combined support BVH for post base-flange curb overhang checks
+    sup_verts: list[Vector] = []
+    sup_tris: list[tuple[int, int, int]] = []
+    for sob in support_obs:
+        bm_s = _world_bmesh(sob, dg=dg, evaluated=True)
+        try:
+            base = len(sup_verts)
+            for v in bm_s.verts:
+                sup_verts.append(v.co.copy())
+            for f in bm_s.faces:
+                if len(f.verts) >= 3:
+                    v0 = base + f.verts[0].index
+                    for k in range(1, len(f.verts) - 1):
+                        sup_tris.append((v0, base + f.verts[k].index, base + f.verts[k + 1].index))
+        finally:
+            bm_s.free()
+    support_bvh = BVHTree.FromPolygons(sup_verts, sup_tris, epsilon=0.0) if sup_tris else None
+
+    posts: list[dict] = []
+    rail_sample_pts: list[Vector] = []
+    bm_list: list[tuple[bpy.types.Object, bmesh.types.BMesh]] = []
+    violations: list[str] = []
+
+    try:
+        for bob in bal_obs:
+            bm = _world_bmesh(bob, dg=dg, evaluated=True)
+            bm.verts.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            bm_list.append((bob, bm))
+            _, isls = _connected_islands_data(bm)
+
+            for isl in isls:
+                d = isl["dims"]
+                iverts = [bm.verts[vi].co for vi in isl["verts"]]
+                if len(iverts) < 8:
+                    continue
+                z_lo, z_hi = float(isl["lo"].z), float(isl["hi"].z)
+                dz = float(d.z)
+                d_xy = max(float(d.x), float(d.y))
+
+                # Classify vertical post vs handrail run
+                if 0.40 * sc <= dz <= 1.80 * sc and 0.016 * sc <= d_xy <= 0.22 * sc and (dz / max(d_xy, 1e-5)) >= 3.0:
+                    bot_pts = [p for p in iverts if p.z <= z_lo + 0.06 * dz]
+                    top_pts = [p for p in iverts if p.z >= z_hi - 0.06 * dz]
+                    mid_pts = [p for p in iverts if z_lo + 0.25 * dz <= p.z <= z_lo + 0.75 * dz]
+                    if len(bot_pts) >= 4 and len(top_pts) >= 4:
+                        c_b = sum(bot_pts, Vector((0.0, 0.0, 0.0))) / float(len(bot_pts))
+                        c_t = sum(top_pts, Vector((0.0, 0.0, 0.0))) / float(len(top_pts))
+                        ax = c_t - c_b
+                        if ax.length >= 0.35 * sc and abs(float(ax.normalized().z)) >= 0.94:
+                            c_m = (
+                                sum(mid_pts, Vector((0.0, 0.0, 0.0))) / float(len(mid_pts))
+                                if mid_pts
+                                else 0.5 * (c_b + c_t)
+                            )
+                            base_ring = [p for p in iverts if p.z <= z_lo + 0.004 * sc]
+                            if len(base_ring) < 4:
+                                base_ring = bot_pts
+                            ifaces = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                            z_id, z_lbl = dominant_zone_for_faces(bob, bm, ifaces)
+                            posts.append({
+                                "ob": bob.name,
+                                "cx": float(c_m.x),
+                                "cy": float(c_m.y),
+                                "z_bot": z_lo,
+                                "z_top": z_hi,
+                                "base_pts": base_ring,
+                                "top_pt": Vector((c_m.x, c_m.y, z_hi)),
+                                "zone_id": z_id,
+                                "zone_lbl": z_lbl,
+                            })
+                            continue
+
+                # Handrail run: horizontal/sloped elongated tube/bar (`max_xy >= 0.35 m`, slender cross-section)
+                if d_xy >= 0.35 * sc:
+                    # Sample edges densely (every <= 30 mm) so even coarse 0.35 m chord tubes have exact points above posts!
+                    ifaces_r = [bm.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm.faces)]
+                    seen_re: set[int] = set()
+                    for f_r in ifaces_r:
+                        for e_r in f_r.edges:
+                            if e_r.index in seen_re:
+                                continue
+                            seen_re.add(e_r.index)
+                            va_co, vb_co = e_r.verts[0].co, e_r.verts[1].co
+                            elen = float((vb_co - va_co).length)
+                            if elen <= 0.030 * sc:
+                                rail_sample_pts.append(va_co)
+                            else:
+                                n_sub = min(24, max(2, int(math.ceil(elen / (0.025 * sc)))))
+                                for ks in range(n_sub + 1):
+                                    rail_sample_pts.append(va_co.lerp(vb_co, ks / float(n_sub)))
+
+        # ---- Check 1: Cross-object & intra-object Duplicate / Crowded Vertical Posts ----
+        for i in range(len(posts)):
+            pa = posts[i]
+            for j in range(i + 1, len(posts)):
+                pb = posts[j]
+                if min(pa["z_top"], pb["z_top"]) <= max(pa["z_bot"], pb["z_bot"]) + 0.20 * sc:
+                    continue
+                d_xy = math.hypot(pa["cx"] - pb["cx"], pa["cy"] - pb["cy"])
+                if d_xy < min_sp:
+                    mid_pt = Vector((
+                        0.5 * (pa["cx"] + pb["cx"]),
+                        0.5 * (pa["cy"] + pb["cy"]),
+                        0.5 * (pa["z_bot"] + pa["z_top"]),
+                    ))
+                    cen_mm = world_pt_to_mm(mid_pt)
+                    _, bbox_mm = points_world_centroid_and_bbox_mm([pa["top_pt"], pb["top_pt"]])
+                    obj_lbl = f"{pa['ob']}<->{pb['ob']}" if pa["ob"] != pb["ob"] else pa["ob"]
+                    violations.append(
+                        f"DUPLICATE / CROWDED BALUSTRADE POSTS on {obj_lbl}: posts separated by only "
+                        f"{d_xy / sc * 1000.0:.1f}mm in XY (< {min_post_spacing_m * 1000.0:.0f}mm min) — "
+                        f"merge stair/mezzanine transition into ONE shared corner newel post via "
+                        f"vflib.arch.add_continuous_balustrade_bmesh!"
+                        + format_zone_tag(pa["zone_lbl"], cen_mm)
+                    )
+                    emit_diagnostic(
+                        audit="balustrade-joint-audit",
+                        severity="error",
+                        obj_name=obj_lbl,
+                        zone=pa["zone_lbl"],
+                        zone_ids=[pa["zone_id"]] if pa["zone_id"] > 0 else [],
+                        count=2,
+                        centroid_mm=cen_mm,
+                        bbox_mm=bbox_mm,
+                        detail=f"duplicate balustrade posts spaced {d_xy / sc * 1000.0:.1f}mm apart",
+                    )
+
+        # ---- Check 2: Handrail-to-Post Lateral Eccentricity (> 3 mm) ----
+        if rail_sample_pts:
+            win_xy = 0.14 * sc
+            slice_half = 0.045 * sc
+            for p in posts:
+                px, py, zt = p["cx"], p["cy"], p["z_top"]
+                near = [
+                    q for q in rail_sample_pts
+                    if abs(float(q.x) - px) <= win_xy
+                    and abs(float(q.y) - py) <= win_xy
+                    and (zt - 0.02 * sc) <= float(q.z) <= (zt + 0.14 * sc)
+                ]
+                if len(near) < 12:
+                    continue
+                # Fit local horizontal rail tangent `u_tan` and transverse normal `u_lat` via 2D PCA
+                u_tan, u_lat = _principal_xy_axes(near)
+                # Restrict to the tight cross-section band directly over `(px, py)` along `u_tan`
+                p2 = Vector((px, py, 0.0))
+                band = [q for q in near if abs(float((Vector((q.x, q.y, 0.0)) - p2).dot(u_tan))) <= slice_half]
+                if len(band) < 8:
+                    continue
+                # Symmetric circular rail tube's mean transverse coordinate IS its exact centerline!
+                lat_vals = [float((Vector((q.x, q.y, 0.0)) - p2).dot(u_lat)) for q in band]
+                lat_span = max(lat_vals) - min(lat_vals)
+                if not (0.015 * sc <= lat_span <= 0.12 * sc):
+                    continue
+                lat_offset = abs(0.5 * (min(lat_vals) + max(lat_vals)))
+                if lat_offset > lat_tol:
+                    cen_mm = world_pt_to_mm(p["top_pt"])
+                    _, bbox_mm = points_world_centroid_and_bbox_mm(band)
+                    violations.append(
+                        f"OFF-CENTER HANDRAIL-TO-POST JOINT on '{p['ob']}': handrail centerline is laterally "
+                        f"offset {lat_offset / sc * 1000.0:.1f}mm from post axis (> {max_rail_post_lateral_offset_m * 1000.0:.1f}mm max) — "
+                        f"snap post XY onto rail centerline with centered saddle-neck stem via "
+                        f"vflib.arch.add_continuous_balustrade_bmesh!"
+                        + format_zone_tag(p["zone_lbl"], cen_mm)
+                    )
+                    emit_diagnostic(
+                        audit="balustrade-joint-audit",
+                        severity="error",
+                        obj_name=p["ob"],
+                        zone=p["zone_lbl"],
+                        zone_ids=[p["zone_id"]] if p["zone_id"] > 0 else [],
+                        count=1,
+                        centroid_mm=cen_mm,
+                        bbox_mm=bbox_mm,
+                        detail=f"handrail laterally offset {lat_offset / sc * 1000.0:.1f}mm from post centerline",
+                    )
+
+        # ---- Check 3: Post Base Flange / Escutcheon Curb Overhang (> 2 mm) ----
+        if support_bvh is not None:
+            dn_v = Vector((0.0, 0.0, -1.0))
+            for p in posts:
+                bpts = p["base_pts"]
+                if len(bpts) < 4:
+                    continue
+                c_b = Vector((p["cx"], p["cy"], p["z_bot"]))
+                sup_pts: list[Vector] = []
+                unsup_pts: list[Vector] = []
+                for bp in bpts:
+                    dv = Vector((bp.x - c_b.x, bp.y - c_b.y, 0.0))
+                    if dv.length < 0.005 * sc:
+                        continue
+                    pt_in = bp - dv.normalized() * min(0.0005 * sc, 0.05 * dv.length)
+                    loc, _nrm, _idx, _dist = support_bvh.ray_cast(
+                        Vector((pt_in.x, pt_in.y, p["z_bot"] + 0.020 * sc)), dn_v, 0.055 * sc
+                    )
+                    if loc is not None:
+                        sup_pts.append(bp)
+                    else:
+                        unsup_pts.append(bp)
+
+                if sup_pts and unsup_pts:
+                    max_ov = max(
+                        min(math.hypot(float(pu.x - ps.x), float(pu.y - ps.y)) for ps in sup_pts)
+                        for pu in unsup_pts
+                    )
+                    if max_ov > flange_tol:
+                        cen_mm, bbox_mm = points_world_centroid_and_bbox_mm(unsup_pts)
+                        violations.append(
+                            f"OVERHANGING BALUSTRADE POST BASE FLANGE on '{p['ob']}': base escutcheon overhangs "
+                            f"floor/coaming edge by {max_ov / sc * 1000.0:.1f}mm (> {max_base_flange_overhang_m * 1000.0:.1f}mm max) — "
+                            f"seat post flange 100% inside curb bounds via vflib.arch.add_continuous_balustrade_bmesh!"
+                            + format_zone_tag(p["zone_lbl"], cen_mm)
+                        )
+                        emit_diagnostic(
+                            audit="balustrade-joint-audit",
+                            severity="error",
+                            obj_name=p["ob"],
+                            zone=p["zone_lbl"],
+                            zone_ids=[p["zone_id"]] if p["zone_id"] > 0 else [],
+                            count=len(unsup_pts),
+                            centroid_mm=cen_mm,
+                            bbox_mm=bbox_mm,
+                            detail=f"post base flange overhangs curb by {max_ov / sc * 1000.0:.1f}mm",
+                        )
+    finally:
+        for _, bm in bm_list:
+            bm.free()
+
+    return violations
+
+
+def audit_cantilevered_plaques_and_sill_gaps(
+    objs,
+    *,
+    max_plaque_overhang_m: float = 0.008,
+    max_plaque_hover_m: float = 0.025,
+    max_sill_mullion_gap_m: float = 0.003,
+    max_unbaffled_sill_slot_m: float = 0.025,
+    scene_scale: float | None = None,
+) -> list[str]:
+    """HARD QA ERROR (`plaque-and-sill-audit`): Catch cantilevered sill plaques, sloped mullion gaps & unbaffled trenches (v3.2).
+
+    Detects:
+      1. Sill/ledge-mounted orientation plaques overhanging host sill edge `> 8 mm` or hovering `> 25 mm` above sill.
+      2. Inclined structural mullions/piers whose bottom end-cap leaves an oblique triangular air gap `> 3 mm`
+         above a horizontal sill instead of seating on a horizontal mitered plinth shoe.
+      3. Open unbaffled sill ventilation trenches deeper & wider than `25 mm` lacking shallow plenum baffles/louvers.
+    """
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    sc = float(scene_scale) if scene_scale is not None else float(get_scene_scale_factor())
+    sc = max(1e-4, sc)
+    ov_tol = max(0.002, float(max_plaque_overhang_m)) * sc
+    hover_tol = max(0.005, float(max_plaque_hover_m)) * sc
+    mul_gap_tol = max(0.001, float(max_sill_mullion_gap_m)) * sc
+    slot_tol = max(0.010, float(max_unbaffled_sill_slot_m)) * sc
+
+    plaque_kw = ("plaque", "info_board", "panorama_board", "orientation_board", "reading_panel", "placard", "sill_sign")
+    sill_kw = ("sill", "ledge", "convector", "window_sill", "parapet_sill", "trench", "grille")
+    mullion_kw = ("mullion", "pier", "window_frame", "facade_rib", "window_strut", "dome_rib")
+
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        and not _is_glass_or_neon_or_helper(o)
+        and not bool(o.get("vf_ignore_qa"))
+    ]
+    if not meshes:
+        return []
+
+    plaque_obs = [
+        o for o in meshes
+        if not bool(o.get("vf_allow_cantilever"))
+        and (_arch_role(o) == "sill_plaque" or any(k in o.name.lower() for k in plaque_kw))
+    ]
+    sill_obs = [
+        o for o in meshes
+        if _arch_role(o) in ("sill", "window_sill", "floor")
+        or any(k in o.name.lower() for k in sill_kw)
+    ]
+    mullion_obs = [
+        o for o in meshes
+        if _arch_role(o) in ("mullion", "curtain_wall")
+        or any(k in o.name.lower() for k in mullion_kw)
+    ]
+    if not plaque_obs and not sill_obs and not mullion_obs:
+        return []
+
+    # Build combined sill-support BVH (sills + floors + ledges + counters; excluding plaques themselves)
+    # Use ONLY upward-facing sill/support triangles (`normal.z >= 0.45`) so raycasting downward NEVER
+    # gets blocked by a louver bar's side face or underside face!
+    plaque_set = set(plaque_obs)
+    sup_cand_obs = list(sill_obs)
+    for o in meshes:
+        if o in plaque_set or o in sup_cand_obs:
+            continue
+        low = o.name.lower()
+        if any(k in low for k in ("counter", "desk", "bench", "parapet", "curb", "deck")):
+            sup_cand_obs.append(o)
+
+    sup_verts: list[Vector] = []
+    sup_tris: list[tuple[int, int, int]] = []
+    bm_sill_cache: list[tuple[bpy.types.Object, bmesh.types.BMesh]] = []
+    sill_set = set(sill_obs)
+    violations: list[str] = []
+
+    try:
+        for sob in sup_cand_obs:
+            bm_s = _world_bmesh(sob, dg=dg, evaluated=True)
+            bm_s.verts.ensure_lookup_table()
+            bm_s.faces.ensure_lookup_table()
+            bm_s.normal_update()
+            if sob in sill_set:
+                bm_sill_cache.append((sob, bm_s))
+            base = len(sup_verts)
+            for v in bm_s.verts:
+                sup_verts.append(v.co.copy())
+            for f in bm_s.faces:
+                if len(f.verts) >= 3 and f.normal.length > 0.5 and float(f.normal.z) >= 0.45:
+                    v0 = base + f.verts[0].index
+                    for k in range(1, len(f.verts) - 1):
+                        sup_tris.append((v0, base + f.verts[k].index, base + f.verts[k + 1].index))
+            if sob not in sill_set:
+                bm_s.free()
+
+        sup_bvh = BVHTree.FromPolygons(sup_verts, sup_tris, epsilon=0.0) if sup_tris else None
+        dn_v = Vector((0.0, 0.0, -1.0))
+        up_v = Vector((0.0, 0.0, 1.0))
+
+        # ---- Check A: Cantilevered / Hovering Sill Plaques ----
+        if sup_bvh is not None:
+            for pob in plaque_obs:
+                bm_p = _world_bmesh(pob, dg=dg, evaluated=True)
+                try:
+                    bm_p.verts.ensure_lookup_table()
+                    bm_p.faces.ensure_lookup_table()
+                    _, isls = _connected_islands_data(bm_p)
+                    for isl in isls:
+                        d = isl["dims"]
+                        if max(float(d.x), float(d.y)) < 0.10 * sc or float(d.z) > 0.50 * sc:
+                            continue
+                        # Skip slender pedestal stems (`max_xy < 0.08 m`)
+                        if min(float(d.x), float(d.y)) < 0.04 * sc and max(float(d.x), float(d.y)) < 0.08 * sc:
+                            continue
+                        ifaces = [bm_p.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm_p.faces)]
+                        # Ignore strictly vertical wall-mounted signs (no angled/horizontal face area)
+                        non_vert_a = sum(float(f.calc_area()) for f in ifaces if abs(float(f.normal.z)) >= 0.20)
+                        tot_a = max(1e-8, sum(float(f.calc_area()) for f in ifaces))
+                        if (non_vert_a / tot_a) < 0.15:
+                            continue
+
+                        iverts = [bm_p.verts[vi].co for vi in isl["verts"]]
+                        sup_pts: list[Vector] = []
+                        unsup_pts: list[Vector] = []
+                        min_hover_gap = float("inf")
+                        for vco in iverts:
+                            loc, nrm, _idx, dist = sup_bvh.ray_cast(
+                                Vector((vco.x, vco.y, vco.z + 0.015 * sc)), dn_v, 0.30 * sc
+                            )
+                            if loc is not None and nrm is not None and float(nrm.z) >= 0.50:
+                                sup_pts.append(vco)
+                                gap_z = float(vco.z - loc.z)
+                                if gap_z < min_hover_gap:
+                                    min_hover_gap = gap_z
+                            else:
+                                unsup_pts.append(vco)
+
+                        if not sup_pts:
+                            continue
+                        z_id, z_lbl = dominant_zone_for_faces(pob, bm_p, ifaces)
+                        if unsup_pts:
+                            max_ov = max(
+                                min(math.hypot(float(pu.x - ps.x), float(pu.y - ps.y)) for ps in sup_pts)
+                                for pu in unsup_pts
+                            )
+                            if max_ov > ov_tol:
+                                cen_mm, bbox_mm = points_world_centroid_and_bbox_mm(unsup_pts)
+                                violations.append(
+                                    f"CANTILEVERED SILL PLAQUE OVERHANG on '{pob.name}': plaque overhangs host sill "
+                                    f"by {max_ov / sc * 1000.0:.1f}mm (> {max_plaque_overhang_m * 1000.0:.1f}mm max) — "
+                                    f"author sill-contained plaques via vflib.arch.add_flush_mounted_plaque_bmesh!"
+                                    + format_zone_tag(z_lbl, cen_mm)
+                                )
+                                emit_diagnostic(
+                                    audit="plaque-and-sill-audit",
+                                    severity="error",
+                                    obj_name=pob.name,
+                                    zone=z_lbl,
+                                    zone_ids=[z_id] if z_id > 0 else [],
+                                    count=len(unsup_pts),
+                                    centroid_mm=cen_mm,
+                                    bbox_mm=bbox_mm,
+                                    detail=f"plaque cantilevers {max_ov / sc * 1000.0:.1f}mm past sill edge",
+                                )
+                                continue
+                        if min_hover_gap > hover_tol and min_hover_gap < 0.25 * sc:
+                            cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(ifaces)
+                            violations.append(
+                                f"HOVERING SILL PLAQUE on '{pob.name}': lowest edge floats "
+                                f"{min_hover_gap / sc * 1000.0:.1f}mm above host sill (> {max_plaque_hover_m * 1000.0:.1f}mm max) — "
+                                f"seat flush via vflib.arch.add_flush_mounted_plaque_bmesh!"
+                                + format_zone_tag(z_lbl, cen_mm)
+                            )
+                            emit_diagnostic(
+                                audit="plaque-and-sill-audit",
+                                severity="error",
+                                obj_name=pob.name,
+                                zone=z_lbl,
+                                zone_ids=[z_id] if z_id > 0 else [],
+                                count=1,
+                                centroid_mm=cen_mm,
+                                bbox_mm=bbox_mm,
+                                detail=f"plaque hovers {min_hover_gap / sc * 1000.0:.1f}mm above sill",
+                            )
+                finally:
+                    bm_p.free()
+
+        # ---- Check B: Tilted Window Mullion Oblique Base Wedge Gap Above Sill ----
+        if sup_bvh is not None:
+            for mob in mullion_obs:
+                if mob in sill_set:
+                    continue
+                bm_m = _world_bmesh(mob, dg=dg, evaluated=True)
+                try:
+                    bm_m.verts.ensure_lookup_table()
+                    bm_m.faces.ensure_lookup_table()
+                    _, isls = _connected_islands_data(bm_m)
+                    for isl in isls:
+                        if float(isl["dims"].z) < 0.40 * sc:
+                            continue
+                        z_lo = float(isl["lo"].z)
+                        ifaces = [bm_m.faces[fi] for fi in isl["faces"] if 0 <= fi < len(bm_m.faces)]
+                        # Collect bottom end-cap vertices (`n.z < -0.50` in lowest 10 cm of mullion)
+                        bot_cap_pts: list[Vector] = []
+                        for f in ifaces:
+                            if float(f.normal.z) < -0.50 and float(f.calc_center_median().z) <= z_lo + 0.10 * sc:
+                                for v in f.verts:
+                                    bot_cap_pts.append(v.co)
+                        if len(bot_cap_pts) < 3:
+                            continue
+                        gaps: list[tuple[float, Vector]] = []
+                        for bp in bot_cap_pts:
+                            loc, nrm, _idx, _dist = sup_bvh.ray_cast(
+                                Vector((bp.x, bp.y, bp.z + 0.04 * sc)), dn_v, 0.14 * sc
+                            )
+                            if loc is not None and nrm is not None and float(nrm.z) >= 0.70:
+                                gaps.append((float(bp.z - loc.z), bp))
+                        if len(gaps) < 3:
+                            continue
+                        min_g = min(g for g, _ in gaps)
+                        max_g = max(g for g, _ in gaps)
+                        # Tilted un-mitered mullion: one side touches/embeds sill (<= 3 mm), opposite lifts > mul_gap_tol!
+                        if min_g <= 0.003 * sc and max_g > mul_gap_tol and (max_g - min_g) > mul_gap_tol:
+                            high_pts = [pt for g, pt in gaps if g > mul_gap_tol]
+                            z_id, z_lbl = dominant_zone_for_faces(mob, bm_m, ifaces)
+                            cen_mm, bbox_mm = points_world_centroid_and_bbox_mm(high_pts)
+                            violations.append(
+                                f"SLOPED MULLION SILL WEDGE GAP on '{mob.name}': bottom end-cap leaves "
+                                f"{max_g / sc * 1000.0:.1f}mm oblique air gap above sill (> {max_sill_mullion_gap_m * 1000.0:.1f}mm max) — "
+                                f"seat tilted mullions on a horizontal mitered plinth shoe via "
+                                f"vflib.arch.add_sloped_mullion_plinth_bmesh!"
+                                + format_zone_tag(z_lbl, cen_mm)
+                            )
+                            emit_diagnostic(
+                                audit="plaque-and-sill-audit",
+                                severity="error",
+                                obj_name=mob.name,
+                                zone=z_lbl,
+                                zone_ids=[z_id] if z_id > 0 else [],
+                                count=len(high_pts),
+                                centroid_mm=cen_mm,
+                                bbox_mm=bbox_mm,
+                                detail=f"sloped mullion leaves {max_g / sc * 1000.0:.1f}mm wedge gap above sill",
+                            )
+                            break
+                finally:
+                    bm_m.free()
+
+        # ---- Check C: Deep Unbaffled Sill Ventilation Trenches (> 25 mm wide & deep) ----
+        for sob, bm_s in bm_sill_cache:
+            if bool(sob.get("vf_vent_backed")):
+                continue
+            up_faces = [f for f in bm_s.faces if f.normal.length > 0.5 and float(f.normal.z) >= 0.92 and float(f.calc_area()) >= 1e-4 * sc * sc]
+            if len(up_faces) < 2:
+                continue
+            # Identify primary top sill deck elevation (highest Z cluster with significant area)
+            z_hi_s = max(float(f.calc_center_median().z) for f in up_faces)
+            z_lo_s = min(float(f.calc_center_median().z) for f in up_faces)
+            if (z_hi_s - z_lo_s) <= slot_tol:
+                continue
+            # Build BVH of this sill to check if deep recessed upward-facing trough floors have louver slats overhead
+            s_bvh = BVHTree.FromBMesh(bm_s, epsilon=0.0)
+            deep_open_pts: list[Vector] = []
+            max_depth_seen = 0.0
+            for f in up_faces:
+                fc = f.calc_center_median()
+                depth = z_hi_s - float(fc.z)
+                if depth <= slot_tol:
+                    continue
+                # Must have minimum lateral span > slot_tol (skip thin chamfer bevels)
+                xs = [float(v.co.x) for v in f.verts]
+                ys = [float(v.co.y) for v in f.verts]
+                f_area = float(f.calc_area())
+                f_span = max(max(xs) - min(xs), max(ys) - min(ys), 1e-5)
+                f_width = f_area / f_span
+                if f_width <= slot_tol:
+                    continue
+                # Confirm it sits inside a recessed trough (not an unrelated exterior step-down):
+                # check if a louver/baffle sits above `fc` within `[z_hi_s - slot_tol, z_hi_s + 0.01*sc]`
+                hit_top, _, _, _ = s_bvh.ray_cast(
+                    Vector((fc.x, fc.y, float(fc.z) + 0.002 * sc)), up_v, depth + 0.015 * sc
+                )
+                if hit_top is None:
+                    # Also verify vertical trench side wall exists nearby horizontally (within 0.25*sc)
+                    side_hits = 0
+                    for d_xy in (Vector((1, 0, 0)), Vector((-1, 0, 0)), Vector((0, 1, 0)), Vector((0, -1, 0))):
+                        hl, _, _, _ = s_bvh.ray_cast(
+                            Vector((fc.x, fc.y, float(fc.z) + 0.5 * depth)), d_xy, 0.25 * sc
+                        )
+                        if hl is not None:
+                            side_hits += 1
+                    if side_hits >= 2:
+                        deep_open_pts.append(fc)
+                        if depth > max_depth_seen:
+                            max_depth_seen = depth
+            if deep_open_pts:
+                z_id, z_lbl = dominant_zone_for_faces(sob, bm_s, up_faces)
+                cen_mm, bbox_mm = points_world_centroid_and_bbox_mm(deep_open_pts)
+                violations.append(
+                    f"UNBAFFLED DEEP SILL TRENCH on '{sob.name}': open recessed slot {max_depth_seen / sc * 1000.0:.1f}mm "
+                    f"deep with > {max_unbaffled_sill_slot_m * 1000.0:.0f}mm unslatted opening — close with shallow "
+                    f"<= 22mm recessed plenum baffle + flush louver bars via vflib.arch.add_sloped_mullion_plinth_bmesh!"
+                    + format_zone_tag(z_lbl, cen_mm)
+                )
+                emit_diagnostic(
+                    audit="plaque-and-sill-audit",
+                    severity="error",
+                    obj_name=sob.name,
+                    zone=z_lbl,
+                    zone_ids=[z_id] if z_id > 0 else [],
+                    count=len(deep_open_pts),
+                    centroid_mm=cen_mm,
+                    bbox_mm=bbox_mm,
+                    detail=f"unbaffled sill trench {max_depth_seen / sc * 1000.0:.1f}mm deep",
+                )
+    finally:
+        for _, bm_s in bm_sill_cache:
             bm_s.free()
 
     return violations

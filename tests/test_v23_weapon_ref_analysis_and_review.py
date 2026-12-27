@@ -477,10 +477,30 @@ class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase)
         with tempfile.TemporaryDirectory() as td:
             ad = Path(td) / "plateau_asset"
             ad.mkdir(parents=True)
+            ref_p = ad / "references" / "ref_01.png"
+            ref_p.parent.mkdir(parents=True)
+            ref_p.write_bytes(b"PNG")
             review.set_review_config(ad, enabled=True, plateau_patience=3, max_iterations_per_session=10)
+            spec_p = ad / "asset_spec.json"
+            sp_d = json.loads(spec_p.read_text(encoding="utf-8"))
+            sp_d["references"] = [{"path": str(ref_p), "view": "hero", "projection": "perspective"}]
+            spec_p.write_text(json.dumps(sp_d), encoding="utf-8")
             qa_pass = ad / "renders" / "qa_report.json"
             qa_pass.parent.mkdir(parents=True)
-            qa_pass.write_text(json.dumps({"pass": True, "errors": [], "warnings": [], "total_tris": 5000}), encoding="utf-8")
+            Image.new("RGB", (64, 64), (48, 72, 96)).save(ad / "renders" / "ref_comparison.png", format="PNG")
+            qa_pass.write_text(
+                json.dumps(
+                    {
+                        "pass": True,
+                        "errors": [],
+                        "warnings": [],
+                        "total_tris": 5000,
+                        "ref_comparison_4panel": True,
+                        "reference_audit": {"silhouette_iou": 0.96, "slice_10_width_err_pct": 2.0, "plumb_line_overhang_err_pct": 1.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
 
             # Iter 1 improves -> ITERATE; Iter 2 flat -> ITERATE; Iter 3 flat -> ITERATE; Iter 4 flat (3 in a row at 8.5!) -> HARD_PASS_PLATEAU!
             e1 = review.record_iteration_review(ad, honest_rating=8.0, summary="Baseline", defects=["Detail|minor|Minor polish|Fix"], qa_report_path=qa_pass)
@@ -513,10 +533,30 @@ class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase)
         with tempfile.TemporaryDirectory() as td:
             ad = Path(td) / "quota_asset"
             ad.mkdir(parents=True)
+            ref_p = ad / "references" / "ref_01.png"
+            ref_p.parent.mkdir(parents=True)
+            ref_p.write_bytes(b"PNG")
             review.set_review_config(ad, enabled=True, max_iterations_per_session=10, plateau_patience=99)
+            spec_p = ad / "asset_spec.json"
+            sp_d = json.loads(spec_p.read_text(encoding="utf-8"))
+            sp_d["references"] = [{"path": str(ref_p), "view": "hero", "projection": "perspective"}]
+            spec_p.write_text(json.dumps(sp_d), encoding="utf-8")
             qa_pass = ad / "renders" / "qa_report.json"
             qa_pass.parent.mkdir(parents=True)
-            qa_pass.write_text(json.dumps({"pass": True, "errors": [], "warnings": [], "total_tris": 5000}), encoding="utf-8")
+            Image.new("RGB", (64, 64), (48, 72, 96)).save(ad / "renders" / "ref_comparison.png", format="PNG")
+            qa_pass.write_text(
+                json.dumps(
+                    {
+                        "pass": True,
+                        "errors": [],
+                        "warnings": [],
+                        "total_tris": 5000,
+                        "ref_comparison_4panel": True,
+                        "reference_audit": {"silhouette_iou": 0.96, "slice_10_width_err_pct": 2.0, "plumb_line_overhang_err_pct": 1.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
 
             # Pass cleanly at Iteration 9 in Session #1!
             for idx in range(1, 9):

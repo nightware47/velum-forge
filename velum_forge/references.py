@@ -2,10 +2,16 @@
 from __future__ import annotations
 
 import base64
+import datetime as dt
+import hashlib
+import io
 import json
 import os
 import re
 import shutil
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -469,6 +475,399 @@ def stage_local_reference_files(
             shutil.copy2(src, dst)
         results.append(analyze_reference_image(dst, view=view, projection=projection, lens_mm=lens_mm))
     return results
+
+
+_WEB_REF_USER_AGENT = "VelumForge/3.2 (3D Asset Reference Fetcher; https://github.com/velumix/velum-forge)"
+_VALID_IMAGE_MIMES = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+}
+
+
+def _dhash_hex(pil_img: Image.Image) -> str:
+    """Compute a 64-bit difference perceptual hash (`dhash`) for near-duplicate photo rejection."""
+    gray = pil_img.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+    arr = np.asarray(gray, dtype=np.int16)
+    bits = (arr[:, 1:] > arr[:, :-1]).ravel()
+    val = 0
+    for b in bits:
+        val = (val << 1) | int(bool(b))
+    return f"{val:016x}"
+
+
+def _fetch_url_bytes(url: str, *, timeout: int = 25, max_bytes: int = 25 * 1024 * 1024) -> tuple[bytes, str]:
+    """Download URL bytes with safe User-Agent, returning `(raw_bytes, content_type)`."""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _WEB_REF_USER_AGENT,
+            "Accept": "image/jpeg,image/png,image/webp,application/json;q=0.9,*/*;q=0.5",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", 200)
+        if status is not None and int(status) >= 400:
+            raise urllib.error.HTTPError(url, int(status), f"HTTP {status}", resp.headers, None)
+        ctype = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = resp.read(65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"Response exceeded {max_bytes} bytes limit")
+            chunks.append(buf)
+    return b"".join(chunks), ctype
+
+
+def _query_wikimedia_commons_images(
+    query: str,
+    *,
+    limit: int = 12,
+    min_short_edge: int = 640,
+    timeout: int = 20,
+) -> list[dict[str, Any]]:
+    """Query Wikimedia Commons public MediaWiki API (zero API key, licensed photography)."""
+    q = str(query or "").strip()
+    if not q:
+        return []
+    params = urllib.parse.urlencode(
+        {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrnamespace": "6",
+            "gsrsearch": q,
+            "gsrlimit": str(max(4, min(30, int(limit) * 2))),
+            "prop": "imageinfo",
+            "iiprop": "url|size|mime|extmetadata",
+        }
+    )
+    api_url = f"https://commons.wikimedia.org/w/api.php?{params}"
+    raw, _ctype = _fetch_url_bytes(api_url, timeout=timeout, max_bytes=4 * 1024 * 1024)
+    payload = json.loads(raw.decode("utf-8", errors="replace"))
+    pages = ((payload.get("query") or {}).get("pages") or {})
+    out: list[dict[str, Any]] = []
+    for page in sorted(pages.values(), key=lambda p: int(p.get("index") or 9999)):
+        infos = page.get("imageinfo") or []
+        if not infos:
+            continue
+        ii = infos[0]
+        mime = str(ii.get("mime") or "").lower()
+        if mime not in _VALID_IMAGE_MIMES:
+            continue
+        w = int(ii.get("width") or 0)
+        h = int(ii.get("height") or 0)
+        if min(w, h) < int(min_short_edge):
+            continue
+        url = str(ii.get("url") or "").strip()
+        if not url:
+            continue
+        extmeta = ii.get("extmetadata") or {}
+        lic = str(((extmeta.get("LicenseShortName") or {}).get("value")) or "Wikimedia Commons").strip()
+        lic = re.sub(r"<[^>]+>", "", lic).strip()
+        title = str(page.get("title") or "").replace("File:", "").strip()
+        out.append(
+            {
+                "url": url,
+                "title": title,
+                "width": w,
+                "height": h,
+                "mime": mime,
+                "license": lic or "Wikimedia Commons",
+                "provider": "wikimedia_commons",
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _validate_image_bytes(
+    raw: bytes,
+    *,
+    content_type: str = "",
+    min_short_edge: int = 320,
+) -> tuple[Image.Image, str, tuple[int, int]]:
+    """Reject HTML/404 payloads & corrupt files; decode via Pillow and enforce minimum dimensions."""
+    if not raw or len(raw) < 64:
+        raise ValueError("Empty or truncated image payload")
+    head = raw[:512].lstrip().lower()
+    if (
+        "text/html" in content_type
+        or "application/json" in content_type
+        or head.startswith((b"<!doctype html", b"<html", b"<head", b"<?xml", b"{"))
+    ):
+        raise ValueError(f"Rejected non-image response (content_type={content_type or 'html/xml/json'})")
+    try:
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+    except Exception as exc:
+        raise ValueError(f"Invalid/corrupt image data: {exc}") from exc
+    w, h = im.size
+    if min(w, h) < int(min_short_edge):
+        raise ValueError(f"Image too small ({w}x{h}px < {min_short_edge}px short-edge minimum)")
+    fmt = str(im.format or "PNG").upper()
+    ext = ".jpg" if fmt in ("JPEG", "JPG") else (".webp" if fmt == "WEBP" else ".png")
+    return im, ext, (int(w), int(h))
+
+
+def _update_reference_manifest_and_dossier(
+    asset_dir: Path,
+    entries: list[dict[str, Any]],
+    *,
+    query: str = "",
+    kind: str = "",
+    part_refs: dict[str, Any] | None = None,
+) -> tuple[Path, Path]:
+    """Write/merge `references/reference_manifest.json` and `references/reference_dossier.json`."""
+    ref_dir = asset_dir / "references"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    now_iso = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+
+    manifest_path = ref_dir / "reference_manifest.json"
+    prev_man: dict[str, Any] = {}
+    if manifest_path.is_file():
+        try:
+            prev_man = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            prev_man = {}
+
+    merged_items: list[dict[str, Any]] = list(prev_man.get("references") or [])
+    by_sha = {str(it.get("sha256") or ""): i for i, it in enumerate(merged_items) if it.get("sha256")}
+    by_path = {str(it.get("path") or "").lower(): i for i, it in enumerate(merged_items) if it.get("path")}
+    for ent in entries:
+        sha = str(ent.get("sha256") or "")
+        pth = str(ent.get("path") or "").lower()
+        idx = by_sha.get(sha) if sha else None
+        if idx is None and pth:
+            idx = by_path.get(pth)
+        if idx is not None:
+            merged_items[idx] = {**merged_items[idx], **ent}
+        else:
+            merged_items.append(dict(ent))
+            new_i = len(merged_items) - 1
+            if sha:
+                by_sha[sha] = new_i
+            if pth:
+                by_path[pth] = new_i
+
+    queries_hist = list(prev_man.get("queries") or [])
+    if query and query not in queries_hist:
+        queries_hist.append(query)
+
+    manifest_doc = {
+        "schema": "velum-forge/reference-manifest/v3.2",
+        "asset_dir": str(asset_dir.resolve()),
+        "kind": kind or prev_man.get("kind") or "",
+        "updated_at": now_iso,
+        "queries": queries_hist,
+        "count": len(merged_items),
+        "references": merged_items,
+    }
+    manifest_path.write_text(json.dumps(manifest_doc, indent=2), encoding="utf-8")
+
+    dossier_path = ref_dir / "reference_dossier.json"
+    prev_dos: dict[str, Any] = {}
+    if dossier_path.is_file():
+        try:
+            prev_dos = json.loads(dossier_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            prev_dos = {}
+
+    merged_parts = dict(prev_dos.get("part_refs") or {})
+    if isinstance(part_refs, dict):
+        merged_parts.update(part_refs)
+    dossier_doc = {
+        "schema": "velum-forge/reference-dossier/v3.2",
+        "asset_dir": str(asset_dir.resolve()),
+        "kind": kind or prev_dos.get("kind") or "",
+        "updated_at": now_iso,
+        "reference_count": len(merged_items),
+        "references": merged_items,
+        "part_refs": merged_parts,
+        "part_references": list(prev_dos.get("part_references") or []),
+    }
+    dossier_path.write_text(json.dumps(dossier_doc, indent=2), encoding="utf-8")
+    return manifest_path, dossier_path
+
+
+def add_references_from_web_research(
+    asset_dir: str | Path,
+    query: str = "",
+    *,
+    count: int = 6,
+    ref_urls: list[str] | None = None,
+    views: list[str] | None = None,
+    kind: str | None = None,
+    projection: str = "auto",
+    lens_mm: float | None = None,
+    min_short_edge: int = 640,
+    timeout: int = 25,
+    fetcher: Any = None,
+    searcher: Any = None,
+) -> dict[str, Any]:
+    """Discover, download, validate, SHA-256/dhash deduplicate, and stage real-world photo references.
+
+    - Supports direct image URLs (`ref_urls`) and/or Wikimedia Commons API search (`query`).
+    - Rejects HTML/404/broken files and undersized images (`< min_short_edge`).
+    - Saves verified files into `<asset_dir>/references/real_photos/` (and mirrors staged metadata
+      into `asset_spec.json["references"]`, `references/reference_manifest.json`, and
+      `references/reference_dossier.json`).
+    - Never bypasses CAPTCHAs or anti-bot gates.
+    """
+    ad = Path(asset_dir).resolve()
+    ref_dir = ad / "references"
+    real_dir = ref_dir / "real_photos"
+    real_dir.mkdir(parents=True, exist_ok=True)
+
+    max_count = max(1, min(24, int(count)))
+    fetch_fn = fetcher or _fetch_url_bytes
+    search_fn = searcher or _query_wikimedia_commons_images
+    view_cycle = [v.strip() for v in (views or []) if str(v).strip()] or ["hero", "3q", "interior_hero", "macro_detail"]
+
+    candidates: list[dict[str, Any]] = []
+    for u in normalize_reference_urls(ref_urls):
+        candidates.append(
+            {
+                "url": u,
+                "title": Path(urllib.parse.urlparse(u).path).stem or "web_ref",
+                "license": "direct_url",
+                "provider": "direct_url",
+            }
+        )
+
+    search_error: str | None = None
+    if str(query or "").strip() and len(candidates) < max_count:
+        need = max_count - len(candidates) + 4
+        try:
+            found = search_fn(
+                str(query).strip(),
+                limit=need,
+                min_short_edge=min_short_edge,
+                timeout=timeout,
+            )
+            candidates.extend(found or [])
+        except Exception as exc:
+            search_error = str(exc)
+
+    # Seed deduplication tables from any already-staged real_photos or reference_manifest.json
+    seen_sha: set[str] = set()
+    seen_dhash: set[str] = set()
+    existing_idx = 0
+    for existing_img in sorted(real_dir.glob("*")):
+        if existing_img.is_file() and existing_img.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+            existing_idx += 1
+            try:
+                raw_ex = existing_img.read_bytes()
+                seen_sha.add(hashlib.sha256(raw_ex).hexdigest())
+                with Image.open(existing_img) as im_ex:
+                    seen_dhash.add(_dhash_hex(im_ex))
+            except Exception:
+                pass
+
+    staged: list[dict[str, Any]] = []
+    manifest_entries: list[dict[str, Any]] = []
+    rejected: list[dict[str, str]] = []
+    now_iso = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+
+    for cand in candidates:
+        if len(staged) >= max_count:
+            break
+        url = str(cand.get("url") or "").strip()
+        if not url:
+            continue
+        try:
+            raw_bytes, ctype = fetch_fn(url, timeout=timeout)
+            sha = hashlib.sha256(raw_bytes).hexdigest()
+            if sha in seen_sha:
+                rejected.append({"url": url, "reason": f"duplicate sha256 ({sha[:12]})"})
+                continue
+            im, ext, (w, h) = _validate_image_bytes(
+                raw_bytes, content_type=ctype, min_short_edge=min_short_edge
+            )
+            dh = _dhash_hex(im)
+            if dh in seen_dhash:
+                rejected.append({"url": url, "reason": f"duplicate perceptual hash ({dh})"})
+                continue
+
+            existing_idx += 1
+            v_tag = view_cycle[(len(staged)) % len(view_cycle)]
+            safe_v = re.sub(r"[^a-zA-Z0-9_-]+", "_", v_tag).strip("_") or "hero"
+            fname = f"ref_{existing_idx:02d}_{safe_v}{ext}"
+            dst = real_dir / fname
+            if ext == ".webp":
+                dst = dst.with_suffix(".png")
+                im.convert("RGB").save(dst, format="PNG")
+            else:
+                dst.write_bytes(raw_bytes)
+
+            seen_sha.add(sha)
+            seen_dhash.add(dh)
+
+            explicit_v = safe_v if safe_v in (ORTHO_VIEWS | PERSPECTIVE_VIEWS | {"side_profile", "front_persp", "top_persp"}) else "auto"
+            meta = analyze_reference_image(dst, view=explicit_v, projection=projection, lens_mm=lens_mm)
+            meta["source_type"] = "web_photo"
+            meta["source_url"] = url
+            meta["provider"] = str(cand.get("provider") or "web_research")
+            meta["license"] = str(cand.get("license") or "unknown")
+            meta["retrieved_at"] = now_iso
+            meta["sha256"] = sha
+            meta["dhash"] = dh
+            meta["tags"] = sorted({t for t in (safe_v, str(kind or "").strip().lower(), "real_photo") if t})
+            staged.append(meta)
+            manifest_entries.append(
+                {
+                    "filename": dst.name,
+                    "path": str(dst.resolve()),
+                    "rel_path": f"references/real_photos/{dst.name}",
+                    "source_type": "web_photo",
+                    "source_url": url,
+                    "provider": meta["provider"],
+                    "license": meta["license"],
+                    "retrieved_at": now_iso,
+                    "width_px": w,
+                    "height_px": h,
+                    "sha256": sha,
+                    "dhash": dh,
+                    "view": meta["view"],
+                    "projection": meta["projection"],
+                    "tags": meta["tags"],
+                }
+            )
+        except Exception as exc:
+            rejected.append({"url": url, "reason": str(exc)})
+
+    manifest_path, dossier_path = _update_reference_manifest_and_dossier(
+        ad,
+        manifest_entries,
+        query=str(query or "").strip(),
+        kind=str(kind or "").strip(),
+    )
+    if staged:
+        sync_references_into_spec(ad, staged)
+
+    return {
+        "ok": len(staged) > 0,
+        "asset_dir": str(ad),
+        "query": str(query or "").strip(),
+        "count": len(staged),
+        "staged": staged,
+        "rejected": rejected,
+        "search_error": search_error,
+        "real_photos_dir": str(real_dir.resolve()),
+        "manifest_path": str(manifest_path.resolve()),
+        "dossier_path": str(dossier_path.resolve()),
+    }
+
+
+# Spec alias matching forge_audit_spec.md Section 2.2.1
+discover_and_stage_web_references = add_references_from_web_research
 
 
 def sync_references_into_spec(asset_dir: Path, added_refs: list[dict[str, Any]]) -> Path | None:
