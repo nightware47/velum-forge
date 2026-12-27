@@ -1226,6 +1226,22 @@ def compose_4panel_ref_diff(
     d4.rounded_rectangle([6, 6, min(pw - 6, 18 + bw), 14 + bh], radius=5, fill=(15, 23, 42), outline=badge_col, width=2)
     d4.text((12, 9), badge_txt, fill=badge_col, font=f_badge)
 
+    if str(metrics.get("normal_audit_mode") or "") == "local_crease_fallback":
+        na_fb = metrics.get("normal_audit") or {}
+        cf1_fb = na_fb.get("interior_crease_f1")
+        cf1_s = f"{float(cf1_fb):.2f}" if isinstance(cf1_fb, (int, float)) else "n/a"
+        if na_fb.get("flat_slab_defect") or na_fb.get("flat_box_defect"):
+            fb_tag, fb_col = f"3D FALLBACK (NO NB3): crease_F1={cf1_s} [FLAT SLAB]", (239, 68, 68)
+        elif na_fb.get("localized_3d_defect") or na_fb.get("pass_3d_form") is False:
+            fb_tag, fb_col = f"3D FALLBACK (NO NB3): crease_F1={cf1_s} [LOW RELIEF]", (245, 158, 11)
+        else:
+            fb_tag, fb_col = f"3D FALLBACK (NO NB3): crease_F1={cf1_s} [RELIEF OK]", (34, 211, 238)
+        fb_box = d4.textbbox((0, 0), fb_tag, font=f_tiny)
+        fbw, fbh = fb_box[2] - fb_box[0], fb_box[3] - fb_box[1]
+        y_fb = 18 + bh
+        d4.rounded_rectangle([6, y_fb, min(pw - 6, 16 + fbw), y_fb + fbh + 6], radius=4, fill=(15, 23, 42), outline=fb_col, width=1)
+        d4.text((11, y_fb + 3), fb_tag, fill=fb_col, font=f_tiny)
+
     legend_txt = "WHITE=Overlap  RED=Ref Missing  CYAN=Model Excess"
     l_box = d4.textbbox((0, 0), legend_txt, font=f_tiny)
     lw, lh = l_box[2] - l_box[0], l_box[3] - l_box[1]
@@ -2787,6 +2803,7 @@ def compute_normal_verification_metrics(
 
     result: dict[str, Any] = {
         "available": True,
+        "normal_audit_mode": "nb3_normal",
         "overlap_px": ov_px,
         "normal_cosine_sim": round(mean_cos, 4),
         "normal_mean_angular_err_deg": round(mean_ang, 2),
@@ -3857,10 +3874,13 @@ def _verify_single_reference_in_scene(
                     bpy.data.collections.remove(studio_col)
                     bpy.data.worlds.remove(studio_world)
 
-        # 3D Asset Normal, Depth & Semantic Per-Zone 3D Delta Verification (v2.7 / v3.0)
+        # 3D Asset Normal, Depth & Semantic Per-Zone 3D Delta Verification (v2.7 / v3.0 / v3.1 Non-Silent Fallback)
         ref_nrm_path = find_reference_normal_map(ref_path)
         ref_dep_path, ref_dep_src = find_reference_depth_map(ref_path, allow_integrated=True)
+        has_nb3_normal = bool(ref_nrm_path is not None and ref_nrm_path.is_file())
         normal_audit: dict[str, Any] | None = None
+        normal_audit_mode = "nb3_normal" if has_nb3_normal else "local_crease_fallback"
+        audit_warnings: list[str] = []
         depth_audit: dict[str, Any] | None = None
         semantic_zone_deltas: dict[str, Any] | None = None
         normal_verify_png: str | None = None
@@ -3868,7 +3888,8 @@ def _verify_single_reference_in_scene(
         model_depth_png: str | None = None
         model_zone_png: str | None = None
 
-        need_geom_cam = bool((ref_nrm_path is not None and ref_nrm_path.is_file()) or enable_zone_deltas)
+        # ALWAYS render camera-space model normal map so NB3 503 NEVER silently skips 3D surface relief checks!
+        need_geom_cam = True
         if need_geom_cam:
             lo, hi = _targets_world_bbox(targets)
             nrm_col = core.fresh_collection("VF_NormalVerifyCam_ref")
@@ -3895,9 +3916,10 @@ def _verify_single_reference_in_scene(
                 d_mod_for_sheet: str | None = None
                 d_src_for_sheet = "integrated_from_nanobanana_normal"
 
-                if ref_nrm_path is not None and ref_nrm_path.is_file():
-                    model_normal_png = os.path.join(out_dir, f"verify_ref_model_normal{sfx}.png")
-                    render_model_camera_normal_map(sc, cam_n, model_normal_png, samples=4, engine=pass_eng)
+                model_normal_png = os.path.join(out_dir, f"verify_ref_model_normal{sfx}.png")
+                render_model_camera_normal_map(sc, cam_n, model_normal_png, samples=4, engine=pass_eng)
+
+                if has_nb3_normal:
                     model_depth_png = os.path.join(out_dir, f"verify_ref_model_depth{sfx}.png")
                     render_model_camera_depth_map(
                         sc, cam_n, model_depth_png, targets=targets, samples=4, engine=pass_eng, out_meta=depth_meta
@@ -3937,6 +3959,19 @@ def _verify_single_reference_in_scene(
                         d_src_for_sheet = "integrated_from_nanobanana_normal"
                     if isinstance(depth_audit, dict) and "_arrays" in depth_audit:
                         depth_arrays = depth_audit.pop("_arrays")
+                else:
+                    normal_audit = compute_local_crease_normal_fallback_metrics(
+                        os.path.abspath(ref_path),
+                        model_normal_png,
+                        core_shift_px=(int(c_shift[0]), int(c_shift[1])),
+                        kind=spec_kind,
+                        facing_right=f_right,
+                        return_arrays=bool(enable_zone_deltas),
+                    )
+                    if isinstance(normal_audit, dict) and "_arrays" in normal_audit:
+                        normal_arrays = normal_audit.pop("_arrays")
+                    if isinstance(normal_audit, dict) and normal_audit.get("warning"):
+                        audit_warnings.append(str(normal_audit["warning"]))
 
                 if enable_zone_deltas:
                     if not depth_meta:
@@ -3978,7 +4013,7 @@ def _verify_single_reference_in_scene(
                     )
                     metrics["semantic_zone_deltas"] = semantic_zone_deltas
 
-                if ref_nrm_path is not None and ref_nrm_path.is_file() and isinstance(normal_audit, dict):
+                if has_nb3_normal and isinstance(normal_audit, dict):
                     normal_verify_png = os.path.join(out_dir, f"normal_verification{sfx}.png")
                     _compose_normal_4panel_via_venv_or_local(
                         str(ref_nrm_path),
@@ -3992,8 +4027,23 @@ def _verify_single_reference_in_scene(
                         depth_metrics=depth_audit,
                         depth_source=d_src_for_sheet,
                     )
+                    metrics["normal_audit_mode"] = normal_audit_mode
                     metrics["normal_audit"] = normal_audit
                     metrics["depth_audit"] = depth_audit
+                elif isinstance(normal_audit, dict) and model_normal_png:
+                    normal_verify_png = os.path.join(out_dir, f"normal_verification{sfx}.png")
+                    _compose_local_crease_fallback_via_venv_or_local(
+                        os.path.abspath(ref_path),
+                        model_normal_png,
+                        normal_audit,
+                        normal_verify_png,
+                        core_shift_px=(int(c_shift[0]), int(c_shift[1])),
+                        title=f"3D LOCAL CREASE FALLBACK (NO NB3) — {os.path.basename(ref_path)}",
+                    )
+                    metrics["normal_audit_mode"] = normal_audit_mode
+                    metrics["normal_audit"] = normal_audit
+                    if audit_warnings:
+                        metrics["warnings"] = list(audit_warnings)
             finally:
                 core.clear_collection(nrm_col)
                 bpy.data.collections.remove(nrm_col)
@@ -4010,6 +4060,8 @@ def _verify_single_reference_in_scene(
             "ref_index": int(ref_index),
             "ref_path": os.path.abspath(ref_path),
             "geometry_engine": geometry_engine,
+            "normal_audit_mode": normal_audit_mode,
+            "warnings": audit_warnings,
             "model_rgba_path": os.path.abspath(model_rgba_png),
             "model_normal_path": os.path.abspath(model_normal_png) if model_normal_png else None,
             "model_depth_path": os.path.abspath(model_depth_png) if model_depth_png else None,
@@ -4231,7 +4283,7 @@ def _load_ref_audit_subpkg():
 
 
 _EXPORT_MAP = {
-    "fast_zone_audit": ('_resolve_eevee_engine_id', '_configure_eevee_geometry_pass', '_load_quadflow_zones', '_get_scene_scale_safe', 'render_model_silhouette_fast', 'render_object_alpha_mask', 'render_model_zone_id_map', '_fast_silhouette_pose_score', 'compute_semantic_zone_3d_deltas'),
+    "fast_zone_audit": ('_resolve_eevee_engine_id', '_configure_eevee_geometry_pass', '_load_quadflow_zones', '_get_scene_scale_safe', 'render_model_silhouette_fast', 'render_object_alpha_mask', 'render_model_zone_id_map', '_fast_silhouette_pose_score', 'compute_semantic_zone_3d_deltas', '_sobel_xy_and_nms', 'compute_local_crease_normal_fallback_metrics', 'compose_local_crease_normal_fallback_sheet', '_compose_local_crease_fallback_via_venv_or_local'),
     "pbr_calibration": ('_srgb_to_linear_np', '_linear_to_srgb_np', 'rgb_srgb_to_lab', 'ciede2000', '_rgb01_to_hex', 'RegionPBRTarget', 'LightingRigProfile', '_estimate_coarse_key_light_dir', 'extract_region_pbr_targets', '_setup_daylight_calibration_world', '_render_slot_id_fallback_map', '_map_zones_to_materials', '_detect_viewport_studio_hdri_path', '_compute_agx_step_multiplier', '_compute_secant_step_multiplier', '_snapshot_material_state', '_restore_material_state', 'calibrate_materials_closed_loop'),
 }
 
@@ -4261,7 +4313,9 @@ __all__ = [
     "compose_4panel_normal_diff",
     "compose_4panel_ref_diff",
     "compose_clean_photo_comparison",
+    "compose_local_crease_normal_fallback_sheet",
     "compute_depth_verification_metrics",
+    "compute_local_crease_normal_fallback_metrics",
     "compute_normal_verification_metrics",
     "compute_pixel_verification_metrics",
     "compute_semantic_zone_3d_deltas",

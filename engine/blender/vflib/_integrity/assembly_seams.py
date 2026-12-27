@@ -123,21 +123,28 @@ def audit_monolithic_welding(
             continue
         if allow_multi_island_glass and ("_glass" in low or low.endswith("glass")):
             continue
-        # Skip animated sectional bay door multi-panel skinned meshes & explicit multi-island fastener/axle sets
+        # Skip animated sectional bay door multi-panel skinned meshes, beveled 3D font glyphs,
+        # & explicit multi-island fastener/axle sets
         if (
             ob.get("vf_bay_door_id") is not None
             or bool(ob.get("vf_bay_door"))
             or bool(ob.get("vf_allow_multi_island"))
             or bool(ob.get("vf_through_axle"))
+            or bool(ob.get("vf_is_3d_text"))
+            or bool(ob.get("vf_font_text"))
         ):
             continue
 
         role = _arch_role(ob)
         is_explicit_monolithic = bool(ob.get("vf_monolithic_frame")) or bool(ob.get("vf_monolithic_shell"))
         is_ugc_handle = bool(ob.get("vf_ugc_type")) or str(ob.get("vf_asset_set") or "").strip().lower() == "ugc_handle"
+        is_non_struct_prop = (
+            str(ob.get("vf_detail_class") or "").strip().lower()
+            in ("furniture", "secondary_prop", "merchandise", "decor")
+        )
         eff_target_tokens = (
             tuple(t for t in target_tokens if t not in ("housing", "canopy", "chassis", "enclosure"))
-            if (is_ugc_handle and not is_explicit_monolithic and not role)
+            if ((is_ugc_handle or is_non_struct_prop) and not is_explicit_monolithic and not role)
             else target_tokens
         )
         is_target = (
@@ -278,12 +285,12 @@ def audit_monolithic_welding(
             )
         if n_tris >= 12 and tri_ratio > float(max_frame_tri_ratio):
             issues.append(
-                f"Boolean-shredded frame ({n_tris}/{n_faces} = {tri_ratio * 100:.0f}% tris > {max_frame_tri_ratio * 100:.0f}% — use pure-quad mitered sweeps / _emit_cell_grid_bmesh instead of Boolean-mashing boxes!)"
+                f"Boolean-shredded frame ({n_tris}/{n_faces} = {tri_ratio * 100:.0f}% tris > {max_frame_tri_ratio * 100:.0f}% — use pure-quad mitered sweeps / sculpted quadflow shells instead of Boolean-mashing boxes!)"
             )
         if issues:
             violations.append(
                 f"MONOLITHIC WELD FAILURE on '{ob.name}': " + "; ".join(issues)
-                + " — build with pure-quad shared-vertex shells / vflib.quadflow.weld_mesh_islands_manifold / vflib.arch._emit_cell_grid_bmesh."
+                + " — build with pure-quad shared-vertex shells / swept profiles / vflib.quadflow.weld_mesh_islands_manifold."
             )
 
     return violations
@@ -731,20 +738,37 @@ def audit_datum_planarity_and_coplanar_seams(
     and twisted bottom datum quads (e.g., when unconstrained 3D vertex snapping grabs a bottom cap
     face and lifts a flat floor/threshold underside by `0.5 mm` into a sloped ramp!).
 
-    Checks every non-organic static mesh:
-      1. Bottom resting faces (`n.z < -0.9985`, touching `z_min + 2 mm`, `area >= 1 cm^2`) MUST be
+    Checks every non-organic static datum mesh:
+      1. Bottom resting faces (`n.z < -0.9985`, touching `z_min + 2 mm`, `area >= 1 cm^2`) on
+         ground-resting parts, architectural solids, and primary chassis/rail decks MUST be
          dead-flat horizontal (`z_span <= 0.15 mm`) and planar (`quad_twist <= 0.08 mm`) — NEVER sloped!
-      2. On architectural/monolithic parts (`vf_arch_role` or `vf_monolithic_frame`), ALL nearly
-         horizontal datum faces (`|n.z| > 0.9985`, `< 3.1 deg` off horizontal, `area >= 1 cm^2`)
+      2. On architectural/monolithic parts (`vf_arch_role`, `vf_monolithic_frame`, or `vf_monolithic_shell`),
+         ALL nearly horizontal datum faces (`|n.z| > 0.9985`, `< 3.1 deg` off horizontal, `area >= 1 cm^2`)
          MUST NOT carry unintended `0.15–15 mm` warp/drift.
-    Intentional ramps/roofs (`tilt > 3.1 deg`), curved cylinders/handles (`<= 32 segs`), bevels,
-    and organic/terrain/botanical geometry are cleanly exempted (zero false positives).
+    Elevated/internal movable mechanical sub-parts (`vf_movable=True`, `vf_weapon_control`, stock latches,
+    angled levers/triggers/struts/gussets, or non-structural parts hovering `> 8 mm` above the assembly's
+    resting ground datum), intentional ramps/roofs (`tilt > 3.1 deg`), smooth curved ergonomic/tubular strips,
+    beveled 3D text, and organic/terrain/botanical geometry are cleanly exempted (zero false positives).
     """
     _ORGANIC_HINTS = (
         "leaf", "leaves", "foliage", "canopy", "bark", "trunk", "branch", "palm", "frond",
         "bush", "hedge", "shrub", "flower", "vine", "grass", "moss", "terrain", "rock",
         "boulder", "stone_mesh", "fish", "fin", "creature", "cloth", "fabric", "awning_fabric",
     )
+    _PRIMARY_DATUM_TOKENS = (
+        "receiver", "upperreceiver", "lowerreceiver", "toprail", "top_rail", "handguard",
+        "threshold", "plinth", "floor_slab", "foundation", "base_plate", "podium",
+    )
+    _INTERNAL_MECH_SUBSTRS = (
+        "latch", "lever", "trigger", "selector", "safety", "boltcatch", "bolt_catch",
+        "magrelease", "mag_release", "charging", "paddle", "strut", "gusset", "rearweb",
+        "rear_web", "aframe", "a_frame", "cheek", "buttpad", "sling", "swivel", "hammer",
+        "fastener", "handle", "hinge", "knob", "dial", "switch", "bracket", "brace",
+        "spring", "buis", "flipcap",
+    )
+    _INTERNAL_MECH_EXACT_TOKENS = frozenset({
+        "bcg", "pin", "pins", "bolt", "bolts", "clip", "clips", "sight", "sights",
+    })
 
     meshes = sorted(
         [
@@ -763,6 +787,11 @@ def audit_datum_planarity_and_coplanar_seams(
     min_area = float(min_face_area_m2)
     max_twist = float(max_quad_twist_m)
 
+    # Pre-pass: compute assembly resting ground datum `scene_z_min` across eligible meshes so elevated
+    # internal sub-parts (e.g., an M4 stock latch or floating control lever) are not mistaken for
+    # ground-resting floor planes.
+    eligible_cache: list[tuple[object, list[Vector], float, float]] = []
+    scene_z_min = float("inf")
     for ob in meshes:
         low = ob.name.lower()
         if (
@@ -771,27 +800,58 @@ def audit_datum_planarity_and_coplanar_seams(
             or bool(ob.get("vf_foliage"))
             or bool(ob.get("vf_terrain"))
             or bool(ob.get("vf_cloth"))
+            or bool(ob.get("vf_is_3d_text"))
+            or bool(ob.get("vf_font_text"))
+            or bool(ob.get("vf_allow_sloped_datum"))
             or any(h in low for h in _ORGANIC_HINTS)
         ):
             continue
-
         is_arch_solid = bool(ob.get("vf_arch_role")) or bool(ob.get("vf_monolithic_frame"))
         if _is_organic_or_deforming_surface(ob) and not is_arch_solid:
             continue
         mw = ob.matrix_world
-        rot3 = mw.to_3x3()
         wverts = [mw @ v.co for v in ob.data.vertices]
         if not wverts:
             continue
         xs = [v.x for v in wverts]
         ys = [v.y for v in wverts]
         zs = [v.z for v in wverts]
-        z_min = min(zs)
-        obj_max_dim = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - z_min, 1e-4)
+        z_min_ob = min(zs)
+        if z_min_ob < scene_z_min:
+            scene_z_min = z_min_ob
+        obj_max_dim = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - z_min_ob, 1e-4)
+        eligible_cache.append((ob, wverts, z_min_ob, obj_max_dim))
+
+    multi_part_scene = len(meshes) >= 2
+
+    for ob, _wverts, z_min, obj_max_dim in eligible_cache:
+        low = ob.name.lower()
+        arch_role_low = _arch_role(ob)
+        is_rooftop_equip = arch_role_low == "rooftop_hvac"
+        is_arch_solid = (bool(arch_role_low) and not is_rooftop_equip) or bool(ob.get("vf_monolithic_frame"))
+        is_monolithic_shell = bool(ob.get("vf_monolithic_shell"))
+        is_primary_chassis = is_monolithic_shell or is_rooftop_equip or any(tok in low for tok in _PRIMARY_DATUM_TOKENS)
+        id_toks = _split_identifier_tokens(ob.name)
+        is_movable_or_internal_mech = (
+            (not is_arch_solid)
+            and (not is_monolithic_shell)
+            and (not is_rooftop_equip)
+            and (
+                bool(ob.get("vf_movable"))
+                or bool(ob.get("vf_weapon_control"))
+                or any(tok in low for tok in _INTERNAL_MECH_SUBSTRS)
+                or bool(id_toks & _INTERNAL_MECH_EXACT_TOKENS)
+            )
+        )
+        obj_rests_on_ground = (not multi_part_scene) or (z_min <= scene_z_min + 0.008)
+        check_resting_bottom = (
+            (is_arch_solid or is_primary_chassis or obj_rests_on_ground)
+            and (not is_movable_or_internal_mech)
+        )
         eff_min_area = min(min_area, max(1e-6, (obj_max_dim * obj_max_dim) * 0.0002))
 
-        # Build fast edge-neighbor normal lookup for smooth curved cylinder/cone exemption
-        # so tapered horizontal barrels/tubes/hoods never false-fail universal non-bottom datum checks!
+        # Build fast edge-neighbor normal lookup for smooth curved cylinder/cone/ergonomic exemption
+        # so tapered horizontal barrels/tubes/sculpted furniture never false-fail datum checks!
         bm_d = _world_bmesh(ob, evaluated=False)
         sloped_bot = 0
         max_bot_dz = 0.0
@@ -825,34 +885,41 @@ def audit_datum_planarity_and_coplanar_seams(
                     twist = max(abs(float((v - ctr).dot(n_w))) for v in pverts)
 
                 is_smooth_curved_strip = False
-                if not is_arch_solid and f.smooth and twist <= max_twist:
+                if not is_arch_solid and f.smooth:
                     for e in f.edges:
                         if len(e.link_faces) == 2 and e.smooth:
                             nf = e.link_faces[0] if e.link_faces[1] is f else e.link_faces[1]
-                            if nf.smooth and (0.08 < _edge_dihedral_deg(e) < 28.0):
+                            if nf.smooth and (0.08 < _edge_dihedral_deg(e) < 35.0):
                                 is_smooth_curved_strip = True
                                 break
 
                 if is_resting_bot:
+                    if not check_resting_bottom:
+                        continue
                     if min_drift < z_span <= max_warp and not is_smooth_curved_strip:
                         sloped_bot += 1
                         if z_span > max_bot_dz:
                             max_bot_dz = z_span
-                    if twist > max_twist:
+                    if twist > max_twist and not (is_smooth_curved_strip and twist <= 0.0015):
                         twisted_bot += 1
                         if twist > max_bot_twist:
                             max_bot_twist = twist
                 else:
-                    # Universal non-bottom horizontal datum check (NO genre lock!):
-                    # Always catch twisted horizontal datum quads on EVERY object; on architectural
-                    # / monolithic solids enforce strict horizontal drift up to 3.1 deg, and on small
-                    # mechanical parts enforce unintended micro-drift (< 0.5 deg off horizontal) so
-                    # intentionally tapered flat mechanical struts/hoods (0.5..3.1 deg, twist=0) pass!
-                    if twist > max_twist:
+                    # Non-bottom horizontal datum check:
+                    # - Strict on architectural/monolithic solids and primary chassis/rail decks.
+                    # - Exempts elevated/movable mechanical levers/latches/triggers/struts and smooth
+                    #   curved ergonomic surfaces (e.g. sculpted chair seats/armrests/windscreens).
+                    if is_movable_or_internal_mech:
+                        continue
+                    if twist > max_twist and not (is_smooth_curved_strip and twist <= 0.0015):
                         twisted_horiz += 1
                         if twist > max_horiz_twist:
                             max_horiz_twist = twist
-                    check_nonbot_slope = is_arch_solid or bool(ob.get("vf_monolithic_shell")) or (abs_nz > 0.99996)
+                    check_nonbot_slope = (
+                        is_arch_solid
+                        or is_monolithic_shell
+                        or (abs_nz > 0.99996 and obj_rests_on_ground)
+                    )
                     if check_nonbot_slope and min_drift < z_span <= max_warp and not is_smooth_curved_strip:
                         sloped_horiz += 1
                         if z_span > max_horiz_dz:

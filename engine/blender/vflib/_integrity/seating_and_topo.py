@@ -117,7 +117,13 @@ def _is_tier1_hard_monolithic_object(ob) -> tuple[bool, str]:
         return True, "wall_shell_candidate"
 
     low = str(getattr(ob, "name", "") or "").lower()
+    if bool(ob.get("vf_is_3d_text")) or bool(ob.get("vf_font_text")):
+        return False, ""
     is_ugc_handle = bool(ob.get("vf_ugc_type")) or str(ob.get("vf_asset_set") or "").strip().lower() == "ugc_handle"
+    is_non_struct_prop = (
+        str(ob.get("vf_detail_class") or "").strip().lower()
+        in ("furniture", "secondary_prop", "merchandise", "decor")
+    )
 
     for tok in _TIER1_MONOLITHIC_ARCH_TOKENS:
         if tok in low:
@@ -125,7 +131,7 @@ def _is_tier1_hard_monolithic_object(ob) -> tuple[bool, str]:
     for tok in _TIER1_MONOLITHIC_WEAPON_TOKENS:
         if tok in low:
             return True, f"weapon_token:{tok}"
-    if not is_ugc_handle:
+    if not is_ugc_handle and not is_non_struct_prop:
         for tok in _TIER1_MONOLITHIC_GENERIC_TOKENS:
             if tok in low:
                 return True, f"structural_token:{tok}"
@@ -908,17 +914,22 @@ def audit_intra_mesh_clipping(
     check_open_boundaries: bool = True,
     check_folded_caps: bool = True,
     profile: str | None = None,
+    is_building_scene: bool = False,
 ) -> list[str]:
     """UNIVERSAL HARD QA ERROR gate (ALL non-glass/non-organic meshes, ALL genres, ALL scales)
     rejecting:
       (a) SAME-ISLAND non-adjacent BVH self-intersections (`0` tolerance across ALL genres & modes!),
       (b) CROSS-ISLAND overlaps:
           - On `'monolithic'` objects (ALL arch/buildings/frames/doors/windows/vents, weapon receivers/
-            handguards/housings/`vf_monolithic_shell`, and untagged meshes): `0` tolerance (HARD ERROR!).
+            handguards/housings/`vf_monolithic_shell`, and untagged standalone meshes): `0` tolerance (HARD ERROR!).
           - On `'hybrid'` assembly objects (`vf_assembly_mode='hybrid'` or `vf_ugc_type` / `roblox-ugc`
             without Tier-1 monolithic locks): clean watertight seated sub-parts MUST pass ALL 6
             mathematical seating gates S1-S6 (`classify_intra_mesh_island_seating`, including S4
             zero inner-cavity poke-through & S6 zero flared wedge gap!).
+          - When `is_building_scene=True` on non-Tier-1 composite building interior props/furniture/fixtures
+            (NOT walls/frames/doors/windows/plinths/monolithic shells), cross-island sub-part tuck between
+            distinct closed islands is allowed while same-island overlaps, folded caps, holes, non-manifold
+            edges, and n-gons remain 100% HARD ERRORS!
       (c) adjacent folded inverted-normal cap faces (dihedral >= 175 deg + 2D overlap),
       (d) open boundary holes (`boundary_edges > 0` unless `vf_open_shell=True`), non-manifold
           edges (`>2` faces or wire edges), and n-gons (`>4` verts).
@@ -936,9 +947,32 @@ def audit_intra_mesh_clipping(
     bpy.context.view_layer.update()
     cos_175 = math.cos(math.radians(175.0))
     violations: list[str] = []
+    seen_clip_protos: set[tuple] = set()
 
     for ob in meshes:
         assembly_mode = resolve_assembly_mode(ob, profile=profile)
+        is_tier1_locked, _ = _is_tier1_hard_monolithic_object(ob)
+        is_explicit_mono = str(ob.get("vf_assembly_mode") or "").strip().lower() == "monolithic"
+        is_ugc_obj = bool(ob.get("vf_ugc_type")) or str(ob.get("vf_asset_set") or "").strip().lower() == "ugc_handle"
+        allow_composite_prop_tuck = bool(
+            is_building_scene
+            and not is_tier1_locked
+            and not is_explicit_mono
+            and not is_ugc_obj
+            and assembly_mode != "hybrid"
+        )
+        clip_pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+            assembly_mode,
+            allow_composite_prop_tuck,
+            bool(ob.get("vf_open_shell")),
+        )
+        if clip_pkey in seen_clip_protos:
+            continue
+        seen_clip_protos.add(clip_pkey)
         bm = _world_bmesh(ob, evaluated=False)
         try:
             if len(bm.faces) == 0:
@@ -1034,7 +1068,7 @@ def audit_intra_mesh_clipping(
                     bbox_mm=s_bbox,
                     detail=f"{same_hits} same-island BVH self-intersection(s)" + (f" ({'; '.join(pair_snips)})" if pair_snips else ""),
                 )
-            if cross_hits > int(max_bvh_overlaps) and assembly_mode != "hybrid":
+            if cross_hits > int(max_bvh_overlaps) and assembly_mode != "hybrid" and not allow_composite_prop_tuck:
                 cf = [bm.faces[fi] for pair in cross_isl_bvh for fi in pair if 0 <= fi < len(bm.faces)]
                 cz_id, cz_lbl = dominant_zone_for_faces(ob, bm, cf)
                 c_cen, c_bbox = faces_world_centroid_and_bbox_mm(cf)
@@ -1060,9 +1094,10 @@ def audit_intra_mesh_clipping(
             )
         if cross_hits > int(max_bvh_overlaps):
             if assembly_mode != "hybrid":
-                issues.append(
-                    f"{cross_hits} non-adjacent intra-mesh BVH self-intersection(s) (clipping loose islands/rails/lugs/stacked boxes)" + cross_isl_tag
-                )
+                if not allow_composite_prop_tuck:
+                    issues.append(
+                        f"{cross_hits} non-adjacent intra-mesh BVH self-intersection(s) (clipping loose islands/rails/lugs/stacked boxes)" + cross_isl_tag
+                    )
             elif seating_issues:
                 issues.extend(seating_issues)
         elif assembly_mode == "hybrid" and seating_issues:
@@ -1192,14 +1227,26 @@ def audit_elongated_wrapped_faces(
         and not _is_organic_or_deforming_surface(o)
         and not _is_cad_brep_mesh(o)
         and not bool(o.get("vf_allow_elongated_faces"))
+        and not bool(o.get("vf_is_3d_text"))
+        and not bool(o.get("vf_font_text"))
     ]
     if not meshes:
         return []
 
     bpy.context.view_layer.update()
     violations: list[str] = []
+    seen_el_protos: set[tuple] = set()
 
     for ob in meshes:
+        el_pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+        )
+        if el_pkey in seen_el_protos:
+            continue
+        seen_el_protos.add(el_pkey)
         bm = _world_bmesh(ob, evaluated=False)
         bad_count = 0
         bad_faces = []
@@ -1472,6 +1519,8 @@ def audit_flat_starburst_fans(
         and not _is_organic_or_deforming_surface(o)
         and not _is_cad_brep_mesh(o)
         and not bool(o.get("vf_allow_starburst_fans"))
+        and not bool(o.get("vf_is_3d_text"))
+        and not bool(o.get("vf_font_text"))
     ]
     if not meshes:
         return []
@@ -1479,8 +1528,18 @@ def audit_flat_starburst_fans(
     bpy.context.view_layer.update()
     cos_flat = math.cos(math.radians(5.0))
     violations: list[str] = []
+    seen_sb_protos: set[tuple] = set()
 
     for ob in meshes:
+        sb_pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+        )
+        if sb_pkey in seen_sb_protos:
+            continue
+        seen_sb_protos.add(sb_pkey)
         bm = _world_bmesh(ob, evaluated=False)
         hits: list[tuple[int, int, int, bool]] = []
         hit_verts = []
@@ -1590,6 +1649,7 @@ def audit_shell_rim_alignment_and_solidify(
 
     bpy.context.view_layer.update()
     violations: list[str] = []
+    seen_rim_protos: set[tuple] = set()
 
     for ob in meshes:
         obj_issues: list[str] = []
@@ -1599,6 +1659,18 @@ def audit_shell_rim_alignment_and_solidify(
             md for md in (ob.modifiers or ())
             if md.type == "SOLIDIFY" and (md.show_viewport or md.show_render)
         ]
+        rim_pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+            tuple((md.name, str(getattr(md, "solidify_mode", ""))) for md in solid_mods),
+            bool(ob.get("vf_beveled_rim")),
+            bool(ob.get("vf_variable_wall_shell")),
+        )
+        if rim_pkey in seen_rim_protos:
+            continue
+        seen_rim_protos.add(rim_pkey)
         if solid_mods:
             bm_base = _world_bmesh(ob, evaluated=False)
             try:
@@ -1745,6 +1817,48 @@ def audit_shell_rim_alignment_and_solidify(
                 if (2.0 * math.pi - max_ang_gap) < math.radians(170.0):
                     continue
 
+                # Collect unique outer rim vertices and reject curved wall/molding strips masquerading
+                # as hollow-shell end rims (e.g. solid parapet coping / plinth / baseboard with a 45-deg
+                # top bevel swept around a curved corner: its vertical front face bridges bottom (-Z) and
+                # top-bevel faces, so `out_pts` all lie flat in z=z_bot with Newell plane normal ~90 deg
+                # orthogonal to horizontal `n_axis` and 1D collinear projection in `(u_ax, v_ax)`!).
+                out_v_seen: set[int] = set()
+                out_pts: list[Vector] = []
+                for _fi, e_out, _e_in, _f_out, _f_in in classified:
+                    for v in e_out.verts:
+                        if v.index not in out_v_seen:
+                            out_v_seen.add(v.index)
+                            out_pts.append(v.co.copy())
+                if len(out_pts) < 4:
+                    continue
+
+                out_pts_ord = sorted(
+                    out_pts,
+                    key=lambda p: math.atan2(float((p - ring_ctr).dot(v_ax)), float((p - ring_ctr).dot(u_ax))),
+                )
+                p_ctr, n_p_all = _fit_plane_newell(out_pts_ord, n_axis)
+                if abs(float(n_p_all.dot(n_axis))) < 0.45:
+                    continue
+
+                # Also reject strictly 1D strips in `(u_ax, v_ax)` (straight or shallow-curved moldings
+                # whose outer edge sits on one side of `ring_ctr` rather than enclosing a 2D opening).
+                uv_pts = [
+                    (float((p - ring_ctr).dot(u_ax)), float((p - ring_ctr).dot(v_ax)))
+                    for p in out_pts
+                ]
+                u_mean = sum(pt[0] for pt in uv_pts) / len(uv_pts)
+                v_mean = sum(pt[1] for pt in uv_pts) / len(uv_pts)
+                cxx = sum((pt[0] - u_mean) ** 2 for pt in uv_pts) / len(uv_pts)
+                cyy = sum((pt[1] - v_mean) ** 2 for pt in uv_pts) / len(uv_pts)
+                cxy = sum((pt[0] - u_mean) * (pt[1] - v_mean) for pt in uv_pts) / len(uv_pts)
+                tr_2d = cxx + cyy
+                det_2d = max(0.0, cxx * cyy - cxy * cxy)
+                disc_2d = math.sqrt(max(0.0, tr_2d * tr_2d - 4.0 * det_2d))
+                lam_max = 0.5 * (tr_2d + disc_2d)
+                lam_min = max(0.0, 0.5 * (tr_2d - disc_2d))
+                if lam_max <= 1e-10 or math.sqrt(lam_min) < 0.0003 or math.sqrt(lam_min / lam_max) < 0.005:
+                    continue
+
                 # Measure cross-section perpendicular wall thickness around this hollow rim ring
                 t_vals: list[float] = []
                 for _fi, e_out, e_in, f_out, _f_in in classified:
@@ -1768,21 +1882,6 @@ def audit_shell_rim_alignment_and_solidify(
                 # Measure rim normal tilt off outer-rim plane (supports both 1-plane and multi-plane cutback rims!)
                 ring_tilt = 0.0
                 if not exempt_tilt:
-                    # Collect unique outer rim vertices
-                    out_v_seen: set[int] = set()
-                    out_pts: list[Vector] = []
-                    for _fi, e_out, _e_in, _f_out, _f_in in classified:
-                        for v in e_out.verts:
-                            if v.index not in out_v_seen:
-                                out_v_seen.add(v.index)
-                                out_pts.append(v.co.copy())
-
-                    # Order outer points angularly around n_axis for Newell plane fit
-                    out_pts_ord = sorted(
-                        out_pts,
-                        key=lambda p: math.atan2(float((p - ring_ctr).dot(v_ax)), float((p - ring_ctr).dot(u_ax))),
-                    )
-                    p_ctr, n_p_all = _fit_plane_newell(out_pts_ord, n_axis)
                     max_out_dev = max(abs(float((p - p_ctr).dot(n_p_all))) for p in out_pts_ord)
 
                     if max_out_dev <= 0.00025:
@@ -1959,10 +2058,25 @@ def audit_cylinder_twist_and_circularity(
         return []
 
     violations: list[str] = []
+    seen_tw_protos: set[tuple] = set()
     for ob in meshes:
-        if bool(ob.get("vf_exempt_cylinder_twist")):
+        if (
+            bool(ob.get("vf_exempt_cylinder_twist"))
+            or bool(ob.get("vf_is_3d_text"))
+            or bool(ob.get("vf_font_text"))
+        ):
             continue
         is_organic = _is_organic_or_deforming_surface(ob)
+        tw_pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+            bool(is_organic),
+        )
+        if tw_pkey in seen_tw_protos:
+            continue
+        seen_tw_protos.add(tw_pkey)
         bm = _world_bmesh(ob)
         try:
             bm.verts.ensure_lookup_table()

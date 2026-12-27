@@ -227,3 +227,18 @@ In Blender 5.3+, `Material.use_nodes` is enabled by default and assigning `mat.u
 Eagerly invoking `prefs.addons["cycles"].preferences.get_devices()` at `safe_bake_runner.py` startup adds ~1.5 s of CUDA/OPTIX driver probe latency even on geometry-only Workbench/EEVEE runs (`vforge verify-ref --fast`), where Cycles never renders.
 - **Fix:** When `VELUM_FAST_GEOMETRY_ONLY=1` is set (by `vforge verify-ref --fast`), `safe_bake_runner.py` defers `bake.enable_cycles_gpu()` into `_enforce_hardware_safe_cycles()` so it fires lazily ONLY if a scene switches to `sc.render.engine == "CYCLES"`. This eliminates the ~1.5 s startup tax on fast Workbench/EEVEE verification passes while keeping Cycles 100% GPU-only locked (`d.use = (d.type == dev_type)`, GPU denoiser, `FIXED <= 8` threads, `512px` tiles, sequential `gpu_bake.lock`).
 
+---
+
+## 29. Double-Sided Thin Architectural Glass `ShaderNodeFresnel` Backface TIR Pitch-Black Grazing Mirror
+Using `ShaderNodeFresnel` to mix `Transparent BSDF` and `Glossy BSDF` on double-sided thin architectural glass slabs (stair balustrades, bar sneeze shields, speedgate glass wings, panoramic dome glazing) causes Blender 5.x Cycles to evaluate **`1 / IOR`** on exiting backfaces — hitting Total Internal Reflection (`Fac = 1.0`, pitch-black opaque mirror!) from grazing interior viewing angles.
+- **Fix:** Never drive thin-slab architectural glass reflection with `ShaderNodeFresnel`. Use **`vflib.mats.build_architectural_glass_material(...)`**, which drives `MixShader(Transparent BSDF, Glossy BSDF)` with front/back-symmetric **`ShaderNodeLayerWeight` (`Facing`, `Blend=blend`)** strictly clamped via `ShaderNodeMath(MAXIMUM, min_reflect)` -> `ShaderNodeMath(MINIMUM, max_reflect)` plus **`ShaderNodeLightPath -> Is Shadow Ray`** bypass so exterior sunlight streams through windows cleanly and thin glass remains crystal-clear from every straight-on and grazing angle.
+
+---
+
+## 30. `wire_substance_pbr_material` Dict-Key Aliases & `strict=True` Guard + `isolate_collection_for_render` Backup-Overlay Fix
+Two silent hazards occur when authoring or retexturing assets inside large multi-collection source `.blend` files (e.g. `Project Americas10.blend`):
+1. Passing `ColorMap`/`MetalnessMap`/`RoughnessMap`/`NormalMap`/`Height` (or lowercase `color`/`albedo`/`metalness`) into `vflib.retexture.wire_substance_pbr_material` previously ignored non-`BaseColor`/`Metallic` keys silently and left a flat white `0.8` Principled BSDF!
+2. Rendering headless Cycles verification stills in a multi-collection project where hidden/excluded backup collections (e.g. `BerlinTowerBk/Tower.002`) sit at the same world origin causes backup meshes with `hide_render=False` to ghost right over the newly built geometry!
+- **Fix:**
+  1. `vflib.retexture.wire_substance_pbr_material(..., strict=True)` now resolves all canonical dict-key aliases case-insensitively (`BaseColor`/`ColorMap`/`color`/`albedo`, `Metallic`/`MetalnessMap`/`metalness`, `Roughness`/`RoughnessMap`/`roughness`, `Normal`/`NormalMap`/`normal`, `Displacement`/`Height`/`HeightMap`/`displacement`) and raises a clear `ValueError` listing unrecognized/missing keys whenever `tex_paths` is non-empty and `0` image sockets were linked.
+  2. Always wrap headless verification renders inside **`with vflib.retexture.isolate_collection_for_render(target_col_or_name, scene=sc):`** so ONLY the target collection chain (and its descendants) renders while sibling/backup collections have `hide_render=True` temporarily, restoring 100% of every collection's original `exclude`/`hide_viewport`/`hide_render` flags on exit without mutating saved `.blend` visibility.

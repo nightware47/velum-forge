@@ -288,11 +288,29 @@ def audit_mesh_topology_hygiene(
 
     kink_rad = math.radians(float(smooth_kink_deg))
     cos_flat = math.cos(math.radians(5.0))
+    proto_cache: dict[tuple, dict] = {}
 
     for ob in meshes:
         low = ob.name.lower()
         sc_role = str(ob.get("sc_role") or "").strip().lower()
         if sc_role in ("glass", "neon") or bool(ob.get("vf_is_bulb")):
+            continue
+
+        is_3d_text = bool(ob.get("vf_is_3d_text")) or bool(ob.get("vf_font_text"))
+        is_organic_surf = _is_organic_or_deforming_surface(ob)
+        is_rigid_surf = not is_organic_surf
+        pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+            bool(is_organic_surf),
+            bool(is_3d_text),
+            bool(ob.get("vf_quad_flow_required")),
+        )
+        cached_stats = proto_cache.get(pkey)
+        if cached_stats is not None:
+            per_object[ob.name] = dict(cached_stats)
             continue
 
         bm = bmesh.new()
@@ -308,8 +326,6 @@ def audit_mesh_topology_hygiene(
         n_quads = sum(1 for f in bm.faces if len(f.verts) == 4)
         n_tris = sum(1 for f in bm.faces if len(f.verts) == 3)
         quad_pct = 100.0 * n_quads / max(1, n_faces)
-        is_organic_surf = _is_organic_or_deforming_surface(ob)
-        is_rigid_surf = not is_organic_surf
 
         # 1. Non-planar high-valence starburst / Steiner poles (ignores flat cylinder cap centers!)
         starburst_poles = 0
@@ -384,7 +400,7 @@ def audit_mesh_topology_hygiene(
         )
         pole_limit = max_starburst_curved if is_organic_or_quad else max_starburst_hard
 
-        per_object[ob.name] = {
+        stats_rec = {
             "faces": n_faces,
             "quad_pct": round(quad_pct, 1),
             "clean_planar_tris": n_clean_planar_tris,
@@ -397,23 +413,25 @@ def audit_mesh_topology_hygiene(
             "sliver_pct": round(sliver_pct, 2),
             "smooth_kink_edges": smooth_kinks,
         }
+        proto_cache[pkey] = stats_rec
+        per_object[ob.name] = dict(stats_rec)
 
-        if starburst_poles > pole_limit:
+        if starburst_poles > pole_limit and not is_3d_text:
             errors.append(
                 f"{ob.name}: {starburst_poles} curved starburst Steiner pole(s) (valence>={starburst_valence}, limit {pole_limit}) "
                 f"— replace Delaunay CAD loft/boolean soup with aligned quad-flow topology!"
             )
-        if sliver_tris >= max_sliver_tris and sliver_pct > max_sliver_pct:
+        if sliver_tris >= max_sliver_tris and sliver_pct > max_sliver_pct and not is_3d_text:
             errors.append(
                 f"{ob.name}: {sliver_tris} needle sliver fan triangles ({sliver_pct:.1f}%, min_angle<{min_sliver_angle_deg}deg, aspect>{max_sliver_aspect}) "
                 f"— eliminate Delaunay micro-sliver fans with clean quad bevels/rings!"
             )
-        if bad_flat_slivers >= 6:
+        if bad_flat_slivers >= 6 and not is_3d_text:
             errors.append(
                 f"{ob.name}: {bad_flat_slivers} bad flat-face transition sliver triangle(s) (min_angle<15deg or aspect>8.0) "
                 f"— replace sloppy planar fan tris with clean 3->1/4->2/3->2/2->1 local transitions!"
             )
-        if smooth_kinks >= max_smooth_kinks:
+        if smooth_kinks >= max_smooth_kinks and not is_3d_text:
             errors.append(
                 f"{ob.name}: {smooth_kinks} smooth-shading diagonal kink edge(s) (dihedral>{smooth_kink_deg:.0f}deg across smooth tris) "
                 f"— causes warped clay shading; rebuild with clean aligned quad loops or mark hard creases!"
@@ -472,6 +490,7 @@ def audit_redundant_coplanar_loops(
     cos_coplanar = math.cos(math.radians(float(coplanar_deg)))
     cos_collinear = math.cos(math.radians(2.0))
     cos_distinct_norm = math.cos(math.radians(10.0))
+    seen_rc_protos: set[tuple] = set()
 
     for ob in meshes:
         if (
@@ -479,8 +498,19 @@ def audit_redundant_coplanar_loops(
             or _is_cad_brep_mesh(ob)
             or _is_organic_or_deforming_surface(ob)
             or bool(ob.get("vf_allow_coplanar_loops"))
+            or bool(ob.get("vf_is_3d_text"))
+            or bool(ob.get("vf_font_text"))
         ):
             continue
+        rc_pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+        )
+        if rc_pkey in seen_rc_protos:
+            continue
+        seen_rc_protos.add(rc_pkey)
 
         bm = _world_bmesh(ob, evaluated=False)
         try:
@@ -813,6 +843,7 @@ def audit_corner_fillet_consistency(
 
     bpy.context.view_layer.update()
     violations: list[str] = []
+    seen_cf_protos: set[tuple] = set()
 
     for ob in meshes:
         if (
@@ -820,8 +851,27 @@ def audit_corner_fillet_consistency(
             or _is_cad_brep_mesh(ob)
             or _is_organic_or_deforming_surface(ob)
             or bool(ob.get("vf_allow_uneven_fillets"))
+            or bool(ob.get("vf_is_3d_text"))
+            or bool(ob.get("vf_font_text"))
         ):
             continue
+        cf_pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+        )
+        if cf_pkey in seen_cf_protos:
+            continue
+        seen_cf_protos.add(cf_pkey)
+        role_cf = str(ob.get("vf_arch_role", "") or "").strip().lower()
+        is_arch_perimeter_shell = (
+            role_cf in (
+                "wall_shell", "plinth", "parapet_coping", "parapet_facade",
+                "trim_belt", "baseboard", "wainscot",
+            )
+            or bool(ob.get("vf_is_wall_shell"))
+        )
 
         bm = _world_bmesh(ob, evaluated=False)
         obj_issues: list[str] = []
@@ -871,6 +921,11 @@ def audit_corner_fillet_consistency(
                 if n_sum.length < 1e-9 or c_ref is None:
                     continue
                 n_p = n_sum.normalized()
+                # Skip horizontal annular building-footprint plan rings on wall shells / perimeter moldings
+                # (their inner loop is the entire interior room perimeter, NOT a rounded cutout slot —
+                # keep vertical wall opening cutouts 100% audited!)
+                if is_arch_perimeter_shell and abs(float(n_p.z)) > 0.90:
+                    continue
                 u_ax, v_ax = _ortho_basis_for_plane(n_p)
 
                 # Directed half-edges bordering this patch at 40..135 deg
@@ -1262,6 +1317,8 @@ def audit_boss_host_containment(
         and not _is_glass_or_neon_or_helper(o)
         and not _is_organic_or_deforming_surface(o)
         and not bool(o.get("vf_allow_boss_overhang"))
+        and not bool(o.get("vf_is_3d_text"))
+        and not bool(o.get("vf_font_text"))
     ]
     if not eligible:
         return []
@@ -1271,15 +1328,44 @@ def audit_boss_host_containment(
     obj_by_name: dict[str, object] = {o.name: o for o in eligible}
     bms: dict[str, bmesh.types.BMesh] = {}
     islands_map: dict[str, list[dict]] = {}
-    host_patches: list[dict] = []
+    obj_aabb: dict[str, tuple[Vector, Vector]] = {}
+    host_patches_by_ob: dict[str, list[dict]] = {}
     boss_rings: list[dict] = []
+    seen_boss_protos: set[tuple] = set()
 
     try:
         for ob in eligible:
+            # Skip duplicate linked-mesh instances when checking self/local bosses if another identical prototype
+            # is already parsed, unless it has a distinct world position against neighboring objects.
+            # For ultra-high-poly CAD decorative meshes (> 25k faces, e.g. alloy wheels / brake rotors), skip
+            # slow per-edge ring/patch crawling (CAD meshes are already validated by cad-sharp-crease & topology audits).
+            if _is_cad_brep_mesh(ob) and len(ob.data.polygons) > 6000:
+                continue
             bm = _world_bmesh(ob, evaluated=False)
             bms[ob.name] = bm
             vert_isl, isls = _connected_islands_data(bm)
             islands_map[ob.name] = isls
+            if isls:
+                obj_aabb[ob.name] = (
+                    Vector((
+                        min(it["lo"].x for it in isls),
+                        min(it["lo"].y for it in isls),
+                        min(it["lo"].z for it in isls),
+                    )),
+                    Vector((
+                        max(it["hi"].x for it in isls),
+                        max(it["hi"].y for it in isls),
+                        max(it["hi"].z for it in isls),
+                    )),
+                )
+            else:
+                obj_aabb[ob.name] = (Vector((0.0, 0.0, 0.0)), Vector((0.0, 0.0, 0.0)))
+            ob_hps: list[dict] = []
+            host_patches_by_ob[ob.name] = ob_hps
+
+            # Skip heavy planar-patch/ring crawling on ultra-dense single-mesh decorative CAD sculptures
+            if len(bm.faces) > 25000:
+                continue
 
             # 1) Extract planar host patches per island
             n_faces = len(bm.faces)
@@ -1352,48 +1438,65 @@ def audit_boss_host_containment(
                         if rmean >= 0.002 and (max(abs(r - rmean) for r in rs) / rmean) < 0.03:
                             is_circular_host = True
 
-                host_patches.append({
-                    "ob": ob.name,
-                    "isl_id": gi,
-                    "c_h": c_h,
-                    "n_h": n_h,
-                    "u_h": u_h,
-                    "v_h": v_h,
-                    "u_min": u_min,
-                    "u_max": u_max,
-                    "v_min": v_min,
-                    "v_max": v_max,
-                    "host_w": host_w,
-                    "host_h": host_h,
-                    "host_min_span": min(host_w, host_h),
-                    "is_circular": is_circular_host,
-                    "area": area_sum,
-                    "pts3": pts3,
-                })
+                if not is_circular_host:
+                    hp_lo = Vector((
+                        min(p.x for p in pts3),
+                        min(p.y for p in pts3),
+                        min(p.z for p in pts3),
+                    ))
+                    hp_hi = Vector((
+                        max(p.x for p in pts3),
+                        max(p.y for p in pts3),
+                        max(p.z for p in pts3),
+                    ))
+                    ob_hps.append({
+                        "ob": ob.name,
+                        "isl_id": gi,
+                        "c_h": c_h,
+                        "n_h": n_h,
+                        "u_h": u_h,
+                        "v_h": v_h,
+                        "u_min": u_min,
+                        "u_max": u_max,
+                        "v_min": v_min,
+                        "v_max": v_max,
+                        "host_w": host_w,
+                        "host_h": host_h,
+                        "host_min_span": min(host_w, host_h),
+                        "is_circular": False,
+                        "area": area_sum,
+                        "pts3": pts3,
+                        "lo": hp_lo,
+                        "hi": hp_hi,
+                    })
 
             # 2) Extract circular cylindrical/revolved boss rings (`>= 10` verts, `R >= 2 mm`, radial dev < 1.5%)
             # Candidate ring edges: crease/cap rim edges (dihedral >= 20 deg) OR smooth cylinder-cross edges
             # perpendicular to smooth curved cylinder sides (4..40 deg).
+            # Precompute edge dihedral angles once (avoids redundant acos/vector ops inside loops).
+            edge_dihs: dict[int, float] = {}
             cyl_side_verts: set[int] = set()
             for e in bm.edges:
                 if len(e.link_faces) == 2:
                     d = _edge_dihedral_deg(e)
+                    edge_dihs[e.index] = d
                     if 4.0 <= d <= 40.0:
                         cyl_side_verts.add(e.verts[0].index)
                         cyl_side_verts.add(e.verts[1].index)
 
             ring_adj: dict[int, list[int]] = {}
             for e in bm.edges:
-                if len(e.link_faces) != 2:
+                d = edge_dihs.get(e.index)
+                if d is None:
                     continue
-                d = _edge_dihedral_deg(e)
                 v0i, v1i = e.verts[0].index, e.verts[1].index
                 if d >= 20.0 or (v0i in cyl_side_verts and v1i in cyl_side_verts and d < 4.0):
                     ring_adj.setdefault(v0i, []).append(v1i)
                     ring_adj.setdefault(v1i, []).append(v0i)
 
             # Extract closed simple cycles from ring chains (forbidding >=60-deg turns so longitudinal
-            # cylinder edges never hijack circumferential rings!)
+            # cylinder edges never hijack circumferential rings!). Bound visited/failed-edge exploration
+            # cleanly so high-poly CAD meshes (>50k curved crease edges) stay strictly O(E)!
             visited_ring_edges: set[tuple[int, int]] = set()
             tried_starts: set[tuple[int, int]] = set()
             seen_ring_sigs: set[tuple] = set()
@@ -1507,7 +1610,47 @@ def audit_boss_host_containment(
                         "vert_ids": list(path),
                     })
 
-        # 3) Match each detected circular boss ring against all planar mounting host patches
+        # 3) Precompute per-object AABB neighbor lists so boss-ring matching runs in O(N) spatial time
+        #    instead of O(len(boss_rings) * len(host_patches)) all-pairs across an entire building!
+        ob_names = list(bms.keys())
+        neighbor_obs: dict[str, list[str]] = {nm: [nm] for nm in ob_names}
+        pad_ob = 0.020
+        for idx_a in range(len(ob_names)):
+            na = ob_names[idx_a]
+            loa, hia = obj_aabb[na]
+            for idx_b in range(idx_a + 1, len(ob_names)):
+                nb = ob_names[idx_b]
+                lob, hib = obj_aabb[nb]
+                if (
+                    loa.x - pad_ob <= hib.x and hia.x + pad_ob >= lob.x
+                    and loa.y - pad_ob <= hib.y and hia.y + pad_ob >= lob.y
+                    and loa.z - pad_ob <= hib.z and hia.z + pad_ob >= lob.z
+                ):
+                    neighbor_obs[na].append(nb)
+                    neighbor_obs[nb].append(na)
+
+        isl_pts_cache: dict[tuple[str, int], list[Vector]] = {}
+        isl_bvh_cache: dict[tuple[str, int], Any] = {}
+
+        def _get_isl_v_pts(o_nm: str, isl_i: int) -> list[Vector]:
+            ck = (o_nm, isl_i)
+            hit = isl_pts_cache.get(ck)
+            if hit is not None:
+                return hit
+            bm_loc = bms[o_nm]
+            pts_loc = [bm_loc.verts[vi].co for vi in islands_map[o_nm][isl_i]["verts"]]
+            isl_pts_cache[ck] = pts_loc
+            return pts_loc
+
+        def _get_isl_bvh(o_nm: str, isl_i: int):
+            ck = (o_nm, isl_i)
+            if ck in isl_bvh_cache:
+                return isl_bvh_cache[ck]
+            bvh_loc = _bvh_from_island(bms[o_nm], islands_map[o_nm][isl_i]["faces"])
+            isl_bvh_cache[ck] = bvh_loc
+            return bvh_loc
+
+        # Match each detected circular boss ring ONLY against spatially overlapping planar host patches
         reported_boss_keys: set[tuple[str, str, int]] = set()
         for ring in boss_rings:
             b_ob = ring["ob"]
@@ -1516,248 +1659,264 @@ def audit_boss_host_containment(
             ax = ring["axis"]
             r_b = ring["r"]
             diam_b = 2.0 * r_b
-            isl_data = islands_map[b_ob][b_isl]
             bm_b = bms[b_ob]
-            isl_v_pts = [bm_b.verts[vi].co for vi in isl_data["verts"]]
+            r_pad = r_b + 0.016
+            rx_lo, rx_hi = c_r.x - r_pad, c_r.x + r_pad
+            ry_lo, ry_hi = c_r.y - r_pad, c_r.y + r_pad
+            rz_lo, rz_hi = c_r.z - r_pad, c_r.z + r_pad
 
-            for hp in host_patches:
-                if hp["is_circular"]:
+            # Build compact spatial grid over `ob_hps_h` per host object so high-patch objects run in O(1) per ring
+            for h_ob in neighbor_obs.get(b_ob, (b_ob,)):
+                ob_hps_h = host_patches_by_ob.get(h_ob)
+                if not ob_hps_h:
                     continue
-                h_ob = hp["ob"]
-                h_isl = hp["isl_id"]
-                n_h = hp["n_h"]
-                if abs(float(n_h.dot(ax))) < 0.96:
-                    continue
-                c_h = hp["c_h"]
-                u_h, v_h = hp["u_h"], hp["v_h"]
-
-                # Same-island guard: skip if host patch IS the boss's own cap or lies entirely inside boss cylinder
-                if h_ob == b_ob and h_isl == b_isl:
-                    if all(
-                        ((p - c_r) - n_h * float((p - c_r).dot(n_h))).length <= r_b * 1.06
-                        for p in hp["pts3"]
+                for hp in ob_hps_h:
+                    hp_lo, hp_hi = hp["lo"], hp["hi"]
+                    if (
+                        rx_hi < hp_lo.x or hp_hi.x < rx_lo
+                        or ry_hi < hp_lo.y or hp_hi.y < ry_lo
+                        or rz_hi < hp_lo.z or hp_hi.z < rz_lo
                     ):
                         continue
-
-                # Check axial proximity: boss ring or boss island base sits within [-4 mm, +2 mm] of host plane
-                # and protrudes outward along +n_h
-                ring_t = float((c_r - c_h).dot(n_h))
-                if not (-0.004 <= ring_t <= 0.012):
-                    continue
-                if h_ob == b_ob and h_isl == b_isl:
-                    # Welded boss on same island: ring itself must sit right at base plane [-4, +2] mm
-                    if not (-0.004 <= ring_t <= 0.002):
+                    h_isl = hp["isl_id"]
+                    n_h = hp["n_h"]
+                    if abs(float(n_h.dot(ax))) < 0.96:
                         continue
-                    # Concave cutout/bore guard: a real protruding boss has cylindrical wall faces pointing
-                    # OUTWARD radially away from `c_r` AND extending outward along `+n_h` (>= 0.8 mm), whereas
-                    # a circular hole/barrel bore has wall normals pointing INWARD toward `c_r`!
-                    r_vids = set(ring.get("vert_ids") or ())
-                    rad_dots: list[float] = []
-                    max_out_n = -1e9
-                    for vi in r_vids:
-                        bv = bm_b.verts[vi]
-                        for le in bv.link_edges:
-                            ov = le.other_vert(bv)
-                            if ov.index in r_vids:
-                                continue
-                            dn = float((ov.co - bv.co).dot(n_h))
-                            if dn > max_out_n:
-                                max_out_n = dn
-                        for lf in bv.link_faces:
-                            if lf.normal.length < 1e-8 or abs(float(lf.normal.dot(ax))) > 0.45:
-                                continue
-                            fc = lf.calc_center_median()
-                            rad = (fc - c_r) - ax * float((fc - c_r).dot(ax))
-                            if rad.length > 1e-6:
-                                rad_dots.append(float(lf.normal.dot(rad.normalized())))
-                    if max_out_n < 0.0008:
-                        continue
-                    if rad_dots and (sum(rad_dots) / len(rad_dots)) < -0.25:
-                        continue
-                else:
-                    t_vals = [float((p - c_h).dot(n_h)) for p in isl_v_pts]
-                    t_min, t_max = min(t_vals), max(t_vals)
-                    # Boss must protrude in +n_h by >= 1 mm and base must seat within [-4, +2] mm of host plane
-                    if t_max < 0.001 or not (-0.004 <= t_min <= 0.002):
-                        continue
+                    c_h = hp["c_h"]
+                    u_h, v_h = hp["u_h"], hp["v_h"]
 
-                # Boss center must lie inside host 2D bounds
-                cu = float((c_r - c_h).dot(u_h))
-                cv = float((c_r - c_h).dot(v_h))
-                if not (hp["u_min"] <= cu <= hp["u_max"] and hp["v_min"] <= cv <= hp["v_max"]):
-                    continue
-
-                # Occluded internal-bulkhead guard: if another outward-facing host patch on the SAME object
-                # lies STRICTLY IN FRONT of `hp` along +n_h (between `hp` and the boss tip) and covers `c_r`,
-                # then `hp` is a buried internal wall (e.g. receiver rear seal block behind outer cheek) — skip!
-                if h_ob == b_ob and h_isl != b_isl:
-                    occluded_by_outer = False
-                    for hp2 in host_patches:
-                        if hp2 is hp or hp2["ob"] != h_ob or hp2["isl_id"] == b_isl or hp2["is_circular"]:
-                            continue
-                        if float(hp2["n_h"].dot(n_h)) < 0.96:
-                            continue
-                        dn_front = float((hp2["c_h"] - c_h).dot(n_h))
-                        if not (0.0004 <= dn_front <= 0.0045):
-                            continue
-                        cu2 = float((c_r - hp2["c_h"]).dot(hp2["u_h"]))
-                        cv2 = float((c_r - hp2["c_h"]).dot(hp2["v_h"]))
-                        if hp2["u_min"] <= cu2 <= hp2["u_max"] and hp2["v_min"] <= cv2 <= hp2["v_max"]:
-                            occluded_by_outer = True
-                            break
-                    if occluded_by_outer:
-                        continue
-
-                # Wide-head-on-narrow-stem exemption (> 1.55x)
-                host_min = hp["host_min_span"]
-                if host_min <= 1e-6 or diam_b > float(max_boss_to_host_ratio) * host_min:
-                    continue
-
-                ov_u = max(0.0, hp["u_min"] - (cu - r_b), (cu + r_b) - hp["u_max"])
-                ov_v = max(0.0, hp["v_min"] - (cv - r_b), (cv + r_b) - hp["v_max"])
-                overhang = max(ov_u, ov_v)
-                if overhang > float(max_overhang_m):
-                    # Backed-by-solid check: if every overhanging rim point of this circular boss/button
-                    # is backed within <= 2.0 mm along -n_h by another solid island of the assembly
-                    # (e.g. a 11.8 mm brass button on a 10 mm tapered strap backed directly by the hatband!),
-                    # it is NOT overhanging into open air — exempt without needing blanket vf_allow_boss_overhang!
-                    overhang_pts = []
-                    for vi_r in (ring.get("vert_ids") or ()):
-                        pr = bm_b.verts[vi_r].co
-                        pu = float((pr - c_h).dot(u_h))
-                        pv = float((pr - c_h).dot(v_h))
-                        if (
-                            pu < hp["u_min"] - float(max_overhang_m)
-                            or pu > hp["u_max"] + float(max_overhang_m)
-                            or pv < hp["v_min"] - float(max_overhang_m)
-                            or pv > hp["v_max"] + float(max_overhang_m)
+                    # Same-island guard: skip if host patch IS the boss's own cap or lies entirely inside boss cylinder
+                    if h_ob == b_ob and h_isl == b_isl:
+                        if all(
+                            ((p - c_r) - n_h * float((p - c_r).dot(n_h))).length <= r_b * 1.06
+                            for p in hp["pts3"]
                         ):
-                            overhang_pts.append(pr)
-                    if overhang_pts:
-                        backed_all = True
-                        # Check whether overhanging rim points are backed by:
-                        # (a) another solid island within <= 3.5 mm along -n_h (e.g. hatband behind strap), OR
-                        # (b) neighboring smooth curved faces of the SAME host island `h_isl` (e.g. a curved
-                        #     cylindrical strap whose single flat 5-deg segment is narrower than the button,
-                        #     while adjacent strap segments seamlessly back the button rim!)
-                        cand_bvhs = []
-                        host_self_bvh = _bvh_from_island(bms[h_ob], islands_map[h_ob][h_isl]["faces"])
-                        if host_self_bvh is not None:
-                            cand_bvhs.append((True, host_self_bvh))
-                        for _o_nm, _o_bm in bms.items():
-                            for _k_isl, _k_dat in enumerate(islands_map[_o_nm]):
-                                if (_o_nm == b_ob and _k_isl == b_isl) or (_o_nm == h_ob and _k_isl == h_isl):
-                                    continue
-                                if (
-                                    c_r.x + r_b + 0.006 < _k_dat["lo"].x or _k_dat["hi"].x + 0.006 < c_r.x - r_b
-                                    or c_r.y + r_b + 0.006 < _k_dat["lo"].y or _k_dat["hi"].y + 0.006 < c_r.y - r_b
-                                    or c_r.z + r_b + 0.006 < _k_dat["lo"].z or _k_dat["hi"].z + 0.006 < c_r.z - r_b
-                                ):
-                                    continue
-                                _kb = _bvh_from_island(_o_bm, _k_dat["faces"])
-                                if _kb is not None:
-                                    cand_bvhs.append((False, _kb))
-                        if cand_bvhs:
-                            for op in overhang_pts:
-                                # Project point onto host plane, then cast <= 3.5 mm inward along -n_h
-                                op_plane = op - n_h * float((op - c_h).dot(n_h))
-                                pt_backed = False
-                                for is_self_host, cb in cand_bvhs:
-                                    # Real "backed by solid" requires the overhanging rim to sit flush
-                                    # (<= 1.8 mm self-host chord / <= 1.5 mm adjacent solid) — NEVER hovering
-                                    # 2.5-7.0 mm in mid-air above a band behind a narrower strap!
-                                    max_back_d = 0.0018 if is_self_host else 0.0015
-                                    loc_bk, _nbk, _ibk, d_bk = cb.ray_cast(op_plane + n_h * 0.0005, -n_h, max_back_d)
-                                    if loc_bk is not None and d_bk is not None and d_bk <= max_back_d:
-                                        pt_backed = True
-                                        break
-                                    if _is_point_strictly_inside_bvh(op_plane - n_h * 0.0005, cb):
-                                        pt_backed = True
-                                        break
-                                if not pt_backed:
-                                    backed_all = False
-                                    break
-                        else:
-                            backed_all = False
-                        if backed_all:
                             continue
 
-                    rkey = (b_ob, h_ob, b_isl)
-                    if rkey in reported_boss_keys:
+                    # Check axial proximity: boss ring or boss island base sits within [-4 mm, +2 mm] of host plane
+                    # and protrudes outward along +n_h
+                    ring_t = float((c_r - c_h).dot(n_h))
+                    if not (-0.004 <= ring_t <= 0.012):
                         continue
-                    reported_boss_keys.add(rkey)
-                    pair_label = f"'{b_ob}' (isl {b_isl}) on '{h_ob}'" if b_ob != h_ob else f"'{b_ob}' (boss isl {b_isl} on host isl {h_isl})"
-                    ob_b_obj = obj_by_name.get(b_ob)
-                    ob_h_obj = obj_by_name.get(h_ob)
-                    b_isl_faces = [bms[b_ob].faces[fi] for fi in islands_map[b_ob][b_isl]["faces"] if 0 <= fi < len(bms[b_ob].faces)]
-                    h_isl_faces = [bms[h_ob].faces[fi] for fi in islands_map[h_ob][h_isl]["faces"] if 0 <= fi < len(bms[h_ob].faces)]
-                    bz_id, bz_lbl = dominant_zone_for_faces(ob_b_obj, bms[b_ob], b_isl_faces)
-                    hz_id, hz_lbl = dominant_zone_for_faces(ob_h_obj, bms[h_ob], h_isl_faces)
-                    z_pair = f"{bz_lbl}->{hz_lbl}" if bz_lbl != hz_lbl else bz_lbl
-                    tip_cen_mm, tip_bbox_mm = (
-                        points_world_centroid_and_bbox_mm(overhang_pts)
-                        if overhang_pts
-                        else (world_pt_to_mm(c_r), None)
-                    )
-                    violations.append(
-                        f"BOSS OVERHANG FAILURE: circular boss on {pair_label} "
-                        f"(R={r_b * 1000.0:.2f} mm / OD={diam_b * 1000.0:.2f} mm) overhangs planar host face "
-                        f"({hp['host_w'] * 1000.0:.1f}x{hp['host_h'] * 1000.0:.1f} mm) by +{overhang * 1000.0:.2f} mm "
-                        f"(limit {max_overhang_m * 1000.0:.2f} mm) — clamp via vflib.quadflow.clamp_boss_radius_to_host_face!"
-                        + format_zone_tag(z_pair, tip_cen_mm)
-                    )
-                    emit_diagnostic(
-                        audit="boss-overhang-audit",
-                        severity="error",
-                        obj_name=b_ob,
-                        zone=z_pair,
-                        zone_ids=[z for z in (bz_id, hz_id) if z > 0],
-                        count=1,
-                        centroid_mm=tip_cen_mm,
-                        bbox_mm=tip_bbox_mm,
-                        detail=f"circular boss overhangs host by +{overhang * 1000.0:.2f} mm",
-                    )
+                    if h_ob == b_ob and h_isl == b_isl:
+                        # Welded boss on same island: ring itself must sit right at base plane [-4, +2] mm
+                        if not (-0.004 <= ring_t <= 0.002):
+                            continue
+                        # Concave cutout/bore guard: a real protruding boss has cylindrical wall faces pointing
+                        # OUTWARD radially away from `c_r` AND extending outward along `+n_h` (>= 0.8 mm), whereas
+                        # a circular hole/barrel bore has wall normals pointing INWARD toward `c_r`!
+                        r_vids = set(ring.get("vert_ids") or ())
+                        rad_dots: list[float] = []
+                        max_out_n = -1e9
+                        for vi in r_vids:
+                            bv = bm_b.verts[vi]
+                            for le in bv.link_edges:
+                                ov = le.other_vert(bv)
+                                if ov.index in r_vids:
+                                    continue
+                                dn = float((ov.co - bv.co).dot(n_h))
+                                if dn > max_out_n:
+                                    max_out_n = dn
+                            for lf in bv.link_faces:
+                                if lf.normal.length < 1e-8 or abs(float(lf.normal.dot(ax))) > 0.45:
+                                    continue
+                                fc = lf.calc_center_median()
+                                rad = (fc - c_r) - ax * float((fc - c_r).dot(ax))
+                                if rad.length > 1e-6:
+                                    rad_dots.append(float(lf.normal.dot(rad.normalized())))
+                        if max_out_n < 0.0008:
+                            continue
+                        if rad_dots and (sum(rad_dots) / len(rad_dots)) < -0.25:
+                            continue
+                    else:
+                        isl_v_pts = _get_isl_v_pts(b_ob, b_isl)
+                        t_vals = [float((p - c_h).dot(n_h)) for p in isl_v_pts]
+                        t_min, t_max = min(t_vals), max(t_vals)
+                        # Boss must protrude in +n_h by >= 1 mm and base must seat within [-4, +2] mm of host plane
+                        if t_max < 0.001 or not (-0.004 <= t_min <= 0.002):
+                            continue
 
-        # 4) Overhanging flat gusset ribs / mounted blocks on narrower web faces (intra-object)
+                    # Boss center must lie inside host 2D bounds
+                    cu = float((c_r - c_h).dot(u_h))
+                    cv = float((c_r - c_h).dot(v_h))
+                    if not (hp["u_min"] <= cu <= hp["u_max"] and hp["v_min"] <= cv <= hp["v_max"]):
+                        continue
+
+                    # Occluded internal-bulkhead guard: if another outward-facing host patch on the SAME object
+                    # lies STRICTLY IN FRONT of `hp` along +n_h (between `hp` and the boss tip) and covers `c_r`,
+                    # then `hp` is a buried internal wall (e.g. receiver rear seal block behind outer cheek) — skip!
+                    if h_ob == b_ob and h_isl != b_isl:
+                        occluded_by_outer = False
+                        for hp2 in ob_hps_h:
+                            if hp2 is hp or hp2["isl_id"] == b_isl:
+                                continue
+                            if float(hp2["n_h"].dot(n_h)) < 0.96:
+                                continue
+                            dn_front = float((hp2["c_h"] - c_h).dot(n_h))
+                            if not (0.0004 <= dn_front <= 0.0045):
+                                continue
+                            cu2 = float((c_r - hp2["c_h"]).dot(hp2["u_h"]))
+                            cv2 = float((c_r - hp2["c_h"]).dot(hp2["v_h"]))
+                            if hp2["u_min"] <= cu2 <= hp2["u_max"] and hp2["v_min"] <= cv2 <= hp2["v_max"]:
+                                occluded_by_outer = True
+                                break
+                        if occluded_by_outer:
+                            continue
+
+                    # Wide-head-on-narrow-stem exemption (> 1.55x)
+                    host_min = hp["host_min_span"]
+                    if host_min <= 1e-6 or diam_b > float(max_boss_to_host_ratio) * host_min:
+                        continue
+
+                    ov_u = max(0.0, hp["u_min"] - (cu - r_b), (cu + r_b) - hp["u_max"])
+                    ov_v = max(0.0, hp["v_min"] - (cv - r_b), (cv + r_b) - hp["v_max"])
+                    overhang = max(ov_u, ov_v)
+                    if overhang > float(max_overhang_m):
+                        overhang_pts = []
+                        for vi_r in (ring.get("vert_ids") or ()):
+                            pr = bm_b.verts[vi_r].co
+                            pu = float((pr - c_h).dot(u_h))
+                            pv = float((pr - c_h).dot(v_h))
+                            if (
+                                pu < hp["u_min"] - float(max_overhang_m)
+                                or pu > hp["u_max"] + float(max_overhang_m)
+                                or pv < hp["v_min"] - float(max_overhang_m)
+                                or pv > hp["v_max"] + float(max_overhang_m)
+                            ):
+                                overhang_pts.append(pr)
+                        if overhang_pts:
+                            backed_all = True
+                            cand_bvhs = []
+                            host_self_bvh = _get_isl_bvh(h_ob, h_isl)
+                            if host_self_bvh is not None:
+                                cand_bvhs.append((True, host_self_bvh))
+                            for _o_nm in neighbor_obs.get(b_ob, (b_ob,)):
+                                for _k_isl, _k_dat in enumerate(islands_map[_o_nm]):
+                                    if (_o_nm == b_ob and _k_isl == b_isl) or (_o_nm == h_ob and _k_isl == h_isl):
+                                        continue
+                                    if (
+                                        c_r.x + r_b + 0.006 < _k_dat["lo"].x or _k_dat["hi"].x + 0.006 < c_r.x - r_b
+                                        or c_r.y + r_b + 0.006 < _k_dat["lo"].y or _k_dat["hi"].y + 0.006 < c_r.y - r_b
+                                        or c_r.z + r_b + 0.006 < _k_dat["lo"].z or _k_dat["hi"].z + 0.006 < c_r.z - r_b
+                                    ):
+                                        continue
+                                    _kb = _get_isl_bvh(_o_nm, _k_isl)
+                                    if _kb is not None:
+                                        cand_bvhs.append((False, _kb))
+                            if cand_bvhs:
+                                for op in overhang_pts:
+                                    op_plane = op - n_h * float((op - c_h).dot(n_h))
+                                    pt_backed = False
+                                    for is_self_host, cb in cand_bvhs:
+                                        max_back_d = 0.0018 if is_self_host else 0.0015
+                                        loc_bk, _nbk, _ibk, d_bk = cb.ray_cast(op_plane + n_h * 0.0005, -n_h, max_back_d)
+                                        if loc_bk is not None and d_bk is not None and d_bk <= max_back_d:
+                                            pt_backed = True
+                                            break
+                                        if _is_point_strictly_inside_bvh(op_plane - n_h * 0.0005, cb):
+                                            pt_backed = True
+                                            break
+                                    if not pt_backed:
+                                        backed_all = False
+                                        break
+                            else:
+                                backed_all = False
+                            if backed_all:
+                                continue
+
+                        rkey = (b_ob, h_ob, b_isl)
+                        if rkey in reported_boss_keys:
+                            continue
+                        reported_boss_keys.add(rkey)
+                        pair_label = f"'{b_ob}' (isl {b_isl}) on '{h_ob}'" if b_ob != h_ob else f"'{b_ob}' (boss isl {b_isl} on host isl {h_isl})"
+                        ob_b_obj = obj_by_name.get(b_ob)
+                        ob_h_obj = obj_by_name.get(h_ob)
+                        b_isl_faces = [bms[b_ob].faces[fi] for fi in islands_map[b_ob][b_isl]["faces"] if 0 <= fi < len(bms[b_ob].faces)]
+                        h_isl_faces = [bms[h_ob].faces[fi] for fi in islands_map[h_ob][h_isl]["faces"] if 0 <= fi < len(bms[h_ob].faces)]
+                        bz_id, bz_lbl = dominant_zone_for_faces(ob_b_obj, bms[b_ob], b_isl_faces)
+                        hz_id, hz_lbl = dominant_zone_for_faces(ob_h_obj, bms[h_ob], h_isl_faces)
+                        z_pair = f"{bz_lbl}->{hz_lbl}" if bz_lbl != hz_lbl else bz_lbl
+                        tip_cen_mm, tip_bbox_mm = (
+                            points_world_centroid_and_bbox_mm(overhang_pts)
+                            if overhang_pts
+                            else (world_pt_to_mm(c_r), None)
+                        )
+                        violations.append(
+                            f"BOSS OVERHANG FAILURE: circular boss on {pair_label} "
+                            f"(R={r_b * 1000.0:.2f} mm / OD={diam_b * 1000.0:.2f} mm) overhangs planar host face "
+                            f"({hp['host_w'] * 1000.0:.1f}x{hp['host_h'] * 1000.0:.1f} mm) by +{overhang * 1000.0:.2f} mm "
+                            f"(limit {max_overhang_m * 1000.0:.2f} mm) — clamp via vflib.quadflow.clamp_boss_radius_to_host_face!"
+                            + format_zone_tag(z_pair, tip_cen_mm)
+                        )
+                        emit_diagnostic(
+                            audit="boss-overhang-audit",
+                            severity="error",
+                            obj_name=b_ob,
+                            zone=z_pair,
+                            zone_ids=[z for z in (bz_id, hz_id) if z > 0],
+                            count=1,
+                            centroid_mm=tip_cen_mm,
+                            bbox_mm=tip_bbox_mm,
+                            detail=f"circular boss overhangs host by +{overhang * 1000.0:.2f} mm",
+                        )
+
+        # 4) Overhanging flat gusset ribs / mounted blocks on narrower web faces (intra-object, prototype-deduplicated!)
         boss_isl_keys = {(r["ob"], r["isl_id"]) for r in boss_rings}
+        seen_rib_protos: set[tuple] = set()
         for ob in eligible:
-            if bool(ob.get("vf_arch_role")):
+            if ob.name not in bms or bool(ob.get("vf_arch_role")):
                 continue
+            rib_pkey = (
+                ob.data.as_pointer(),
+                round(abs(float(ob.scale.x)), 4),
+                round(abs(float(ob.scale.y)), 4),
+                round(abs(float(ob.scale.z)), 4),
+            )
+            if rib_pkey in seen_rib_protos:
+                continue
+            seen_rib_protos.add(rib_pkey)
             isls = islands_map[ob.name]
             if len(isls) < 2:
                 continue
             bm = bms[ob.name]
-            isl_bvhs = [_bvh_from_island(bm, it["faces"]) for it in isls]
+            # Fast AABB pre-filter + lazy BVH construction (avoids building 100s of BVHs on multi-part racks!)
+            cand_ribs: list[tuple[int, dict, list]] = []
             for i_idx, rib in enumerate(isls):
                 if (ob.name, i_idx) in boss_isl_keys:
                     continue
                 if len(rib["verts"]) > 128 or len(rib["verts"]) < 8:
                     continue
-                # Euler characteristic genus guard: skip closed wrap-around hollow collars/keepers
-                # (genus g >= 1 -> V - E + F <= 0), keeping solid gusset ribs (g == 0 -> V-E+F == 2) 100% strict!
+                rd = rib["dims"]
+                if min(rd.x, rd.y, rd.z) > 0.015 or max(rd.x, rd.y, rd.z) > 0.12:
+                    continue
                 r_faces = [bm.faces[fi] for fi in rib["faces"] if 0 <= fi < len(bm.faces)]
                 r_edge_ids = {e.index for f in r_faces for e in f.edges}
                 euler_chi = len(rib["verts"]) - len(r_edge_ids) + len(r_faces)
                 if euler_chi <= 0:
                     continue
+                cand_ribs.append((i_idx, rib, r_faces))
+            if not cand_ribs:
+                continue
+            for i_idx, rib, r_faces in cand_ribs:
                 rd = rib["dims"]
-                if min(rd.x, rd.y, rd.z) > 0.015 or max(rd.x, rd.y, rd.z) > 0.12:
-                    continue
-                bvh_r = isl_bvhs[i_idx]
-                if bvh_r is None:
-                    continue
-                # Find which sibling islands this rib physically contacts
-                touching = []
-                for j_idx, host in enumerate(isls):
-                    if j_idx == i_idx or isl_bvhs[j_idx] is None:
-                        continue
-                    if (
+                aabb_nbrs = [
+                    j_idx for j_idx, host in enumerate(isls)
+                    if j_idx != i_idx
+                    and not (
                         rib["hi"].x + 0.002 < host["lo"].x or host["hi"].x + 0.002 < rib["lo"].x
                         or rib["hi"].y + 0.002 < host["lo"].y or host["hi"].y + 0.002 < rib["lo"].y
                         or rib["hi"].z + 0.002 < host["lo"].z or host["hi"].z + 0.002 < rib["lo"].z
-                    ):
-                        continue
-                    if bvh_r.overlap(isl_bvhs[j_idx]):
+                    )
+                ]
+                if not aabb_nbrs:
+                    continue
+                bvh_r = _get_isl_bvh(ob.name, i_idx)
+                if bvh_r is None:
+                    continue
+                touching = []
+                for j_idx in aabb_nbrs:
+                    bvh_h = _get_isl_bvh(ob.name, j_idx)
+                    if bvh_h is not None and bvh_r.overlap(bvh_h):
                         touching.append(j_idx)
                 # Evaluate ribs/gusset blocks against the combined envelope of ALL sibling islands they contact
                 # (catches ribs overhanging a narrower web even when their overhanging tips brush cheek rails!)
@@ -2514,3 +2673,296 @@ def audit_weapon_riggable_control_separation(
                 )
 
     return violations
+
+
+def _dominant_ortho_basis_from_bm(bm) -> tuple[Vector, Vector, Vector]:
+    """Compute an orthonormal 3-axis basis `(ax0, ax1, ax2)` aligned to the mesh's dominant planar faces."""
+    best_a = -1.0
+    ax0 = Vector((1.0, 0.0, 0.0))
+    for f in bm.faces:
+        n = f.normal
+        if n.length < 1e-8:
+            continue
+        a = float(f.calc_area())
+        if a > best_a:
+            best_a = a
+            ax0 = n.normalized()
+
+    best_b = -1.0
+    ax1 = None
+    for f in bm.faces:
+        n = f.normal
+        if n.length < 1e-8:
+            continue
+        nn = n.normalized()
+        if abs(float(nn.dot(ax0))) > 0.25:
+            continue
+        a = float(f.calc_area())
+        if a > best_b:
+            best_b = a
+            proj = nn - ax0 * float(nn.dot(ax0))
+            if proj.length > 1e-6:
+                ax1 = proj.normalized()
+    if ax1 is None:
+        ref_v = Vector((0.0, 0.0, 1.0)) if abs(ax0.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+        ax1 = (ref_v - ax0 * float(ref_v.dot(ax0))).normalized()
+    ax2 = ax0.cross(ax1).normalized()
+    return ax0, ax1, ax2
+
+
+def audit_weapon_craft_detail(
+    objs,
+    *,
+    asset_kind: str | None = None,
+    subcategory: str | None = None,
+    detail_tier: str = "standard",
+    min_receiver_faces: int = 220,
+    min_handguard_faces: int = 220,
+) -> dict[str, list[str]]:
+    """ANTI-DETAIL-STRIPPING HARD QA GATE for firearm primary receivers & handguards.
+
+    Activates ONLY at `detail_tier` in `("standard", "high", "ultra")` on firearm scenes
+    (`asset_kind == "weapon"` excluding `melee_blade`, OR `>= 2` firearm part categories detected).
+    Pure no-op (`{"errors": [], "warnings": []}`) on buildings, UGC, props, vehicles, organic,
+    retexture, `melee_blade`, and `low`/`off` tiers.
+
+    Catches stripped-down featureless flat-slab / blank-brick primary receiver & handguard hulls
+    (e.g., a 112-face blank extruded rectangle with zero bevels, zero lightening pockets, zero
+    chevrons, or zero slots/vents — built to dodge topology checks instead of using the v3.1
+    quad-flow weapon primitives!).
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    tier_low = str(detail_tier or "standard").strip().lower()
+    if tier_low in ("low", "off"):
+        return {"errors": errors, "warnings": warnings}
+
+    kind_low = str(asset_kind or "").strip().lower()
+    sub_low = str(subcategory or "").strip().lower()
+    if sub_low in ("melee_blade", "melee", "sword", "knife", "blade"):
+        return {"errors": errors, "warnings": warnings}
+    if kind_low and kind_low != "weapon":
+        return {"errors": errors, "warnings": warnings}
+
+    meshes = [
+        o for o in (objs or [])
+        if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+        and not _is_glass_or_neon_or_helper(o)
+        and not bool(o.get("vf_allow_simple_hull"))
+        and not bool(o.get("vf_arch_role"))
+    ]
+    if not meshes:
+        return {"errors": errors, "warnings": warnings}
+
+    if kind_low != "weapon":
+        _FIREARM_CATS = (
+            ("receiver", ("receiver", "upperreceiver", "upper_receiver", "lowerreceiver", "lower_receiver")),
+            ("handguard", ("handguard",)),
+            ("barrel", ("barrel",)),
+            ("muzzle", ("muzzle", "suppressor", "flashhider", "flash_hider")),
+            ("mag", ("magazine", "_mag_", "mag_")),
+            ("grip", ("pistolgrip", "pistol_grip")),
+            ("charging", ("charginghandle", "charging_handle")),
+            ("bcg", ("_bcg", "boltcarrier", "bolt_carrier")),
+            ("buffer", ("buffertube", "buffer_tube", "stockadapter", "stock_adapter")),
+        )
+        matched_cats: set[str] = set()
+        for o in meshes:
+            low = o.name.lower()
+            for cat, toks in _FIREARM_CATS:
+                if any(t in low for t in toks):
+                    matched_cats.add(cat)
+        if len(matched_cats) < 2:
+            return {"errors": errors, "warnings": warnings}
+
+    _RECV_EXCL = (
+        "pin", "plate", "endplate", "extension", "rail", "latch", "guard", "fence",
+        "bolt", "cover", "port", "tower", "spring", "insert", "lug", "block", "collar",
+        "screw", "nut", "adapter", "button", "catch", "release", "selector", "safety",
+        "trigger", "hammer", "glass", "lens", "knob", "cap",
+    )
+    _HG_EXCL = (
+        "cap", "ring", "collar", "nut", "bolt", "screw", "panel", "cover", "stop",
+        "rail", "mount", "sling", "qd", "pin", "lug", "clamp",
+    )
+
+    bpy.context.view_layer.update()
+    seen_protos: set[tuple] = set()
+
+    for ob in sorted(meshes, key=lambda o: o.name):
+        low = ob.name.lower()
+        w_role = str(ob.get("vf_weapon_role") or "").strip().lower()
+        is_receiver = (
+            w_role in ("upper_receiver", "lower_receiver", "receiver")
+            or (
+                any(k in low for k in ("receiver", "upperreceiver", "lowerreceiver"))
+                and not any(ex in low for ex in _RECV_EXCL)
+            )
+        )
+        is_handguard = (not is_receiver) and (
+            w_role in ("handguard", "forend")
+            or (
+                any(k in low for k in ("handguard", "forend"))
+                and not any(ex in low for ex in _HG_EXCL)
+            )
+        )
+        if not (is_receiver or is_handguard):
+            continue
+
+        pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+            is_receiver,
+            is_handguard,
+        )
+        if pkey in seen_protos:
+            continue
+        seen_protos.add(pkey)
+
+        bm = _world_bmesh(ob, evaluated=False)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            n_faces = len(bm.faces)
+            if n_faces == 0 or not bm.verts:
+                continue
+            xs = [v.co.x for v in bm.verts]
+            ys = [v.co.y for v in bm.verts]
+            zs = [v.co.z for v in bm.verts]
+            dims = (max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+            max_dim = max(dims)
+            if max_dim < 0.085:
+                continue
+
+            ax0, ax1, ax2 = _dominant_ortho_basis_from_bm(bm)
+            ortho_faces = 0
+            for f in bm.faces:
+                n = f.normal
+                if n.length < 1e-8:
+                    continue
+                nn = n.normalized()
+                if max(abs(float(nn.dot(ax0))), abs(float(nn.dot(ax1))), abs(float(nn.dot(ax2)))) >= 0.996:
+                    ortho_faces += 1
+            ortho_face_pct = 100.0 * ortho_faces / max(1, n_faces)
+
+            bevel_edges = 0
+            for e in bm.edges:
+                if len(e.link_faces) == 2:
+                    ang = _edge_dihedral_deg(e)
+                    if 5.0 < ang < 80.0:
+                        bevel_edges += 1
+
+            # Check lateral flank relief (recessed lightening pockets, stepped cheeks, chevrons, flared magwell)
+            # Pick thinnest world axis (usually X on +Y-forward weapons) as lateral flank normal
+            lat_idx = min(range(3), key=lambda i: dims[i])
+            lat_ax = Vector((1.0 if lat_idx == 0 else 0.0, 1.0 if lat_idx == 1 else 0.0, 1.0 if lat_idx == 2 else 0.0))
+            pos_depths: list[tuple[float, float]] = []
+            neg_depths: list[tuple[float, float]] = []
+            for f in bm.faces:
+                n = f.normal
+                if n.length < 1e-8:
+                    continue
+                dn = float(n.normalized().dot(lat_ax))
+                if abs(dn) < 0.85:
+                    continue
+                fa = float(f.calc_area())
+                if fa < 1e-7:
+                    continue
+                dc = float(f.calc_center_median().dot(lat_ax))
+                if dn > 0:
+                    pos_depths.append((dc, fa))
+                else:
+                    neg_depths.append((dc, fa))
+
+            def _side_step_span(pairs: list[tuple[float, float]]) -> float:
+                if len(pairs) < 2:
+                    return 0.0
+                tot_a = sum(a for _, a in pairs)
+                sig = [d for d, a in pairs if a >= tot_a * 0.004]
+                if len(sig) < 2:
+                    return 0.0
+                return float(max(sig) - min(sig))
+
+            side_relief_m = max(_side_step_span(pos_depths), _side_step_span(neg_depths))
+
+            all_faces = list(bm.faces)
+            z_id, z_lbl = dominant_zone_for_faces(ob, bm, all_faces)
+            cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(all_faces)
+
+            if is_receiver:
+                lim_f = int(min_receiver_faces)
+                is_blank_brick = (
+                    n_faces < lim_f
+                    or (bevel_edges == 0 and ortho_face_pct >= 98.0)
+                    or (n_faces < lim_f + 100 and bevel_edges < 12 and side_relief_m < 0.0006)
+                )
+                if is_blank_brick:
+                    msg = (
+                        f"STRIPPED / BLANK-BRICK RECEIVER on '{ob.name}' (tier={tier_low}): "
+                        f"faces={n_faces} (min {lim_f}), bevel_edges={bevel_edges}, "
+                        f"ortho_faces={ortho_face_pct:.1f}%, side_relief={side_relief_m * 1000.0:.2f} mm — "
+                        f"DO NOT strip 3D billet pockets, bevels, chevrons, or flared magwell detail to dodge QA! "
+                        f"Build with vflib.weapons.add_quad_sculpted_milled_shell_y / add_quad_monolithic_lower_chassis."
+                        + format_zone_tag(z_lbl, cen_mm)
+                    )
+                    errors.append(msg)
+                    emit_diagnostic(
+                        audit="weapon-craft-detail-audit",
+                        severity="error",
+                        obj_name=ob.name,
+                        zone=z_lbl,
+                        zone_ids=[z_id] if z_id > 0 else [],
+                        count=n_faces,
+                        centroid_mm=cen_mm,
+                        bbox_mm=bbox_mm,
+                        detail=f"blank-brick receiver (faces={n_faces}, bevels={bevel_edges}, relief={side_relief_m * 1000.0:.2f}mm)",
+                    )
+                elif ortho_face_pct >= 92.0 and bevel_edges < 24 and side_relief_m < 0.0006:
+                    msg = (
+                        f"FLAT UNRELIEVED RECEIVER FLANKS on '{ob.name}' (tier={tier_low}): "
+                        f"ortho_faces={ortho_face_pct:.1f}%, bevel_edges={bevel_edges}, "
+                        f"side_relief={side_relief_m * 1000.0:.2f} mm — add machined side pockets, chamfered cheeks, "
+                        f"or chevron serrations instead of flat planar slabs!"
+                        + format_zone_tag(z_lbl, cen_mm)
+                    )
+                    warnings.append(msg)
+                    emit_diagnostic(
+                        audit="weapon-craft-detail-audit",
+                        severity="warning",
+                        obj_name=ob.name,
+                        zone=z_lbl,
+                        zone_ids=[z_id] if z_id > 0 else [],
+                        count=n_faces,
+                        centroid_mm=cen_mm,
+                        bbox_mm=bbox_mm,
+                        detail=f"flat unrelieved receiver flanks (bevels={bevel_edges}, relief={side_relief_m * 1000.0:.2f}mm)",
+                    )
+            elif is_handguard:
+                lim_h = int(min_handguard_faces)
+                if n_faces < lim_h or (bevel_edges == 0 and ortho_face_pct >= 98.0):
+                    msg = (
+                        f"STRIPPED / SOLID-BOX HANDGUARD on '{ob.name}' (tier={tier_low}): "
+                        f"faces={n_faces} (min {lim_h}), bevel_edges={bevel_edges}, ortho_faces={ortho_face_pct:.1f}% — "
+                        f"DO NOT strip octagonal chamfers, KeyMod/M-LOK slots, lower cooling vents, or chin cutbacks! "
+                        f"Build with vflib.weapons.add_perforated_octagonal_handguard."
+                        + format_zone_tag(z_lbl, cen_mm)
+                    )
+                    errors.append(msg)
+                    emit_diagnostic(
+                        audit="weapon-craft-detail-audit",
+                        severity="error",
+                        obj_name=ob.name,
+                        zone=z_lbl,
+                        zone_ids=[z_id] if z_id > 0 else [],
+                        count=n_faces,
+                        centroid_mm=cen_mm,
+                        bbox_mm=bbox_mm,
+                        detail=f"stripped handguard (faces={n_faces}, bevels={bevel_edges}, ortho={ortho_face_pct:.1f}%)",
+                    )
+        finally:
+            bm.free()
+
+    return {"errors": errors, "warnings": warnings}

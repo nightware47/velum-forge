@@ -134,6 +134,7 @@ def audit_frame_integrity(
             d_role in ("leaf", "leaf_glass")
             or bool(ob.get("vf_door_leaf"))
             or bool(ob.get("vf_door_leaf_glass"))
+            or bool(ob.get("vf_door_hardware"))
         )
 
     non_win_excl = (

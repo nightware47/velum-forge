@@ -1124,13 +1124,106 @@ def _clear_bake_target_nodes(added):
             nt.nodes.remove(node)
 
 
+def _mat_local_coord_requirements(mat) -> tuple[bool, bool]:
+    """Return `(uses_generated, uses_object)` for `ShaderNodeTexCoord` links on `mat`."""
+    uses_gen = False
+    uses_obj = False
+    nt = getattr(mat, "node_tree", None)
+    if nt is None:
+        return False, False
+    for n in nt.nodes:
+        if n.type == "TEX_COORD":
+            sg = n.outputs.get("Generated")
+            if sg is not None and sg.is_linked:
+                uses_gen = True
+            so = n.outputs.get("Object")
+            if so is not None and so.is_linked:
+                uses_obj = True
+    return uses_gen, uses_obj
+
+
+def _is_near_identity_matrix(mat4, tol: float = 1e-4) -> bool:
+    for r in range(4):
+        for c in range(4):
+            target = 1.0 if r == c else 0.0
+            if abs(float(mat4[r][c]) - target) > tol:
+                return False
+    return True
+
+
+def _build_joined_bake_proxy(reps: list[bpy.types.Object], name_prefix: str):
+    """Build a single temporary world-space joined mesh proxy for `reps` so Cycles bakes a multi-object
+    atlas in 1 OptiX session + 1 margin fill per pass instead of `len(reps)` sequential sessions!"""
+    from mathutils import Matrix
+
+    dg = bpy.context.evaluated_depsgraph_get()
+    copies: list[bpy.types.Object] = []
+    temp_meshes: list[bpy.types.Mesh] = []
+    try:
+        for idx, ob in enumerate(reps):
+            ev_ob = ob.evaluated_get(dg)
+            me_tmp = bpy.data.meshes.new_from_object(ev_ob, preserve_all_data_layers=True, depsgraph=dg)
+            me_tmp.transform(ob.matrix_world)
+            temp_meshes.append(me_tmp)
+            cp = bpy.data.objects.new(f"__vf_bake_proxy_{name_prefix}_{idx}", me_tmp)
+            cp.matrix_world = Matrix.Identity(4)
+            bpy.context.scene.collection.objects.link(cp)
+            copies.append(cp)
+
+        if not copies:
+            return None
+        core.ensure_object_mode()
+        for o in bpy.context.view_layer.objects:
+            o.select_set(False)
+        for cp in copies:
+            cp.select_set(True)
+        bpy.context.view_layer.objects.active = copies[0]
+        if len(copies) > 1:
+            bpy.ops.object.join()
+        proxy = bpy.context.view_layer.objects.active
+        # Ensure active UVMap is selected on the joined proxy
+        if proxy and proxy.data and proxy.data.uv_layers:
+            uv_main = proxy.data.uv_layers.get("UVMap") or proxy.data.uv_layers[0]
+            proxy.data.uv_layers.active = uv_main
+            uv_main.active_render = True
+        # Clean up any leftover orphan meshes from joined secondary copies
+        keep_mesh = proxy.data if proxy is not None else None
+        for me in temp_meshes:
+            if me is not keep_mesh and me.users == 0:
+                try:
+                    bpy.data.meshes.remove(me)
+                except ReferenceError:
+                    pass
+        return proxy
+    except Exception:
+        for cp in copies:
+            try:
+                if cp.name in bpy.data.objects:
+                    bpy.data.objects.remove(cp, do_unlink=True)
+            except ReferenceError:
+                pass
+        for me in temp_meshes:
+            try:
+                if me.name in bpy.data.meshes and me.users == 0:
+                    bpy.data.meshes.remove(me)
+            except ReferenceError:
+                pass
+        return None
+
+
 def bake_pbr_set(objs, out_dir, prefix, *, res=2048, samples=64, isolate_for_ao=True,
-                 cooldown_s=1.0, shared_non_color=None):
+                 cooldown_s=1.0, shared_non_color=None, use_joined_proxy=True):
     """Bake a 6-map `res x res` Cycles PBR texture set (`Color`, `Normal`, `Roughness`, `Metalness`, `AO`, `ORM`).
 
     When `shared_non_color` is provided (dict with `Normal`, `Roughness`, `Metalness`, `AO`, `ORM` paths from
     an earlier variant using the identical UV layout), only the variant `Color` pass is re-baked and composited
     with the cached `AO` map (5x faster multi-variant builds!).
+
+    Performance architecture (v3.0):
+      - Static multi-object sets (`len(reps) > 1`, non-skinned, coordinate-safe) bake through a single
+        temporary world-space joined proxy (`5` Cycles sessions instead of `5 * N`!).
+      - Deterministic shader passes (`DIFFUSE COLOR`, `NORMAL`, `ROUGHNESS`, `EMIT`) run with `<= 4` AA
+        samples and non-target scene meshes hidden from BVH, while raytraced `AO` runs at full `samples`.
     """
     os.makedirs(out_dir, exist_ok=True)
     reps = unique_mesh_reps(objs)
@@ -1139,8 +1232,30 @@ def bake_pbr_set(objs, out_dir, prefix, *, res=2048, samples=64, isolate_for_ao=
 
     sc = bpy.context.scene
     enable_cycles_gpu(sc)
-    sc.cycles.samples = int(samples)
+    full_samples = max(1, int(samples))
+    det_samples = min(full_samples, 4)
+    sc.cycles.samples = full_samples
     all_mats = list({slot.material for o in reps for slot in o.material_slots if slot.material is not None})
+
+    # Determine whether a single temporary joined world-space bake proxy is 100% shader-coordinate-safe
+    proxy_ob = None
+    if bool(use_joined_proxy) and len(reps) > 1 and not any(is_skinned_mesh(o) for o in reps):
+        any_gen = False
+        any_obj = False
+        for m in all_mats:
+            ug, uo = _mat_local_coord_requirements(m)
+            any_gen = any_gen or ug
+            any_obj = any_obj or uo
+        coords_safe = (
+            (not any_gen)
+            and all(float(o.matrix_world.determinant()) > 1e-9 for o in reps)
+            and ((not any_obj) or all(_is_near_identity_matrix(o.matrix_world) for o in reps))
+        )
+        if coords_safe:
+            proxy_ob = _build_joined_bake_proxy(reps, prefix)
+
+    bake_targets = [proxy_ob] if proxy_ob is not None else list(reps)
+    target_set = set(bake_targets)
 
     # Helper to execute one bake pass safely into an Image datablock
     def _run_pass(pass_type, colorspace, target_path, bake_filter=None):
@@ -1155,7 +1270,9 @@ def bake_pbr_set(objs, out_dir, prefix, *, res=2048, samples=64, isolate_for_ao=
         added = _ensure_bake_target_nodes(all_mats, img)
         hidden_restore = []
         saved_metals = []
+        is_ao_pass = (pass_type == "AO")
         try:
+            sc.cycles.samples = full_samples if is_ao_pass else det_samples
             if pass_type == "DIFFUSE":
                 for m in all_mats:
                     if m.node_tree is None:
@@ -1172,15 +1289,20 @@ def bake_pbr_set(objs, out_dir, prefix, *, res=2048, samples=64, isolate_for_ao=
             core.ensure_object_mode()
             for o in bpy.context.view_layer.objects:
                 o.select_set(False)
-            for o in reps:
+            for o in bake_targets:
                 o.select_set(True)
-            bpy.context.view_layer.objects.active = reps[0]
-            if isolate_for_ao and pass_type == "AO":
-                rep_set = set(reps)
-                for scene_ob in bpy.context.scene.objects:
-                    if scene_ob.type == "MESH" and scene_ob not in rep_set and not scene_ob.hide_render:
-                        hidden_restore.append(scene_ob)
-                        scene_ob.hide_render = True
+            bpy.context.view_layer.objects.active = bake_targets[0]
+            # Hide non-target scene meshes on ALL deterministic passes (zero lighting rays!) and on
+            # isolated AO passes; when using a joined proxy on non-isolated AO, ALWAYS hide the
+            # original `reps` so the proxy never self-occludes against its own duplicates!
+            hide_others = (not is_ao_pass) or bool(isolate_for_ao)
+            rep_set = set(reps)
+            for scene_ob in bpy.context.scene.objects:
+                if scene_ob.type != "MESH" or scene_ob in target_set or scene_ob.hide_render:
+                    continue
+                if hide_others or (proxy_ob is not None and scene_ob in rep_set):
+                    hidden_restore.append(scene_ob)
+                    scene_ob.hide_render = True
             sc.render.bake.use_pass_direct = False
             sc.render.bake.use_pass_indirect = False
             sc.render.bake.use_pass_color = True
@@ -1201,6 +1323,7 @@ def bake_pbr_set(objs, out_dir, prefix, *, res=2048, samples=64, isolate_for_ao=
                     pass
             return arr
         finally:
+            sc.cycles.samples = full_samples
             for nt, met_in, from_socks, orig_val in saved_metals:
                 met_in.default_value = orig_val
                 for fs in from_socks:
@@ -1213,7 +1336,7 @@ def bake_pbr_set(objs, out_dir, prefix, *, res=2048, samples=64, isolate_for_ao=
                     bpy.data.images.remove(img)
             except ReferenceError:
                 pass
-            cooldown(cooldown_s)
+            cooldown(cooldown_s if is_ao_pass else min(float(cooldown_s), 0.25))
 
     paths = {
         "Color": os.path.join(out_dir, f"{prefix}_Color.png"),
@@ -1224,80 +1347,94 @@ def bake_pbr_set(objs, out_dir, prefix, *, res=2048, samples=64, isolate_for_ao=
         "ORM": os.path.join(out_dir, f"{prefix}_ORM.png"),
     }
 
-    diff_buf = _run_pass("DIFFUSE", "sRGB", paths["Color"], bake_filter={"COLOR"})
+    try:
+        diff_buf = _run_pass("DIFFUSE", "sRGB", paths["Color"], bake_filter={"COLOR"})
 
-    can_reuse = bool(
-        shared_non_color
-        and all(shared_non_color.get(k) and os.path.isfile(shared_non_color[k]) for k in ("Normal", "Roughness", "Metalness", "AO", "ORM"))
-    )
-    if can_reuse:
-        for k in ("Normal", "Roughness", "Metalness", "AO", "ORM"):
-            paths[k] = shared_non_color[k]
-        ao_img = bpy.data.images.load(paths["AO"], check_existing=False)
+        can_reuse = bool(
+            shared_non_color
+            and all(shared_non_color.get(k) and os.path.isfile(shared_non_color[k]) for k in ("Normal", "Roughness", "Metalness", "AO", "ORM"))
+        )
+        if can_reuse:
+            for k in ("Normal", "Roughness", "Metalness", "AO", "ORM"):
+                paths[k] = shared_non_color[k]
+            ao_img = bpy.data.images.load(paths["AO"], check_existing=False)
+            try:
+                ao_img.colorspace_settings.name = "Non-Color"
+                ao_flat = np.empty(res * res * 4, dtype=np.float32)
+                ao_img.pixels.foreach_get(ao_flat)
+                ao_buf = ao_flat.reshape((res, res, 4)).copy()
+            finally:
+                bpy.data.images.remove(ao_img)
+            comp_color = diff_buf.copy()
+            comp_color[..., :3] *= np.clip(ao_buf[..., :3] * 0.72 + 0.28, 0.0, 1.0)
+            comp_img = save_png_8bit(lin_arr_to_srgb(comp_color), paths["Color"], "sRGB")
+            if comp_img is not None:
+                bpy.data.images.remove(comp_img)
+            return paths
+
+        _run_pass("NORMAL", "Non-Color", paths["Normal"])
+        rough_buf = _run_pass("ROUGHNESS", "Non-Color", paths["Roughness"])
+        ao_buf = _run_pass("AO", "Non-Color", paths["AO"])
+
+        # Bake Metallic via temporary emission wiring from Principled BSDF Metallic input
+        saved_links = []
+        for m in all_mats:
+            if m.node_tree is None:
+                continue
+            nt = m.node_tree
+            bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            out = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+            if bsdf and out:
+                old_surf = next((lk for lk in nt.links if lk.to_node == out and lk.to_socket.name == "Surface"), None)
+                if old_surf:
+                    saved_links.append((nt, old_surf.from_socket, old_surf.to_socket))
+                    nt.links.remove(old_surf)
+                emit = nt.nodes.new("ShaderNodeEmission")
+                emit.name = "VF_TempMetalEmit"
+                met_in = bsdf.inputs["Metallic"]
+                if met_in.is_linked:
+                    nt.links.new(met_in.links[0].from_socket, emit.inputs["Color"])
+                else:
+                    v = float(met_in.default_value)
+                    emit.inputs["Color"].default_value = (v, v, v, 1.0)
+                nt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
         try:
-            ao_img.colorspace_settings.name = "Non-Color"
-            ao_flat = np.empty(res * res * 4, dtype=np.float32)
-            ao_img.pixels.foreach_get(ao_flat)
-            ao_buf = ao_flat.reshape((res, res, 4)).copy()
+            met_buf = _run_pass("EMIT", "Non-Color", paths["Metalness"])
         finally:
-            bpy.data.images.remove(ao_img)
+            for nt, from_s, to_s in saved_links:
+                emit = nt.nodes.get("VF_TempMetalEmit")
+                if emit:
+                    nt.nodes.remove(emit)
+                nt.links.new(from_s, to_s)
+
+        # Composite Color * AO (in linear space before sRGB) and ORM (R=AO, G=Roughness, B=Metalness)
         comp_color = diff_buf.copy()
         comp_color[..., :3] *= np.clip(ao_buf[..., :3] * 0.72 + 0.28, 0.0, 1.0)
         comp_img = save_png_8bit(lin_arr_to_srgb(comp_color), paths["Color"], "sRGB")
         if comp_img is not None:
             bpy.data.images.remove(comp_img)
+
+        orm = np.ones((res, res, 4), dtype=np.float32)
+        orm[..., 0] = ao_buf[..., 0]
+        orm[..., 1] = rough_buf[..., 0]
+        orm[..., 2] = met_buf[..., 0]
+        orm_img = save_png_8bit(orm, paths["ORM"], "Non-Color")
+        if orm_img is not None:
+            bpy.data.images.remove(orm_img)
         return paths
-
-    _run_pass("NORMAL", "Non-Color", paths["Normal"])
-    rough_buf = _run_pass("ROUGHNESS", "Non-Color", paths["Roughness"])
-    ao_buf = _run_pass("AO", "Non-Color", paths["AO"])
-
-    # Bake Metallic via temporary emission wiring from Principled BSDF Metallic input
-    saved_links = []
-    for m in all_mats:
-        if m.node_tree is None:
-            continue
-        nt = m.node_tree
-        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
-        out = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
-        if bsdf and out:
-            old_surf = next((lk for lk in nt.links if lk.to_node == out and lk.to_socket.name == "Surface"), None)
-            if old_surf:
-                saved_links.append((nt, old_surf.from_socket, old_surf.to_socket))
-                nt.links.remove(old_surf)
-            emit = nt.nodes.new("ShaderNodeEmission")
-            emit.name = "VF_TempMetalEmit"
-            met_in = bsdf.inputs["Metallic"]
-            if met_in.is_linked:
-                nt.links.new(met_in.links[0].from_socket, emit.inputs["Color"])
-            else:
-                v = float(met_in.default_value)
-                emit.inputs["Color"].default_value = (v, v, v, 1.0)
-            nt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
-    try:
-        met_buf = _run_pass("EMIT", "Non-Color", paths["Metalness"])
     finally:
-        for nt, from_s, to_s in saved_links:
-            emit = nt.nodes.get("VF_TempMetalEmit")
-            if emit:
-                nt.nodes.remove(emit)
-            nt.links.new(from_s, to_s)
-
-    # Composite Color * AO (in linear space before sRGB) and ORM (R=AO, G=Roughness, B=Metalness)
-    comp_color = diff_buf.copy()
-    comp_color[..., :3] *= np.clip(ao_buf[..., :3] * 0.72 + 0.28, 0.0, 1.0)
-    comp_img = save_png_8bit(lin_arr_to_srgb(comp_color), paths["Color"], "sRGB")
-    if comp_img is not None:
-        bpy.data.images.remove(comp_img)
-
-    orm = np.ones((res, res, 4), dtype=np.float32)
-    orm[..., 0] = ao_buf[..., 0]
-    orm[..., 1] = rough_buf[..., 0]
-    orm[..., 2] = met_buf[..., 0]
-    orm_img = save_png_8bit(orm, paths["ORM"], "Non-Color")
-    if orm_img is not None:
-        bpy.data.images.remove(orm_img)
-    return paths
+        if proxy_ob is not None:
+            proxy_me = proxy_ob.data
+            try:
+                if proxy_ob.name in bpy.data.objects:
+                    bpy.data.objects.remove(proxy_ob, do_unlink=True)
+            except ReferenceError:
+                pass
+            try:
+                if proxy_me is not None and proxy_me.name in bpy.data.meshes and proxy_me.users == 0:
+                    bpy.data.meshes.remove(proxy_me)
+            except ReferenceError:
+                pass
 
 
 def make_baked_pbr_material(name, tex_paths):

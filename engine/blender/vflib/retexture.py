@@ -18,7 +18,7 @@ from pathlib import Path
 import shutil
 import struct
 import tempfile
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Mapping, Sequence
 import zlib
 
 import numpy as np
@@ -543,7 +543,12 @@ def save_png_atomic(arr_01: np.ndarray, path: str | Path, *, is_srgb: bool = Fal
     u8 = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
     tmp = p.with_suffix(".png.tmp")
     if Image is not None:
-        Image.fromarray(u8, mode="RGB").save(tmp, format="PNG", compress_level=6)
+        try:
+            Image.fromarray(u8, mode="RGB").save(tmp, format="PNG", compress_level=6)
+        except Exception:
+            h, w = u8.shape[:2]
+            raw = b"".join(b"\x00" + u8[y].tobytes() for y in range(h))
+            tmp.write_bytes(_write_png_bytes(w, h, 8, 2, raw))
     else:
         h, w = u8.shape[:2]
         raw = b"".join(b"\x00" + u8[y].tobytes() for y in range(h))
@@ -560,7 +565,13 @@ def save_png16_atomic(arr_01: np.ndarray, path: str | Path) -> Path:
     u16 = np.clip(np.round(np.clip(gray, 0.0, 1.0) * 65535.0), 0, 65535).astype(np.uint16)
     tmp = p.with_suffix(".png.tmp")
     if Image is not None:
-        Image.fromarray(u16).save(tmp, format="PNG")
+        try:
+            Image.fromarray(u16).save(tmp, format="PNG")
+        except Exception:
+            h, w = u16.shape[:2]
+            be = u16.astype(">u2")
+            raw = b"".join(b"\x00" + be[y].tobytes() for y in range(h))
+            tmp.write_bytes(_write_png_bytes(w, h, 16, 0, raw))
     else:
         h, w = u16.shape[:2]
         be = u16.astype(">u2")
@@ -844,6 +855,176 @@ def preserve_source_blend_context(scene: Any = None, target_obj: Any = None) -> 
             try:
                 if act.name in bpy.context.view_layer.objects:
                     bpy.context.view_layer.objects.active = act
+            except Exception:
+                pass
+
+
+@contextmanager
+def isolate_collection_for_render(
+    target_col_or_name: Any,
+    *,
+    scene: Any = None,
+) -> Iterator[dict[str, Any]]:
+    """Temporarily isolate ONLY the target collection chain (and its descendants) for headless rendering.
+
+    Un-excludes and reveals the target collection(s), their ancestor path to the scene root, and all
+    descendant child collections while setting `hide_render = True` on every sibling/backup collection
+    (e.g. `BerlinTowerBk/Tower.002`) during verification renders. Restores 100% of every collection's
+    original `LayerCollection.exclude`, `LayerCollection.hide_viewport`, `Collection.hide_viewport`,
+    and `Collection.hide_render` state on exit — never mutating saved `.blend` visibility!
+    """
+    if scene is None:
+        _require_bpy()
+        sc = bpy.context.scene
+    else:
+        sc = scene
+
+    if sc is None:
+        raise RuntimeError("isolate_collection_for_render could not resolve an active Blender scene.")
+
+    # Resolve view layer cleanly (supports both live Blender scenes and lightweight test mocks)
+    vl = None
+    if bpy is not None and getattr(bpy, "context", None) is not None and getattr(bpy.context, "scene", None) == sc:
+        vl = getattr(bpy.context, "view_layer", None)
+    if vl is None:
+        vls = getattr(sc, "view_layers", None)
+        if vls:
+            vl = vls[0]
+
+    # Collect all collections in scene hierarchy and lookup by name
+    root_col = sc.collection
+    all_cols: list[Any] = []
+    cols_by_name: dict[str, Any] = {}
+    parent_map: dict[int, list[Any]] = {}
+
+    def _walk_cols(col: Any) -> None:
+        if col not in all_cols:
+            all_cols.append(col)
+        cols_by_name[str(col.name)] = col
+        for ch in list(getattr(col, "children", ())):
+            parent_map.setdefault(id(ch), []).append(col)
+            _walk_cols(ch)
+
+    _walk_cols(root_col)
+
+    # Normalize single collection/name or sequence of collections/names
+    if isinstance(target_col_or_name, (list, tuple, set)):
+        raw_targets = list(target_col_or_name)
+    else:
+        raw_targets = [target_col_or_name]
+    if not raw_targets:
+        raise ValueError("isolate_collection_for_render requires at least one target collection or name.")
+
+    target_cols: list[Any] = []
+    for item in raw_targets:
+        if isinstance(item, str):
+            found = cols_by_name.get(item)
+            if found is None and bpy is not None:
+                found = bpy.data.collections.get(item)
+            if found is None:
+                avail = sorted(c.name for c in all_cols if c is not root_col)[:25]
+                raise LookupError(
+                    f"Target collection {item!r} not found in scene '{sc.name}'. Available: {avail}"
+                )
+            target_cols.append(found)
+        elif item is not None and hasattr(item, "name"):
+            target_cols.append(item)
+        else:
+            raise TypeError(f"Expected Collection or collection name str, got {type(item).__name__}")
+
+    # Collect descendant collections of all targets + ancestor chain up to root_col
+    keep_ids: set[int] = {id(root_col)}
+
+    def _mark_descendants(col: Any) -> None:
+        keep_ids.add(id(col))
+        if col not in all_cols:
+            all_cols.append(col)
+        for ch in list(getattr(col, "children", ())):
+            _mark_descendants(ch)
+
+    def _mark_ancestors(col: Any) -> None:
+        stack = [col]
+        seen: set[int] = set()
+        while stack:
+            cur = stack.pop()
+            if id(cur) in seen:
+                continue
+            seen.add(id(cur))
+            keep_ids.add(id(cur))
+            for par in parent_map.get(id(cur), ()):
+                stack.append(par)
+
+    for tc in target_cols:
+        _mark_descendants(tc)
+        _mark_ancestors(tc)
+
+    # Snapshot every Collection & LayerCollection state before mutating
+    saved_cols: list[tuple[Any, bool, bool]] = [
+        (c, bool(getattr(c, "hide_viewport", False)), bool(getattr(c, "hide_render", False)))
+        for c in all_cols
+        if c is not root_col
+    ]
+
+    all_lcs: list[Any] = []
+    if vl is not None and getattr(vl, "layer_collection", None) is not None:
+        def _walk_lc(lc: Any) -> None:
+            all_lcs.append(lc)
+            for ch in list(getattr(lc, "children", ())):
+                _walk_lc(ch)
+
+        _walk_lc(vl.layer_collection)
+
+    saved_lcs: list[tuple[Any, bool, bool]] = [
+        (lc, bool(getattr(lc, "exclude", False)), bool(getattr(lc, "hide_viewport", False)))
+        for lc in all_lcs
+        if getattr(lc, "collection", None) is not root_col
+    ]
+
+    shown_names: list[str] = []
+    hidden_names: list[str] = []
+    try:
+        for lc, _orig_ex, _orig_hv in saved_lcs:
+            col = getattr(lc, "collection", None)
+            if col is not None and id(col) in keep_ids:
+                lc.exclude = False
+                lc.hide_viewport = False
+
+        for col, _orig_hv, _orig_hr in saved_cols:
+            if id(col) in keep_ids:
+                col.hide_viewport = False
+                col.hide_render = False
+                shown_names.append(str(col.name))
+            else:
+                col.hide_render = True
+                hidden_names.append(str(col.name))
+
+        if vl is not None and hasattr(vl, "update"):
+            try:
+                vl.update()
+            except Exception:
+                pass
+
+        yield {
+            "target_collections": [str(c.name) for c in target_cols],
+            "shown_collections": shown_names,
+            "hidden_collections": hidden_names,
+        }
+    finally:
+        for col, orig_hv, orig_hr in saved_cols:
+            try:
+                col.hide_viewport = orig_hv
+                col.hide_render = orig_hr
+            except Exception:
+                pass
+        for lc, orig_ex, orig_hv in saved_lcs:
+            try:
+                lc.exclude = orig_ex
+                lc.hide_viewport = orig_hv
+            except Exception:
+                pass
+        if vl is not None and hasattr(vl, "update"):
+            try:
+                vl.update()
             except Exception:
                 pass
 
@@ -1161,23 +1342,126 @@ def bake_selected_to_active_pass(
     return arr
 
 
+# Canonical PBR texture dict-key aliases for `wire_substance_pbr_material` (case-insensitive)
+_SUBSTANCE_SLOT_ALIASES: dict[str, tuple[str, ...]] = {
+    "BaseColor": (
+        "basecolor", "base_color", "colormap", "color_map", "color",
+        "albedo", "albedomap", "albedo_map", "diffuse", "diffusemap", "diffuse_map",
+    ),
+    "Metallic": (
+        "metallic", "metallicmap", "metallic_map", "metalnessmap", "metalness_map",
+        "metalness", "metal",
+    ),
+    "Roughness": (
+        "roughness", "roughnessmap", "roughness_map", "rough",
+    ),
+    "Normal": (
+        "normal", "normalmap", "normal_map", "norm", "nrm",
+    ),
+    "Displacement": (
+        "displacement", "displacementmap", "displacement_map", "disp",
+        "height", "heightmap", "height_map",
+    ),
+}
+_SUBSTANCE_ALIAS_TO_CANONICAL: dict[str, str] = {
+    alias: canon
+    for canon, aliases in _SUBSTANCE_SLOT_ALIASES.items()
+    for alias in aliases
+}
+_SUBSTANCE_AUX_KNOWN_KEYS: frozenset[str] = frozenset(
+    {"ao", "ambientocclusion", "ambient_occlusion", "orm", "opacity", "alpha", "emissive", "emission"}
+)
+
+
+def resolve_substance_tex_paths(
+    tex_paths: Mapping[str, str | Path],
+) -> tuple[dict[str, Path], list[str], list[tuple[str, str]]]:
+    """Resolve case-insensitive Substance/Velum PBR texture dict keys to existing files.
+
+    Accepts canonical aliases:
+      - `BaseColor`: `BaseColor`, `ColorMap`, `color`, `albedo`, `diffuse`
+      - `Metallic`: `Metallic`, `MetalnessMap`, `metalness`
+      - `Roughness`: `Roughness`, `RoughnessMap`, `roughness`
+      - `Normal`: `Normal`, `NormalMap`, `normal`
+      - `Displacement`: `Displacement`, `Height`, `HeightMap`, `displacement`
+
+    Returns `(resolved_by_canonical, unrecognized_keys, missing_files)`.
+    """
+    norm_entries: dict[str, list[tuple[str, str | Path]]] = {}
+    unrecognized: list[str] = []
+    for raw_k, raw_v in (tex_paths or {}).items():
+        nk = str(raw_k).strip().lower().replace("-", "_").replace(" ", "_")
+        if nk in _SUBSTANCE_ALIAS_TO_CANONICAL:
+            norm_entries.setdefault(nk, []).append((str(raw_k), raw_v))
+        elif nk not in _SUBSTANCE_AUX_KNOWN_KEYS:
+            unrecognized.append(str(raw_k))
+
+    resolved: dict[str, Path] = {}
+    missing: list[tuple[str, str]] = []
+    for canon, aliases in _SUBSTANCE_SLOT_ALIASES.items():
+        slot_missing: list[tuple[str, str]] = []
+        for alias in aliases:
+            for orig_k, raw_v in norm_entries.get(alias, ()):
+                if not raw_v:
+                    slot_missing.append((orig_k, "<empty>"))
+                    continue
+                p = Path(raw_v).resolve()
+                if p.is_file():
+                    resolved[canon] = p
+                    break
+                slot_missing.append((orig_k, str(p)))
+            if canon in resolved:
+                break
+        if canon not in resolved and slot_missing:
+            missing.extend(slot_missing)
+
+    return resolved, unrecognized, missing
+
+
 def wire_substance_pbr_material(
     ob: Any,
     mat_name: str,
-    tex_paths: dict[str, str | Path],
+    tex_paths: Mapping[str, str | Path],
     *,
     disp_scale: float = 0.055,
     disp_midlevel: float = 0.50,
     normal_strength: float = 1.0,
     connect_displacement: bool = False,
     drop_aux_uvs: tuple[str, ...] = ("GraphicUV",),
+    strict: bool = True,
 ) -> Any:
     """Wire a clean Substance3d-style Principled BSDF material directly onto `ob` in-place.
+
+    Accepts canonical PBR dict keys & case-insensitive aliases (`BaseColor`/`ColorMap`/`color`/`albedo`,
+    `Metallic`/`MetalnessMap`/`metalness`, `Roughness`/`RoughnessMap`/`roughness`,
+    `Normal`/`NormalMap`/`normal`, `Displacement`/`Height`/`HeightMap`/`displacement`).
+
+    When `strict=True` (default) and `tex_paths` is non-empty, raises `ValueError` if ZERO image
+    sockets were resolved/linked (preventing silent flat white `0.8` fallback BSDFs on typos or
+    missing texture paths!).
 
     `connect_displacement` defaults to `False` so Blender EEVEE & Roblox Studio use pure tangent-space
     `NormalMap` without EEVEE 8-bit `dFdx/dFdy` displacement contour-ring terracing or curved UV-edge
     staircase teeth (the `Displacement` image node stays present for Cycles/Substance export).
     """
+    resolved_paths, unrecognized_keys, missing_files = resolve_substance_tex_paths(tex_paths or {})
+    if strict and bool(tex_paths) and len(resolved_paths) == 0:
+        details: list[str] = []
+        if unrecognized_keys:
+            details.append(f"unrecognized keys={unrecognized_keys}")
+        if missing_files:
+            details.append(
+                "missing files=[" + ", ".join(f"{k}: {p}" for k, p in missing_files) + "]"
+            )
+        if not details:
+            details.append(f"no wireable PBR keys in {sorted(str(k) for k in tex_paths.keys())}")
+        raise ValueError(
+            f"wire_substance_pbr_material('{mat_name}'): 0 image sockets linked from non-empty tex_paths "
+            f"({'; '.join(details)}). Accepted aliases: BaseColor/ColorMap/color/albedo, "
+            f"Metallic/MetalnessMap/metalness, Roughness/RoughnessMap/roughness, "
+            f"Normal/NormalMap/normal, Displacement/Height/HeightMap/displacement."
+        )
+
     _require_bpy()
     me = ob.data
     for aux in drop_aux_uvs:
@@ -1208,12 +1492,9 @@ def wire_substance_pbr_material(
     nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
     nt.links.new(mp.outputs["Vector"], rr.inputs[0])
 
-    def _add_img(key: str, cs: str, y_loc: int):
-        raw_p = tex_paths.get(key)
-        if not raw_p:
-            return None
-        p = Path(raw_p).resolve()
-        if not p.is_file():
+    def _add_img(canon_key: str, cs: str, y_loc: int):
+        p = resolved_paths.get(canon_key)
+        if p is None or not p.is_file():
             return None
         im = bpy.data.images.load(str(p), check_existing=True)
         im.reload()

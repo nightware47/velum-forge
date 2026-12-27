@@ -151,7 +151,7 @@ def build_hinged_door_assembly(
         raise TypeError("build_hinged_door_assembly requires a real OpeningRecord from WallShellBuilder.")
 
     tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
-    hw_segs = tier.resolve_segs("minor")
+    hw_segs = tier.resolve_segs("tube")
     b_segs = tier.resolve_segs("bevel")
     m_frame, m_leaf, m_glass, m_hw = _resolve_door_mats(mats)
     style_low = str(style).strip().lower()
@@ -183,45 +183,46 @@ def build_hinged_door_assembly(
     y_hinge_pin = (y_leaf_center + 0.5 * leaf_t) if outswing else (y_leaf_center - 0.5 * leaf_t)
 
     # 1. Monolithic Shared-Vertex Stationary Frame (jambs, header, ext/int >= 24 mm casing flanges,
-    #    internal stop rabbet, and full-wall-depth ADA threshold unified into 1 pure-quad watertight island!)
+    #    internal stop rabbet, and full-throat-depth ADA threshold unified into 1 pure-quad watertight island!)
     bm_fr = bmesh.new()
     hw_open = 0.5 * w_open
     hcw = 0.5 * clear_w
-    wall_embed = 0.014
-    stop_w = 0.012
+    # Unify hidden masonry receptor embed (`wall_embed`) with `casing_lap` AND seat casings strictly
+    # outward from `±y_fd_half` so there are ZERO 4 mm coplanar frame micro-ticks that explode tri counts!
+    wall_embed = casing_lap
+    stop_w = 0.014
     # Stop rabbet sits 4.0 mm clear of closed door leaf face (tight weatherstrip shadow line, ZERO Frame<->Leaf back-to-back!)
     stop_y0 = (y_leaf_center - 0.5 * leaf_t - 0.024) if outswing else (y_leaf_center + 0.5 * leaf_t + 0.004)
-    stop_y0 = max(-0.5 * wall_t + 0.008, min(0.5 * wall_t - 0.028, stop_y0))
+    stop_y0 = max(-0.5 * wall_t + 0.012, min(0.5 * wall_t - 0.032, stop_y0))
     stop_y1 = stop_y0 + 0.020
 
-    # Low-profile ADA floor threshold extending +4 mm proud of BOTH exterior & interior wall faces
-    # (6 mm inset from jamb throat `0.5*frame_d`, 14 mm behind casing outer face -> ZERO ZF & ZERO raw stucco sill strip!)
+    # Low-profile ADA floor threshold spans full jamb-throat depth (`±y_fd_half`) cleanly!
     thresh_z0 = -0.004 if opening.z_sill > 0.004 else 0.000
-    thresh_z1 = 0.008
-    thresh_hy = max(0.03, 0.5 * wall_t + 0.004)
+    thresh_z1 = 0.010
 
     y_w_half = 0.5 * wall_t
-    y_cas_in = max(max(abs(stop_y0), abs(stop_y1)) + 0.002, y_w_half - 0.004)
-    y_fd_half = max(0.5 * frame_d, thresh_hy + 0.004)
-    y_cas_half = max(y_w_half + casing_proj, y_fd_half + 0.006)
+    y_fd_half = max(0.5 * frame_d, max(abs(stop_y0), abs(stop_y1)) + 0.014)
+    y_cas_in = y_fd_half
+    y_cas_half = max(y_w_half + casing_proj, y_fd_half + 0.014)
+    thresh_hy = y_fd_half
 
     fr_xs_raw = [
-        -hw_open - casing_lap, -hw_open - wall_embed,
+        -hw_open - casing_lap,
         -hcw, -hcw + stop_w, hcw - stop_w, hcw,
-        hw_open + wall_embed, hw_open + casing_lap,
+        hw_open + casing_lap,
     ]
     if thresh_z0 >= -1e-4:
         fr_xs_raw.extend((-hw_open, hw_open))
     fr_xs = arch._dedupe_sorted_ticks(fr_xs_raw)
     fr_ys = arch._dedupe_sorted_ticks([
-        -y_cas_half, -y_fd_half, -thresh_hy, -y_w_half, -y_cas_in,
+        -y_cas_half, -y_fd_half,
         stop_y0, stop_y1,
-        y_cas_in, y_w_half, thresh_hy, y_fd_half, y_cas_half,
+        y_fd_half, y_cas_half,
     ])
-    z_embed_bot = thresh_z0 if thresh_z0 < -1e-4 else 0.004
+    z_embed_bot = thresh_z0 if thresh_z0 < -1e-4 else thresh_z1
     fr_zs = arch._dedupe_sorted_ticks([
-        thresh_z0, 0.0, z_embed_bot, thresh_z1, clear_h - stop_w, clear_h,
-        h_open + wall_embed, h_open + casing_lap,
+        thresh_z0, thresh_z1, clear_h - stop_w, clear_h,
+        h_open + casing_lap,
     ])
 
     nx_f, ny_f, nz_f = len(fr_xs) - 1, len(fr_ys) - 1, len(fr_zs) - 1
@@ -230,7 +231,6 @@ def build_hinged_door_assembly(
         xc = 0.5 * (fr_xs[ix] + fr_xs[ix + 1])
         in_clear_x = (-hcw <= xc <= hcw)
         in_stop_hole_x = (-hcw + stop_w <= xc <= hcw - stop_w)
-        in_thr_x = (-hw_open - wall_embed <= xc <= hw_open + wall_embed)
         in_cas_x = (-hw_open - casing_lap <= xc <= hw_open + casing_lap)
         in_wall_x = (abs(xc) > hw_open)
         for iy in range(ny_f):
@@ -239,26 +239,25 @@ def build_hinged_door_assembly(
             in_cas_y = (y_cas_in <= yc <= y_cas_half) or (-y_cas_half <= yc <= -y_cas_in)
             in_stop_y = (stop_y0 <= yc <= stop_y1)
             in_ada_y = (-thresh_hy <= yc <= thresh_hy)
-            in_wall_y = (-y_w_half <= yc <= y_w_half)
-            # When z_sill == 0.0, lift the hidden inside-wall bottom by 4 mm so frame underside
-            # NEVER coplanarly z-fights with WallShellBuilder's bottom cap at z_bot == 0.0!
-            # When z_sill > 0.004, entire frame bottom embeds 4 mm below z_sill (thresh_z0 = -0.004).
-            z_lo_cell = z_embed_bot if (in_wall_x and in_wall_y) else thresh_z0
+            # When z_sill == 0.0, lift ONLY the hidden inside-wall jamb bottom (`|x| > hw_open`, `|y| <= y_fd_half`)
+            # to `thresh_z1` (10 mm) so frame underside NEVER coplanarly z-fights with WallShellBuilder's bottom cap
+            # at `z_bot == 0.0`, while exterior/interior casings and doorway jambs sit flush at `z == 0.0`!
+            z_lo_cell = z_embed_bot if (in_wall_x and in_thr_y) else thresh_z0
             for iz in range(nz_f):
                 zc = 0.5 * (fr_zs[iz] + fr_zs[iz + 1])
                 in_clear = in_clear_x and (zc <= clear_h)
                 solid = False
-                # A. Jambs & header throat (embeds 14 mm into masonry, meets threshold cleanly)
-                if in_thr_x and in_thr_y and (z_lo_cell <= zc <= h_open + wall_embed) and not in_clear:
+                # A. Jambs & header throat (embeds 24 mm into masonry, meets threshold cleanly)
+                if in_cas_x and in_thr_y and (z_lo_cell <= zc <= h_open + casing_lap) and not in_clear:
                     solid = True
-                # B. Exterior & interior casing flanges (24 mm masonry overlap, 18 mm proud on both faces)
-                elif in_cas_x and in_cas_y and (z_lo_cell <= zc <= h_open + casing_lap) and not in_clear:
+                # B. Exterior & interior casing flanges (24 mm masonry overlap, >= 14 mm proud of throat)
+                elif in_cas_x and in_cas_y and (thresh_z0 <= zc <= h_open + casing_lap) and not in_clear:
                     solid = True
                 # C. Internal stop rabbet (continuous jambs + header stop, welded into throat & seated atop threshold)
                 elif in_clear_x and in_stop_y and (thresh_z1 <= zc <= clear_h):
                     if not (in_stop_hole_x and zc <= clear_h - stop_w):
                         solid = True
-                # D. Full-wall-depth ADA threshold (+4 mm proud of both wall faces, welded into left/right jambs!)
+                # D. Full-throat-depth ADA threshold (welded into left/right jambs along full 2D vertical faces!)
                 elif in_clear_x and in_ada_y and (thresh_z0 <= zc <= thresh_z1):
                     solid = True
                 if solid:
@@ -348,6 +347,7 @@ def build_hinged_door_assembly(
 
     leaf_obs: list[bpy.types.Object] = []
     glass_leaf_obs: list[bpy.types.Object] = []
+    hardware_obs: list[bpy.types.Object] = []
     socket_obs: list[bpy.types.Object] = []
     hinge_metas: list[dict[str, Any]] = []
     actions: list[bpy.types.Action] = []
@@ -356,9 +356,10 @@ def build_hinged_door_assembly(
     y0_leaf = y_rel_leaf - 0.5 * leaf_t
     y1_leaf = y_rel_leaf + 0.5 * leaf_t
 
-    for leaf_name, x_jamb_local, dir_x, add_astragal in leaf_specs:
+    for leaf_idx, (leaf_name, x_jamb_local, dir_x, add_astragal) in enumerate(leaf_specs):
         bm_lf = bmesh.new()
         bm_lg = bmesh.new() if use_sep_glass else None
+        bm_hw = bmesh.new()
         # Local X runs from hinge pin (x=0) out along `dir_x`:
         # Leave exact 3 mm reveal gap from jamb at x = 0..dir_x*reveal
         xa = dir_x * reveal
@@ -367,29 +368,64 @@ def build_hinged_door_assembly(
         z_lo = undercut
         z_hi = undercut + leaf_h
 
+        # Overlapping 12 mm T-astragal lip on double-door passive leaf meeting stile (overlaps stile face by 12 mm
+        # AND projects 6 mm proud outside the leaf face -> 100% manifold 0 non-manifold edges, 0.0 mm leaf clipping!)
+        ast_x0 = min(xb - dir_x * 0.012, xb + dir_x * 0.012)
+        ast_x1 = max(xb - dir_x * 0.012, xb + dir_x * 0.012)
+        rail_inset_y = 0.010
+        if outswing:
+            ast_y0, ast_y1 = y0_leaf - 0.006, y0_leaf
+        else:
+            ast_y0, ast_y1 = y1_leaf, y1_leaf + 0.006
+
         if style_low == "glazed":
             stile_w = min(0.090, leaf_w * 0.16)
             top_rail = 0.105
             bot_rail = 0.210
-            # Left & right vertical stiles (full leaf thickness y0_leaf..y1_leaf)
-            quadflow.add_box_bounds(bm_lf, x_lo, x_lo + stile_w, y0_leaf, y1_leaf, z_lo, z_hi, mat_idx=idx_leaf, bevel=0.0025, bevel_segments=b_segs)
-            quadflow.add_box_bounds(bm_lf, x_hi - stile_w, x_hi, y0_leaf, y1_leaf, z_lo, z_hi, mat_idx=idx_leaf, bevel=0.0025, bevel_segments=b_segs)
-            # Bottom kick rail & top header rail: embed 8 mm into stiles & inset 4 mm in Y & Z -> ZERO z-fighting or back-to-back!
-            rail_y0, rail_y1 = y0_leaf + 0.004, y1_leaf - 0.004
-            quadflow.add_box_bounds(
-                bm_lf, x_lo + stile_w - 0.008, x_hi - stile_w + 0.008, rail_y0, rail_y1, z_lo + 0.004, z_lo + bot_rail,
-                mat_idx=idx_leaf, bevel=0.0025, bevel_segments=b_segs,
-            )
-            quadflow.add_box_bounds(
-                bm_lf, x_lo + stile_w - 0.008, x_hi - stile_w + 0.008, rail_y0, rail_y1, z_hi - top_rail, z_hi - 0.004,
-                mat_idx=idx_leaf, bevel=0.0025, bevel_segments=b_segs,
-            )
-            # Mid lock rail bar at handle height (embedded 8 mm into stiles, inset 7 mm in Y)
             z_mid_bar = 1.00
-            quadflow.add_box_bounds(
-                bm_lf, x_lo + stile_w - 0.008, x_hi - stile_w + 0.008, y0_leaf + 0.007, y1_leaf - 0.007,
-                z_mid_bar - 0.024, z_mid_bar + 0.024, mat_idx=idx_leaf, bevel=0.002, bevel_segments=b_segs,
-            )
+            rail_y0, rail_y1 = y0_leaf + rail_inset_y, y1_leaf - rail_inset_y
+
+            # 1-island Monolithic Pure-Quad Glazed Door Leaf (stiles + rails + mid bar + optional T-astragal!)
+            lf_xs_raw = [x_lo, x_lo + stile_w, x_hi - stile_w, x_hi]
+            if add_astragal:
+                lf_xs_raw.extend((ast_x0, ast_x1))
+            lf_ys_raw = [y0_leaf, rail_y0, rail_y1, y1_leaf]
+            if add_astragal:
+                lf_ys_raw.extend((ast_y0, ast_y1))
+            lf_zs_raw = [
+                z_lo, z_lo + bot_rail,
+                z_mid_bar - 0.024, z_mid_bar + 0.024,
+                z_hi - top_rail, z_hi,
+            ]
+            lf_xs = arch._dedupe_sorted_ticks(lf_xs_raw)
+            lf_ys = arch._dedupe_sorted_ticks(lf_ys_raw)
+            lf_zs = arch._dedupe_sorted_ticks(lf_zs_raw)
+            lf_cells: dict[tuple[int, int, int], int] = {}
+            for ix in range(len(lf_xs) - 1):
+                xc = 0.5 * (lf_xs[ix] + lf_xs[ix + 1])
+                in_stile_x = (x_lo <= xc <= x_lo + stile_w) or (x_hi - stile_w <= xc <= x_hi)
+                in_body_x = (x_lo <= xc <= x_hi)
+                in_ast_x = add_astragal and (ast_x0 <= xc <= ast_x1)
+                for iy in range(len(lf_ys) - 1):
+                    yc = 0.5 * (lf_ys[iy] + lf_ys[iy + 1])
+                    in_full_y = (y0_leaf <= yc <= y1_leaf)
+                    in_rail_y = (rail_y0 <= yc <= rail_y1)
+                    in_ast_y = add_astragal and (ast_y0 <= yc <= ast_y1)
+                    for iz in range(len(lf_zs) - 1):
+                        zc = 0.5 * (lf_zs[iz] + lf_zs[iz + 1])
+                        in_rail_z = (
+                            (z_lo <= zc <= z_lo + bot_rail)
+                            or (z_hi - top_rail <= zc <= z_hi)
+                            or (z_mid_bar - 0.024 <= zc <= z_mid_bar + 0.024)
+                        )
+                        if in_stile_x and in_full_y:
+                            lf_cells[(ix, iy, iz)] = idx_leaf
+                        elif in_body_x and in_rail_y and in_rail_z:
+                            lf_cells[(ix, iy, iz)] = idx_leaf
+                        elif in_ast_x and in_ast_y:
+                            lf_cells[(ix, iy, iz)] = idx_leaf
+            arch._emit_cell_grid_bmesh(bm_lf, lf_xs, lf_ys, lf_zs, lf_cells, clean_coplanar_loops=True)
+
             # Tempered insulated glazing pane (10 mm thick, recessed into stiles & rails by 6 mm -> zero daylight leaks!)
             quadflow.add_box_bounds(
                 bm_lg if bm_lg is not None else bm_lf,
@@ -398,90 +434,138 @@ def build_hinged_door_assembly(
                 z_lo + bot_rail - 0.006, z_hi - top_rail + 0.006,
                 mat_idx=0 if bm_lg is not None else idx_glass,
             )
-            # Exterior vertical pull handle + interior horizontal push bar (standoffs embed 4 mm into stiles!)
-            x_pull = xb - dir_x * (stile_w * 0.65)
-            y_ext = y1_leaf
-            y_int = y0_leaf
-            for z_st in (0.90, 1.24):
-                quadflow.add_cylinder(
-                    bm_lf, (x_pull, y_ext - 0.008, z_st), (x_pull, y_ext + 0.052, z_st), 0.011, 0.011, segs=hw_segs, mat_idx=idx_hw
-                )
-                quadflow.add_cylinder(
-                    bm_lf, (x_pull, y_ext - 0.003, z_st), (x_pull, y_ext + 0.008, z_st), 0.018, 0.018, segs=hw_segs, mat_idx=idx_hw
-                )
-            quadflow.add_cylinder(
-                bm_lf, (x_pull, y_ext + 0.052, 0.86), (x_pull, y_ext + 0.052, 1.28), 0.014, 0.014, segs=hw_segs, mat_idx=idx_hw
+
+            # Sculpted bent-U tubular stainless pull handle (exterior) + horizontal tubular push bar (interior)
+            # Zero overlapping cylinders! Seated cleanly flush (`0.3 mm` kerf -> 0 clipping, 0 floating!)
+            x_pull = xb - dir_x * (stile_w * 0.55)
+            y_ext = y1_leaf + 0.0003
+            y_int = y0_leaf - 0.0003
+            quadflow.add_spline_tube(
+                bm_hw,
+                [
+                    (x_pull, y_ext, 0.90),
+                    (x_pull, y_ext + 0.056, 0.90),
+                    (x_pull, y_ext + 0.056, 1.24),
+                    (x_pull, y_ext, 1.24),
+                ],
+                0.013,
+                segs=hw_segs,
+                mat_idx=0,
+                cap_ends=True,
+                fillet_radius=0.022,
             )
-            # Interior horizontal push bar
             x_pb0 = x_lo + stile_w * 0.55
             x_pb1 = x_hi - stile_w * 0.55
-            for xp in (x_pb0, x_pb1):
-                quadflow.add_cylinder(
-                    bm_lf, (xp, y_int + 0.004, 1.00), (xp, y_int - 0.052, 1.00), 0.011, 0.011, segs=hw_segs, mat_idx=idx_hw
-                )
-            quadflow.add_cylinder(
-                bm_lf, (x_pb0 - 0.015, y_int - 0.052, 1.00), (x_pb1 + 0.015, y_int - 0.052, 1.00),
-                0.014, 0.014, segs=hw_segs, mat_idx=idx_hw,
+            quadflow.add_spline_tube(
+                bm_hw,
+                [
+                    (x_pb0, y_int, 1.00),
+                    (x_pb0, y_int - 0.056, 1.00),
+                    (x_pb1, y_int - 0.056, 1.00),
+                    (x_pb1, y_int, 1.00),
+                ],
+                0.013,
+                segs=hw_segs,
+                mat_idx=0,
+                cap_ends=True,
+                fillet_radius=0.022,
             )
         else:
-            # Commercial insulated flush steel service door
-            quadflow.add_box_bounds(bm_lf, x_lo, x_hi, y0_leaf, y1_leaf, z_lo, z_hi, mat_idx=idx_leaf, bevel=0.003, bevel_segments=b_segs)
-            # Protective stainless kickplate on both sides (back embedded 3 mm into door -> ZERO back-to-back faces!)
-            quadflow.add_box_bounds(
-                bm_lf, x_lo + 0.020, x_hi - 0.020, y1_leaf - 0.003, y1_leaf + 0.0035, z_lo + 0.012, z_lo + 0.22,
-                mat_idx=idx_hw, bevel=0.001, bevel_segments=b_segs,
-            )
-            quadflow.add_box_bounds(
-                bm_lf, x_lo + 0.020, x_hi - 0.020, y0_leaf - 0.0035, y0_leaf + 0.003, z_lo + 0.012, z_lo + 0.22,
-                mat_idx=idx_hw, bevel=0.001, bevel_segments=b_segs,
-            )
-            # Exterior commercial lever handle + escutcheon plate (embedded 4 mm into door face) + deadbolt
+            # 1-island Monolithic Pure-Quad Commercial Flush Steel Service Door (+ optional welded T-astragal!)
+            # Kickplates & commercial hardware mount cleanly on `bm_hw` (0.3 mm kerf -> 0 micro-ticks, ~80-tri leaf!)
             x_hdl = xb - dir_x * 0.075
-            quadflow.add_box_bounds(
-                bm_lf, x_hdl - 0.024, x_hdl + 0.024, y1_leaf - 0.004, y1_leaf + 0.008, 0.94, 1.14, mat_idx=idx_hw, bevel=0.002, bevel_segments=b_segs,
-            )
-            quadflow.add_cylinder(
-                bm_lf, (x_hdl, y1_leaf + 0.002, 1.00), (x_hdl, y1_leaf + 0.055, 1.00), 0.011, 0.011, segs=hw_segs, mat_idx=idx_hw
-            )
-            quadflow.add_cylinder(
-                bm_lf, (x_hdl, y1_leaf + 0.055, 1.00), (x_hdl - dir_x * 0.115, y1_leaf + 0.055, 1.00),
-                0.010, 0.009, segs=hw_segs, mat_idx=idx_hw,
-            )
-            quadflow.add_cylinder(
-                bm_lf, (x_hdl, y1_leaf + 0.002, 1.10), (x_hdl, y1_leaf + 0.020, 1.10), 0.015, 0.014, segs=hw_segs, mat_idx=idx_hw
-            )
-            # Interior panic crash bar across full width (embedded 4 mm into door face)
             x_cb0 = x_lo + 0.08
             x_cb1 = x_hi - 0.08
+            lf_xs_raw = [x_lo, x_hi]
+            if add_astragal:
+                lf_xs_raw.extend((ast_x0, ast_x1))
+            lf_ys_raw = [y0_leaf, y1_leaf]
+            if add_astragal:
+                lf_ys_raw.extend((ast_y0, ast_y1))
+            lf_zs_raw = [z_lo, z_hi]
+            lf_xs = arch._dedupe_sorted_ticks(lf_xs_raw)
+            lf_ys = arch._dedupe_sorted_ticks(lf_ys_raw)
+            lf_zs = arch._dedupe_sorted_ticks(lf_zs_raw)
+            lf_cells = {}
+            for ix in range(len(lf_xs) - 1):
+                xc = 0.5 * (lf_xs[ix] + lf_xs[ix + 1])
+                in_body_x = (x_lo <= xc <= x_hi)
+                in_ast_x = add_astragal and (ast_x0 <= xc <= ast_x1)
+                for iy in range(len(lf_ys) - 1):
+                    yc = 0.5 * (lf_ys[iy] + lf_ys[iy + 1])
+                    in_full_y = (y0_leaf <= yc <= y1_leaf)
+                    in_ast_y = add_astragal and (ast_y0 <= yc <= ast_y1)
+                    for iz in range(len(lf_zs) - 1):
+                        if in_body_x and in_full_y:
+                            lf_cells[(ix, iy, iz)] = idx_leaf
+                        elif in_ast_x and in_ast_y:
+                            lf_cells[(ix, iy, iz)] = idx_leaf
+            arch._emit_cell_grid_bmesh(bm_lf, lf_xs, lf_ys, lf_zs, lf_cells, clean_coplanar_loops=True)
+
+            # Protective stainless kickplates on both sides (flush 0.3 mm kerf -> ZERO z-fighting & ZERO overlap!)
+            y_ext = y1_leaf + 0.0003
+            y_int = y0_leaf - 0.0003
             quadflow.add_box_bounds(
-                bm_lf, x_cb0, x_cb1, y0_leaf - 0.042, y0_leaf + 0.004, 0.96, 1.03, mat_idx=idx_hw, bevel=0.004, bevel_segments=b_segs,
+                bm_hw, x_lo + 0.020, x_hi - 0.020, y_ext, y_ext + 0.0035, z_lo + 0.012, z_lo + 0.22,
+                mat_idx=0, bevel=0.001, bevel_segments=b_segs,
             )
             quadflow.add_box_bounds(
-                bm_lf, x_cb0 + 0.04, x_cb1 - 0.04, y0_leaf - 0.068, y0_leaf - 0.036, 0.972, 1.018, mat_idx=idx_hw, bevel=0.005, bevel_segments=b_segs,
+                bm_hw, x_lo + 0.020, x_hi - 0.020, y_int - 0.0035, y_int, z_lo + 0.012, z_lo + 0.22,
+                mat_idx=0, bevel=0.001, bevel_segments=b_segs,
             )
 
-        # Overlapping 12 mm T-astragal + weatherstrip on double-door passive leaf meeting stile!
-        # Embedded 8 mm into passive leaf & 4 mm stepped from stop face -> ZERO daylight leak AND ZERO z-fight/back-to-back!
-        if add_astragal:
-            ast_x0 = xb - dir_x * 0.008
-            ast_x1 = xb + dir_x * 0.012
-            if outswing:
-                ast_y0, ast_y1 = y0_leaf - 0.003, y0_leaf + 0.008
-            else:
-                ast_y0, ast_y1 = y1_leaf - 0.008, y1_leaf + 0.003
+            # Exterior commercial escutcheon + bent-L tubular lever handle + deadbolt cylinder (zero overlap!)
             quadflow.add_box_bounds(
-                bm_lf, min(ast_x0, ast_x1), max(ast_x0, ast_x1), ast_y0, ast_y1, z_lo + 0.008, z_hi - 0.008,
-                mat_idx=idx_leaf, bevel=0.0015, bevel_segments=b_segs,
+                bm_hw, x_hdl - 0.024, x_hdl + 0.024, y_ext, y_ext + 0.008, 0.94, 1.14,
+                mat_idx=0, bevel=0.002, bevel_segments=b_segs,
+            )
+            quadflow.add_spline_tube(
+                bm_hw,
+                [
+                    (x_hdl, y_ext + 0.0094, 1.00),
+                    (x_hdl, y_ext + 0.056, 1.00),
+                    (x_hdl - dir_x * 0.115, y_ext + 0.056, 1.00),
+                ],
+                0.010,
+                segs=hw_segs,
+                mat_idx=0,
+                cap_ends=True,
+                fillet_radius=0.016,
+            )
+            quadflow.add_cylinder(
+                bm_hw, (x_hdl, y_ext + 0.0094, 1.10), (x_hdl, y_ext + 0.023, 1.10),
+                0.014, 0.013, segs=hw_segs, mat_idx=0,
+            )
+            # Interior panic crash bar (beveled housing + separated push pad, zero intra-mesh overlap & 0 back-to-back!)
+            quadflow.add_box_bounds(
+                bm_hw, x_cb0, x_cb1, y_int - 0.036, y_int, 0.96, 1.03,
+                mat_idx=0, bevel=0.004, bevel_segments=b_segs,
+            )
+            quadflow.add_box_bounds(
+                bm_hw, x_cb0 + 0.04, x_cb1 - 0.04, y_int - 0.066, y_int - 0.0375, 0.972, 1.018,
+                mat_idx=0, bevel=0.005, bevel_segments=b_segs,
             )
 
-        # 3 machined commercial barrel hinge knuckles centered exactly on local (0, 0, z_hinge)!
+        # 3 machined commercial barrel hinge knuckles along hinge edge (zero overlap, snug to leaf & frame!)
+        y_knuckle = 0.0035 if outswing else -0.0035
         for z_h in (0.28, 0.5 * leaf_h, leaf_h - 0.24):
             quadflow.add_cylinder(
-                bm_lf, (0.0, 0.0, z_h - 0.052), (0.0, 0.0, z_h + 0.052), 0.0095, 0.0095, segs=hw_segs, mat_idx=idx_hw
+                bm_hw, (0.0, y_knuckle, z_h - 0.052), (0.0, y_knuckle, z_h + 0.052),
+                0.0085, 0.0085, segs=hw_segs, mat_idx=0,
             )
 
+        quadflow.ensure_all_islands_outward(bm_lf)
+        # Prune unused material slots on the leaf mesh (hardware moved to `*_Hardware`, zero unused-slot warnings!)
+        leaf_mats_pruned = leaf_mats
+        if leaf_mats:
+            used_idxs = sorted({int(f.material_index) for f in bm_lf.faces if 0 <= int(f.material_index) < len(leaf_mats)})
+            if used_idxs and len(used_idxs) < len(leaf_mats):
+                remap_m = {old_i: new_i for new_i, old_i in enumerate(used_idxs)}
+                for f in bm_lf.faces:
+                    f.material_index = remap_m.get(int(f.material_index), 0)
+                leaf_mats_pruned = [leaf_mats[i] for i in used_idxs]
         leaf_me = quadflow.finalize_mesh_data(
-            bm_lf, leaf_name, mats=leaf_mats, smooth=True, sharp_angle=35.0, auto_uv=True
+            bm_lf, leaf_name, mats=leaf_mats_pruned, smooth=True, sharp_angle=35.0, auto_uv=True, triangulate=False
         )
         leaf_ob = bpy.data.objects.new(leaf_name, leaf_me)
         hinge_world = xf_opening @ Vector((x_jamb_local, y_hinge_pin, 0.0))
@@ -500,6 +584,30 @@ def build_hinged_door_assembly(
         leaf_ob["vf_door_meeting_gap"] = float(meeting_gap if double else 0.0)
         col.objects.link(leaf_ob)
         leaf_obs.append(leaf_ob)
+
+        if len(bm_hw.faces) > 0:
+            quadflow.ensure_all_islands_outward(bm_hw)
+            hw_suffix = f"_{'L' if leaf_idx == 0 else 'R'}" if double else ""
+            hw_name = f"{name}_Hardware{hw_suffix}"
+            hw_mats = [m_hw or m_leaf or m_frame] if (m_hw or m_leaf or m_frame) is not None else None
+            hw_me = quadflow.finalize_mesh_data(
+                bm_hw, hw_name, mats=hw_mats, smooth=True, sharp_angle=35.0, auto_uv=True, triangulate=False
+            )
+            hw_ob = bpy.data.objects.new(hw_name, hw_me)
+            hw_ob.parent = leaf_ob
+            hw_ob.matrix_parent_inverse = Matrix.Identity(4)
+            hw_ob.location = (0.0, 0.0, 0.0)
+            hw_ob.rotation_euler = (0.0, 0.0, 0.0)
+            hw_ob.scale = (1.0, 1.0, 1.0)
+            hw_ob["vf_door_hardware"] = True
+            hw_ob["vf_parent_door_leaf"] = leaf_name
+            hw_ob["vf_movable"] = True
+            hw_ob["vf_asset_set"] = asset_set
+            hw_ob["vf_detail_class"] = "secondary_prop"
+            col.objects.link(hw_ob)
+            hardware_obs.append(hw_ob)
+        else:
+            bm_hw.free()
 
         if bm_lg is not None:
             if len(bm_lg.faces) > 0:
@@ -586,6 +694,7 @@ def build_hinged_door_assembly(
         "frame": frame_ob,
         "leaves": leaf_obs,
         "glass_leaves": glass_leaf_obs,
+        "hardware": hardware_obs,
         "sockets": socket_obs,
         "hinges": hinge_metas,
         "actions": actions,
@@ -809,7 +918,7 @@ def build_sectional_bay_door(
 
     tier = detail.resolve_detail_tier(detail_tier) if detail_tier is not None else detail.get_active_tier()
     arc_segs = tier.resolve_segs("fillet")
-    cyl_segs = tier.resolve_segs("minor")
+    cyl_segs = tier.resolve_segs("tube")
     b_segs = tier.resolve_segs("bevel")
     m_frame, m_track, m_glass, m_rubber = _resolve_door_mats(mats)
     if isinstance(mats, dict):
@@ -843,39 +952,120 @@ def build_sectional_bay_door(
     n_panels = track.panel_count
 
     # 1. Stationary Tracks, Curved Elbows, Torsion Shaft, Drums & Overhead Opener
-    #    Every bracket embeds 10 mm into wall/tracks & overhead stabilizer bar physically ties tracks to opener.
-    #    Torsion shaft & opener sit strictly ABOVE `z_overhead + panel_t` so articulated panels NEVER graze hardware!
+    #    Every bracket embeds 4 mm cleanly into wall (<= 8 mm pairwise clip limit) & tracks use authentic
+    #    hollow open-inward C-channel steel profiles swept with exact planar YZ frames (0.000 mm Z-drift,
+    #    0.000 mm roller clipping inside the channel!).
     bm_tr = bmesh.new()
     track_yz = track.sample_track_polyline(arc_segs=arc_segs, extra_horiz=0.45)
     # Lift steel J-track bottom 4 mm above concrete slab (real washdown rust clearance + zero floor back-to-back!)
     track_yz_steel = [(track_yz[0][0], max(0.004, track_yz[0][1]))] + list(track_yz[1:])
-    j_prof = [(-0.022, -0.022), (0.022, -0.022), (0.022, 0.022), (-0.022, 0.022)]
+    # 8-vert open-inward C-channel steel track profile in `(u_out, n_inplane)`:
+    #   roller wheel spans `u_out in [-0.010, +0.010]`, `n_inplane in [-0.0265, +0.0135]`,
+    #   riding strictly INSIDE the hollow 6 mm steel channel (`u_out < +0.013`, `n in [-0.029, +0.016]`) -> 0.0 mm clip!
+    c_prof = [
+        (-0.004, -0.035),
+        (0.019, -0.035),
+        (0.019, 0.022),
+        (-0.004, 0.022),
+        (-0.004, 0.016),
+        (0.013, 0.016),
+        (0.013, -0.029),
+        (-0.004, -0.029),
+    ]
     y_end = track_yz[-1][0]
     z_torsion = track.z_overhead_local + 0.14
     z_op = track.z_overhead_local + 0.28
     y_op_end = y_end - 0.22
-    kerf = 0.00020  # 0.20 mm flush mechanical clearance (ZERO intra-mesh BVH overlaps!)
+    kerf = 0.0014  # 1.4 mm mechanical clearance (> 1.0 mm back-to-back eps, < 2.0 mm float tol, 0 BVH overlaps!)
+    wall_tuck = 0.004  # 4 mm flush masonry seating (<= 8 mm pairwise clipping budget, 0 mm gap!)
+
+    def _sweep_planar_yz_c_track(bm_dst: bmesh.types.BMesh, tx_c: float, sx_sign: float) -> None:
+        """Sweep open-inward C-channel strictly in the YZ plane (`0.0000 mm` Z-drift, 3-quad caps)."""
+        n_pts = len(track_yz_steel)
+        if n_pts < 2:
+            return
+        # Exact 2D YZ edge tangents & normals (`+Y` on vertical run, `+Z` on horizontal run!)
+        e_tans: list[tuple[float, float]] = []
+        e_nrms: list[tuple[float, float]] = []
+        for i in range(n_pts - 1):
+            dy = track_yz_steel[i + 1][0] - track_yz_steel[i][0]
+            dz = track_yz_steel[i + 1][1] - track_yz_steel[i][1]
+            el = max(1e-9, math.hypot(dy, dz))
+            ty, tz = dy / el, dz / el
+            e_tans.append((ty, tz))
+            e_nrms.append((tz, -ty))
+        rings_c: list[list[bmesh.types.BMVert]] = []
+        for i in range(n_pts):
+            py, pz = track_yz_steel[i]
+            if i == 0:
+                ny, nz = e_nrms[0]
+                m_sc = 1.0
+            elif i == n_pts - 1:
+                ny, nz = e_nrms[-1]
+                m_sc = 1.0
+            elif abs(e_nrms[i][0]) < 1e-6:
+                # Tangent joint entering horizontal overhead rail -> lock exact `+Z` normal (`0.000 mm` Z-drift!)
+                ny, nz = e_nrms[i]
+                m_sc = 1.0
+            elif abs(e_nrms[i - 1][1]) < 1e-6:
+                # Tangent joint leaving vertical run -> lock exact `+Y` normal (`0.000 mm` Y-drift!)
+                ny, nz = e_nrms[i - 1]
+                m_sc = 1.0
+            else:
+                n0y, n0z = e_nrms[i - 1]
+                n1y, n1z = e_nrms[i]
+                by, bz = n0y + n1y, n0z + n1z
+                bl = math.hypot(by, bz)
+                if bl < 1e-7:
+                    ny, nz, m_sc = n1y, n1z, 1.0
+                else:
+                    ny, nz = by / bl, bz / bl
+                    m_sc = 1.0 / max(0.35, ny * n0y + nz * n0z)
+            rg = [
+                bm_dst.verts.new((tx_c + sx_sign * u_o, py + ny * (n_v * m_sc), pz + nz * (n_v * m_sc)))
+                for u_o, n_v in c_prof
+            ]
+            rings_c.append(rg)
+        tr_faces: list[bmesh.types.BMFace] = []
+        np_c = len(c_prof)
+        for i in range(n_pts - 1):
+            r0, r1 = rings_c[i], rings_c[i + 1]
+            for p in range(np_c):
+                pn = (p + 1) % np_c
+                f = bm_dst.faces.new((r0[p], r1[p], r1[pn], r0[pn]))
+                f.material_index = 0
+                tr_faces.append(f)
+        # 3 pure convex mitered trapezoid end-caps per open end (`0` tris, `0` slivers, `0.0 deg` rim tilt!)
+        for end_r, rev_c in ((rings_c[0], True), (rings_c[-1], False)):
+            for vs_q in ((end_r[0], end_r[1], end_r[6], end_r[7]), (end_r[1], end_r[2], end_r[5], end_r[6]), (end_r[2], end_r[3], end_r[4], end_r[5])):
+                fc = bm_dst.faces.new(tuple(reversed(vs_q)) if rev_c else vs_q)
+                fc.material_index = 0
+                tr_faces.append(fc)
+        if quadflow._island_signed_volume(bm_dst.verts, tr_faces) < -1e-11:
+            bmesh.ops.reverse_faces(bm_dst, faces=tr_faces)
+        for f in tr_faces:
+            f.normal_update()
+        quadflow._apply_uv_rect_to_faces(bm_dst, tr_faces, "UVMap")
 
     for sx in (-1.0, 1.0):
         tx = sx * (hw + 0.036)
-        pts3 = [Vector((tx, py, pz)) for py, pz in track_yz_steel]
-        arch.sweep_profile_along_path(
-            bm_tr, pts3, j_prof, closed_path=False, closed_profile=True, up_lock=None, mat_idx=0, cap_ends=True
-        )
-        # Wall mounting angle brackets: flush behind vertical J-track (+0.022 + kerf -> wall)
+        _sweep_planar_yz_c_track(bm_tr, tx, sx)
+        x_ch0, x_ch1 = min(tx + sx * (-0.004), tx + sx * 0.019), max(tx + sx * (-0.004), tx + sx * 0.019)
+        x_ch_mid = 0.5 * (x_ch0 + x_ch1)
+        # Wall mounting angle brackets: flush behind vertical C-track (`+0.022 + kerf -> wall + 4 mm`)
         for zb in (0.45, 1.45, 2.45, max(2.6, track.L_vert - 0.15)):
             if zb < track.L_vert:
                 quadflow.add_box_bounds(
                     bm_tr,
-                    tx - 0.022, tx + 0.022,
-                    0.022 + kerf, track_inset + 0.012,
+                    x_ch0, x_ch1,
+                    0.022 + kerf, track_inset + wall_tuck,
                     zb - 0.04, zb + 0.04,
                     mat_idx=0, bevel=0.002, bevel_segments=b_segs,
                 )
-        # Overhead horizontal track hanger drop-struts: seated flush ATOP horizontal J-track & BELOW crossbar!
+        # Overhead horizontal track hanger drop-struts: seated flush ATOP horizontal C-track & BELOW crossbar!
         for yh in (-track.r_elbow - 0.6, 0.5 * (-track.r_elbow + y_end), y_end + 0.12):
             quadflow.add_box_bounds(
-                bm_tr, tx - 0.014, tx + 0.014, yh - 0.014, yh + 0.014,
+                bm_tr, x_ch_mid - 0.011, x_ch_mid + 0.011, yh - 0.012, yh + 0.012,
                 track.z_overhead_local + 0.022 + kerf, z_op + 0.075 - kerf,
                 mat_idx=0, bevel=0.002, bevel_segments=b_segs,
             )
@@ -887,11 +1077,11 @@ def build_sectional_bay_door(
         z_op + 0.075, z_op + 0.115, mat_idx=0, bevel=0.002, bevel_segments=b_segs,
     )
     # Torsion spring shaft (segmented cleanly between bearings, springs & cable drums -> ZERO overlap!),
-    # strictly ABOVE overhead door sweep!
-    y_torsion = track_inset - 0.045
-    # Center bearing plate (embeds 12 mm into interior header wall -> zero WallShell back-to-back!)
+    # strictly ABOVE overhead door sweep & clear of interior header wall (`65 mm` cable drum + 7 mm clearance -> 0 clip!)
+    y_torsion = track_inset - 0.072
+    # Center bearing plate (embeds 4 mm cleanly into interior header wall -> 0 gap, <= 8 mm clip limit!)
     quadflow.add_box_bounds(
-        bm_tr, -0.055, 0.055, y_torsion - 0.035, track_inset + 0.012, z_torsion - 0.070, z_torsion + 0.070, mat_idx=0, bevel=0.003, bevel_segments=b_segs
+        bm_tr, -0.055, 0.055, y_torsion - 0.035, track_inset + wall_tuck, z_torsion - 0.070, z_torsion + 0.070, mat_idx=0, bevel=0.003, bevel_segments=b_segs
     )
     for sx in (-1.0, 1.0):
         # Short shaft stub from center bearing plate -> torsion spring
@@ -928,7 +1118,7 @@ def build_sectional_bay_door(
         quadflow.add_box_bounds(
             bm_tr,
             min(sx * plate_in, sx * plate_out), max(sx * plate_in, sx * plate_out),
-            y_torsion - 0.028, track_inset + 0.012,
+            y_torsion - 0.028, track_inset + wall_tuck,
             z_torsion - 0.065, z_torsion + 0.065, mat_idx=0, bevel=0.003, bevel_segments=b_segs,
         )
     # Center overhead trolley rail (butts flush between opener powerhead & header clevis bracket -> ZERO overlap!)
@@ -937,7 +1127,7 @@ def build_sectional_bay_door(
     )
     # Header clevis mounting bracket anchoring trolley rail to interior wall
     quadflow.add_box_bounds(
-        bm_tr, -0.058, 0.058, track_inset - 0.045, track_inset + 0.012, z_op - 0.055, z_op + 0.055, mat_idx=0, bevel=0.003, bevel_segments=b_segs
+        bm_tr, -0.058, 0.058, track_inset - 0.045, track_inset + wall_tuck, z_op - 0.055, z_op + 0.055, mat_idx=0, bevel=0.003, bevel_segments=b_segs
     )
     # Vertical hanger strap tying stabilizer crossbar to trolley rail top (flush at both ends!)
     quadflow.add_box_bounds(
@@ -969,6 +1159,30 @@ def build_sectional_bay_door(
         triangulate_ngons_only=True,
         keep_quads=True,
     )
+    # Clean non-overlapping UV unwrap & island pack on multi-part steel track/opener (0% UV overlap!)
+    if len(track_ob.data.polygons) > 0:
+        uv_t = track_ob.data.uv_layers.get("UVMap") or track_ob.data.uv_layers.new(name="UVMap")
+        track_ob.data.uv_layers.active = uv_t
+        core.ensure_object_mode()
+        for o_sel in bpy.context.view_layer.objects:
+            o_sel.select_set(False)
+        track_ob.select_set(True)
+        bpy.context.view_layer.objects.active = track_ob
+        try:
+            bpy.ops.object.mode_set(mode="EDIT")
+            bpy.ops.mesh.select_all(action="SELECT")
+            bpy.ops.uv.smart_project(angle_limit=math.radians(60.0), island_margin=0.015, scale_to_bounds=False)
+            bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.015)
+            bpy.ops.object.mode_set(mode="OBJECT")
+        finally:
+            core.ensure_object_mode()
+            track_ob.select_set(False)
+        bm_tu = bmesh.new()
+        bm_tu.from_mesh(track_ob.data)
+        quadflow._clamp_then_nudge_uvs(bm_tu)
+        bm_tu.to_mesh(track_ob.data)
+        bm_tu.free()
+        track_ob.data.update()
     track_ob["vf_opening_name"] = opening.name
     track_ob["vf_opening_id"] = opening.name
     track_ob["vf_arch_role"] = "bay_door_track"
@@ -976,6 +1190,7 @@ def build_sectional_bay_door(
     track_ob["vf_bay_door_part"] = "track"
     track_ob["vf_bay_door_id"] = str(name)
     track_ob["vf_bay_role"] = "track"
+    track_ob["vf_allow_sloped_datum"] = True  # Smooth 90-deg circular steel elbow tangentially approaches horizontal!
 
     # Compute dense world-space track spline points for QA & runtime kinematics verification
     world_track_pts = [

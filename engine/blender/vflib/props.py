@@ -2292,3 +2292,28 @@ def add_shipping_carton(
             faces.append(f)
     faces.extend(_cap_ring_coons(bm, rings[-1], _rot_pt(Vector((0.0, 0.0, h)), origin, rot_z), flip=False, mat_idx=mat_carton, uv_g_pt=(0.5, 0.93)))
     return faces
+
+
+# ---------------------------------------------------------------------------
+# v3.1 Commercial Retail & Hospitality Fixture Re-Exports (`vflib.props.*`)
+# ---------------------------------------------------------------------------
+if bpy is not None:
+    from ._quadflow.furniture_fixtures import (
+        add_acoustic_slat_panel,
+        add_beveled_signage_plaque,
+        add_curved_reception_counter,
+        add_recessed_display_bay,
+        add_sculpted_apparel_rack,
+        add_sculpted_display_pedestal,
+        build_beveled_signage_plaque,
+        spawn_recessed_display_bay,
+    )
+else:  # Pure-Python headless import outside Blender
+    add_acoustic_slat_panel = None  # type: ignore[assignment]
+    add_beveled_signage_plaque = None  # type: ignore[assignment]
+    add_curved_reception_counter = None  # type: ignore[assignment]
+    add_recessed_display_bay = None  # type: ignore[assignment]
+    add_sculpted_apparel_rack = None  # type: ignore[assignment]
+    add_sculpted_display_pedestal = None  # type: ignore[assignment]
+    build_beveled_signage_plaque = None  # type: ignore[assignment]
+    spawn_recessed_display_bay = None  # type: ignore[assignment]

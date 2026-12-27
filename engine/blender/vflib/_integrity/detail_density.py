@@ -216,8 +216,9 @@ def _compute_mesh_detail_metrics(
 
     r_razor = (len_gt65 / len_gt1) if len_gt1 > 1e-9 else 0.0
 
-    # Keep only curved edges that belong to a true multi-step curved chain (>= 2 consecutive
-    # equal-area smooth steps across a face or its coplanar quad partner -> eliminates 1-seg & 2-seg bevels!)
+    # Keep only curved edges that belong to a true multi-step curved chain (BOTH incident faces
+    # continue the curve across equal-area smooth steps -> eliminates 1-seg 45-deg building corner
+    # chamfers & 2-seg edge bevels while detecting 100% of closed cylinders, arches & curved shells!)
     curved_thetas: list[float] = []
     curved_wts: list[float] = []
     curved_faces: set[int] = set()
@@ -231,7 +232,7 @@ def _compute_mesh_detail_metrics(
                         return True
             return False
 
-        if _has_chain_neighbor(f0_i) or _has_chain_neighbor(f1_i):
+        if _has_chain_neighbor(f0_i) and _has_chain_neighbor(f1_i):
             curved_thetas.append(theta)
             curved_wts.append(awt)
             curved_faces.add(f0_i)

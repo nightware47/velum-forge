@@ -100,6 +100,7 @@ def audit_door_openings(objs, wall_objs=None, tol: float = 0.006) -> list[str]:
         if (
             d_role == "leaf_glass"
             or bool(ob.get("vf_door_leaf_glass"))
+            or bool(ob.get("vf_door_hardware"))
             or str(ob.get("sc_role") or "").strip().lower() == "glass"
         ):
             continue
@@ -1051,6 +1052,7 @@ def audit_window_openings(objs, wall_objs=None, tol: float = 0.002) -> list[str]
             or bool(ob.get("vf_door_frame"))
             or bool(ob.get("vf_door_leaf"))
             or bool(ob.get("vf_door_leaf_glass"))
+            or bool(ob.get("vf_door_hardware"))
             or b_role in ("frame", "glass", "track")
             or ob.get("vf_bay_door_id") is not None
             or bool(ob.get("vf_bay_door"))
@@ -1832,5 +1834,408 @@ def audit_interior_window_obstructions(objs) -> list[str]:
                         f"relocate window opening or shift fixture cleanly clear of glazing!)"
                     )
                     break
+
+    return violations
+
+
+def _build_radial_envelope_lookup(
+    host_obs: list[bpy.types.Object],
+    *,
+    center_xy: tuple[float, float] = (0.0, 0.0),
+    z_step: float = 0.25,
+    angle_samples: int = 360,
+    z_band: tuple[float, float] | None = None,
+) -> tuple[list[float], list[float], float, float]:
+    """Sample combined `r_out_min(z)` profile across `host_obs` via radial raycasting."""
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    dg = bpy.context.evaluated_depsgraph_get()
+    all_verts: list[Vector] = []
+    all_tris: list[tuple[int, int, int]] = []
+    z_lo_all = float("inf")
+    z_hi_all = float("-inf")
+    r_max_all = 1.0
+
+    for hob in host_obs:
+        if hob is None or hob.type != "MESH" or hob.data is None:
+            continue
+        bm = _world_bmesh(hob, dg=dg, evaluated=True)
+        try:
+            if len(bm.faces) == 0:
+                continue
+            base = len(all_verts)
+            for v in bm.verts:
+                co = v.co.copy()
+                all_verts.append(co)
+                if co.z < z_lo_all:
+                    z_lo_all = float(co.z)
+                if co.z > z_hi_all:
+                    z_hi_all = float(co.z)
+                rr = math.hypot(float(co.x) - cx, float(co.y) - cy)
+                if rr > r_max_all:
+                    r_max_all = rr
+            for f in bm.faces:
+                if len(f.verts) >= 3:
+                    v0 = base + f.verts[0].index
+                    for k in range(1, len(f.verts) - 1):
+                        all_tris.append((v0, base + f.verts[k].index, base + f.verts[k + 1].index))
+        finally:
+            bm.free()
+
+    if not all_tris or z_lo_all >= z_hi_all:
+        return [], [], 0.0, 0.0
+
+    bvh = BVHTree.FromPolygons(all_verts, all_tris, epsilon=0.0)
+    z0 = max(z_lo_all, float(z_band[0])) if z_band is not None else z_lo_all
+    z1 = min(z_hi_all, float(z_band[1])) if z_band is not None else z_hi_all
+    if z1 <= z0 + 1e-5:
+        return [], [], z0, z1
+
+    step = max(0.05, float(z_step))
+    n_ang = max(72, int(angle_samples))
+    max_probe = r_max_all + 2.0
+    ang_vecs = [Vector((math.cos(math.tau * i / n_ang), math.sin(math.tau * i / n_ang), 0.0)) for i in range(n_ang)]
+
+    zs: list[float] = []
+    r_outs: list[float] = []
+    cur_z = z0
+    z_grid: list[float] = []
+    while cur_z < z1 - 1e-6:
+        z_grid.append(cur_z)
+        cur_z += step
+    if not z_grid or abs(z_grid[-1] - z1) > 1e-4:
+        z_grid.append(z1)
+
+    for zp in z_grid:
+        slice_r_out: list[float] = []
+        for dv in ang_vecs:
+            cur_r = 0.05
+            last_r = None
+            for _ in range(24):
+                orig = Vector((cx + dv.x * cur_r, cy + dv.y * cur_r, zp))
+                loc, _nrm, _idx, dist = bvh.ray_cast(orig, dv, max_probe - cur_r)
+                if loc is None or dist is None:
+                    break
+                last_r = cur_r + float(dist)
+                cur_r = last_r + 1e-4
+                if cur_r >= max_probe:
+                    break
+            if last_r is not None:
+                slice_r_out.append(last_r)
+        if slice_r_out:
+            zs.append(float(zp))
+            r_outs.append(float(min(slice_r_out)))
+    return zs, r_outs, z0, z1
+
+
+def _interp_radial_envelope(zs: list[float], r_vals: list[float], z: float) -> float | None:
+    if not zs:
+        return None
+    if z <= zs[0]:
+        return r_vals[0]
+    if z >= zs[-1]:
+        return r_vals[-1]
+    lo, hi = 0, len(zs) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if zs[mid] <= z:
+            lo = mid
+        else:
+            hi = mid
+    dz = zs[hi] - zs[lo]
+    if dz <= 1e-9:
+        return min(r_vals[lo], r_vals[hi])
+    t = (z - zs[lo]) / dz
+    return r_vals[lo] + t * (r_vals[hi] - r_vals[lo])
+
+
+def audit_interior_shell_containment(
+    interior_objs,
+    host_shell_obs,
+    *,
+    radial_margin_m: float = 0.015,
+    center_xy: tuple[float, float] = (0.0, 0.0),
+    z_band: tuple[float, float] | None = None,
+    exclude_names=(),
+    z_step: float = 0.25,
+    angle_samples: int = 360,
+) -> list[str]:
+    """Audit interior objects against a cylindrical/conical/curved host shell's outer envelope `r_out_min(z)`.
+
+    Flags ANY interior object vertex whose world radial distance from `center_xy` exceeds
+    `r_out_min(z) - radial_margin_m`, reporting exact object name, offending vertex count,
+    maximum overshoot in mm, and Z height — catching exterior shell poke-throughs automatically!
+    """
+    bpy.context.view_layer.update()
+    host_list = (
+        [host_shell_obs]
+        if (host_shell_obs is not None and not isinstance(host_shell_obs, (list, tuple, set)))
+        else list(host_shell_obs or ())
+    )
+    host_meshes = [o for o in host_list if o is not None and o.type == "MESH" and o.data is not None]
+    if not host_meshes:
+        return []
+
+    int_list = (
+        [interior_objs]
+        if (interior_objs is not None and not isinstance(interior_objs, (list, tuple, set)))
+        else list(interior_objs or ())
+    )
+    excl_set = {str(n) for n in (exclude_names or ())}
+    host_set = set(host_meshes)
+    int_meshes = [
+        o for o in int_list
+        if o is not None
+        and o.type == "MESH"
+        and o.data is not None
+        and o not in host_set
+        and o.name not in excl_set
+        and not bool(o.get("vf_ignore_qa"))
+    ]
+    if not int_meshes:
+        return []
+
+    zs, r_out_mins, env_z0, env_z1 = _build_radial_envelope_lookup(
+        host_meshes,
+        center_xy=center_xy,
+        z_step=z_step,
+        angle_samples=angle_samples,
+        z_band=z_band,
+    )
+    if not zs:
+        return []
+
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    margin = max(0.0, float(radial_margin_m))
+    dg = bpy.context.evaluated_depsgraph_get()
+    violations: list[str] = []
+
+    for ob in sorted(int_meshes, key=lambda o: o.name):
+        bm = _world_bmesh(ob, dg=dg, evaluated=True)
+        try:
+            poke_cnt = 0
+            max_over = 0.0
+            worst_z = 0.0
+            worst_r = 0.0
+            worst_lim = 0.0
+            for v in bm.verts:
+                vz = float(v.co.z)
+                if z_band is not None and (vz < float(z_band[0]) - 1e-4 or vz > float(z_band[1]) + 1e-4):
+                    continue
+                if vz < env_z0 - 1e-4 or vz > env_z1 + 1e-4:
+                    continue
+                r_env = _interp_radial_envelope(zs, r_out_mins, vz)
+                if r_env is None:
+                    continue
+                r_lim = r_env - margin
+                r_v = math.hypot(float(v.co.x) - cx, float(v.co.y) - cy)
+                over = r_v - r_lim
+                if over > 1e-4:
+                    poke_cnt += 1
+                    if over > max_over:
+                        max_over = over
+                        worst_z = vz
+                        worst_r = r_v
+                        worst_lim = r_lim
+            if poke_cnt > 0:
+                violations.append(
+                    f"{ob.name}: exterior shell containment breach — {poke_cnt} vertex/vertices exceed "
+                    f"host outer envelope r_out_min(z) - {margin * 1000.0:.1f}mm by up to "
+                    f"{max_over * 1000.0:.1f}mm at Z={worst_z:.3f}m "
+                    f"(r={worst_r:.4f}m > safe_limit={worst_lim:.4f}m)"
+                )
+        finally:
+            bm.free()
+
+    return violations
+
+
+def _angle_in_deg_window(deg: float, start_deg: float, end_deg: float) -> bool:
+    """Return True if angle `deg` lies inside circular CCW arc `[start_deg, end_deg]` (handles wrap-around)."""
+    d = float(deg) % 360.0
+    a0 = float(start_deg) % 360.0
+    a1 = float(end_deg) % 360.0
+    if a0 <= a1:
+        return a0 <= d <= a1
+    # Wrap-around window (e.g. [340, 20] or [-20, +20])
+    return d >= a0 or d <= a1
+
+
+def audit_shaft_enclosure_clearances(
+    core_objs,
+    shaft_obs,
+    *,
+    z_min: float | None = None,
+    z_max: float | None = None,
+    alcove_angle_range_deg: tuple[float, float] | None = None,
+    min_clearance_m: float = 0.01,
+    center_xy: tuple[float, float] = (0.0, 0.0),
+) -> list[str]:
+    """Verify curved/cylindrical interior core drums completely enclose rectangular structural shafts.
+
+    Compares the structural shaft's outer vertices/edges (`r_shaft`) inside `[z_min, z_max]` against
+    the enclosing core drum mesh(es) (`r_core`) at the same azimuth & Z height outside any explicit
+    `alcove_angle_range_deg = (deg_start, deg_end)` doorway window — automatically catching grey
+    rectangular elevator/stair shaft corners poking through circular core walls!
+    """
+    bpy.context.view_layer.update()
+    core_list = (
+        [core_objs]
+        if (core_objs is not None and not isinstance(core_objs, (list, tuple, set)))
+        else list(core_objs or ())
+    )
+    shaft_list = (
+        [shaft_obs]
+        if (shaft_obs is not None and not isinstance(shaft_obs, (list, tuple, set)))
+        else list(shaft_obs or ())
+    )
+    core_meshes = [o for o in core_list if o is not None and o.type == "MESH" and o.data is not None]
+    shaft_meshes = [o for o in shaft_list if o is not None and o.type == "MESH" and o.data is not None]
+    if not shaft_meshes:
+        return []
+
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    min_clr = max(0.0, float(min_clearance_m))
+    dg = bpy.context.evaluated_depsgraph_get()
+
+    # Build combined world-space BVH of all enclosing core drum objects
+    c_verts: list[Vector] = []
+    c_tris: list[tuple[int, int, int]] = []
+    core_z_lo = float("inf")
+    core_z_hi = float("-inf")
+    core_r_max = 1.0
+    for cob in core_meshes:
+        bm_c = _world_bmesh(cob, dg=dg, evaluated=True)
+        try:
+            if len(bm_c.faces) == 0:
+                continue
+            base = len(c_verts)
+            for v in bm_c.verts:
+                co = v.co.copy()
+                c_verts.append(co)
+                core_z_lo = min(core_z_lo, float(co.z))
+                core_z_hi = max(core_z_hi, float(co.z))
+                core_r_max = max(core_r_max, math.hypot(float(co.x) - cx, float(co.y) - cy))
+            for f in bm_c.faces:
+                if len(f.verts) >= 3:
+                    v0 = base + f.verts[0].index
+                    for k in range(1, len(f.verts) - 1):
+                        c_tris.append((v0, base + f.verts[k].index, base + f.verts[k + 1].index))
+        finally:
+            bm_c.free()
+
+    if not c_tris:
+        return ["audit_shaft_enclosure_clearances: core_objs contains no enclosing mesh geometry to wrap shaft_obs"]
+
+    core_bvh = BVHTree.FromPolygons(c_verts, c_tris, epsilon=0.0)
+    z0_eff = float(z_min) if z_min is not None else core_z_lo
+    z1_eff = float(z_max) if z_max is not None else core_z_hi
+    if z1_eff <= z0_eff + 1e-5:
+        return []
+
+    # Probe Z heights inside the overlap band (avoids grazing exact floor/ceiling cap boundary edges)
+    z_inset = min(0.08, 0.15 * (z1_eff - z0_eff))
+    n_z = max(3, min(12, int(round((z1_eff - z0_eff) / 0.5)) + 1))
+    probe_zs = [
+        (z0_eff + z_inset) + ((z1_eff - z_inset) - (z0_eff + z_inset)) * (k / float(max(1, n_z - 1)))
+        for k in range(n_z)
+    ]
+
+    def _core_outer_radius_at(deg: float, z_val: float, r_probe_max: float) -> float | None:
+        rad = math.radians(deg)
+        dv = Vector((math.cos(rad), math.sin(rad), 0.0))
+        cur_r = 0.05
+        last_r = None
+        for _ in range(24):
+            orig = Vector((cx + dv.x * cur_r, cy + dv.y * cur_r, z_val))
+            loc, _nrm, _idx, dist = core_bvh.ray_cast(orig, dv, r_probe_max - cur_r)
+            if loc is None or dist is None:
+                break
+            last_r = cur_r + float(dist)
+            cur_r = last_r + 1e-4
+            if cur_r >= r_probe_max:
+                break
+        return last_r
+
+    violations: list[str] = []
+    for sob in sorted(shaft_meshes, key=lambda o: o.name):
+        bm_s = _world_bmesh(sob, dg=dg, evaluated=True)
+        try:
+            # Sample vertices & edge crossings inside [z0_eff, z1_eff] to capture shaft corners cleanly
+            sample_pts: list[tuple[float, float, float]] = []  # (r, deg, z)
+            for v in bm_s.verts:
+                vz = float(v.co.z)
+                if z0_eff - 1e-3 <= vz <= z1_eff + 1e-3:
+                    r_v = math.hypot(float(v.co.x) - cx, float(v.co.y) - cy)
+                    if r_v > 0.05:
+                        deg_v = math.degrees(math.atan2(float(v.co.y) - cy, float(v.co.x) - cx)) % 360.0
+                        # Clamp Z slightly inside [z0_eff, z1_eff] so boundary verts still test enclosing core wall
+                        z_test = max(z0_eff + z_inset, min(z1_eff - z_inset, vz))
+                        sample_pts.append((r_v, deg_v, z_test))
+            for zp in probe_zs:
+                for e in bm_s.edges:
+                    v0, v1 = e.verts[0].co, e.verts[1].co
+                    if (v0.z <= zp <= v1.z or v1.z <= zp <= v0.z) and abs(v1.z - v0.z) > 1e-6:
+                        t = (zp - v0.z) / (v1.z - v0.z)
+                        p = v0.lerp(v1, t)
+                        r_p = math.hypot(float(p.x) - cx, float(p.y) - cy)
+                        if r_p > 0.05:
+                            deg_p = math.degrees(math.atan2(float(p.y) - cy, float(p.x) - cx)) % 360.0
+                            sample_pts.append((r_p, deg_p, zp))
+
+            if not sample_pts:
+                continue
+
+            # Deduplicate near-identical (angle, z) corner probes keeping the outermost radius `r_shaft`
+            buckets: dict[tuple[int, int], tuple[float, float, float]] = {}
+            for r_p, deg_p, zp in sample_pts:
+                if alcove_angle_range_deg is not None and _angle_in_deg_window(
+                    deg_p, alcove_angle_range_deg[0], alcove_angle_range_deg[1]
+                ):
+                    continue
+                bk = (int(round(deg_p * 2.0)) % 720, int(round(zp * 4.0)))
+                prev = buckets.get(bk)
+                if prev is None or r_p > prev[0]:
+                    buckets[bk] = (r_p, deg_p, zp)
+
+            breach_cnt = 0
+            worst_shortfall = 0.0
+            worst_info = None
+            probe_lim = max(core_r_max, max(p[0] for p in sample_pts)) + 2.0
+
+            for r_sh, deg_sh, zp in buckets.values():
+                r_core = _core_outer_radius_at(deg_sh, zp, probe_lim)
+                if r_core is None:
+                    shortfall = r_sh + min_clr
+                    breach_cnt += 1
+                    if shortfall > worst_shortfall:
+                        worst_shortfall = shortfall
+                        worst_info = (r_sh, 0.0, deg_sh, zp, True)
+                else:
+                    clearance = r_core - r_sh
+                    if clearance < min_clr - 1e-4:
+                        shortfall = min_clr - clearance
+                        breach_cnt += 1
+                        if shortfall > worst_shortfall:
+                            worst_shortfall = shortfall
+                            worst_info = (r_sh, r_core, deg_sh, zp, False)
+
+            if breach_cnt > 0 and worst_info is not None:
+                r_sh, r_core, deg_sh, zp, is_uncovered = worst_info
+                if is_uncovered:
+                    violations.append(
+                        f"{sob.name}: structural shaft corner exposed outside core drum enclosure "
+                        f"({breach_cnt} sample(s); worst uncovered at deg={deg_sh:.1f}, Z={zp:.3f}m, "
+                        f"r_shaft={r_sh:.4f}m — core drum must enclose outside alcove window!)"
+                    )
+                else:
+                    actual_clr_mm = (r_core - r_sh) * 1000.0
+                    violations.append(
+                        f"{sob.name}: shaft corner pokes through or violates core enclosure clearance "
+                        f"({breach_cnt} sample(s); worst at deg={deg_sh:.1f}, Z={zp:.3f}m: "
+                        f"r_core={r_core:.4f}m vs r_shaft={r_sh:.4f}m -> clearance={actual_clr_mm:.1f}mm "
+                        f"< required {min_clr * 1000.0:.1f}mm)"
+                    )
+        finally:
+            bm_s.free()
 
     return violations

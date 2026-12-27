@@ -1,6 +1,6 @@
-# Velum Forge v3.0 API Signature Quick-Reference
+# Velum Forge v3.0 / v3.1 API Signature Quick-Reference
 
-Machine-verified exact signatures for the Velum Forge v3.0 Python engine (`engine/blender/vflib`).
+Machine-verified exact signatures for the Velum Forge v3.0 & v3.1 Python engine (`engine/blender/vflib`).
 Always check these exact parameter names and argument types before writing builders or bake scripts — zero trial-and-error `TypeError` runs!
 
 ---
@@ -50,7 +50,7 @@ refs.spawn_3d_guide_cage_from_depth_normal(asset_dir, *, ref_indices=None, targe
 env = ugc.get_roblox_head_envelope(scale_mode="classic", rig_path=None)
 # Returns: head_rings_m, eye_band_m, eye_bands_all_m, recommended_hat_fit_m:
 #   {"z_rim_recommended_m", "min_inner_rx_m", "min_inner_ry_m", "visor_tip_min_z_m", "max_bounds_studs"}
-r_head = ugc.interpolate_head_radius_m(env, z_m=-0.024)
+r_head = ugc.interpolate_head_radius_m(envelope, z_m=-0.024)
 
 ugc.spawn_roblox_block_rig(rig_path=None, collection_name="VF_UGC_Dummy_ref", *, mount_attachment_name="HatAttachment", mount_attachment_loc=(0.0, 0.0, 0.0))
 ugc.spawn_ugc_bounds_cage(ugc_type: str, scale="normal", collection_name="VF_UGC_Dummy_ref", *, attachment_loc=(0.0, 0.0, 0.0), attachment_name=None)
@@ -63,10 +63,14 @@ ugc.audit_ugc_eye_sightlines(acc_bvh, att_mw, *, ugc_type="hat", scale_mode="nor
 
 ```python
 detail.ComponentBudgetSpec(
-    name: str, role: str, min_segs: int, max_segs: int,
-    priority: float = 1.0, step: int = 4,
+    name: str, role: str = "hero_hardware", count: int = 1,
+    curvature: float = 0.75, silhouette_weight: float = 1.0,
+    min_segs: int | None = None, max_segs: int | None = None,
+    segs_mult: int | None = None, ref_segs: int = 24, ref_tris: float | None = None,
+    scaling_exp: float | None = None, bevel_segs: int | None = None, rings: int | None = None,
     coupled_to: str | None = None, coupling_ratio: float = 1.0,
-    coupling_mode: str = "scale",  # "scale" | "exact" | "divisor"
+    coupling_mode: str = "proportional",  # "proportional" | "exact" | "even_divisor"
+    coupling_fixed_extra_segs: int = 0,
 )
 
 # NOTE: Function is `resolve_component_segs` (NOT `get_component_segs`!)
@@ -152,7 +156,11 @@ quadflow.apply_zone_metadata(ob, zone_meta=None) -> dict[int, str]
 
 ```python
 # Hero UV packing:
-uv.UVZoneSpec(name: str, weight: float, aspect: float = 1.0, ...)
+uv.UVZoneSpec(
+    name: str, physical_area_m2: float, importance: float = 1.0,
+    min_px_per_mm: float = 0.0, upright: bool = True,
+    aspect_lock: float | None = None, max_aspect_distortion: float = 1.15, group: str = "baked",
+)
 packed = uv.pack_hero_weighted_atlas(zones, *, res=1024, gutter_px=6, outer_margin_uv=0.002, target_utilization=0.65, isolation_strict=False)
 uv.apply_packed_atlas_to_meshes(objs, packed, *, zone_resolver=None, preserve_existing_uv_layout=True, uv_name="UVMap", clamp_margin=0.001)
 
@@ -169,4 +177,338 @@ ctx = bake.resolve_bake_context(asset_dir, *, builder_module=None, argv=None, re
 bake.bake_pbr_set(objs, out_dir, prefix, *, res=2048, samples=64, isolate_for_ao=True, cooldown_s=1.0, shared_non_color=None)
 bake.reweld_and_clamp_uvs(objs, margin=0.001, weld_dist=1e-6)
 bake.build_bake_report(ctx, *, textures=None, lods=None, variants=None, export=None, calibration=None, extra=None, out_path=None)
+```
+
+---
+
+## 7. v3.1 Weapons Engine Primitives (`vflib.weapons` — 0E/0W High-Detail Craft)
+
+```python
+# Perforated octagonal handguard (0E/0W with keymod/mlok, front_chin_cutback, slot_countersink, lower_vents, bottom_slots & upper_crown_xz mating):
+weapons.add_perforated_octagonal_handguard(
+    bm, y0: float, y1: float, z_center: float, *,
+    w_half: float = 0.0205, h_half: float = 0.0235, chamfer: float = 0.0085,
+    lower_chamfer: float | None = None, wall_t: float = 0.0032,
+    n_slots: int = 4, slot_len: float = 0.024, slot_countersink: float = 0.0,
+    front_chin_cutback: float = 0.0, slot_corner_radius: float = 0.0,
+    slot_corner_segs: int = 3, slot_style: str = "rect_rounded",  # "rect_rounded" | "mlok" | "keymod"
+    dissolve_flat_loops: bool = True, use_concentric_bay_grid: bool = True,
+    even_wall_offset: bool = True, coplanar_end_rims: bool = True,
+    lower_vents: bool = False, lower_slot_count: int | None = None,
+    lower_slot_style: str = "rect_rounded",  # "rect_rounded" | "mlok" | "slanted_vent" | "keymod"
+    lower_slot_len: float | None = None, lower_slot_h: float = 0.0064,
+    lower_slot_countersink: float | None = None, bottom_slots: bool = False,
+    upper_crown_xz: Sequence[tuple[float, float]] | None = None,
+    chin_fold_z: float | None = None,
+) -> None
+
+# Monolithic sculpted upper shell (0E/0W with sealed/bored recessed bulkheads, chevron_band, left_pockets, stepped-bezel ejection port):
+weapons.add_quad_sculpted_milled_shell_y(
+    bm, y_bounds: tuple[float, float], *,
+    upper_crown_xz: Sequence[tuple[float, float]],
+    side_z_bounds: tuple[float, float],
+    lower_skirt_xz: Sequence[tuple[float, float]],
+    x_inner: float, inner_crown_xz: Sequence[tuple[float, float]] | None = None,
+    left_pockets: Sequence[dict[str, Any]] = (), right_pockets: Sequence[dict[str, Any]] = (),
+    u_extra: Sequence[float] = (), v_extra: Sequence[float] = (),
+    close_rear: bool = True, close_front: bool = True,
+    front_parting_chamfer: float = 0.0, recessed_front_cap_m: float = 0.0,
+    recessed_rear_cap_m: float = 0.0, local_loop_termination: bool = True,
+    dissolve_flat_loops: bool = True, preserve_bay_loops: bool = True,
+    max_quad_aspect: float = 8.0, seal_front_bulkhead: bool = False,
+    seal_rear_bulkhead: bool = False, front_bore_r: float = 0.0,
+) -> tuple[list[float], list[float]]
+
+# Single-island sculpted billet lower receiver + flared magwell + integral curved trigger guard + recessed pockets + takedown bosses:
+weapons.add_quad_monolithic_lower_chassis(
+    bm, y_bounds: tuple[float, float] = (0.001, 0.196), z_top: float = -0.0195, *,
+    w_half: float = 0.017, body_height: float = 0.0307, wall_t: float = 0.0034,
+    magwell_y_bounds: tuple[float, float] | None = None, magwell_drop: float = 0.031,
+    magwell_wall_t: float = 0.0028, magwell_cant_deg: float = 6.8, magwell_flare: float = 0.0008,
+    trigger_slot_y_bounds: tuple[float, float] | None = None, trigger_slot_half_x: float = 0.004,
+    trigger_guard_drop: float = 0.028, trigger_guard_thick: float = 0.0046,
+    include_trigger_guard: bool = True, beavertail_rise: float = 0.0104,
+    beavertail_len: float = 0.023, rear_cheek_bevel: float = 0.002,
+    front_nose_len: float = 0.0095, front_nose_chamfer: float = 0.003,
+    side_pocket_depth: float = 0.0014, include_side_pockets: bool = True,
+    include_mag_release_fence: bool = True, include_takedown_bosses: bool = True,
+    takedown_boss_r: float = 0.0028, takedown_boss_segs: int = 8,
+) -> dict[str, Any]
+
+# Pure-quad ribbed/slotted carbine stock body + 4-notch spanner castle nut collar:
+weapons.add_quad_ribbed_stock_body(
+    bm, y_rear: float = -0.185, y_front: float = -0.045, z_center: float = 0.0065, *,
+    cheek_rx: float = 0.0205, cheek_rz: float = 0.0232, heel_drop: float = 0.095,
+    pillar_len: float = 0.031, arch_segs: int = 16, n_mid_webs: int = 2,
+    include_top_slots: bool = True, include_side_slots: bool = True,
+    include_gusset_vents: bool = True, include_a_frame_strut: bool = True,
+    include_latch_lever: bool = True, include_qd_socket: bool = True,
+    qd_socket_depth: float = 0.0036,
+) -> dict[str, Any]
+
+weapons.add_quad_castle_nut_collar(
+    bm, y_front: float = -0.03, z_center: float = 0.0065, *,
+    tube_radius: float = 0.0146, collar_radius: float = 0.0168, collar_len: float = 0.0065,
+    n_notches: int = 4, notch_depth: float = 0.0014, segs: int = 24,
+    include_buffer_tube: bool = False, buffer_tube_len: float = 0.13,
+    include_index_rib: bool = True, include_end_plate: bool = False,
+    end_plate_thick: float = 0.0035, include_clamp_bolts: bool = False,
+    bolt_offset_x: float = 0.0185, bolt_radius: float = 0.0036, bolt_segs: int = 16,
+) -> dict[str, Any]
+
+# Ergonomic grip (with optional pure-quad 3D finger/strap grooves), thin struts, chevrons, milled pads & ambi safety:
+weapons.add_quad_ergonomic_grip(
+    bm, rings_spec: Sequence[tuple[float, float, float, float, float]], *,
+    segs: int = 24, superellipse_p: float = 2.0, front_pinch: float = 1.0, rear_swell: float = 1.0,
+    cap_top: bool = True, cap_bottom: bool = True, side_dent_depth: float = 0.0026,
+    side_dent_z_frac: tuple[float, float] = (0.1, 0.38), side_dent_y_center: float = 0.12,
+    side_dent_y_sigma: float = 0.48, palm_swell_depth: float = 0.0014,
+    palm_swell_z_frac: tuple[float, float] = (0.42, 0.84),
+    finger_grooves: int = 0, groove_depth: float = 0.0008,
+    groove_z_frac: tuple[float, float] = (0.35, 0.88), groove_strap: str = "both",
+) -> None
+
+weapons.add_quad_beveled_strut_yz(
+    bm, path_yz: Sequence[tuple[float, float]], *,
+    half_x: float, half_thick: float, chamfer_x: float = 0.002, chamfer_t: float = 0.002,
+    corner_segs: int = 2, closed: bool = False,
+) -> list[list[Any]]  # Quad-split thin end-caps pass AR <= 8.0 down to half_thick=0.0020
+
+weapons.add_quad_recessed_chevron_grooves_yz(
+    bm, y_centers: Sequence[float], z_bot: float, z_kink: float, z_top: float, x_out: float, x_in: float, *,
+    groove_w: float = 0.0032, depth: float = 0.0016, kink_dy: float = -0.0052,
+    lip_chamfer: float = 0.00035, y_span: tuple[float, float] | None = None, z_span: tuple[float, float] | None = None,
+) -> None
+
+weapons.add_quad_milled_pad_yz(
+    bm, y_ctr: float, z_ctr: float, len_y: float, len_z: float, r_corner: float, x_base: float, x_top: float, *,
+    grooves_u: Sequence[float] = (), grooves_v: Sequence[float] = (),
+    groove_w: float = 0.0011, groove_d: float = 0.001, bevel_edge: float = 0.00045,
+) -> None
+
+weapons.add_quad_safety_selector(
+    bm, *, host_half_w: float = 0.017, shaft_radius: float = 0.00475,
+    flange_radius: float = 0.0067, flange_thick: float = 0.0016, wall_clearance: float = 0.0005,
+    fwd_pointer_len: float = 0.008, rear_paddle_len: float = 0.0135,
+    right_paddle_len: float | None = None, wing_protrusion: float = 0.0055,
+    n_serrations: int = 4, shaft_segs: int = 16, pivot_offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> None
+
+# Pivot-safe control finalization (prevents world-coord double-offset & sets vf_movable=True):
+weapons.center_bmesh_to_pivot(bm, pivot_world: Sequence[float]) -> tuple[float, float, float]
+weapons.finalize_quad_weapon_part(
+    bm, name: str, col: Any, mat: Any | None = None, *,
+    sharp_deg: float | None = None, material_class: str | None = None,
+    weighted_normal: bool = True, weld_dist: float = 1e-05, asset_set: str = "",
+    surface_type: str = "auto", pivot_world: Sequence[float] | None = None,
+    center_verts_to_pivot: bool = False,
+) -> Any
+weapons.finalize_pivoted_weapon_control(
+    bm, name: str, col: Any, pivot_world: Sequence[float], mat: Any | None = None, *,
+    sharp_deg: float | None = None, material_class: str | None = "cnc_billet",
+    weighted_normal: bool = True, weld_dist: float = 1e-05, asset_set: str = "",
+    surface_type: str = "rigid_hard_surface", movable: bool = True,
+) -> Any
+```
+
+---
+
+## 8. v3.1 Architecture & Commercial Retail/Hospitality Primitives (`vflib.arch`, `vflib.quadflow` / `vflib.props`)
+
+> **ZERO-VOXELIZATION RULE:** NEVER use `arch._emit_cell_grid_bmesh` on curved/angled facades, canopies, signage, acoustic panels, or interior furniture/fixtures (`arch-anti-voxel-audit` hard-fails Mode A voxelized fixtures and Mode B stair-stepped quantized slabs!). Use these `0E/0W`-verified v3.1 quad-flow primitives instead:
+
+```python
+# Curved/stepped parapets, bullnose/Art-Deco canopies & fluted columns (`vflib.arch`):
+arch.add_curved_parapet_facade_bmesh(
+    bm, path_pts, *, z_bot: float = 3.8, z_top: float = 6.2, thickness: float = 0.28,
+    wall_embed: float = 0.008, z_top_fn=None, stepped_crown=None,
+    pergola_bays: int = 0, pergola_pier_w: float = 0.42, pergola_beam_h: float = 0.38,
+    pergola_z_sill: float | None = None, cornice_proj: float = 0.0, cornice_h: float = 0.14,
+    top_bevel: float = 0.014, closed_path: bool | None = None, miter_limit: float = 4.0,
+    mat_main: int = 0, mat_trim: int = 1, mat_top: int | None = None, max_quad_aspect: float = 7.5,
+) -> dict[str, Any]
+
+arch.add_curved_parapet_facade(
+    col, path_pts, name: str = "Curved_Parapet_Facade", *,
+    mats=None, detail_tier=None, asset_set: str = "architecture_trim", sharp_angle: float = 35.0, **kwargs,
+) -> bpy.types.Object
+
+arch.add_swept_canopy_marquee_bmesh(
+    bm, path_pts, *, z_bot: float = 3.5, height: float = 0.42, projection: float = 1.15,
+    wall_embed: float = 0.024, profile_style: str = "bullnose",  # "bullnose" | "fluted_deco" | "eyebrow" | "marquee"
+    flute_count: int = 4, bullnose_segs: int | None = None, recess_depth: float = 0.035,
+    closed_path: bool | None = None, miter_limit: float = 4.0,
+    mat_fascia: int = 0, mat_soffit: int = 1, mat_roof: int = 2, mat_accent: int | None = None,
+    detail_tier=None, max_quad_aspect: float = 7.5,
+) -> dict[str, Any]
+
+arch.add_swept_canopy_marquee(
+    col, path_pts, name: str = "Canopy_Marquee", *,
+    mats=None, detail_tier=None, asset_set: str = "architecture_trim", sharp_angle: float = 35.0, **kwargs,
+) -> bpy.types.Object
+
+arch.add_fluted_column_wrap_bmesh(
+    bm, center_xy: tuple[float, float], *, z_bot: float = 0.0, z_top: float = 3.8,
+    radius: float = 0.2, style: str = "fluted_round",  # "fluted_round" | "stepped_pier"
+    flute_count: int = 12, flute_depth: float = 0.011,
+    base_h: float = 0.24, base_proj: float = 0.042, capital_h: float = 0.2, capital_proj: float = 0.042,
+    top_embed: float = 0.008, yaw_rad: float = 0.0, width_x: float | None = None, depth_y: float | None = None,
+    mat_shaft: int = 0, mat_trim: int = 1, detail_tier=None,
+) -> dict[str, Any]
+
+arch.add_fluted_column_wrap(
+    col, center_xy: tuple[float, float], name: str = "Fluted_Column", *,
+    mats=None, detail_tier=None, asset_set: str = "architecture_trim", sharp_angle: float = 35.0, **kwargs,
+) -> bpy.types.Object
+
+# Clean-topology slab extrusion (concentric 2:1 collars + quad pairing):
+fp.extrude_slab(bm, z0: float, z1: float, *, inset: float = 0.0, mat_top: int = 0, mat_bot: int = 0, mat_side: int = 0, uv_scale: float = 0.25, clean_topology: bool = True)
+
+# Sculpted commercial retail & hospitality fixtures (importable from BOTH `vflib.quadflow.*` and `vflib.props.*`):
+quadflow.add_curved_reception_counter(
+    bm, center, width=2.4, *, depth=0.78, height=1.06, facing_axis="+Y", yaw_rad=None,
+    fluted=True, n_flutes=None, transaction_ledge=True,
+    mat_body=0, mat_top=1, mat_plinth=2, mat_accent=3, detail_tier=None,
+)
+quadflow.add_recessed_display_bay(
+    bm, center, width=1.6, height=2.4, *, depth=0.42, n_shelves=4, arch_top=True,
+    shelf_thickness=0.032, plinth_h=0.38, frame_w=0.11, facing_axis="+Y", yaw_rad=None,
+    mat_frame=0, mat_back=1, mat_shelf=2, mat_accent=3, detail_tier=None,
+)
+quadflow.spawn_recessed_display_bay(
+    name, col, center, *, width=1.6, height=2.4, depth=0.42, n_shelves=4, arch_top=True,
+    plinth_h=0.38, frame_w=0.11, facing_axis="+Y", yaw_rad=None, mats=None,
+    backlit=True, detail_tier=None, asset_set="interior_furniture",
+)
+quadflow.add_sculpted_apparel_rack(
+    bm, center, width=1.4, height=1.55, *, depth=0.52, style="arched",
+    include_mid_bar=False, include_shelf=True, n_hangers=5, facing_axis="+Y", yaw_rad=None,
+    mat_metal=0, mat_base=1, mat_wood=2, detail_tier=None,
+)
+quadflow.add_sculpted_display_pedestal(
+    bm, center, *, width=1.1, depth=0.72, height=0.86, shape="pill", tiers=2, fluted=True,
+    facing_axis="+Y", yaw_rad=None, mat_body=0, mat_top=1, mat_plinth=2, mat_accent=3, detail_tier=None,
+)
+quadflow.add_acoustic_slat_panel(
+    bm, center, width=1.2, height=2.6, *, depth=0.044, slat_w=0.034, slat_gap=0.022,
+    backing_t=0.014, border_frame=True, facing_axis="+Y", yaw_rad=None,
+    mat_slat=0, mat_felt=1, mat_frame=2, detail_tier=None,
+)
+quadflow.add_beveled_signage_plaque(
+    bm, center, width=0.9, height=0.45, *, thickness=0.026, shape="rounded_rect",
+    corner_radius=0.042, bevel=0.006, standoffs=True, standoff_len=0.022,
+    facing_axis="+Y", yaw_rad=None, mat_front=0, mat_frame=1, mat_standoff=2,
+    uv_rect=(0.01, 0.01, 0.99, 0.99), detail_tier=None,
+)
+quadflow.build_beveled_signage_plaque(
+    col, name, center, *, width=0.9, height=0.45, thickness=0.026, shape="rounded_rect",
+    corner_radius=0.042, bevel=0.006, standoffs=True, standoff_len=0.022,
+    text="", text_size=None, text_extrude=0.01, text_bevel=0.0,
+    facing_axis="+Y", yaw_rad=None, mats=None, detail_tier=None, asset_set="signage",
+)
+```
+
+---
+
+## 9. v3.1 Craft Audits & Non-Silent Local Crease Fallback (`vflib.integrity`, `vflib.ref_audit`)
+
+```python
+# Anti-detail-stripping hard QA gates (wired into qa_check.py):
+integrity.audit_weapon_craft_detail(
+    objs, *, asset_kind: str | None = None, subcategory: str | None = None,
+    detail_tier: str = "standard", min_receiver_faces: int = 220, min_handguard_faces: int = 220,
+) -> dict[str, list[str]]  # `weapon-craft-detail-audit` (opt-out: vf_allow_simple_hull=True)
+
+integrity.audit_arch_anti_voxel(
+    objs, *, is_building_scene: bool = False, detail_tier: str = "standard",
+    min_voxel_faces: int = 64, min_stair_corners: int = 10,
+) -> list[str]  # `arch-anti-voxel-audit` (opt-out: vf_allow_orthogonal_grid=True)
+
+# Non-silent 3D normal/crease fallback when NB3 *_normal_nb.* is unavailable (HTTP 503):
+ref_audit.compute_local_crease_normal_fallback_metrics(
+    ref_img: Any, model_normal_rgba: Any, *,
+    ref_mask: np.ndarray | None = None, ref_bbox: tuple[int, int, int, int] | None = None,
+    core_shift_px: tuple[int, int] = (0, 0), kind: str = "prop",
+    facing_right: bool | None = None, return_arrays: bool = False,
+) -> dict[str, Any]
+
+ref_audit.compose_local_crease_normal_fallback_sheet(
+    ref_img: Any, model_normal_rgba: Any, fallback_metrics: dict[str, Any], *,
+    ref_mask: np.ndarray | None = None, ref_bbox: tuple[int, int, int, int] | None = None,
+    core_shift_px: tuple[int, int] = (0, 0),
+    title: str = "3D LOCAL CREASE & RELIEF FALLBACK (NB3 NORMAL UNAVAILABLE)",
+) -> Any
+```
+
+---
+
+## 10. v3.1 Interior Host-Shell Topology, Curved Sweeps, Thin Architectural Glass & Retexture Safety (`vflib.arch`, `vflib.quadflow`, `vflib.mats`, `vflib.integrity`, `vflib.retexture`)
+
+```python
+# In-place retexture strict alias wiring & headless render collection isolation (`vflib.retexture`):
+retexture.wire_substance_pbr_material(
+    ob, mat_name: str, tex_paths: Mapping[str, str | Path], *,
+    disp_scale: float = 0.055, disp_midlevel: float = 0.50, normal_strength: float = 1.0,
+    connect_displacement: bool = False, drop_aux_uvs: tuple[str, ...] = ("GraphicUV",),
+    strict: bool = True,  # Accepts BaseColor/ColorMap/color/albedo, Metallic/MetalnessMap/metalness, etc.; raises ValueError if 0 linked!
+) -> bpy.types.Material
+
+with retexture.isolate_collection_for_render(target_col_or_name, *, scene=None) as info:
+    # Un-excludes ONLY target collection chain + descendants; sets hide_render=True on sibling/backup collections; restores 100% on exit!
+    ...
+
+# TIR-free double-sided thin architectural glass (`vflib.mats` — symmetric LayerWeight Facing, NEVER Fresnel!):
+mats.build_architectural_glass_material(
+    name: str, *,
+    tint=(0.86, 0.93, 0.96, 1.0), min_reflect: float = 0.05, max_reflect: float = 0.30,
+    blend: float = 0.22, roughness: float = 0.015, shadow_bypass: bool = True,
+) -> bpy.types.Material
+
+# Curved/conical host-shell radial envelope survey, circular profile sweeps & 3D fluted tambour (`vflib.arch`):
+arch.survey_cylindrical_shell_envelope(
+    ob, z_min: float, z_max: float, *,
+    z_step: float = 0.25, center_xy: tuple[float, float] = (0.0, 0.0),
+    spike_margin_m: float = 0.020, outer_margin_m: float = 0.015,
+    angle_samples: int = 360, r_start: float = 0.05, r_max: float | None = None,
+) -> dict[str, Any]  # slices (r_in/r_out, r_safe_hide_inner_spikes, r_safe_max_no_exterior_poke), slope_knees, meridian_rib_peaks
+
+arch.add_swept_profile_arc_bmesh(
+    bm, profile_rz: Sequence[tuple[float, float]], ang_start: float, ang_end: float, segs: int, *,
+    center_xy: tuple[float, float] = (0.0, 0.0), mat_idx: int = 0, mat_per_seg=None,
+    cap_ends: bool = True, closed: bool = False, smooth: bool = True, weld_dist: float = 1e-5,
+) -> list[BMFace]
+
+arch.add_fluted_tambour_arc_bmesh(
+    bm, r_base: float, z0: float, z1: float, ang_start: float, ang_end: float, flute_count: int, *,
+    flute_depth: float = 0.014, center_xy: tuple[float, float] = (0.0, 0.0),
+    wall_thick: float = 0.04, mat_idx: int = 0, cap_ends: bool = True,
+    flute_style: str = "half_round", segs_per_flute: int = 4, outward: bool = True,
+) -> list[BMFace]
+
+# High-poly molded shell dining chair & curved-back swivel barstool (`vflib.quadflow`):
+quadflow.add_molded_shell_chair_bmesh(
+    bm, center=(0.0, 0.0, 0.0), *,
+    rot_z: float = 0.0, seat_h: float = 0.46, shell_r: float = 0.256, shell_t: float = 0.016,
+    back_h: float = 0.38, mat_wood: int = 0, mat_uph: int = 1, mat_leg: int = 2,
+    mat_ferrule: int = 3, segs: int = 20,
+) -> list[BMVert]
+
+quadflow.add_curved_back_barstool_bmesh(
+    bm, center=(0.0, 0.0, 0.0), *,
+    rot_z: float = 0.0, seat_h: float = 0.76,
+    mat_base: int = 0, mat_stem: int = 1, mat_wood: int = 2, mat_uph: int = 3, segs: int = 20,
+) -> list[BMVert]
+
+# Interior host-shell poke-through & structural shaft enclosure clearance audits (`vflib.integrity`):
+integrity.audit_interior_shell_containment(
+    interior_objs, host_shell_obs, *,
+    radial_margin_m: float = 0.015, center_xy: tuple[float, float] = (0.0, 0.0),
+    z_band: tuple[float, float] | None = None, exclude_names=(),
+) -> list[str]
+
+integrity.audit_shaft_enclosure_clearances(
+    core_objs, shaft_obs, *,
+    z_min: float | None = None, z_max: float | None = None,
+    alcove_angle_range_deg: tuple[float, float] | None = None, min_clearance_m: float = 0.01,
+) -> list[str]
 ```

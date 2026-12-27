@@ -671,11 +671,34 @@ def _pairwise_clip_ignore_pairs(obs):
     def _is_arch_embed_pair(oa, ob_) -> bool:
         ra = str(oa.get("vf_arch_role") or "").strip().lower()
         rb = str(ob_.get("vf_arch_role") or "").strip().lower()
-        a_wall = ra in _WALL_ROLES or bool(oa.get("vf_is_wall_shell"))
-        b_wall = rb in _WALL_ROLES or bool(ob_.get("vf_is_wall_shell"))
-        a_emb = ra in _EMBED_ARCH_ROLES or bool(oa.get("vf_door_leaf")) or bool(oa.get("vf_bay_door"))
-        b_emb = rb in _EMBED_ARCH_ROLES or bool(ob_.get("vf_door_leaf")) or bool(ob_.get("vf_bay_door"))
-        return (a_wall and b_emb) or (b_wall and a_emb)
+        a_wall = ra in _WALL_ROLES or bool(oa.get("vf_is_wall_shell")) or vf_integrity._is_wall_shell_candidate(oa)
+        b_wall = rb in _WALL_ROLES or bool(ob_.get("vf_is_wall_shell")) or vf_integrity._is_wall_shell_candidate(ob_)
+        a_emb = (
+            ra in _EMBED_ARCH_ROLES
+            or bool(oa.get("vf_door_leaf"))
+            or bool(oa.get("vf_door_frame"))
+            or bool(oa.get("vf_window_role"))
+            or bool(oa.get("vf_bay_door"))
+        )
+        b_emb = (
+            rb in _EMBED_ARCH_ROLES
+            or bool(ob_.get("vf_door_leaf"))
+            or bool(ob_.get("vf_door_frame"))
+            or bool(ob_.get("vf_window_role"))
+            or bool(ob_.get("vf_bay_door"))
+        )
+        if (a_wall and b_emb) or (b_wall and a_emb):
+            return True
+        # Door hardware (hinges/handles/kickplates) seated cleanly on its parent door leaf / frame
+        if bool(oa.get("vf_door_hardware")) and (
+            bool(ob_.get("vf_door_leaf")) or bool(ob_.get("vf_door_frame"))
+        ):
+            return True
+        if bool(ob_.get("vf_door_hardware")) and (
+            bool(oa.get("vf_door_leaf")) or bool(oa.get("vf_door_frame"))
+        ):
+            return True
+        return False
 
     ign = set()
     n = len(obs)
@@ -1048,32 +1071,74 @@ def _run_body(
     for msg in frame_viols:
         flag("arch", f"frame-audit: {msg}")
 
+    is_explicit_non_building = (
+        str(asset_kind or "").strip().lower() in ("weapon", "ugc", "vehicle", "organic", "prop", "retexture", "cad")
+        or str(profile or "").strip().lower() == "roblox-ugc"
+        or any(bool(o.get("vf_ugc_type")) for o in obs)
+    )
+    is_building_scene = (not is_explicit_non_building) and (
+        str(asset_kind or "").strip().lower() in ("building", "arch", "architecture", "environment")
+        or any(
+            str(o.get("vf_arch_role") or "").strip().lower() in (
+                "wall_shell", "plinth", "parapet_coping", "parapet_step", "floor_slab", "ceiling_slab",
+            )
+            or str(o.get("vf_detail_class") or "").strip().lower() == "arch_shell"
+            or bool(o.get("vf_door_frame"))
+            or bool(o.get("vf_window_role"))
+            or bool(o.get("vf_bay_door"))
+            for o in obs
+        )
+    )
+    if is_building_scene:
+        tier1_arch_obs = [
+            o for o in obs
+            if vf_integrity._is_tier1_hard_monolithic_object(o)[0]
+            or str(o.get("vf_detail_class") or "").strip().lower() == "arch_shell"
+            or bool(o.get("vf_quad_flow_required"))
+        ]
+        tier1_arch_set = set(tier1_arch_obs)
+        interior_prop_obs = [o for o in obs if o not in tier1_arch_set]
+    else:
+        tier1_arch_obs = obs
+        interior_prop_obs = []
+
     weld_viols = vf_integrity.audit_monolithic_welding(obs)
     for msg in weld_viols:
         flag("arch", f"monolithic-weld-audit: {msg}")
 
-    intra_clip_viols = vf_integrity.audit_intra_mesh_clipping(obs, profile=profile)
+    intra_clip_viols = vf_integrity.audit_intra_mesh_clipping(
+        obs, profile=profile, is_building_scene=is_building_scene
+    )
     for msg in intra_clip_viols:
         flag("arch", f"intra-mesh-clipping-audit: {msg}")
     if hasattr(vf_integrity, "audit_assembly_mode_conflicts"):
         for msg in vf_integrity.audit_assembly_mode_conflicts(obs, profile=profile):
             warnings.append(f"assembly-mode-audit: {msg}")
 
-    elongated_viols = vf_integrity.audit_elongated_wrapped_faces(obs)
+    elongated_viols = vf_integrity.audit_elongated_wrapped_faces(tier1_arch_obs)
     for msg in elongated_viols:
         flag("arch", f"elongated-face-audit: {msg}")
+    if interior_prop_obs:
+        for msg in vf_integrity.audit_elongated_wrapped_faces(interior_prop_obs):
+            warnings.append(f"elongated-face-audit (interior prop): {msg}")
 
-    starburst_viols = vf_integrity.audit_flat_starburst_fans(obs)
+    starburst_viols = vf_integrity.audit_flat_starburst_fans(tier1_arch_obs)
     for msg in starburst_viols:
         flag("arch", f"starburst-fan-audit: {msg}")
+    if interior_prop_obs:
+        for msg in vf_integrity.audit_flat_starburst_fans(interior_prop_obs):
+            warnings.append(f"starburst-fan-audit (interior prop): {msg}")
 
     shell_rim_viols = vf_integrity.audit_shell_rim_alignment_and_solidify(obs)
     for msg in shell_rim_viols:
         flag("arch", f"shell-rim-alignment-audit: {msg}")
 
-    cyl_twist_viols = vf_integrity.audit_cylinder_twist_and_circularity(obs)
+    cyl_twist_viols = vf_integrity.audit_cylinder_twist_and_circularity(tier1_arch_obs)
     for msg in cyl_twist_viols:
         flag("arch", f"cylinder-twist-audit: {msg}")
+    if interior_prop_obs:
+        for msg in vf_integrity.audit_cylinder_twist_and_circularity(interior_prop_obs):
+            warnings.append(f"cylinder-twist-audit (interior prop): {msg}")
 
     mod_ignore = _modular_alt_ignore_pairs(obs) if include_hidden else None
     seam_gap_viols = vf_integrity.audit_assembly_seam_gaps(obs, ignore_pairs=mod_ignore)
@@ -1089,9 +1154,12 @@ def _run_body(
     for msg in light_leak_viols:
         flag("arch", f"seam-light-leak-audit: {msg}")
 
-    datum_planarity_viols = vf_integrity.audit_datum_planarity_and_coplanar_seams(obs)
+    datum_planarity_viols = vf_integrity.audit_datum_planarity_and_coplanar_seams(tier1_arch_obs)
     for msg in datum_planarity_viols:
         flag("arch", f"datum-planarity-audit: {msg}")
+    if interior_prop_obs:
+        for msg in vf_integrity.audit_datum_planarity_and_coplanar_seams(interior_prop_obs):
+            warnings.append(f"datum-planarity-audit (interior prop): {msg}")
 
     trim_viols = vf_integrity.audit_trim_and_opening_clearances(obs)
     for msg in trim_viols:
@@ -1140,29 +1208,43 @@ def _run_body(
     for msg in island_norm_uv_viols:
         flag("arch", f"island-normal-uv-audit: {msg}")
 
-    topo_hygiene_res = vf_integrity.audit_mesh_topology_hygiene(obs)
+    topo_hygiene_res = vf_integrity.audit_mesh_topology_hygiene(tier1_arch_obs)
     topo_hygiene_viols = list(topo_hygiene_res.get("errors") or [])
     for msg in topo_hygiene_viols:
         flag("arch", f"topology-hygiene-audit: {msg}")
     for msg in topo_hygiene_res.get("warnings") or []:
         warnings.append(f"topology-hygiene-audit: {msg}")
+    if interior_prop_obs:
+        topo_prop_res = vf_integrity.audit_mesh_topology_hygiene(interior_prop_obs)
+        for msg in (topo_prop_res.get("errors") or []) + (topo_prop_res.get("warnings") or []):
+            warnings.append(f"topology-hygiene-audit (interior prop): {msg}")
 
-    redundant_loop_res = vf_integrity.audit_redundant_coplanar_loops(obs)
+    redundant_loop_res = vf_integrity.audit_redundant_coplanar_loops(tier1_arch_obs)
     redundant_loop_viols = list(redundant_loop_res.get("errors") or [])
     for msg in redundant_loop_viols:
         flag("arch", f"redundant-loop-audit: {msg}")
     for msg in redundant_loop_res.get("warnings") or []:
         warnings.append(f"redundant-loop-audit: {msg}")
+    if interior_prop_obs:
+        rl_prop_res = vf_integrity.audit_redundant_coplanar_loops(interior_prop_obs)
+        for msg in (rl_prop_res.get("errors") or []) + (rl_prop_res.get("warnings") or []):
+            warnings.append(f"redundant-loop-audit (interior prop): {msg}")
 
-    corner_fillet_viols = vf_integrity.audit_corner_fillet_consistency(obs)
+    corner_fillet_viols = vf_integrity.audit_corner_fillet_consistency(tier1_arch_obs)
     for msg in corner_fillet_viols:
         flag("arch", f"corner-fillet-audit: {msg}")
+    if interior_prop_obs:
+        for msg in vf_integrity.audit_corner_fillet_consistency(interior_prop_obs):
+            warnings.append(f"corner-fillet-audit (interior prop): {msg}")
 
-    boss_overhang_viols = vf_integrity.audit_boss_host_containment(obs)
+    boss_overhang_viols = vf_integrity.audit_boss_host_containment(tier1_arch_obs)
     for msg in boss_overhang_viols:
         flag("arch", f"boss-overhang-audit: {msg}")
+    if interior_prop_obs:
+        for msg in vf_integrity.audit_boss_host_containment(interior_prop_obs):
+            warnings.append(f"boss-overhang-audit (interior prop): {msg}")
 
-    control_clip_viols = vf_integrity.audit_control_housing_clipping_and_stray_islands(obs)
+    control_clip_viols = vf_integrity.audit_control_housing_clipping_and_stray_islands(tier1_arch_obs)
     for msg in control_clip_viols:
         flag("arch", f"control-clipping-audit: {msg}")
 
@@ -1171,6 +1253,21 @@ def _run_body(
     )
     for msg in weapon_rig_viols:
         flag("arch", f"weapon-rig-separation-audit: {msg}")
+
+    weapon_craft_res = vf_integrity.audit_weapon_craft_detail(
+        obs, asset_kind=asset_kind, subcategory=subcategory, detail_tier=resolved_tier
+    )
+    weapon_craft_viols = list(weapon_craft_res.get("errors") or [])
+    for msg in weapon_craft_viols:
+        flag("arch", f"weapon-craft-detail-audit: {msg}")
+    for msg in weapon_craft_res.get("warnings") or []:
+        warnings.append(f"weapon-craft-detail-audit: {msg}")
+
+    arch_voxel_viols = vf_integrity.audit_arch_anti_voxel(
+        obs, is_building_scene=is_building_scene, detail_tier=resolved_tier
+    )
+    for msg in arch_voxel_viols:
+        flag("arch", f"arch-anti-voxel-audit: {msg}")
 
     pairwise_clip_viols = vf_integrity.audit_pairwise_inter_object_clipping(
         obs, ignore_pairs=_pairwise_clip_ignore_pairs(obs)
@@ -1312,6 +1409,8 @@ def _run_body(
         "boss_host_containment": boss_overhang_viols,
         "control_housing_clipping": control_clip_viols,
         "weapon_rig_separation": weapon_rig_viols,
+        "weapon_craft_detail": weapon_craft_viols,
+        "arch_anti_voxel": arch_voxel_viols,
         "pairwise_clipping": pairwise_clip_viols,
         "mating_profile_continuity": mating_cont_viols,
         "seam_light_leaks": light_leak_viols,

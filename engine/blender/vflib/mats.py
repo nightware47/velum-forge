@@ -578,3 +578,118 @@ def apply_pbr_calibration(
     return mat
 
 
+def build_architectural_glass_material(
+    name: str,
+    *,
+    tint: tuple[float, float, float, float] | tuple[float, float, float] | str = (0.86, 0.93, 0.96, 1.0),
+    min_reflect: float = 0.05,
+    max_reflect: float = 0.30,
+    blend: float = 0.22,
+    roughness: float = 0.015,
+    shadow_bypass: bool = True,
+) -> Any:
+    """Build crystal-clear architectural thin-slab glass immune to Blender 5.x grazing-angle backface TIR.
+
+    Why NOT `ShaderNodeFresnel`? On double-sided thin architectural glass slabs (balustrades, sneeze
+    shields, turnstile gates, panoramic glazing), `ShaderNodeFresnel` evaluates `1/IOR` on interior
+    backfaces and hits Total Internal Reflection (`1.0` pitch-black mirror) at grazing angles!
+
+    Uses symmetric `ShaderNodeLayerWeight` (`Facing`, `Blend=blend`) clamped strictly via
+    `ShaderNodeMath(MAXIMUM, min_reflect)` -> `ShaderNodeMath(MINIMUM, max_reflect)` driving
+    `ShaderNodeMixShader(Transparent BSDF, Glossy BSDF)` plus optional `ShaderNodeLightPath -> Is Shadow Ray`
+    bypass so exterior sunlight streams cleanly into interiors with zero milky fog or grazing black-out.
+    """
+    if bpy is None:
+        raise RuntimeError("build_architectural_glass_material requires running inside Blender.")
+
+    if isinstance(tint, str):
+        srgb = parse_color(tint)
+        lin_rgb = tuple(srgb_to_linear(c) for c in srgb)
+        tint_rgba = (lin_rgb[0], lin_rgb[1], lin_rgb[2], 1.0)
+    else:
+        t_vals = tuple(float(c) for c in tint)
+        if len(t_vals) >= 4:
+            tint_rgba = (t_vals[0], t_vals[1], t_vals[2], t_vals[3])
+        elif len(t_vals) == 3:
+            tint_rgba = (t_vals[0], t_vals[1], t_vals[2], 1.0)
+        else:
+            raise ValueError(f"tint must be an RGB/RGBA tuple or '#RRGGBB' string, got {tint!r}")
+        srgb = tuple(linear_to_srgb(c) for c in tint_rgba[:3])
+
+    lo_r = max(0.0, min(1.0, float(min_reflect)))
+    hi_r = max(lo_r, min(1.0, float(max_reflect)))
+    bl = max(0.001, min(0.999, float(blend)))
+    rgh = max(0.0, min(1.0, float(roughness)))
+
+    mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    if getattr(mat, "node_tree", None) is None:
+        try:
+            mat.use_nodes = True  # Gotcha #27 safe guard
+        except (AttributeError, TypeError):
+            pass
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (760, 0)
+
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+    tr.location = (-20, 140)
+    set_in(tr, "Color", tint_rgba)
+
+    gl = nt.nodes.new("ShaderNodeBsdfGlossy")
+    gl.location = (-20, -100)
+    set_in(gl, "Color", (1.0, 1.0, 1.0, 1.0))
+    set_in(gl, "Roughness", rgh)
+
+    lw = nt.nodes.new("ShaderNodeLayerWeight")
+    lw.location = (-480, 260)
+    set_in(lw, "Blend", bl)
+
+    # Strictly clamp symmetric Layer Weight (Facing) into [min_reflect, max_reflect] -> ZERO backface TIR!
+    m_max = nt.nodes.new("ShaderNodeMath")
+    m_max.operation = "MAXIMUM"
+    m_max.location = (-260, 260)
+    m_max.inputs[1].default_value = lo_r
+    nt.links.new(sock(lw, "Facing", output=True), m_max.inputs[0])
+
+    m_min = nt.nodes.new("ShaderNodeMath")
+    m_min.operation = "MINIMUM"
+    m_min.location = (-60, 260)
+    m_min.inputs[1].default_value = hi_r
+    nt.links.new(sock(m_max, "Value", output=True), m_min.inputs[0])
+
+    mix_vis = nt.nodes.new("ShaderNodeMixShader")
+    mix_vis.location = (240, 40)
+    nt.links.new(sock(m_min, "Value", output=True), mix_vis.inputs[0])
+    nt.links.new(sock(tr, "BSDF", output=True), mix_vis.inputs[1])
+    nt.links.new(sock(gl, "BSDF", output=True), mix_vis.inputs[2])
+
+    if shadow_bypass:
+        lp = nt.nodes.new("ShaderNodeLightPath")
+        lp.location = (220, 260)
+        mix_shd = nt.nodes.new("ShaderNodeMixShader")
+        mix_shd.location = (500, 40)
+        nt.links.new(sock(lp, "Is Shadow Ray", output=True), mix_shd.inputs[0])
+        nt.links.new(sock(mix_vis, "Shader", output=True), mix_shd.inputs[1])
+        nt.links.new(sock(tr, "BSDF", output=True), mix_shd.inputs[2])
+        nt.links.new(sock(mix_shd, "Shader", output=True), sock(out, "Surface"))
+    else:
+        nt.links.new(sock(mix_vis, "Shader", output=True), sock(out, "Surface"))
+
+    _set_blend(mat, True)
+    alpha_est = max(0.12, min(0.65, 0.5 * (lo_r + hi_r)))
+    try:
+        mat.diffuse_color = (tint_rgba[0], tint_rgba[1], tint_rgba[2], alpha_est)
+        mat.roughness = rgh
+        mat.metallic = 0.0
+    except Exception:
+        pass
+    mat["sc_srgb"] = list(srgb)
+    mat["sc_roughness"] = float(rgh)
+    mat["sc_metallic"] = 0.0
+    mat["sc_alpha"] = float(alpha_est)
+    mat["sc_role"] = "glass"
+    mat["sc_roblox_material"] = "Glass"
+    mat["vf_arch_glass"] = True
+    return mat

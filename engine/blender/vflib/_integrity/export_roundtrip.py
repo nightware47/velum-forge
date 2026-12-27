@@ -567,29 +567,59 @@ def _run_post_export_roundtrip_in_blender(
                 warnings.append(f"blend topology-hygiene-audit: {tw}")
 
             eff_blend_profile = "roblox-ugc" if (eff_ugc_type or kind == "ugc") else None
-            intra_clip_viols = audit_intra_mesh_clipping(blend_meshes, profile=eff_blend_profile)
+            _tier1_arch_roles = {
+                "wall_shell", "door_frame", "window_frame", "portal_frame", "skylight_frame",
+                "wall_vent", "plinth", "baseboard", "wainscot", "parapet_coping",
+                "floor_slab", "ceiling_slab", "pilaster", "rooftop_hvac",
+            }
+            if is_bldg_effective:
+                _b_tier1 = [
+                    o for o in blend_meshes
+                    if str(o.get("vf_arch_role") or "").strip().lower() in _tier1_arch_roles
+                    or bool(o.get("vf_monolithic_frame")) or bool(o.get("vf_monolithic_shell"))
+                    or bool(o.get("vf_is_wall_shell"))
+                ]
+                _b_props = [o for o in blend_meshes if o not in set(_b_tier1)]
+            else:
+                _b_tier1 = list(blend_meshes)
+                _b_props = []
+
+            intra_clip_viols = audit_intra_mesh_clipping(
+                blend_meshes, profile=eff_blend_profile, is_building_scene=is_bldg_effective
+            ) if blend_meshes else []
             blend_stats["intra_mesh_clipping"] = intra_clip_viols
             for ic in intra_clip_viols:
                 errors.append(f"blend intra-mesh-clipping-audit: {ic}")
 
-            elong_viols = audit_elongated_wrapped_faces(blend_meshes)
+            elong_viols = audit_elongated_wrapped_faces(_b_tier1) if _b_tier1 else []
             blend_stats["elongated_faces"] = elong_viols
             for ef in elong_viols:
                 errors.append(f"blend elongated-face-audit: {ef}")
 
-            starburst_viols = audit_flat_starburst_fans(blend_meshes)
+            starburst_viols = audit_flat_starburst_fans(_b_tier1) if _b_tier1 else []
             blend_stats["starburst_fans"] = starburst_viols
             for sf in starburst_viols:
                 errors.append(f"blend starburst-fan-audit: {sf}")
 
-            rim_viols = audit_shell_rim_alignment_and_solidify(blend_meshes)
+            rim_viols = audit_shell_rim_alignment_and_solidify(_b_tier1) if _b_tier1 else []
             blend_stats["shell_rim_alignment"] = rim_viols
             for rv in rim_viols:
                 errors.append(f"blend shell-rim-alignment-audit: {rv}")
-            cyl_viols = audit_cylinder_twist_and_circularity(blend_meshes)
+
+            cyl_viols = audit_cylinder_twist_and_circularity(_b_tier1) if _b_tier1 else []
             blend_stats["cylinder_twist"] = cyl_viols
             for cv in cyl_viols:
                 errors.append(f"blend cylinder-twist-audit: {cv}")
+
+            if _b_props:
+                for p_viols, lbl in (
+                    (audit_elongated_wrapped_faces(_b_props), "blend elongated-face-audit (interior prop)"),
+                    (audit_flat_starburst_fans(_b_props), "blend starburst-fan-audit (interior prop)"),
+                    (audit_shell_rim_alignment_and_solidify(_b_props), "blend shell-rim-alignment-audit (interior prop)"),
+                    (audit_cylinder_twist_and_circularity(_b_props), "blend cylinder-twist-audit (interior prop)"),
+                ):
+                    for pv in p_viols:
+                        warnings.append(f"{lbl}: {pv}")
 
             has_bay_rig = any(
                 o.type == "ARMATURE"

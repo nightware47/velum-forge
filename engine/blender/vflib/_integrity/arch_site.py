@@ -6,6 +6,12 @@ import math
 import os
 import sys
 
+from ._zones import (
+    dominant_zone_for_faces,
+    emit_diagnostic,
+    faces_world_centroid_and_bbox_mm,
+    format_zone_tag,
+)
 from ._common import (
     BVHTree,
     Vector,
@@ -1411,15 +1417,56 @@ def audit_wall_continuity(wall_objs, parapet_tol: float = 0.02, interior_objs=No
                             break
 
                 # Check stepped parapet transitions (`> 50 mm` height step between adjacent coping runs)
+                from mathutils.kdtree import KDTree
+
+                def _island_xy_samples(bm_src: bmesh.types.BMesh, isl_src: dict, step_m: float = 0.20) -> list[Vector]:
+                    bm_src.verts.ensure_lookup_table()
+                    bm_src.faces.ensure_lookup_table()
+                    pts: list[Vector] = []
+                    seen_e: set[int] = set()
+                    for vi in isl_src["verts"]:
+                        co = bm_src.verts[vi].co
+                        pts.append(Vector((co.x, co.y, 0.0)))
+                    for fi in isl_src["faces"]:
+                        f = bm_src.faces[fi]
+                        for e in f.edges:
+                            if e.index in seen_e:
+                                continue
+                            seen_e.add(e.index)
+                            p0 = Vector((e.verts[0].co.x, e.verts[0].co.y, 0.0))
+                            p1 = Vector((e.verts[1].co.x, e.verts[1].co.y, 0.0))
+                            elen = (p1 - p0).length
+                            if elen > step_m * 1.25:
+                                n_sub = max(2, int(math.ceil(elen / step_m)))
+                                for si in range(1, n_sub):
+                                    pts.append(p0.lerp(p1, si / float(n_sub)))
+                    return pts
+
+                coping_xy_cache: dict[tuple[str, int], tuple[list[Vector], KDTree | None]] = {}
+
+                def _get_coping_xy_kd(cob_src, bm_src, isl_src):
+                    ckey = (cob_src.name, isl_src["id"])
+                    if ckey not in coping_xy_cache:
+                        pts = _island_xy_samples(bm_src, isl_src, step_m=0.20)
+                        if pts:
+                            kd = KDTree(len(pts))
+                            for idx_p, pt in enumerate(pts):
+                                kd.insert(pt, idx_p)
+                            kd.balance()
+                        else:
+                            kd = None
+                        coping_xy_cache[ckey] = (pts, kd)
+                    return coping_xy_cache[ckey]
+
                 reported_step_zones: set[tuple[str, int, int]] = set()
                 for i in range(len(coping_entries)):
-                    cob_a, _, ia = coping_entries[i]
+                    cob_a, bm_a, ia = coping_entries[i]
                     for j in range(i + 1, len(coping_entries)):
-                        cob_b, _, ib = coping_entries[j]
+                        cob_b, bm_b, ib = coping_entries[j]
                         dz_step = abs(ia["hi"].z - ib["hi"].z)
                         if not (0.05 < dz_step < 2.50):
                             continue
-                        # Adjacent in XY within 0.45m
+                        # Quick AABB pre-filter in XY within 0.45m
                         if not (
                             ia["lo"].x - 0.45 <= ib["hi"].x
                             and ia["hi"].x + 0.45 >= ib["lo"].x
@@ -1427,38 +1474,122 @@ def audit_wall_continuity(wall_objs, parapet_tol: float = 0.02, interior_objs=No
                             and ia["hi"].y + 0.45 >= ib["lo"].y
                         ):
                             continue
-                        hi_isl, lo_isl = (ia, ib) if ia["hi"].z > ib["hi"].z else (ib, ia)
-                        hi_cob = cob_a if hi_isl is ia else cob_b
-                        # Find XY overlap/junction midpoint between high and low coping
-                        jx = 0.5 * (max(hi_isl["lo"].x, lo_isl["lo"].x) + min(hi_isl["hi"].x, lo_isl["hi"].x))
-                        jy = 0.5 * (max(hi_isl["lo"].y, lo_isl["lo"].y) + min(hi_isl["hi"].y, lo_isl["hi"].y))
-                        # Clamp junction to high coping bounds
-                        jx = max(hi_isl["lo"].x, min(hi_isl["hi"].x, jx))
-                        jy = max(hi_isl["lo"].y, min(hi_isl["hi"].y, jy))
+                        if ia["hi"].z > ib["hi"].z:
+                            hi_cob, hi_bm, hi_isl = cob_a, bm_a, ia
+                            lo_cob, lo_bm, lo_isl = cob_b, bm_b, ib
+                        else:
+                            hi_cob, hi_bm, hi_isl = cob_b, bm_b, ib
+                            lo_cob, lo_bm, lo_isl = cob_a, bm_a, ia
+
+                        # Locate ALL real physical step junctions via closest XY sample clusters
+                        # (handles L/U/curved stepped parapets whose AABB midpoint falls in empty roof air!)
+                        hi_pts, _ = _get_coping_xy_kd(hi_cob, hi_bm, hi_isl)
+                        _, lo_kd = _get_coping_xy_kd(lo_cob, lo_bm, lo_isl)
+                        cell_best: dict[tuple[int, int], tuple[Vector, Vector, float]] = {}
+                        if hi_pts and lo_kd is not None:
+                            for p_hi in hi_pts:
+                                co_lo, _, dist_xy = lo_kd.find(p_hi)
+                                if co_lo is None or dist_xy > 0.45:
+                                    continue
+                                mid = 0.5 * (p_hi + co_lo)
+                                gkey = (int(math.floor(mid.x * 10.0)), int(math.floor(mid.y * 10.0)))
+                                prev = cell_best.get(gkey)
+                                if prev is None or dist_xy < prev[2]:
+                                    cell_best[gkey] = (p_hi, co_lo, float(dist_xy))
+
+                        # Connected-component clustering of close pairs within 0.75m
+                        items = list(cell_best.values())
+                        n_it = len(items)
+                        visited_c = [False] * n_it
+                        step_junctions: list[tuple[float, float, float, float, float]] = []
+                        for ci in range(n_it):
+                            if visited_c[ci]:
+                                continue
+                            visited_c[ci] = True
+                            comp = [items[ci]]
+                            q_c = [ci]
+                            while q_c:
+                                cur_idx = q_c.pop()
+                                m_cur = 0.5 * (items[cur_idx][0] + items[cur_idx][1])
+                                for ni in range(n_it):
+                                    if visited_c[ni]:
+                                        continue
+                                    m_nxt = 0.5 * (items[ni][0] + items[ni][1])
+                                    if (m_cur - m_nxt).length <= 0.75:
+                                        visited_c[ni] = True
+                                        comp.append(items[ni])
+                                        q_c.append(ni)
+                            min_d_c = min(it[2] for it in comp)
+                            core = [it for it in comp if it[2] <= min_d_c + 0.06]
+                            jx = sum(0.5 * (it[0].x + it[1].x) for it in core) / len(core)
+                            jy = sum(0.5 * (it[0].y + it[1].y) for it in core) / len(core)
+                            hx = sum(it[0].x for it in core) / len(core)
+                            hy = sum(it[0].y for it in core) / len(core)
+                            step_junctions.append((jx, jy, hx, hy, min_d_c))
+
+                        # Also consult recorded `vf_parapet_steps_json` on `build_parapet_coping` objects
+                        # (supplementing any matching step not already covered by a geometric cluster)
+                        for src_cob in (hi_cob, lo_cob) if lo_cob is not hi_cob else (hi_cob,):
+                            raw_steps = src_cob.get("vf_parapet_steps_json")
+                            if not raw_steps:
+                                continue
+                            try:
+                                parsed_steps = json.loads(str(raw_steps))
+                            except Exception:
+                                parsed_steps = []
+                            if not isinstance(parsed_steps, list):
+                                continue
+                            for st in parsed_steps:
+                                if not isinstance(st, dict):
+                                    continue
+                                p_out = st.get("p_out")
+                                if not isinstance(p_out, (list, tuple)) or len(p_out) < 2:
+                                    continue
+                                st_zlo = float(st.get("z_low", -1e9))
+                                st_zhi = float(st.get("z_high", -1e9))
+                                if abs(st_zlo - lo_isl["hi"].z) > 0.25 and abs(st_zlo - lo_isl["lo"].z) > 0.25:
+                                    continue
+                                if abs(st_zhi - hi_isl["hi"].z) > 0.25 and abs(st_zhi - hi_isl["lo"].z) > 0.25:
+                                    continue
+                                wp = src_cob.matrix_world @ Vector((float(p_out[0]), float(p_out[1]), st_zlo))
+                                if any(math.hypot(wp.x - ex, wp.y - ey) <= 0.75 for ex, ey, _, _, _ in step_junctions):
+                                    continue
+                                step_junctions.append((float(wp.x), float(wp.y), float(wp.x), float(wp.y), 0.0))
+
+                        if not step_junctions:
+                            continue
+
                         z_mid_step = 0.5 * (lo_isl["hi"].z + hi_isl["lo"].z)
-                        skey = (hi_cob.name, int(round(jx)), int(round(jy)))
-                        if skey in reported_step_zones:
-                            continue
-                        # Accept verified physical vertical return coping flashing inside `coping_obs` covering `(jx, jy)` & step Z!
-                        has_flashing = any(
-                            fl["dims"].z >= max(0.10, dz_step * 0.65)
-                            and (fl["lo"].x - 0.15) <= jx <= (fl["hi"].x + 0.15)
-                            and (fl["lo"].y - 0.15) <= jy <= (fl["hi"].y + 0.15)
-                            and fl["lo"].z <= (lo_isl["hi"].z + 0.03)
-                            and fl["hi"].z >= (hi_isl["lo"].z - 0.03)
-                            for fl in flashing_isls
-                        )
-                        if has_flashing:
-                            continue
-                        # Otherwise check if solid vertical riser exists directly below the high coping edge at the step
-                        gap_v = _ray_down_wall_support(jx, jy, hi_isl["lo"].z, hi_isl["hi"].z, (hi_cob.name, hi_isl["id"]))
-                        if gap_v is None or gap_v > 0.06:
-                            reported_step_zones.add(skey)
-                            violations.append(
-                                f"{hi_cob.name}: unclosed stepped parapet vertical transition "
-                                f"(step={dz_step:.3f}m at ({jx:.2f}, {jy:.2f}, z={z_mid_step:.2f}m) — "
-                                f"missing vertical riser support / return coping flashing)"
+                        for jx, jy, hx, hy, min_d_c in step_junctions:
+                            skey = (hi_cob.name, int(round(jx * 2.0)), int(round(jy * 2.0)))
+                            if skey in reported_step_zones:
+                                continue
+                            # Accept verified physical vertical return coping flashing inside `coping_obs` covering `(jx, jy)` & step Z!
+                            has_flashing = any(
+                                fl["dims"].z >= max(0.10, dz_step * 0.65)
+                                and (fl["lo"].x - 0.18) <= jx <= (fl["hi"].x + 0.18)
+                                and (fl["lo"].y - 0.18) <= jy <= (fl["hi"].y + 0.18)
+                                and fl["lo"].z <= (lo_isl["hi"].z + 0.03)
+                                and fl["hi"].z >= (hi_isl["lo"].z - 0.03)
+                                for fl in flashing_isls
                             )
+                            if has_flashing:
+                                continue
+                            # Otherwise check if solid vertical riser exists directly below the high coping edge at the step
+                            gap_v = _ray_down_wall_support(jx, jy, hi_isl["lo"].z, hi_isl["hi"].z, (hi_cob.name, hi_isl["id"]))
+                            if (gap_v is None or gap_v > 0.06) and min_d_c <= 0.03:
+                                # When coping runs abut tightly, also probe slightly inward on high coping centerline
+                                # so a ray grazing the exact vertical riser plane doesn't false-miss masonry below!
+                                gap_h = _ray_down_wall_support(hx, hy, hi_isl["lo"].z, hi_isl["hi"].z, (hi_cob.name, hi_isl["id"]))
+                                if gap_h is not None and (gap_v is None or gap_h < gap_v):
+                                    gap_v = gap_h
+                            if gap_v is None or gap_v > 0.06:
+                                reported_step_zones.add(skey)
+                                violations.append(
+                                    f"{hi_cob.name}: unclosed stepped parapet vertical transition "
+                                    f"(step={dz_step:.3f}m at ({jx:.2f}, {jy:.2f}, z={z_mid_step:.2f}m) — "
+                                    f"missing vertical riser support / return coping flashing)"
+                                )
 
             # ---- 5. Unwelded Overlapping Structural Walls / T-Junctions & Stepped Parapet Bulkhead Straddling ----
             # Collect structural masonry wall / bulkhead / partition islands ONLY
@@ -2563,6 +2694,251 @@ def audit_plumbing_and_fixtures(objs) -> list[str]:
                             f"carve a real recessed sink basin (>= 14cm deep) beneath the spout and keep appliances clear!"
                         )
                         break
+        finally:
+            bm.free()
+
+    return violations
+
+
+def audit_arch_anti_voxel(
+    objs,
+    *,
+    is_building_scene: bool = False,
+    detail_tier: str = "standard",
+    min_voxel_faces: int = 64,
+    min_stair_corners: int = 10,
+) -> list[str]:
+    """ANTI-VOXELIZATION HARD QA GATE for buildings, curved facades & interior retail/hospitality fixtures.
+
+    Activates ONLY when `is_building_scene=True` and `detail_tier` in `("standard", "high", "ultra")`.
+    Pure no-op (`[]`) on weapons, UGC, standalone props, organic, retexture, and `low`/`off` tiers.
+
+    Catches two voxel-cube failure modes caused by abusing `arch._emit_cell_grid_bmesh` to dodge QA:
+      1. **Voxelized Interior Props / Furniture / Fixtures / Signage / Canopies (Mode A):**
+         Non-structural props, furniture, displays, plaques, screens, acoustic panels, canopies,
+         and decorative trims (excluding Tier-1 orthogonal wall/window/door/portal frames and glazing)
+         built as dense 100% 90-deg orthogonal cell grids (`faces >= 64`, `ortho_faces >= 98%`,
+         `bevel_or_curve_edges == 0`, dense coplanar cell-grid seams `e_coplanar >= 0.45 * faces`
+         and `e_90 >= 0.25 * faces`).
+      2. **Minecraft Stair-Stepped Angled/Curved Slabs, Facades & Parapets (Mode B):**
+         Even on slabs/walls/parapets/canopies (`vf_arch_role` slabs/walls/parapets/canopies, excl.
+         orthogonal frames/openings), detects quantized sawtooth stair-stepping (`faces >= 120`,
+         `ortho_faces >= 98%`, `bevel_or_curve_edges == 0`, and `>= 10` alternating short convex +
+         concave 90-deg step corners with step faces `<= 0.65 m` wide!).
+    Legitimate rectangular architectural shells, window/door/portal frames, glazing, beveled 3D
+    signage (`vf_is_3d_text=True`), and sculpted beveled/curved furniture pass with 0 false positives.
+    """
+    if not is_building_scene:
+        return []
+    tier_low = str(detail_tier or "standard").strip().lower()
+    if tier_low in ("low", "off"):
+        return []
+
+    _ORTHO_STRUCT_EXEMPT_ROLES = {
+        "wall_shell", "floor_slab", "ceiling_slab", "door_frame", "window", "window_frame",
+        "curtain_wall", "portal_frame", "skylight", "skylight_frame", "wall_vent", "louver_vent",
+        "plinth", "baseboard", "wainscot", "rooftop_hvac", "threshold", "pilaster", "column",
+        "parapet_coping", "parapet_step", "fixture_glass",
+    }
+    _STAIR_EXEMPT_ROLES = {
+        "door_frame", "window", "window_frame", "curtain_wall", "portal_frame",
+        "skylight", "skylight_frame", "wall_vent", "louver_vent", "rooftop_hvac",
+        "fixture_glass",
+    }
+
+    meshes = sorted(
+        [
+            o for o in (objs or [])
+            if o is not None and o.type == "MESH" and o.data is not None and len(o.data.polygons) > 0
+            and not _is_glass_or_neon_or_helper(o)
+            and not _is_organic_or_deforming_surface(o)
+            and not _is_cad_brep_mesh(o)
+            and not bool(o.get("vf_is_3d_text"))
+            and not bool(o.get("vf_font_text"))
+            and not bool(o.get("vf_allow_orthogonal_grid"))
+        ],
+        key=lambda o: o.name,
+    )
+    if not meshes:
+        return []
+
+    bpy.context.view_layer.update()
+    violations: list[str] = []
+    seen_protos: set[tuple] = set()
+
+    for ob in meshes:
+        role = _arch_role(ob)
+        is_opening_or_frame = (
+            bool(ob.get("vf_monolithic_frame"))
+            or bool(ob.get("vf_door_frame"))
+            or bool(ob.get("vf_door_leaf"))
+            or bool(ob.get("vf_window_role"))
+            or bool(ob.get("vf_bay_door"))
+            or ob.get("vf_bay_door_id") is not None
+        )
+        if is_opening_or_frame or role in _STAIR_EXEMPT_ROLES:
+            continue
+
+        is_mode_a_exempt = (
+            role in _ORTHO_STRUCT_EXEMPT_ROLES
+            or _is_wall_shell_candidate(ob)
+        )
+
+        pkey = (
+            ob.data.as_pointer(),
+            round(abs(float(ob.scale.x)), 4),
+            round(abs(float(ob.scale.y)), 4),
+            round(abs(float(ob.scale.z)), 4),
+            bool(is_mode_a_exempt),
+        )
+        if pkey in seen_protos:
+            continue
+        seen_protos.add(pkey)
+
+        bm = _world_bmesh(ob, evaluated=False)
+        try:
+            bm.verts.ensure_lookup_table()
+            bm.faces.ensure_lookup_table()
+            n_faces = len(bm.faces)
+            if n_faces < int(min_voxel_faces):
+                continue
+
+            # Dominant local-orthogonal basis `(ax0, ax1, ax2)` so rotated voxelized fixtures are caught too!
+            best_a = -1.0
+            ax0 = Vector((1.0, 0.0, 0.0))
+            for f in bm.faces:
+                if f.normal.length > 1e-8:
+                    fa = float(f.calc_area())
+                    if fa > best_a:
+                        best_a = fa
+                        ax0 = f.normal.normalized()
+            best_b = -1.0
+            ax1 = None
+            for f in bm.faces:
+                if f.normal.length > 1e-8:
+                    nn = f.normal.normalized()
+                    if abs(float(nn.dot(ax0))) > 0.25:
+                        continue
+                    fa = float(f.calc_area())
+                    if fa > best_b:
+                        proj = nn - ax0 * float(nn.dot(ax0))
+                        if proj.length > 1e-6:
+                            best_b = fa
+                            ax1 = proj.normalized()
+            if ax1 is None:
+                ref_v = Vector((0.0, 0.0, 1.0)) if abs(ax0.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+                ax1 = (ref_v - ax0 * float(ref_v.dot(ax0))).normalized()
+            ax2 = ax0.cross(ax1).normalized()
+            axes = (ax0, ax1, ax2)
+
+            ortho_faces = 0
+            for f in bm.faces:
+                if f.normal.length > 1e-8:
+                    nn = f.normal.normalized()
+                    if max(abs(float(nn.dot(ax0))), abs(float(nn.dot(ax1))), abs(float(nn.dot(ax2)))) >= 0.996:
+                        ortho_faces += 1
+            ortho_pct = 100.0 * ortho_faces / max(1, n_faces)
+            if ortho_pct < 98.0:
+                continue
+
+            coplanar_edges = 0
+            bevel_edges = 0
+            ortho_90_edges = 0
+            manifold_edges = 0
+            # Track per-axis short convex/concave 90-deg stair-step edges for Mode B
+            step_conv = [0, 0, 0]
+            step_conc = [0, 0, 0]
+
+            for e in bm.edges:
+                if len(e.link_faces) != 2:
+                    continue
+                manifold_edges += 1
+                ang = _edge_dihedral_deg(e)
+                if ang <= 5.0:
+                    coplanar_edges += 1
+                elif ang < 80.0:
+                    bevel_edges += 1
+                elif ang <= 100.0:
+                    ortho_90_edges += 1
+                    f0, f1 = e.link_faces[0], e.link_faces[1]
+                    ev = e.verts[1].co - e.verts[0].co
+                    elen = float(ev.length)
+                    if elen > 1e-5:
+                        edir = ev / elen
+                        ax_i = max(range(3), key=lambda i: abs(float(edir.dot(axes[i]))))
+                        # Run-widths of both incident faces perpendicular to this 90-deg edge
+                        w0 = float(f0.calc_area()) / elen
+                        w1 = float(f1.calc_area()) / elen
+                        if w0 <= 0.65 and w1 <= 0.65:
+                            c0 = f0.calc_center_median()
+                            c1 = f1.calc_center_median()
+                            n0 = f0.normal.normalized() if f0.normal.length > 1e-8 else Vector((0, 0, 1))
+                            sgn = float((c1 - c0).dot(n0))
+                            if sgn < -1e-5:
+                                step_conv[ax_i] += 1
+                            elif sgn > 1e-5:
+                                step_conc[ax_i] += 1
+
+            bevel_ratio = bevel_edges / max(1, manifold_edges)
+            all_faces = list(bm.faces)
+            z_id, z_lbl = dominant_zone_for_faces(ob, bm, all_faces)
+            cen_mm, bbox_mm = faces_world_centroid_and_bbox_mm(all_faces)
+
+            # Mode A: Voxelized interior prop / furniture / display / canopy / trim
+            if (
+                not is_mode_a_exempt
+                and bevel_ratio < 0.005
+                and coplanar_edges >= 0.45 * n_faces
+                and ortho_90_edges >= 0.25 * n_faces
+            ):
+                violations.append(
+                    f"VOXELIZED CELL-GRID PROP/FIXTURE on '{ob.name}': {n_faces} faces, "
+                    f"{ortho_pct:.1f}% strictly 90-deg orthogonal with {bevel_edges} bevel/curve edges "
+                    f"(coplanar_grid_edges={coplanar_edges}, ortho_90_edges={ortho_90_edges}) — "
+                    f"NEVER use arch._emit_cell_grid_bmesh on interior furniture, displays, plaques, "
+                    f"acoustic panels, or curved canopies/trims! Use sculpted vflib.quadflow / vflib.props / "
+                    f"vflib.arch swept primitives with real bevels & curves."
+                    + format_zone_tag(z_lbl, cen_mm)
+                )
+                emit_diagnostic(
+                    audit="arch-anti-voxel-audit",
+                    severity="error",
+                    obj_name=ob.name,
+                    zone=z_lbl,
+                    zone_ids=[z_id] if z_id > 0 else [],
+                    count=n_faces,
+                    centroid_mm=cen_mm,
+                    bbox_mm=bbox_mm,
+                    detail=f"voxelized cell-grid fixture (faces={n_faces}, bevels={bevel_edges}, ortho={ortho_pct:.1f}%)",
+                )
+                continue
+
+            # Mode B: Minecraft stair-stepped quantized angled/curved slab, wall, parapet, or canopy
+            max_stair_pairs = max(min(step_conv[i], step_conc[i]) for i in range(3))
+            if (
+                n_faces >= 120
+                and bevel_edges == 0
+                and max_stair_pairs >= int(min_stair_corners)
+            ):
+                violations.append(
+                    f"STAIR-STEPPED VOXELIZED SLAB/FACADE on '{ob.name}': {n_faces} faces, "
+                    f"{ortho_pct:.1f}% orthogonal with 0 bevel/curve edges and {max_stair_pairs} alternating "
+                    f"short convex/concave 90-deg step corners (<= 0.65 m teeth) — "
+                    f"NEVER voxel-stair-step angled or curved slabs, walls, parapets, or canopies with "
+                    f"_emit_cell_grid_bmesh! Use exact polygon/curved-sweep arch builders."
+                    + format_zone_tag(z_lbl, cen_mm)
+                )
+                emit_diagnostic(
+                    audit="arch-anti-voxel-audit",
+                    severity="error",
+                    obj_name=ob.name,
+                    zone=z_lbl,
+                    zone_ids=[z_id] if z_id > 0 else [],
+                    count=max_stair_pairs,
+                    centroid_mm=cen_mm,
+                    bbox_mm=bbox_mm,
+                    detail=f"stair-stepped voxelized slab/facade ({max_stair_pairs} step pairs, faces={n_faces})",
+                )
         finally:
             bm.free()
 
