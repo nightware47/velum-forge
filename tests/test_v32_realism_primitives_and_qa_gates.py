@@ -116,10 +116,12 @@ def _mesh_metrics(ob):
     quads = sum(1 for f in bm.faces if len(f.verts) == 4)
     open_e = sum(1 for e in bm.edges if len(e.link_faces) == 1)
     nonman_e = sum(1 for e in bm.edges if len(e.link_faces) > 2)
+    non_contig_e = sum(1 for e in bm.edges if len(e.link_faces) == 2 and not e.is_contiguous)
     min_z = min((float(v.co.z) for v in bm.verts), default=0.0)
     # Signed volume per closed island
     _, isls = integrity._connected_islands_data(bm)
     neg_vols = 0
+    total_signed_vol = 0.0
     for isl in isls:
         ifaces = [bm.faces[fi] for fi in isl["faces"]]
         if all(len(e.link_faces) == 2 for f in ifaces for e in f.edges):
@@ -129,6 +131,7 @@ def _mesh_metrics(ob):
                 vs = [v.co - ref for v in cf.verts]
                 for k in range(1, len(vs) - 1):
                     vol += float(vs[0].dot(vs[k].cross(vs[k + 1]))) / 6.0
+            total_signed_vol += vol
             if vol < -1e-9:
                 neg_vols += 1
     out = {
@@ -138,7 +141,9 @@ def _mesh_metrics(ob):
         "ngons": ngons,
         "open_edges": open_e,
         "nonmanifold_edges": nonman_e,
+        "non_contiguous_edges": non_contig_e,
         "neg_vol_islands": neg_vols,
+        "signed_volume": round(total_signed_vol, 6),
         "min_z": round(min_z, 5),
         "islands": len(isls),
     }
@@ -620,7 +625,9 @@ with open(out_path, "w", encoding="utf-8") as fh:
         self.assertEqual(fl_m["tris"], 0)
         self.assertEqual(fl_m["open_edges"], 0)
         self.assertEqual(fl_m["nonmanifold_edges"], 0)
+        self.assertEqual(fl_m["non_contiguous_edges"], 0)
         self.assertEqual(fl_m["neg_vol_islands"], 0)
+        self.assertGreater(fl_m["signed_volume"], 0.0)
         self.assertEqual(data["floor_clean"]["audit_viols"], [])
         self.assertGreaterEqual(data["floor_fail"]["count"], 1, "Must catch mismatched concentric floor seam crossings!")
 
@@ -702,6 +709,245 @@ with open(out_path, "w", encoding="utf-8") as fh:
             "micro_prop_realism",
         ):
             self.assertIn(key, data["qa_wiring"]["arch_audits_keys"])
+
+    def test_concentric_ring_floor_stepped_cutout_winding_regression(self) -> None:
+        """Regression test: stepped multi-ring floors + stairwell cutout have 100% contiguous outward normals (+Z top)."""
+        blender_script = r'''
+import json
+import math
+import os
+import bmesh
+import bpy
+from mathutils import Vector
+
+from vflib import arch, integrity, mats
+
+out_path = os.environ["VF_V32_FLOOR_WINDING_OUT"]
+results = {}
+
+
+def _clear_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    for col in list(bpy.data.collections):
+        bpy.data.collections.remove(col)
+
+
+def _inspect_floor(ob, expected_ring_tops, z_bot):
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    bm.normal_update()
+
+    ngons = sum(1 for f in bm.faces if len(f.verts) > 4)
+    tris = sum(1 for f in bm.faces if len(f.verts) == 3)
+    open_edges = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    nonmanifold_edges = sum(1 for e in bm.edges if len(e.link_faces) > 2)
+    non_contiguous_edges = sum(1 for e in bm.edges if len(e.link_faces) == 2 and not e.is_contiguous)
+
+    # Exact signed volume across all faces (closed manifold)
+    ref = bm.verts[0].co
+    signed_volume = 0.0
+    for cf in bm.faces:
+        vs = [v.co - ref for v in cf.verts]
+        for k in range(1, len(vs) - 1):
+            signed_volume += float(vs[0].dot(vs[k].cross(vs[k + 1]))) / 6.0
+
+    # Per-ring top-surface face normals (`max_z` per ring/band)
+    per_ring_top = {}
+    for ring_lbl, r_lo, r_hi, z_exp in expected_ring_tops:
+        ring_top_faces = []
+        for f in bm.faces:
+            zs = [float(v.co.z) for v in f.verts]
+            if max(abs(z - z_exp) for z in zs) <= 1.5e-4:
+                fc = f.calc_center_median()
+                r_mid = math.hypot(float(fc.x), float(fc.y))
+                if (r_lo - 1e-4) <= r_mid <= (r_hi + 1e-4):
+                    ring_top_faces.append(float(f.normal.z))
+        per_ring_top[ring_lbl] = {
+            "count": len(ring_top_faces),
+            "min_nz": round(min(ring_top_faces), 6) if ring_top_faces else -2.0,
+            "all_upward": bool(ring_top_faces) and all(nz > 0.99 for nz in ring_top_faces),
+        }
+
+    # Bottom-surface face normals (must all be -Z)
+    bot_faces_nz = [
+        float(f.normal.z)
+        for f in bm.faces
+        if max(abs(float(v.co.z) - z_bot) for v in f.verts) <= 1.5e-4
+    ]
+
+    # Check vertical wall normals (inner -r, outer +r, cutout bulkheads +/-theta)
+    bad_outer_walls = 0
+    bad_inner_walls = 0
+    r_global_min = min(r_lo for _, r_lo, _, _ in expected_ring_tops)
+    r_global_max = max(r_hi for _, _, r_hi, _ in expected_ring_tops)
+    for f in bm.faces:
+        if abs(float(f.normal.z)) > 0.1:
+            continue
+        rs = [math.hypot(float(v.co.x), float(v.co.y)) for v in f.verts]
+        if max(rs) - min(rs) <= 2e-3:
+            fc = f.calc_center_median()
+            r_c = math.hypot(float(fc.x), float(fc.y))
+            if r_c > 1e-4:
+                er = Vector((fc.x / r_c, fc.y / r_c, 0.0))
+                dot_r = float(f.normal.dot(er))
+                if abs(r_c - r_global_max) <= 2e-3 and dot_r < 0.95:
+                    bad_outer_walls += 1
+                elif r_global_min > 1e-3 and abs(r_c - r_global_min) <= 2e-3 and dot_r > -0.95:
+                    bad_inner_walls += 1
+
+    # Confirm bmesh.ops.recalc_face_normals agrees 100% (flips 0 faces; top remains +Z!)
+    before_normals = [f.normal.copy() for f in bm.faces]
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    bm.normal_update()
+    flipped_by_recalc = sum(
+        1 for n0, f in zip(before_normals, bm.faces) if float(n0.dot(f.normal)) < 0.99
+    )
+
+    bm.free()
+    audit_viols = integrity.audit_concentric_floor_ring_seams([ob])
+    return {
+        "ngons": ngons,
+        "tris": tris,
+        "open_edges": open_edges,
+        "nonmanifold_edges": nonmanifold_edges,
+        "non_contiguous_edges": non_contiguous_edges,
+        "signed_volume": round(signed_volume, 6),
+        "per_ring_top": per_ring_top,
+        "bot_face_count": len(bot_faces_nz),
+        "bot_all_downward": bool(bot_faces_nz) and all(nz < -0.99 for nz in bot_faces_nz),
+        "bad_outer_walls": bad_outer_walls,
+        "bad_inner_walls": bad_inner_walls,
+        "flipped_by_recalc": flipped_by_recalc,
+        "audit_viols": audit_viols,
+    }
+
+
+# Case 1: Multi-ring stepped elevations + raised brass divider + stairwell cutout
+_clear_scene()
+m0 = mats.pbr("Terrazzo_Step0", "#D8D2C6", roughness=0.35)
+m1 = mats.pbr("Walnut_Step1", "#6B4E37", roughness=0.45)
+m2 = mats.pbr("Carpet_Step2", "#25344A", roughness=0.90)
+m3 = mats.pbr("Brass_Div", "#C9A85B", roughness=0.25, metallic=1.0)
+bm_step = bmesh.new()
+arch.add_concentric_ring_floor_bmesh(
+    bm_step,
+    z_top=0.0,
+    thickness=0.18,
+    rings=[
+        {"r_in": 2.4, "r_out": 5.0, "mat_idx": 0, "z_offset": 0.0, "cutout_sectors": [(0.25, 0.85)], "zone_name": "promenade"},
+        {"r_in": 5.0, "r_out": 7.4, "mat_idx": 1, "z_offset": 0.14, "cutout_sectors": [(0.25, 0.85)], "zone_name": "dining_tier"},
+        {"r_in": 7.4, "r_out": 9.4, "mat_idx": 2, "z_offset": 0.28, "zone_name": "perimeter_tier"},
+    ],
+    segs=120,
+    divider_strips=[{"radius": 5.0, "width": 0.028, "mat_idx": 3, "z_raise": 0.0015}],
+)
+me_step = bpy.data.meshes.new("Stepped_MultiRing_Floor")
+bm_step.to_mesh(me_step)
+bm_step.free()
+ob_step = bpy.data.objects.new("Stepped_MultiRing_Floor", me_step)
+bpy.context.scene.collection.objects.link(ob_step)
+for mat in (m0, m1, m2, m3):
+    ob_step.data.materials.append(mat)
+ob_step["vf_arch_role"] = "floor"
+
+results["stepped_multi_ring_cutout"] = _inspect_floor(
+    ob_step,
+    expected_ring_tops=[
+        ("ring_0_promenade", 2.4, 4.986, 0.0),
+        ("divider_brass", 4.986, 5.014, 0.0015),
+        ("ring_1_dining", 5.014, 7.4, 0.14),
+        ("ring_2_perimeter", 7.4, 9.4, 0.28),
+    ],
+    z_bot=-0.18,
+)
+
+# Case 2: Center disc (r_in=0) stepping DOWN to an outer ring with a stairwell cutout
+_clear_scene()
+m_c0 = mats.pbr("Lobby_Center", "#D8D2C6", roughness=0.30)
+m_c1 = mats.pbr("Lobby_Outer", "#364459", roughness=0.82)
+bm_disc = bmesh.new()
+arch.add_concentric_ring_floor_bmesh(
+    bm_disc,
+    z_top=0.0,
+    thickness=0.20,
+    rings=[
+        {"r_in": 0.0, "r_out": 3.2, "mat_idx": 0, "z_offset": 0.15, "zone_name": "center_dais"},
+        {"r_in": 3.2, "r_out": 6.4, "mat_idx": 1, "z_offset": 0.0, "cutout_sectors": [(1.10, 1.80)], "zone_name": "outer_ring"},
+    ],
+    segs=96,
+)
+me_disc = bpy.data.meshes.new("CenterDisc_SteppedDown_Floor")
+bm_disc.to_mesh(me_disc)
+bm_disc.free()
+ob_disc = bpy.data.objects.new("CenterDisc_SteppedDown_Floor", me_disc)
+bpy.context.scene.collection.objects.link(ob_disc)
+for mat in (m_c0, m_c1):
+    ob_disc.data.materials.append(mat)
+ob_disc["vf_arch_role"] = "floor"
+
+results["center_disc_stepped_down"] = _inspect_floor(
+    ob_disc,
+    expected_ring_tops=[
+        ("ring_0_center_dais", 0.0, 3.2, 0.15),
+        ("ring_1_outer", 3.2, 6.4, 0.0),
+    ],
+    z_bot=-0.20,
+)
+
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump(results, fh, indent=2)
+'''
+        with tempfile.TemporaryDirectory() as td:
+            script_p = Path(td) / "verify_v32_floor_winding.py"
+            out_p = Path(td) / "v32_floor_winding.json"
+            script_p.write_text(blender_script, encoding="utf-8")
+
+            env = os.environ.copy()
+            env["VELUM_FAST_GEOMETRY_ONLY"] = "1"
+            env["VF_V32_FLOOR_WINDING_OUT"] = str(out_p)
+            proc = subprocess.run(
+                _vforge_cmd("run", str(script_p)),
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"vforge run failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout[-2500:]}\nSTDERR:\n{proc.stderr[-2500:]}",
+            )
+            self.assertTrue(out_p.is_file(), "Floor winding regression script did not emit JSON output")
+            data = json.loads(out_p.read_text(encoding="utf-8"))
+
+        for case_name in ("stepped_multi_ring_cutout", "center_disc_stepped_down"):
+            res = data[case_name]
+            self.assertEqual(res["ngons"], 0, f"{case_name}: unexpected ngons")
+            self.assertEqual(res["tris"], 0, f"{case_name}: unexpected tris")
+            self.assertEqual(res["open_edges"], 0, f"{case_name}: open boundary edges")
+            self.assertEqual(res["nonmanifold_edges"], 0, f"{case_name}: non-manifold edges")
+            self.assertEqual(res["non_contiguous_edges"], 0, f"{case_name}: inverted/non-contiguous winding!")
+            self.assertGreater(res["signed_volume"], 0.0, f"{case_name}: signed volume must be positive")
+            self.assertGreater(res["bot_face_count"], 0, f"{case_name}: missing bottom faces")
+            self.assertTrue(res["bot_all_downward"], f"{case_name}: bottom faces must have normal.z < -0.99")
+            self.assertEqual(res["bad_outer_walls"], 0, f"{case_name}: outer radial walls must point +r")
+            self.assertEqual(res["bad_inner_walls"], 0, f"{case_name}: inner radial walls must point -r")
+            self.assertEqual(
+                res["flipped_by_recalc"],
+                0,
+                f"{case_name}: recalc_face_normals flipped {res['flipped_by_recalc']} faces!",
+            )
+            self.assertEqual(res["audit_viols"], [], f"{case_name}: audit_concentric_floor_ring_seams errors")
+            for ring_lbl, rstat in res["per_ring_top"].items():
+                self.assertGreater(rstat["count"], 0, f"{case_name}/{ring_lbl}: missing top-surface faces")
+                self.assertTrue(
+                    rstat["all_upward"],
+                    f"{case_name}/{ring_lbl}: top-surface faces must have normal.z > 0.99 (got min_nz={rstat['min_nz']})",
+                )
 
 
 if __name__ == "__main__":

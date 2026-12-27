@@ -11582,7 +11582,12 @@ def add_concentric_ring_floor_bmesh(
     # Track per-band faces for zone tagging
     band_face_groups: list[tuple[str, list[bmesh.types.BMFace]]] = []
     shared_radii: list[float] = []
-    z_step_ref = min(float(bb["z_top"]) for bb in raw_bands)
+    # Collect distinct quantized z_top elevations so welded multi-step rings & cutouts stay T-junction-free
+    z_top_by_key: dict[int, float] = {}
+    for bb in raw_bands:
+        zv = float(bb["z_top"])
+        z_top_by_key.setdefault(int(round(zv * 100000.0)), zv)
+    all_z_tops = sorted(z_top_by_key.values())
 
     for bi, b in enumerate(raw_bands):
         r0 = float(b["r_in"])
@@ -11594,7 +11599,6 @@ def add_concentric_ring_floor_bmesh(
         m_bot = int(b["mat_bot_idx"])
         act = band_active[bi]
         bfaces: list[bmesh.types.BMFace] = []
-        has_step_split = weld_shared_radii and (zt > z_step_ref + 1e-5)
 
         # Determine if inner/outer radii are shared with adjacent bands when welding
         prev_b = raw_bands[bi - 1] if bi > 0 else None
@@ -11616,13 +11620,20 @@ def add_concentric_ring_floor_bmesh(
         use_center_disc = (r0 < 1e-4) and all(act)
         r0_eff = max(0.02, r1 * 0.12) if use_center_disc else max(1e-4, r0)
 
+        # Subdivide vertical walls at every intermediate welded z_top so stepped rings & cutouts share verts 1-to-1
+        z_levels = (
+            [zb] + [zv for zv in all_z_tops if zb + 1e-5 < zv < zt - 1e-5] + [zt]
+            if (weld_shared_radii and (prev_shares_r0 or next_shares_r1))
+            else [zb, zt]
+        )
+
         # Pre-allocate rings for this band (reusing welded verts across shared radii!)
-        v_in_t = [_get_vert(r0_eff, zt, i, bi) for i in range(eff_segs)]
-        v_in_b = [_get_vert(r0_eff, zb, i, bi) for i in range(eff_segs)]
-        v_out_t = [_get_vert(r1, zt, i, bi) for i in range(eff_segs)]
-        v_out_b = [_get_vert(r1, zb, i, bi) for i in range(eff_segs)]
-        v_in_m = [_get_vert(r0_eff, z_step_ref, i, bi) for i in range(eff_segs)] if has_step_split else v_in_t
-        v_out_m = [_get_vert(r1, z_step_ref, i, bi) for i in range(eff_segs)] if has_step_split else v_out_t
+        v_in_z = [[_get_vert(r0_eff, zv, i, bi) for i in range(eff_segs)] for zv in z_levels]
+        v_out_z = [[_get_vert(r1, zv, i, bi) for i in range(eff_segs)] for zv in z_levels]
+        v_in_b = v_in_z[0]
+        v_in_t = v_in_z[-1]
+        v_out_b = v_out_z[0]
+        v_out_t = v_out_z[-1]
 
         if use_center_disc:
             cap_t = quadflow.cap_ring_coons_quad(bm_local, v_in_t, flip_winding=False, mat_idx=m_top, smooth=False)
@@ -11635,7 +11646,7 @@ def add_concentric_ring_floor_bmesh(
                 continue
             j = (i + 1) % eff_segs
 
-            # Top & bottom annular quads
+            # Top (+Z) & bottom (-Z) annular quads
             ft = bm_local.faces.new((v_in_t[i], v_out_t[i], v_out_t[j], v_in_t[j]))
             ft.material_index = m_top
             ft.smooth = False
@@ -11644,83 +11655,81 @@ def add_concentric_ring_floor_bmesh(
             fb.smooth = False
             bfaces.extend((ft, fb))
 
-            # Inner vertical perimeter wall (if not welded flush to an active previous band at same z_top)
+            # Inner vertical perimeter wall (-r outward normal; omitted when welded flush to active prev band)
             if not use_center_disc:
                 adj_prev_active = prev_shares_r0 and band_active[bi - 1][i]
                 if not adj_prev_active:
-                    if has_step_split:
-                        fi_lo = bm_local.faces.new((v_in_b[i], v_in_b[j], v_in_m[j], v_in_m[i]))
-                        fi_hi = bm_local.faces.new((v_in_m[i], v_in_m[j], v_in_t[j], v_in_t[i]))
-                        for fw in (fi_lo, fi_hi):
-                            fw.material_index = m_side
-                            fw.smooth = True
-                            bfaces.append(fw)
-                    else:
-                        fi_w = bm_local.faces.new((v_in_b[i], v_in_b[j], v_in_t[j], v_in_t[i]))
-                        fi_w.material_index = m_side
-                        fi_w.smooth = True
-                        bfaces.append(fi_w)
+                    for k in range(len(z_levels) - 1):
+                        fw = bm_local.faces.new((v_in_z[k][j], v_in_z[k][i], v_in_z[k + 1][i], v_in_z[k + 1][j]))
+                        fw.material_index = m_side
+                        fw.smooth = True
+                        bfaces.append(fw)
                 elif prev_b is not None and zt > float(prev_b["z_top"]) + 1e-5:
-                    # Connect top height step (e.g. slightly raised brass divider strip!) watertightly
+                    # Connect top height step (e.g. slightly raised brass divider or stepped floor ring) watertightly
                     zt_prev = float(prev_b["z_top"])
-                    vp0 = v_in_m[i] if (has_step_split and abs(zt_prev - z_step_ref) < 1e-5) else _get_vert(r0_eff, zt_prev, i, bi - 1)
-                    vp1 = v_in_m[j] if (has_step_split and abs(zt_prev - z_step_ref) < 1e-5) else _get_vert(r0_eff, zt_prev, j, bi - 1)
-                    fs_w = bm_local.faces.new((vp0, vp1, v_in_t[j], v_in_t[i]))
+                    step_start = next(
+                        (k for k, zv in enumerate(z_levels) if abs(zv - zt_prev) <= 1.5e-5),
+                        None,
+                    )
+                    if step_start is not None:
+                        for k in range(step_start, len(z_levels) - 1):
+                            fs_w = bm_local.faces.new(
+                                (v_in_z[k][j], v_in_z[k][i], v_in_z[k + 1][i], v_in_z[k + 1][j])
+                            )
+                            fs_w.material_index = m_side
+                            fs_w.smooth = False
+                            bfaces.append(fs_w)
+                    else:
+                        vp0 = _get_vert(r0_eff, zt_prev, i, bi - 1)
+                        vp1 = _get_vert(r0_eff, zt_prev, j, bi - 1)
+                        fs_w = bm_local.faces.new((vp1, vp0, v_in_t[i], v_in_t[j]))
+                        fs_w.material_index = m_side
+                        fs_w.smooth = False
+                        bfaces.append(fs_w)
+
+            # Outer vertical perimeter wall (+r outward normal; omitted when welded flush to active next band)
+            adj_next_active = next_shares_r1 and band_active[bi + 1][i]
+            if not adj_next_active:
+                for k in range(len(z_levels) - 1):
+                    fw = bm_local.faces.new((v_out_z[k][i], v_out_z[k][j], v_out_z[k + 1][j], v_out_z[k + 1][i]))
+                    fw.material_index = m_side
+                    fw.smooth = True
+                    bfaces.append(fw)
+            elif next_b is not None and zt > float(next_b["z_top"]) + 1e-5:
+                zt_next = float(next_b["z_top"])
+                step_start = next(
+                    (k for k, zv in enumerate(z_levels) if abs(zv - zt_next) <= 1.5e-5),
+                    None,
+                )
+                if step_start is not None:
+                    for k in range(step_start, len(z_levels) - 1):
+                        fs_w = bm_local.faces.new(
+                            (v_out_z[k][i], v_out_z[k][j], v_out_z[k + 1][j], v_out_z[k + 1][i])
+                        )
+                        fs_w.material_index = m_side
+                        fs_w.smooth = False
+                        bfaces.append(fs_w)
+                else:
+                    vn0 = _get_vert(r1, zt_next, i, bi + 1)
+                    vn1 = _get_vert(r1, zt_next, j, bi + 1)
+                    fs_w = bm_local.faces.new((vn0, vn1, v_out_t[j], v_out_t[i]))
                     fs_w.material_index = m_side
                     fs_w.smooth = False
                     bfaces.append(fs_w)
 
-            # Outer vertical perimeter wall (if not welded flush to an active next band at same z_top)
-            adj_next_active = next_shares_r1 and band_active[bi + 1][i]
-            if not adj_next_active:
-                if has_step_split:
-                    fo_lo = bm_local.faces.new((v_out_b[j], v_out_b[i], v_out_m[i], v_out_m[j]))
-                    fo_hi = bm_local.faces.new((v_out_m[j], v_out_m[i], v_out_t[i], v_out_t[j]))
-                    for fw in (fo_lo, fo_hi):
-                        fw.material_index = m_side
-                        fw.smooth = True
-                        bfaces.append(fw)
-                else:
-                    fo_w = bm_local.faces.new((v_out_b[j], v_out_b[i], v_out_t[i], v_out_t[j]))
-                    fo_w.material_index = m_side
-                    fo_w.smooth = True
-                    bfaces.append(fo_w)
-            elif next_b is not None and zt > float(next_b["z_top"]) + 1e-5:
-                zt_next = float(next_b["z_top"])
-                vn0 = v_out_m[i] if (has_step_split and abs(zt_next - z_step_ref) < 1e-5) else _get_vert(r1, zt_next, i, bi + 1)
-                vn1 = v_out_m[j] if (has_step_split and abs(zt_next - z_step_ref) < 1e-5) else _get_vert(r1, zt_next, j, bi + 1)
-                fs_w = bm_local.faces.new((vn1, vn0, v_out_t[i], v_out_t[j]))
-                fs_w.material_index = m_side
-                fs_w.smooth = False
-                bfaces.append(fs_w)
-
-            # Cutout radial bulkhead caps where active sector borders an inactive sector
+            # Cutout radial bulkhead caps where active sector borders an inactive sector (-theta at i, +theta at j)
             if not act[(i - 1) % eff_segs]:
-                if has_step_split:
-                    fc_lo = bm_local.faces.new((v_out_b[i], v_in_b[i], v_in_m[i], v_out_m[i]))
-                    fc_hi = bm_local.faces.new((v_out_m[i], v_in_m[i], v_in_t[i], v_out_t[i]))
-                    for fc in (fc_lo, fc_hi):
-                        fc.material_index = m_side
-                        fc.smooth = False
-                        bfaces.append(fc)
-                else:
-                    fc_s = bm_local.faces.new((v_out_b[i], v_in_b[i], v_in_t[i], v_out_t[i]))
-                    fc_s.material_index = m_side
-                    fc_s.smooth = False
-                    bfaces.append(fc_s)
+                for k in range(len(z_levels) - 1):
+                    fc = bm_local.faces.new((v_in_z[k][i], v_out_z[k][i], v_out_z[k + 1][i], v_in_z[k + 1][i]))
+                    fc.material_index = m_side
+                    fc.smooth = False
+                    bfaces.append(fc)
             if not act[j]:
-                if has_step_split:
-                    fc_lo = bm_local.faces.new((v_in_b[j], v_out_b[j], v_out_m[j], v_in_m[j]))
-                    fc_hi = bm_local.faces.new((v_in_m[j], v_out_m[j], v_out_t[j], v_in_t[j]))
-                    for fc in (fc_lo, fc_hi):
-                        fc.material_index = m_side
-                        fc.smooth = False
-                        bfaces.append(fc)
-                else:
-                    fc_e = bm_local.faces.new((v_in_b[j], v_out_b[j], v_out_t[j], v_in_t[j]))
-                    fc_e.material_index = m_side
-                    fc_e.smooth = False
-                    bfaces.append(fc_e)
+                for k in range(len(z_levels) - 1):
+                    fc = bm_local.faces.new((v_out_z[k][j], v_in_z[k][j], v_in_z[k + 1][j], v_out_z[k + 1][j]))
+                    fc.material_index = m_side
+                    fc.smooth = False
+                    bfaces.append(fc)
 
         band_face_groups.append((b["zone_name"], bfaces))
 
