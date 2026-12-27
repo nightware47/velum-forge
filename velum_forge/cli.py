@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, EXAMPLES_DIR, REPO_ROOT, __version__
+from . import ASSETS_DIR, BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, REPO_ROOT, __version__
 from .bake_guard import (
     build_safe_blender_bake_cmd,
     build_safe_cycles_env,
@@ -62,7 +62,7 @@ _QA_SUPPORTED_EXTS = (".blend", ".py", ".glb", ".gltf", ".fbx", ".step", ".stp",
 def _resolve_qa_input_path(asset_path: str | Path) -> Path:
     """Resolve a file OR asset directory passed to `vforge qa` into a concrete supported asset file.
 
-    Allows calling `vforge qa examples/cmp9_smg` cleanly instead of failing with
+    Allows calling `vforge qa assets/cmp9_smg` cleanly instead of failing with
     `Unsupported --input extension: ` when given an asset folder.
     """
     p = Path(asset_path).resolve()
@@ -432,7 +432,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     p_gen.add_argument("--object", default=None, help="[retexture] Target MESH object name inside source .blend (defaults to active/selected MESH)")
     p_gen.add_argument("--textures-dir", default=None, help="[retexture] Output folder for baked PBR + Height/Displacement maps")
     p_gen.add_argument("--in-place", action=argparse.BooleanOptionalAction, default=True, help="[retexture] Save directly into source .blend with automatic safety backup (default: True)")
-    p_gen.add_argument("--dir", default=str(EXAMPLES_DIR), help="Parent output directory")
+    p_gen.add_argument("--dir", default=str(ASSETS_DIR), help="Parent output directory")
 
     # 1B. RETEXTURE (Dedicated In-Place UV Unwrap, Texturing, Engraving & Baking on Existing .blend Objects)
     p_ret = sub.add_parser("retexture", help="UV unwrap, texture, engrave & bake an EXISTING object directly inside its source .blend")
@@ -447,7 +447,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     p_ret.add_argument("--in-place", action=argparse.BooleanOptionalAction, default=True, help="Save directly into source .blend with timestamped .pre_retexture backup (default: True)")
     p_ret.add_argument("--out-blend", default="", help="Optional explicit output .blend path instead of modifying source in-place")
     p_ret.add_argument("--engine", default="handoff", choices=["handoff", "parametric", "claude", "codex", "gemini"], help="Execution mode (default: handoff AI prompt; parametric runs baseline in-place unwrap+bake immediately)")
-    p_ret.add_argument("--dir", default=str(EXAMPLES_DIR), help="Parent workspace directory for staging scripts/references")
+    p_ret.add_argument("--dir", default=str(ASSETS_DIR), help="Parent workspace directory for staging scripts/references")
     p_ret.add_argument("--threads", type=int, default=None)
     p_ret.add_argument("--device", default="auto", choices=["auto", "gpu", "optix", "cuda", "hip", "oneapi", "metal", "cpu"])
     p_ret.add_argument("--user-addons", action="store_true")
@@ -650,7 +650,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     p_new.add_argument("--object", default=None, help="[retexture] Target MESH object name inside source .blend")
     p_new.add_argument("--textures-dir", default=None, help="[retexture] Output folder for baked PBR + Height maps")
     p_new.add_argument("--in-place", action=argparse.BooleanOptionalAction, default=True, help="[retexture] Save directly into source .blend with backup")
-    p_new.add_argument("--dir", default=str(EXAMPLES_DIR))
+    p_new.add_argument("--dir", default=str(ASSETS_DIR))
     p_new.add_argument("--botanics", action="store_true", help="Opt-in: include 3D botanicals (default: OFF)")
     p_new.add_argument("--roads", action="store_true", help="Opt-in: include sidewalk apron/road datum (default: OFF — walls flush at Z=0)")
     p_new.add_argument("--lods", action="store_true", help="Opt-in: generate LOD1-LOD3 in bake script (default: OFF)")

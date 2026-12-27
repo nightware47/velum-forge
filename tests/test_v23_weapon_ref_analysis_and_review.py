@@ -999,7 +999,7 @@ class TestReviewSnapshotsPlateauQuotaAndHeterogeneousRefAudit(unittest.TestCase)
                 cli._resolve_qa_input_path(d_empty)
 
         # 7. Standalone showcase script guards against missing `--blend`
-        showcase_src = (REPO_ROOT / "examples" / "cmp9_smg" / "render_modular_showcase.py").read_text(encoding="utf-8")
+        showcase_src = (REPO_ROOT / "assets" / "cmp9_smg" / "render_modular_showcase.py").read_text(encoding="utf-8")
         self.assertIn("Auto-opened", showcase_src)
         self.assertIn("return 0 if all_ok else 1", showcase_src)
 

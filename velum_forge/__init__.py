@@ -16,5 +16,6 @@ ENGINE_DIR = REPO_ROOT / "engine"
 BLENDER_ENGINE_DIR = ENGINE_DIR / "blender"
 CAD_ENGINE_DIR = ENGINE_DIR / "cad"
 PLUGIN_SRC_DIR = REPO_ROOT / "plugins" / "velum-forge"
-EXAMPLES_DIR = REPO_ROOT / "examples"
+ASSETS_DIR = REPO_ROOT / "assets"
+EXAMPLES_DIR = ASSETS_DIR  # Backwards-compatible alias
 UI_DIR = PKG_DIR / "ui"

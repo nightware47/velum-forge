@@ -1,0 +1,392 @@
+{
+  "ok": true,
+  "velum_forge_version": "3.0.0",
+  "asset": "zap_flagship_store",
+  "kind": "building",
+  "subcategory": "commercial_retail",
+  "ugc_type": null,
+  "scale_mode": "normal",
+  "detail_tier": "high",
+  "bake_res": 2048,
+  "samples": 48,
+  "lighting_mode": "daylight_outdoor",
+  "apply_arch_scale_4x": true,
+  "hero_pose": {
+    "type": "PERSP",
+    "azimuth_deg": 35.0,
+    "elevation_deg": 16.0,
+    "lens_mm": 50.0,
+    "distance_scale": 1.15
+  },
+  "generate_lods": false,
+  "generate_variants": false,
+  "variants_count": 1,
+  "lods": {},
+  "variants": {},
+  "textures": {
+    "mural_sunburst": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mural_sunburst_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mural_sunburst_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mural_sunburst_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mural_sunburst_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mural_sunburst_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mural_sunburst_ORM.png"
+    },
+    "jetcar_livery": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_livery_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_livery_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_livery_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_livery_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_livery_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_livery_ORM.png"
+    },
+    "shoebox_atlas": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_shoebox_atlas_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_shoebox_atlas_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_shoebox_atlas_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_shoebox_atlas_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_shoebox_atlas_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_shoebox_atlas_ORM.png"
+    },
+    "apparel_atlas": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_atlas_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_atlas_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_atlas_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_atlas_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_atlas_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_atlas_ORM.png"
+    },
+    "screen_campaign": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_campaign_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_campaign_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_campaign_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_campaign_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_campaign_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_campaign_ORM.png"
+    },
+    "screen_totem": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_totem_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_totem_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_totem_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_totem_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_totem_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_totem_ORM.png"
+    },
+    "screen_cashwrap": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_cashwrap_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_cashwrap_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_cashwrap_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_cashwrap_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_cashwrap_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_cashwrap_ORM.png"
+    },
+    "screen_pos": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_pos_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_pos_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_pos_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_pos_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_pos_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_pos_ORM.png"
+    },
+    "screen_daw": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_daw_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_daw_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_daw_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_daw_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_daw_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_screen_daw_ORM.png"
+    },
+    "sign_tees": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_tees_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_tees_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_tees_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_tees_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_tees_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_tees_ORM.png"
+    },
+    "sign_bench": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_bench_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_bench_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_bench_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_bench_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_bench_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_bench_ORM.png"
+    },
+    "sign_facade_sub": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_facade_sub_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_facade_sub_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_facade_sub_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_facade_sub_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_facade_sub_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sign_facade_sub_ORM.png"
+    },
+    "art_portrait": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_portrait_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_portrait_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_portrait_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_portrait_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_portrait_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_portrait_ORM.png"
+    },
+    "art_platinum": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_platinum_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_platinum_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_platinum_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_platinum_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_platinum_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_art_platinum_ORM.png"
+    },
+    "hero": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_ORM.png"
+    },
+    "roof_deck": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_roof_deck_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_roof_deck_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_roof_deck_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_roof_deck_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_roof_deck_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_roof_deck_ORM.png"
+    },
+    "hero_trim": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_trim_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_trim_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_trim_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_trim_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_trim_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_hero_trim_ORM.png"
+    },
+    "windows": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_windows_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_windows_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_windows_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_windows_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_windows_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_windows_ORM.png"
+    },
+    "doors": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_doors_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_doors_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_doors_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_doors_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_doors_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_doors_ORM.png"
+    },
+    "signage": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_signage_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_signage_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_signage_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_signage_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_signage_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_signage_ORM.png"
+    },
+    "rooftop_hvac": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_rooftop_hvac_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_rooftop_hvac_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_rooftop_hvac_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_rooftop_hvac_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_rooftop_hvac_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_rooftop_hvac_ORM.png"
+    },
+    "int_floor_sales": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_sales_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_sales_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_sales_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_sales_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_sales_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_sales_ORM.png"
+    },
+    "int_floor_back": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_back_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_back_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_back_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_back_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_back_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_floor_back_ORM.png"
+    },
+    "staircase": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_staircase_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_staircase_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_staircase_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_staircase_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_staircase_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_staircase_ORM.png"
+    },
+    "guardrails": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_guardrails_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_guardrails_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_guardrails_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_guardrails_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_guardrails_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_guardrails_ORM.png"
+    },
+    "ceiling_mep": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_ceiling_mep_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_ceiling_mep_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_ceiling_mep_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_ceiling_mep_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_ceiling_mep_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_ceiling_mep_ORM.png"
+    },
+    "lighting": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_ORM.png"
+    },
+    "lighting_track": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_track_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_track_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_track_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_track_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_track_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_lighting_track_ORM.png"
+    },
+    "jetcar_hero": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_hero_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_hero_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_hero_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_hero_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_hero_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_jetcar_hero_ORM.png"
+    },
+    "sneaker_wall": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneaker_wall_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneaker_wall_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneaker_wall_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneaker_wall_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneaker_wall_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneaker_wall_ORM.png"
+    },
+    "sneakers": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneakers_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneakers_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneakers_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneakers_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneakers_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_sneakers_ORM.png"
+    },
+    "benches": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_benches_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_benches_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_benches_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_benches_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_benches_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_benches_ORM.png"
+    },
+    "apparel_fixtures": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_fixtures_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_fixtures_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_fixtures_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_fixtures_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_fixtures_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_fixtures_ORM.png"
+    },
+    "mannequins": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mannequins_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mannequins_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mannequins_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mannequins_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mannequins_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_mannequins_ORM.png"
+    },
+    "apparel_stock": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_stock_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_stock_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_stock_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_stock_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_stock_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_apparel_stock_ORM.png"
+    },
+    "cashwrap": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_cashwrap_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_cashwrap_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_cashwrap_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_cashwrap_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_cashwrap_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_cashwrap_ORM.png"
+    },
+    "studio_gear": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_gear_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_gear_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_gear_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_gear_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_gear_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_gear_ORM.png"
+    },
+    "studio_acoustics": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_acoustics_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_acoustics_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_acoustics_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_acoustics_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_acoustics_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_studio_acoustics_ORM.png"
+    },
+    "office_hero": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_office_hero_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_office_hero_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_office_hero_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_office_hero_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_office_hero_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_office_hero_ORM.png"
+    },
+    "fitting_rooms": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_fitting_rooms_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_fitting_rooms_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_fitting_rooms_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_fitting_rooms_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_fitting_rooms_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_fitting_rooms_ORM.png"
+    },
+    "stockroom": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_stockroom_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_stockroom_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_stockroom_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_stockroom_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_stockroom_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_stockroom_ORM.png"
+    },
+    "int_arch_1": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_1_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_1_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_1_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_1_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_1_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_1_ORM.png"
+    },
+    "int_arch_2": {
+      "Color": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_2_Color.png",
+      "Normal": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_2_Normal.png",
+      "Roughness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_2_Roughness.png",
+      "Metalness": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_2_Metalness.png",
+      "AO": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_2_AO.png",
+      "ORM": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\textures\\T_ZAP_zap_vice_flagship_int_arch_2_ORM.png"
+    }
+  },
+  "export": {
+    "glb": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\zap_flagship_store.glb",
+    "blend": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\zap_flagship_store.blend",
+    "staging_blend": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\zap_for_project_americas.blend",
+    "roblox_dir": "D:\\Blender\\Projects\\velum-forge-main\\assets\\zap_flagship_store\\roblox"
+  },
+  "calibration": {},
+  "context_sources": {
+    "kind": "asset_spec",
+    "scale_mode": "default",
+    "detail_tier": "env",
+    "bake_res": "asset_spec",
+    "samples": "default",
+    "generate_lods": "asset_spec",
+    "generate_variants": "asset_spec",
+    "variants_count": "asset_spec",
+    "lighting_mode": "default",
+    "apply_arch_scale_4x": "default",
+    "hero_pose": "default"
+  }
+}

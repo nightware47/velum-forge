@@ -453,7 +453,7 @@ class TestV32VerifyRefPerPartMacroCLIAndLiveBlender(unittest.TestCase):
         ns_add = parser.parse_args(
             [
                 "add-ref",
-                "examples/sphere_demo",
+                "assets/sphere_demo",
                 "--web-research",
                 "--query",
                 "Berliner Fernsehturm Sphere restaurant",
@@ -472,7 +472,7 @@ class TestV32VerifyRefPerPartMacroCLIAndLiveBlender(unittest.TestCase):
         ns_synth = parser.parse_args(
             [
                 "synth-ref",
-                "examples/sphere_demo",
+                "assets/sphere_demo",
                 "--prompt",
                 "Fernsehturm dining room",
                 "--kind",
@@ -487,13 +487,13 @@ class TestV32VerifyRefPerPartMacroCLIAndLiveBlender(unittest.TestCase):
         self.assertTrue(ns_synth.nanobanana)
         self.assertEqual(ns_synth.parts, "chair,cutlery")
 
-        ns_brief = parser.parse_args(["brief", "examples/sphere_demo", "--write-brief", "--allow-no-refs"])
+        ns_brief = parser.parse_args(["brief", "assets/sphere_demo", "--write-brief", "--allow-no-refs"])
         self.assertTrue(ns_brief.allow_no_refs)
 
         ns_vref = parser.parse_args(
             [
                 "verify-ref",
-                "examples/sphere_demo/build_demo.py",
+                "assets/sphere_demo/build_demo.py",
                 "--target-objects",
                 "SphereRest_DiningSet_05,SphereRest_DiningSet_05_Glass",
                 "--target-pattern",

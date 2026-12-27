@@ -16,21 +16,21 @@
 
 ## Showcase — Built 100% Programmatically with Velum Forge
 
-### 1. Hard-Surface & Naval Architecture (`examples/sunrunner_24`)
+### 1. Hard-Surface & Naval Architecture (`assets/sunrunner_24`)
 *24-ft Offshore Center-Console Sportfisher — `build123d` CAD helm/cleats/prop + parametric Carolina-flare hull + `0` BVH shell breaches + `2048x2048` Cycles-baked Burmese teak, diamond non-skid & sonar UI + opt-in 4 showroom/patrol variants + opt-in `LOD0`–`LOD3` (`97.2k -> 13.0k` tris).*
 
 | 4 Baked Showroom & Roleplay Variants | Macro Close-Up (`2048x2048` Baked Teak & Non-Skid) |
 | :---: | :---: |
 | ![Sunrunner 24 Variants](docs/images/sunrunner24_variants.png) | ![Sunrunner 24 Baked Closeup](docs/images/sunrunner24_baked_closeup.png) |
 
-### 2. Organic Wildlife & Pelagic Anatomy (`examples/mahi_mahi`)
+### 2. Organic Wildlife & Pelagic Anatomy (`assets/mahi_mahi`)
 *Offshore Trophy Mahi-Mahi (`Coryphaena hippurus`, `1.20 m` LOA) — Closed `S^2` watertight manifolds + Bull/Cow cranial sexual dimorphism + `2048x2048` baked imbricated diamond scales, wet mucus roughness & gill operculum + opt-in 4 rarity tiers + 7-bone swim rig + opt-in `LOD0`–`LOD3` (`40.1k -> 4.5k` tris).*
 
 | 4 Bull/Cow Rarity Variants | Macro Scales & Gill Operculum (`2048x2048` Bake) |
 | :---: | :---: |
 | ![Mahi-Mahi Variants](docs/images/mahimahi_variants.png) | ![Mahi-Mahi Baked Closeup](docs/images/mahimahi_baked_closeup.png) |
 
-### 3. Architectural Landmarks, Interiors & Streetscapes (`examples/news_cafe_south_beach`)
+### 3. Architectural Landmarks, Interiors & Streetscapes (`assets/news_cafe_south_beach`)
 *News Cafe South Beach (800 Ocean Dr, Miami Beach) — Streamline Moderne facade & pierced breeze blocks + 3D interior bar, mitered framed art & channel-tufted banquettes + structured quad-flow bistro furniture & tableware (`81.6%–86.2%` `Alt+J` quad recovery) + opt-in 3D curved palms/sea-grapes/bougainvillea & Ocean Dr streetscape + modular linked instancing + 19 dedicated `2048x2048` Cycles PBR sets (`--profile game`).*
 
 | Ocean Drive Street-Level Hero Render | Macro Bistro Set & Joint-Lock Detail (`2048x2048` Bake) |
@@ -106,36 +106,36 @@ vforge generate auto_bay_miami --kind building --length 24.5 --detail-tier stand
 vforge generate ocean_dr_800 --kind building --length 18.0 --detail-tier high --high-poly --botanics --roads --variants --lods --ref gsv_front.jpg --ref-url "https://maps.google.com/?q=800+Ocean+Dr+Miami+Beach" --rate-to-10 --engine handoff
 
 # Stage 0 Normal-First Nano Banana 3 Forensics, Stage 2.5 Pose + 3D Normal Check & Stage 6B Post-Export Audit:
-vforge analyze-ref examples\cmp9_smg --kind weapon --nanobanana
-vforge brief examples\cmp9_smg
-vforge verify-ref examples\cmp9_smg
-vforge roblox-verify examples\cmp9_smg                             # Matched-perspective Roblox Studio verify script
-vforge verify-export examples\cmp9_smg                             # Post-export .blend/.fbx/.glb + 0-byte guard
+vforge analyze-ref assets\cmp9_smg --kind weapon --nanobanana
+vforge brief assets\cmp9_smg
+vforge verify-ref assets\cmp9_smg
+vforge roblox-verify assets\cmp9_smg                             # Matched-perspective Roblox Studio verify script
+vforge verify-export assets\cmp9_smg                             # Post-export .blend/.fbx/.glb + 0-byte guard
 
 # Retexture / UV-unwrap / engrave an existing mesh in-place inside its source .blend:
 vforge retexture "D:\Blender\Blender Saves\Project Americas9.blend" --object "USS Thresher Memorial" --in-place
 
 # Configure Iterative Review (honest 10.0/10 target, 10/session budget, 3-iter plateau at 0 QA errors), Detail Tier, or Opt-In Toggles:
-vforge review config examples\mahi_mahi --enable --detail-tier high --high-poly --web-research [--botanics] [--roads] [--lods] [--variants]
-vforge review log examples\mahi_mahi --score 7.8 --summary "Strong shell & usable doors; workshop lifts need tier detail" --strength "0 wall holes & smooth bay rig" --defect "Detail|major|Scissor lift below rho_norm floor|Add beveled deck rails & hydraulic rams"
-vforge review status examples\mahi_mahi      # Score trajectory + reviews/iteration_progression.png
-vforge review prompt examples\mahi_mahi      # Focused Next-Iteration defect-fix prompt
-vforge review new-session examples\mahi_mahi --budget 10          # Grant 10 fresh iterations on follow-up edits
+vforge review config assets\mahi_mahi --enable --detail-tier high --high-poly --web-research [--botanics] [--roads] [--lods] [--variants]
+vforge review log assets\mahi_mahi --score 7.8 --summary "Strong shell & usable doors; workshop lifts need tier detail" --strength "0 wall holes & smooth bay rig" --defect "Detail|major|Scissor lift below rho_norm floor|Add beveled deck rails & hydraulic rams"
+vforge review status assets\mahi_mahi      # Score trajectory + reviews/iteration_progression.png
+vforge review prompt assets\mahi_mahi      # Focused Next-Iteration defect-fix prompt
+vforge review new-session assets\mahi_mahi --budget 10          # Grant 10 fresh iterations on follow-up edits
 
 # Run 10-View QA + Hard Detail-Consistency & Architectural Audits (--detail-tier auto-reads asset_spec.json):
-vforge qa examples\news_cafe_south_beach\build_news_cafe_south_beach.py --profile game --detail-tier high --high-poly --max-tris 0 --forward-axis +Y
-vforge qa examples\mahi_mahi\build_mahi_mahi.py --profile roblox --detail-tier standard --forward-axis +Y --snapshot-iteration
-vforge qa examples\cmp9_smg --profile roblox --fast --siblings     # Fast headless sibling QA gate
+vforge qa assets\news_cafe_south_beach\build_news_cafe_south_beach.py --profile game --detail-tier high --high-poly --max-tris 0 --forward-axis +Y
+vforge qa assets\mahi_mahi\build_mahi_mahi.py --profile roblox --detail-tier standard --forward-axis +Y --snapshot-iteration
+vforge qa assets\cmp9_smg --profile roblox --fast --siblings     # Fast headless sibling QA gate
 
 # Attach perspective photos (or ortho blueprints) & run QA with multi-ref side-by-side comparison:
-vforge add-ref examples\mahi_mahi C:\photos\dorado_ref.jpg --view hero --lens 50
+vforge add-ref assets\mahi_mahi C:\photos\dorado_ref.jpg --view hero --lens 50
 vforge qa path\to\build_blueprint_asset.py --forward-axis +Y --ortho-grid   # --ortho-grid strictly for ortho blueprints
 
 # Other core commands:
 vforge new building corner_bistro --detail-tier standard [--botanics] [--roads] [--lods] [--variants]
 vforge doctor                                                     # Verify Blender 5.2+/5.3, CAD venv & AI skills
 vforge install-ai --workspace C:\path\to\your\game                # Sync Antigravity, Claude & Cursor skills/rules
-vforge bake examples\mahi_mahi\bake_lod_variants.py               # Hardware-safe GPU-only 2K PBR (1 finish + LOD0 default)
+vforge bake assets\mahi_mahi\bake_lod_variants.py               # Hardware-safe GPU-only 2K PBR (1 finish + LOD0 default)
 # Opt into compute/token-heavy multi-variants or LOD1-LOD3 explicitly:
 # vforge bake <script.py> [--variants] [--lods] [--threads 8] [--device auto|gpu|optix|cuda|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons]
 vforge run path\to\custom_or_closeup.py --blend scene.blend       # GPU-safe headless wrapper for custom scripts

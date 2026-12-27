@@ -11,7 +11,7 @@ Verifies:
 4. Universal zero-byte (`st_size == 0`) bake & export corruption guard in
    `vflib/bake.py` (`_atomic_copy_fsync`) and `vflib/integrity.py`
    (`audit_export_file_sizes` + `audit_post_export_roundtrip`).
-5. `examples/auto_bay_customs_miami/bake_lod_variants.py` never wires `Emission Color`
+5. `assets/auto_bay_customs_miami/bake_lod_variants.py` never wires `Emission Color`
    on baked Roblox PBR materials (non-bulb atlas variants).
 """
 from __future__ import annotations
@@ -89,12 +89,12 @@ class _MockTextObj:
 class TestV25P1EngineCliParity(unittest.TestCase):
     def test_cli_qa_parses_and_forwards_siblings_flag(self) -> None:
         parser = cli.build_parser()
-        args = parser.parse_args(["qa", "examples/cmp9_smg", "--fast", "--siblings"])
+        args = parser.parse_args(["qa", "assets/cmp9_smg", "--fast", "--siblings"])
         self.assertEqual(args.cmd, "qa")
         self.assertTrue(args.fast)
         self.assertTrue(args.siblings)
 
-        args_default = parser.parse_args(["qa", "examples/cmp9_smg"])
+        args_default = parser.parse_args(["qa", "assets/cmp9_smg"])
         self.assertFalse(args_default.siblings)
 
         # Verify forwarding on both Windows (`-Siblings`) and non-Windows (`--siblings`)
@@ -303,7 +303,7 @@ class TestV25P1EngineCliParity(unittest.TestCase):
             self.assertTrue(rt["glb"].get("zero_byte_corrupt"))
 
     def test_auto_bay_baked_pbr_has_no_emission_color_linkage(self) -> None:
-        bake_script = REPO_ROOT / "examples" / "auto_bay_customs_miami" / "bake_lod_variants.py"
+        bake_script = REPO_ROOT / "assets" / "auto_bay_customs_miami" / "bake_lod_variants.py"
         src = bake_script.read_text(encoding="utf-8")
         compile(src, str(bake_script), "exec")
         self.assertNotIn("emit_g = 0.10", src)

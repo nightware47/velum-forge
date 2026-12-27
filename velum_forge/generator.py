@@ -21,7 +21,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from . import BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, EXAMPLES_DIR, REPO_ROOT
+from . import ASSETS_DIR, BLENDER_ENGINE_DIR, CAD_ENGINE_DIR, REPO_ROOT
 from .brief import build_asset_brief
 from .genres.registry import canonical_kind, resolve_methodology
 from .genres.weapon_part_presets import render_weapon_part_guides_markdown

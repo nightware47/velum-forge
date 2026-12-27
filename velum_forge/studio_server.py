@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from . import CAD_ENGINE_DIR, EXAMPLES_DIR, PLUGIN_SRC_DIR, REPO_ROOT, UI_DIR, __version__
+from . import ASSETS_DIR, CAD_ENGINE_DIR, PLUGIN_SRC_DIR, REPO_ROOT, UI_DIR, __version__
 from .bake_guard import (
     build_safe_blender_bake_cmd,
     build_safe_cycles_env,
@@ -133,14 +133,14 @@ def _register_workspace_root(workspace_dir: str) -> list[str]:
         rp = Path(ws).resolve()
         with _WORKSPACE_LOCK:
             _ACTIVE_WORKSPACE_DIR = str(rp)
-            for cand in (rp / "assets" / "models", rp / "examples", rp):
+            for cand in (rp / "assets", rp / "assets" / "models", rp):
                 if cand.is_dir() and cand not in _CUSTOM_SCAN_ROOTS:
                     _CUSTOM_SCAN_ROOTS.append(cand)
     return [str(r) for r in _default_scan_roots()]
 
 
 def _default_scan_roots() -> list[Path]:
-    roots = [EXAMPLES_DIR]
+    roots = [ASSETS_DIR]
     vf_assets = REPO_ROOT / "assets" / "models"
     if vf_assets.is_dir() and vf_assets not in roots:
         roots.append(vf_assets)
@@ -524,7 +524,7 @@ def discover_assets() -> list[dict[str, Any]]:
             continue
         source_label = (
             "Velum Forge Workspace"
-            if root == EXAMPLES_DIR
+            if root == ASSETS_DIR
             else root.parent.parent.name
             if root.name == "models"
             else root.name
@@ -1631,7 +1631,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     review_loop["enabled"] = True
                 review_loop["strict_ten"] = True
                 review_loop["target_score"] = 10.0
-            parent_dir = Path(str(body.get("parent_dir") or EXAMPLES_DIR)).resolve()
+            parent_dir = Path(str(body.get("parent_dir") or ASSETS_DIR)).resolve()
             asset_dir = parent_dir / slug
             asset_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2057,7 +2057,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         if route == "/api/scaffold":
             kind = str(body.get("kind") or "prop")
             name = str(body.get("name") or "new_asset")
-            parent = str(body.get("parent_dir") or EXAMPLES_DIR)
+            parent = str(body.get("parent_dir") or ASSETS_DIR)
             res = scaffold_asset(
                 kind,
                 name,

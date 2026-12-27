@@ -1797,9 +1797,9 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
 
         # Auto Bay builders must NEVER hardcode upward segment clamps (max(24/28/32/36, ...)) or bsegs = 6
         for rel in (
-            "examples/auto_bay_customs_miami/build_shop_and_showroom.py",
-            "examples/auto_bay_customs_miami/build_street_and_nature.py",
-            "examples/auto_bay_customs_miami/build_architecture.py",
+            "assets/auto_bay_customs_miami/build_shop_and_showroom.py",
+            "assets/auto_bay_customs_miami/build_street_and_nature.py",
+            "assets/auto_bay_customs_miami/build_architecture.py",
         ):
             bsrc = (REPO_ROOT / rel).read_text(encoding="utf-8")
             for forbidden in ("max(24,", "max(28,", "max(32,", "max(36,", "bsegs = 6 if"):
@@ -2298,7 +2298,7 @@ class TestVelumForgeArchAuditAndCadHygiene(unittest.TestCase):
             self.assertIn("split_objects_by_material(meshes)", src, msg=f"{label} post-bake must enforce single-material outputs")
             self.assertIn("rebalance_atlas_groups_by_texel_density(", src, msg=f"{label} must rebalance overcrowded bake atlases")
 
-        abc_dir = REPO_ROOT / "examples" / "auto_bay_customs_miami"
+        abc_dir = REPO_ROOT / "assets" / "auto_bay_customs_miami"
         abc_arch = (abc_dir / "build_architecture.py").read_text(encoding="utf-8")
         abc_build = (abc_dir / "build_auto_bay_customs_miami.py").read_text(encoding="utf-8")
         abc_bake = (abc_dir / "bake_lod_variants.py").read_text(encoding="utf-8")

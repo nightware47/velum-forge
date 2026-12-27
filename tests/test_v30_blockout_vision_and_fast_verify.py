@@ -492,11 +492,11 @@ class TestV30Pillar1PurePython(unittest.TestCase):
         self.assertEqual(env_cyc["VELUM_FAST_GEOMETRY_ONLY"], "0")
 
         parser = cli.build_parser()
-        ns_an = parser.parse_args(["analyze-ref", "examples/foo", "--depth-backend", "local_onnx", "--include-depth"])
+        ns_an = parser.parse_args(["analyze-ref", "assets/foo", "--depth-backend", "local_onnx", "--include-depth"])
         self.assertEqual(ns_an.depth_backend, "local_onnx")
         self.assertTrue(ns_an.include_depth)
 
-        ns_vr = parser.parse_args(["verify-ref", "examples/foo/foo.blend", "--fast", "--geometry-engine", "auto", "--all-refs", "--no-zone-deltas"])
+        ns_vr = parser.parse_args(["verify-ref", "assets/foo/foo.blend", "--fast", "--geometry-engine", "auto", "--all-refs", "--no-zone-deltas"])
         self.assertTrue(ns_vr.fast)
         self.assertEqual(ns_vr.geometry_engine, "auto")
         self.assertTrue(ns_vr.all_refs)

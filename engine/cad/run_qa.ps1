@@ -3,7 +3,7 @@
 Velum Forge 1-command visual & geometric 10-view QA gate (CAD scripts, Blender scripts, .blend, GLB/FBX/OBJ/STL/STEP).
 
 .EXAMPLE
-.\engine\cad\run_qa.ps1 -Asset examples\mahi_mahi\build_mahi_mahi.py -Profile roblox -ForwardAxis "+Y"
+.\engine\cad\run_qa.ps1 -Asset assets\mahi_mahi\build_mahi_mahi.py -Profile roblox -ForwardAxis "+Y"
 .\engine\cad\run_qa.ps1 -Asset engine\cad\templates\cad_part_template.py -Profile render
 #>
 [CmdletBinding()]

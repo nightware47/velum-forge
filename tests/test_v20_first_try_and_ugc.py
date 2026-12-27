@@ -551,7 +551,7 @@ res["uv_budget_errors"] = uv_audit_res["errors"]
 res["sibling_rows"] = integrity.audit_sibling_class_parity([bad_sign_ob, polar_ob])
 
 # 5. Post-export roundtrip on miami_supermarket (only when local baked binaries exist)
-miami_dir = os.path.join(REPO_ROOT, "examples", "miami_supermarket")
+miami_dir = os.path.join(REPO_ROOT, "assets", "miami_supermarket")
 has_miami_bins = False
 for _r, _d, _fs in os.walk(miami_dir):
     if any(fn.lower().endswith((".blend", ".fbx", ".glb")) for fn in _fs):
@@ -607,7 +607,7 @@ with open(r"{str(out_json)}", "w", encoding="utf-8") as fh:
 
             miami = data["miami_roundtrip"]
             if miami is not None:
-                # `examples/miami_supermarket` local binaries are pre-v2.5 baked fixtures; verify all 4 v2.5
+                # `assets/miami_supermarket` local binaries are pre-v2.5 baked fixtures; verify all 4 v2.5
                 # universal topology audits execute on buildings (zero genre silos) while enforcing 0 v2.0
                 # export-roundtrip regressions (zero-byte, workspaces, scale, UVs, glass, single-mat, bay rig).
                 for _k in ("intra_mesh_clipping", "elongated_faces", "starburst_fans", "shell_rim_alignment", "cylinder_twist"):

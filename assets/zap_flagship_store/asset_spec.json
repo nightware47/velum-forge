@@ -1,0 +1,89 @@
+{
+  "schema": "velum-forge/asset-spec/v2",
+  "slug": "zap_flagship_store",
+  "title": "ZAP Flagship Store — Miami Beach Vice City Streetwear & Sneaker Concept Store",
+  "kind": "building",
+  "subcategory": "commercial_retail",
+  "prompt": "Standard-tier Velum Forge architectural renovation and full interior build-out of the existing ZAP building on Collins Ave & 7th Street (Project Americas / Vice City), preserving ZAP's exact locked exterior wall footprint, size, and iconic sweeping curved Art Deco corner parapet while incorporating all real-life features and functionalities of the WE THE BEST x SNIPES flagship concept store under ZAP Vice City branding: tall asymmetrical Art Deco aluminum storefront glazing & upper clerestories, recessed curved corner double glass entrance with cylindrical columns & fluted eyebrow canopy, 2-tier white plinth centerpiece with custom Miami teal/hot-pink 2-seater JetCar, floor-to-ceiling white tubular sneaker display cages stocked with sculpted multi-colorway sneakers, poured-concrete & arched white-slat try-on benches with brass ZAP plaques, exposed dark-steel bar-joist ceiling with galvanized spiral HVAC ducts, track lighting & industrial dome pendants, full-height Miami teal/coral-pink serrated Art Deco sunburst mural wall with perimeter apparel racks, digital screens, mannequins on brushed-gold plinths, folded-tee tables/gondola & fluted-oak cashwrap counter, pastel teal/pink Art Deco portal leading to a community recording studio & vocal booth, ground-floor fitting rooms & back-of-house sneaker stockroom with usable rear service exit door, white powder-coated spiral staircase ascending to a mezzanine executive office with Venetian plaster walls, horizontal-ribbed walnut & dark veined marble desk/credenza, museum-framed art & platinum ZAP plaque, and separate neon bulbs + pure-glass glazing.",
+  "target_length_m": 20.36,
+  "detail_tier": "standard",
+  "detail_overrides": {},
+  "qa_profile": "game",
+  "qa_max_tris": 300000,
+  "high_poly_uncapped": false,
+  "include_botanics": false,
+  "include_roads": false,
+  "generate_lods": false,
+  "generate_variants": false,
+  "bake_res": 2048,
+  "variants_count": 1,
+  "review_loop": {
+    "enabled": true,
+    "target_score": 10.0,
+    "max_iterations": 10,
+    "require_zero_qa_errors": true,
+    "require_zero_qa_warnings": true,
+    "strict_ten": true,
+    "focus_notes": "Preserve ZAP's exact outer wall footprint and signature sweeping curved corner sail while delivering a photorealistic ZAP Vice City streetwear flagship with all 5 real-life zones (sales floor + sneaker wall + JetCar + recording studio + mezzanine executive office & spiral stair + fitting rooms/stockroom) at 0 QA errors/warnings and <20k tris per mesh."
+  },
+  "extracted_palette": [
+    "#E5DDD0",
+    "#F4F2EE",
+    "#1FD1B2",
+    "#EC4A9B",
+    "#D4A94E",
+    "#2A3038",
+    "#3E2A1E"
+  ],
+  "references": [
+    {
+      "path": "references/ref_exterior_streetview.jpg",
+      "role": "hero_perspective",
+      "projection": "perspective",
+      "label": "Real-Life Corner Exterior (Collins Ave & 7th St)"
+    },
+    {
+      "path": "references/acs_02_two_seater.jpg",
+      "role": "interior_reference",
+      "projection": "perspective",
+      "label": "Interior JetCar & Sneaker Wall Windows"
+    },
+    {
+      "path": "references/acs_03_sales_floor_1.jpg",
+      "role": "interior_reference",
+      "projection": "perspective",
+      "label": "Sneaker Wall Cages & Concrete Try-On Benches"
+    },
+    {
+      "path": "references/acs_04_sales_floor_3.jpg",
+      "role": "interior_reference",
+      "projection": "perspective",
+      "label": "Miami Sunburst Mural, Mannequins & Spiral Staircase"
+    },
+    {
+      "path": "references/acs_05_sales_floor_car.jpg",
+      "role": "interior_reference",
+      "projection": "perspective",
+      "label": "Sales Floor, Apparel Racks & Teal/Pink Studio Portal"
+    },
+    {
+      "path": "references/acs_06_sales_floor_main.jpg",
+      "role": "interior_reference",
+      "projection": "perspective",
+      "label": "Main Floor, Cashwrap Counter & Graphic Tee Gondola"
+    },
+    {
+      "path": "references/acs_01_khaled_office.jpg",
+      "role": "interior_reference",
+      "projection": "perspective",
+      "label": "Mezzanine Executive Office"
+    }
+  ],
+  "workflow_commands": {
+    "qa": "vforge qa \"assets/zap_flagship_store/build_zap_store.py\" --profile game --detail-tier standard --max-tris 300000 --forward-axis +Y --snapshot-iteration",
+    "bake": "vforge bake \"assets/zap_flagship_store/bake_and_sync.py\" --cooldown 0.6"
+  },
+  "ortho_blueprint_grid": false,
+  "allow_web_research": true,
+  "rate_to_ten": true
+}

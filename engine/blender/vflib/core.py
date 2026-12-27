@@ -23,7 +23,7 @@ PROJECT_LENGTH_UNIT = "CENTIMETERS"
 LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 TOOLS_BLENDER_DIR = os.path.dirname(LIB_DIR)
 REPO_ROOT = os.path.dirname(os.path.dirname(TOOLS_BLENDER_DIR))
-ASSET_ROOT = os.path.join(REPO_ROOT, "examples")
+ASSET_ROOT = os.path.join(REPO_ROOT, "assets")
 PROJECT_WORKSPACE_TEMPLATE = os.path.join(TOOLS_BLENDER_DIR, "templates", "americas_workspace.blend")
 
 

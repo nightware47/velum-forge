@@ -12,32 +12,40 @@ build/
 .vforge-state/
 *.log
 
-# Heavy Generated 3D Binaries inside examples (source .py generators + previews are tracked!)
-examples/*/*.blend
-examples/*/*.blend[0-9]
-examples/*/*.glb
-examples/*/*.fbx
-examples/*/cad/
-examples/*/cad_parts/
-examples/*/export/
-examples/*/exports/
-examples/*/lods/
-examples/*/rigged/
-examples/*/renders/
-examples/*/reviews/
-examples/*/roblox/
-examples/*/roblox_handoff/
+# Heavy Generated 3D Binaries inside assets (source .py generators + previews are tracked!)
+assets/*/*.blend
+assets/*/*.blend[0-9]*
+assets/*/*.glb
+assets/*/*.fbx
+assets/*/*.stl
+assets/*/*.step
+assets/*/*.stp
+assets/*/cad/
+assets/*/cad_parts/
+assets/*/export/
+assets/*/exports/
+assets/*/lods/
+assets/*/rigged/
+assets/*/renders/
+assets/*/reviews/
+assets/*/roblox/
+assets/*/roblox_handoff/
 roblox_handoff/
-examples/*/textures/
-examples/*/textures_src/
-examples/*/variants/
-examples/*/ref_masks/
-examples/*/references/crops/
-examples/*/references/depth_normal/
-examples/*/references/parts/
-examples/*/references/nanobanana/
-examples/*/references/grid_*.png
-examples/*/references/ref_analysis.json
+assets/*/textures/
+assets/*/textures_src/
+assets/*/variants/
+assets/*/ref_masks/
+assets/*/references/crops/
+assets/*/references/depth_normal/
+assets/*/references/parts/
+assets/*/references/nanobanana/
+assets/*/references/grid_*.png
+assets/*/references/ref_analysis.json
+assets/*/references/ref_analysis_part_*.json
+assets/*/references/nb3_*.json
+assets/*/references/nanobanana_prompts.json
+assets/*/*_test/
+assets/*_test/
 
 # OS / IDE
 .DS_Store

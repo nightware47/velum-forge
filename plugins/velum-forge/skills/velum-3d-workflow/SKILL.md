@@ -55,12 +55,12 @@ Stage 6: Clean LOD0 Export + Animations/Manifest (0 `_src`; opt-in --lods for LO
 
 | Archetype | Companion Skills & Refs | Default QA Profile |
 | :--- | :--- | :--- |
-| **`building` / `arch`** (landmarks, restaurants, garages/shops, interiors) | `velum-architecture-environments` + `velum-cad-brep` (tier-calibrated utility hardware only) + `velum-pbr-bake-lods` — Refs: `examples/news_cafe_south_beach/`, `examples/auto_bay_customs_miami/` | **`--profile game`** (`--detail-tier standard`, `--max-tris 300000`, dedicated 2K PBR per `vf_asset_set`) |
-| **`boat` / `vehicle` / `prop`** | `velum-cad-brep` + `velum-pbr-bake-lods` — Refs: `examples/sunrunner_24/`, `examples/cruiser_boat_7c/` | `--profile roblox` (or `--profile game` for high-poly) |
-| **`fish` / `creature` / `organic`** | `velum-organic-species` + `velum-pbr-bake-lods` — Ref: `examples/mahi_mahi/` | `--profile roblox` (or `--profile game` for high-poly) |
+| **`building` / `arch`** (landmarks, restaurants, garages/shops, interiors) | `velum-architecture-environments` + `velum-cad-brep` (tier-calibrated utility hardware only) + `velum-pbr-bake-lods` — Refs: `assets/news_cafe_south_beach/`, `assets/auto_bay_customs_miami/` | **`--profile game`** (`--detail-tier standard`, `--max-tris 300000`, dedicated 2K PBR per `vf_asset_set`) |
+| **`boat` / `vehicle` / `prop`** | `velum-cad-brep` + `velum-pbr-bake-lods` — Refs: `assets/sunrunner_24/`, `assets/cruiser_boat_7c/` | `--profile roblox` (or `--profile game` for high-poly) |
+| **`fish` / `creature` / `organic`** | `velum-organic-species` + `velum-pbr-bake-lods` — Ref: `assets/mahi_mahi/` | `--profile roblox` (or `--profile game` for high-poly) |
 | **`cad`** (precision mechanical assembly) | `velum-cad-brep` + `velum-pbr-bake-lods` | `--profile roblox` / `--profile print` |
-| **`weapon`** (modular firearms, SMGs, rifles, pistols, shotguns, optics, melee blades) | `velum-weapons-firearms` + `velum-cad-brep` (archival STEP/STL) + `velum-pbr-bake-lods` — Ref: `examples/cmp9_smg/` | `--profile roblox` (`1:1 m` scale, `<= 20k` tris/part, `SOCKET_*` attachments, separate optic `*_Glass`) |
-| **`ugc`** (Roblox Marketplace rigid avatar accessories: hat, hair, face, neck, shoulder, front, back, waist) | `velum-ugc-accessories` + `velum-pbr-bake-lods` — Ref: `examples/army_asu_enlisted_cap/` | `--profile roblox-ugc` (`1:1 m` scale, `<= 4,000` tris, `1` watertight `Handle` + `Attachment`, `1024x1024`) |
+| **`weapon`** (modular firearms, SMGs, rifles, pistols, shotguns, optics, melee blades) | `velum-weapons-firearms` + `velum-cad-brep` (archival STEP/STL) + `velum-pbr-bake-lods` — Ref: `assets/cmp9_smg/` | `--profile roblox` (`1:1 m` scale, `<= 20k` tris/part, `SOCKET_*` attachments, separate optic `*_Glass`) |
+| **`ugc`** (Roblox Marketplace rigid avatar accessories: hat, hair, face, neck, shoulder, front, back, waist) | `velum-ugc-accessories` + `velum-pbr-bake-lods` — Ref: `assets/army_asu_enlisted_cap/` | `--profile roblox-ugc` (`1:1 m` scale, `<= 4,000` tris, `1` watertight `Handle` + `Attachment`, `1024x1024`) |
 | **`retexture`** (UV unwrap, texture, engrave & bake existing `.blend` objects in-place) | `velum-in-place-retexture` + `velum-pbr-bake-lods` (`vforge retexture <source.blend>`) | In-place source `.blend` preservation (scenes, workspaces, render & unit settings untouched) |
 
 5. **Stage 0 Per-Part Depth+Normal Forensics, True-3D Relief Blueprint, Variant Matrix & Opt-In Web Research (UNIVERSAL ACROSS ALL CATEGORIES):**

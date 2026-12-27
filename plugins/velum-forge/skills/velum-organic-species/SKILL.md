@@ -35,4 +35,4 @@ Instead of gluing floating primitives onto a smooth ellipsoid (which looks toy-l
 - For swimming fish/creatures, create an axial spine (`Root -> Head`, `Root -> Spine1 -> Spine2 -> Spine3 -> Peduncle -> TailFin`) and assign Gaussian axial weights $w_i(y) = \exp(-\frac{1}{2}((y - y_i)/\sigma)^2)$ normalized across the top 3 bones per vertex! Export a seamless 48-frame sinusoidal subcarangiform swim loop (`phase - lag_i`) to `rigged/<species>_swim_rigged.glb`.
 
 ## Reference Implementation
-- See `examples/mahi_mahi/build_mahi_mahi.py` and `examples/mahi_mahi/bake_lod_variants.py`.
+- See `assets/mahi_mahi/build_mahi_mahi.py` and `assets/mahi_mahi/bake_lod_variants.py`.

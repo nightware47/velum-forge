@@ -13,34 +13,34 @@ vforge generate la_cafe --kind building --length 22.0 --detail-tier high --high-
 vforge retexture "D:/Blender/Blender Saves/Project Americas9.blend" --object "USS Thresher Memorial" --subcategory stone_engraving --in-place
 
 # 2. Stage 0 Normal-First NB3 Forensics, Perspective Refs, Brief & Stage 2.5 / 6B Verification
-vforge add-ref examples/mahi_mahi ./mahi_photo.jpg --view hero --lens 50
-vforge analyze-ref examples/cmp9_smg --kind weapon --nanobanana
-vforge brief examples/mahi_mahi --detail-tier high --rate-to-10 --high-poly --web-research [--botanics] [--roads] [--lods] [--variants]
-vforge brief examples/mahi_mahi --next-iteration
-vforge verify-ref examples/cmp9_smg
-vforge roblox-verify examples/cmp9_smg
-vforge verify-export examples/cmp9_smg
+vforge add-ref assets/mahi_mahi ./mahi_photo.jpg --view hero --lens 50
+vforge analyze-ref assets/cmp9_smg --kind weapon --nanobanana
+vforge brief assets/mahi_mahi --detail-tier high --rate-to-10 --high-poly --web-research [--botanics] [--roads] [--lods] [--variants]
+vforge brief assets/mahi_mahi --next-iteration
+vforge verify-ref assets/cmp9_smg
+vforge roblox-verify assets/cmp9_smg
+vforge verify-export assets/cmp9_smg
 
 # 3. Optional Iterative Critic & Honest 10.0/10 Rating Loop (10/session budget & 3-iter plateau hard-pass at 0 QA errors)
-vforge review config examples/mahi_mahi --enable --detail-tier high --high-poly --web-research [--botanics] [--roads] [--lods] [--variants]
-vforge review config examples/mahi_mahi --rate-to-10
-vforge review snapshot examples/mahi_mahi
-vforge review log examples/mahi_mahi --score 7.8 --summary "Strong progress, not 10/10 yet." --strength "Welded walls & usable doors" --defect "Detail|major|Hero lift below tier density|Upgrade bevels and hydraulic assembly"
-vforge review status examples/mahi_mahi
-vforge review prompt examples/mahi_mahi
-vforge review new-session examples/mahi_mahi --budget 10
+vforge review config assets/mahi_mahi --enable --detail-tier high --high-poly --web-research [--botanics] [--roads] [--lods] [--variants]
+vforge review config assets/mahi_mahi --rate-to-10
+vforge review snapshot assets/mahi_mahi
+vforge review log assets/mahi_mahi --score 7.8 --summary "Strong progress, not 10/10 yet." --strength "Welded walls & usable doors" --defect "Detail|major|Hero lift below tier density|Upgrade bevels and hydraulic assembly"
+vforge review status assets/mahi_mahi
+vforge review prompt assets/mahi_mahi
+vforge review new-session assets/mahi_mahi --budget 10
 
 # 4. Run 10-view QA + Hard Detail-Consistency & Architectural Audits (`--detail-tier low|standard|high|ultra`)
-vforge qa examples/news_cafe_south_beach/build_news_cafe_south_beach.py --profile game --detail-tier high --high-poly --max-tris 0 --forward-axis +Y
-vforge qa examples/mahi_mahi/build_mahi_mahi.py --profile roblox --detail-tier standard --forward-axis +Y --snapshot-iteration
-vforge qa examples/cmp9_smg --profile roblox --fast --siblings
+vforge qa assets/news_cafe_south_beach/build_news_cafe_south_beach.py --profile game --detail-tier high --high-poly --max-tris 0 --forward-axis +Y
+vforge qa assets/mahi_mahi/build_mahi_mahi.py --profile roblox --detail-tier standard --forward-axis +Y --snapshot-iteration
+vforge qa assets/cmp9_smg --profile roblox --fast --siblings
 
 # 5. Check Blender 5.2+/5.3, sync AI skills, scaffold, inspect, and bake dedicated 2K PBR (1 finish + LOD0 default; opt-in --variants / --lods)
 vforge doctor
 vforge install-ai
 vforge new building corner_bistro --detail-tier standard [--botanics] [--roads] [--lods] [--variants]
 vforge inspect path/to/mesh.glb
-vforge bake examples/mahi_mahi/bake_lod_variants.py [--blend scene.blend] [--lods] [--variants] [--threads 8] [--device auto|gpu|optix|cuda|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons] [-- args...]
+vforge bake assets/mahi_mahi/bake_lod_variants.py [--blend scene.blend] [--lods] [--variants] [--threads 8] [--device auto|gpu|optix|cuda|cpu] [--cooldown 1.0] [--tile-size 512] [--no-lock] [--user-addons] [-- args...]
 vforge run path/to/custom_or_closeup.py [--blend scene.blend] [--threads 8] [--device auto|gpu|optix|cuda|cpu] [--cooldown 1.0] [-- args...]
 ```
 *(Never invoke raw `blender.exe` directly for Cycles renders/bakes — always wrap custom scripts with `vforge run` or `vforge bake`.)*
